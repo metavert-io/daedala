@@ -18,6 +18,28 @@ may change the stable interface described in the README, and a patch version (0.
 - `daedala/nodes/grass`: blades round the camera on the GPU, rooted on the ground, by density and colour functions.
 - `daedala/perf`: `createResolution`, dynamic resolution with a frame-time target.
 - `daedala/solvers/medium`: a `river` water type (olive green and brown, a metre or so of visibility).
+- `glacier`: shallow-ice flow over the bed (thickness, velocity, strain and principal stress), with crevasses where
+  the stress passes a threshold, oriented across it, at Nye depth.
+- `seracs`: an icefall of irregular blocks from a stepped slab, tilted, broken and capped with snow, with a corridor
+  kept clear.
+- `rockface`: rock-face meshes from an SDF of bedded strata (thick and thin beds, faults, ledges and roofs) and joints,
+  with a mask that turns the relief off.
+- `crag` and `daedala/solvers/crag`: jointed, bedded rock blocks near a route up a face, and the water ice that collects
+  on them (flows down the fall line, verglas, icicles under roofs), with a fine and a coarse level.
+- `snowcover` (and `daedala/solvers/snowpack`): seasons, melt by degree-days plus sunshine, and rain above freezing;
+  snow sheds on steep rock and faces.
+- `snowbridge`: bridges over tapered crevasses, a `bridged` attribute for a designed crossing, and `endBite` for
+  arched, ragged ends.
+- `route`: plans on the real crevasses, bergschrund plugs, serac footprints and face ledges; slings on rock edges for
+  handlines; `descentCost`, a cost on climbing down steep ground; and the guided climb's moments (a snowbridge, a
+  feature framed on the approach, a turn at the top).
+- The snow node: relief in the normal, summer suncups and dust, and round glints, the costly parts only near the
+  camera.
+
+### Fixed
+
+- `render` checks its arguments and the output folder before it cooks or renders, so bad input fails the same way
+  with a GPU or without one.
 
 ### Security
 

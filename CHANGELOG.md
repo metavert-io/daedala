@@ -4,6 +4,19 @@ All notable changes to Daedala are recorded here. The format follows [Keep a Cha
 and versions follow [semantic versioning](https://semver.org/) with the 0.x rule: until 1.0, a minor version (0.2.0)
 may change the stable interface described in the README, and a patch version (0.1.1) does not.
 
+## [Unreleased]
+
+### Added
+
+- `daedala/nodes/ground`: ground materials for a page's terrain: `untiled` (a texture whose tile never shows, array
+  textures too), `flattenImage` (a photo's blotches out), `heightBlend`, antialiased `aaStep`/`aaBand`/`aaSquare`/`toMean`,
+  `categoryWeights` and `smoothEdge` (categorical grids without stair-steps), `noiseTexture`/`noise4`, `valueNoise`.
+- `daedala/nodes/water`: rivers and lakes: `rippleTexture`, `flowNormal` (ripples carried by the flow, two-phase, no
+  pulsing; streaks along the current), `sceneViewZ` (any of three's depth buffers), `screenReflection`, `waterBody`.
+- `daedala/nodes/grass`: blades round the camera on the GPU, rooted on the ground, by density and colour functions.
+- `daedala/perf`: `createResolution`, dynamic resolution with a frame-time target.
+- `daedala/solvers/medium`: a `river` water type (olive green and brown, a metre or so of visibility).
+
 ## [0.1.0] - 2026-12-13
 
 The first public release.

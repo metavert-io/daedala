@@ -69,6 +69,8 @@ import uvOps from './uv.js';
 import booleanOps from './boolean.js';
 import bevelOps from './bevel.js';
 import remeshOps from './remesh.js';
+import glacierOps from './glacier.js';
+import rockfaceOps from './rockface.js';
 import windOps from './wind.js';
 import snowOps from './snow.js';
 import corniceOps from './cornice.js';
@@ -76,7 +78,7 @@ import snowbridgeOps from './snowbridge.js';
 import rimeOps from './rime.js';
 
 export const registry = new Map();
-for (const op of [...sources, ...modify, ...instance, ...check, ...sim, ...gpu, ...fields, ...water, ...curves, ...rigid, ...generate, ...trees, ...cables, ...rope, ...smoke, ...build, ...load, ...paths, ...routeOps, ...erode, ...exportOps, ...fracture, ...facade, ...weather, ...particles, ...cloth, ...ocean, ...strands, ...sdf, ...boids, ...caustics, ...medium, ...coral, ...pattern, ...creature, ...conifer, ...combustion, ...firespread, ...lightning, ...succession, ...liquid, ...cacheOps, ...settle, ...tectonicsOps, ...streampowerOps, ...climateOps, ...hydrologyOps, ...ecoscatterOps, ...city, ...bake, ...leaf, ...blades, ...stone, ...streambed, ...moss, ...occlusion, ...ice, ...impostor, ...vat, ...uvOps, ...booleanOps, ...bevelOps, ...remeshOps, ...windOps, ...snowOps, ...corniceOps, ...snowbridgeOps, ...rimeOps]) {
+for (const op of [...sources, ...modify, ...instance, ...check, ...sim, ...gpu, ...fields, ...water, ...curves, ...rigid, ...generate, ...trees, ...cables, ...rope, ...smoke, ...build, ...load, ...paths, ...routeOps, ...erode, ...exportOps, ...fracture, ...facade, ...weather, ...particles, ...cloth, ...ocean, ...strands, ...sdf, ...boids, ...caustics, ...medium, ...coral, ...pattern, ...creature, ...conifer, ...combustion, ...firespread, ...lightning, ...succession, ...liquid, ...cacheOps, ...settle, ...tectonicsOps, ...streampowerOps, ...climateOps, ...hydrologyOps, ...ecoscatterOps, ...city, ...bake, ...leaf, ...blades, ...stone, ...streambed, ...moss, ...occlusion, ...ice, ...impostor, ...vat, ...uvOps, ...booleanOps, ...bevelOps, ...remeshOps, ...glacierOps, ...rockfaceOps, ...windOps, ...snowOps, ...corniceOps, ...snowbridgeOps, ...rimeOps]) {
   if (registry.has(op.name)) throw new Error(`duplicate op ${op.name}`);
   registry.set(op.name, op);
 }

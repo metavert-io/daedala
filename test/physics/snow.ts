@@ -10,6 +10,8 @@
 //    to roughly 150 to 200 kg/m^3), and no snow is lost by it.
 // 7. Rime: a sphere in a 15 m/s cloud (0.2 g/m^3) for a day grows rime on its windward side only, as thick at the point
 //    facing the wind as E w V t / rho says (Makkonen), and a thin rope (1 cm) collects more efficiently than a boulder.
+// 8. Melt: a day at +5 C on level ground with a degree-day factor of 5 mm/C/day (no sun) takes 25 mm of water off the snow,
+//    and snowfall at +5 C falls as rain (adds no snow).
 // 6. Meshes: a box under a shelter in falling snow: its open top gets the snowfall (2 mm/h for 10 h as water), the
 //    sheltered part of the top none, the underside none, the vertical sides at most a plaster.
 import { graph } from 'daedala';
@@ -100,4 +102,8 @@ export default graph('snow', g => {
   const t1 = rimeSides('rime_thin_sides', thin), t2 = rimeSides('rime_big_sides', big);
   g.assert('rime_into_the_wind', t1, { expect: ['approx(detail.sides.front, detail.sides.want, 0.05)', 'detail.sides.back == 0', 'detail.rime.efficiency > 0.5'], values: ['detail.sides', 'detail.rime'] });
   g.assert('rime_thin_things_catch_more', t2, { expect: ['detail.rime.efficiency < 0.5'], values: ['detail.rime'] });
+
+  // 8: melt and rain
+  const warm = g.snowcover('melted', flat, { hours: 24, dt: 300, snowfall: 2, initial: 0.1, density: 300, windSpeed: 0, temperature: 5, ddf: 5, sunMelt: 0 });
+  g.assert('melts_by_degree_days_and_rains', warm, { expect: ['approx(fields.terrain.layers.swe.mean, 0.1 - 0.025, 0.01)'], values: ['fields.terrain.layers.swe.mean'] });
 });

@@ -21,7 +21,8 @@
 // planRoute(ground, { waypoints: [[x, z], ...] (start first, summit last), ...settings }) -> { samples, sections, pitches,
 //   anchors, lines, moves, grades, report }
 // makeGround({ nx, nz, dx, origin: [x, z] (first cell's centre), height, layers: { surface, glacier, crevasse, bridge,
-//   schrund, serac, cornice, blocked (water, private ground: never entered), snowDepth, ledge, weakness } }) -> ground
+//   schrund, serac, cornice, blocked (water, private ground: never entered), icefall (1 in the icefall's zone), snowDepth, ledge,
+//   weakness } }) -> ground
 
 import { anchorFrame, ropePoint, throughPoint, toWorld } from '../geo/gear.js';
 
@@ -35,10 +36,10 @@ export const DEFAULTS = {
   maxPitch: 55,            // m of rope between belays at most
   minPitch: 22,            // m: a belay sooner than this only at the top of the ground
   pitchAngle: 45,          // deg: snow and firn this steep or more are climbed in pitches
-  rockPitchAngle: 40,      // deg: rock and ice this steep or more are pitches
+  rockPitchAngle: 47,      // deg: rock and ice this steep or more are pitches (below it: scrambling, moved together)
   snowAngle: 27,           // deg: snow this steep is a snow slope (boot track on steep snow)
   fixedEvery: [15, 30],    // m between a fixed line's anchors
-  wandEvery: 25,           // m between wands on the glacier
+  wandEvery: 30,           // m between wands on the glacier
   cairnEvery: 45,          // m between cairns on the moraine path
   crevasseMargin: 6,       // m of berth from open crevasses
   seracMargin: 10,         // m of berth from serac walls
@@ -74,7 +75,7 @@ export function makeGround({ nx, nz, dx, origin, height, layers = {} }) {
   // surface: given, or rock where steep and snow elsewhere
   const surface = L('surface') ? L('surface') : Float32Array.from(slope, s => (s > 40 ? SURFACE.rock : SURFACE.snow));
   const zero = new Float32Array(N);
-  const glacier = L('glacier') ?? zero, crevasse = L('crevasse') ?? zero, bridge = L('bridge') ?? zero, schrund = L('schrund') ?? zero, serac = L('serac') ?? zero, cornice = L('cornice') ?? zero, blocked = L('blocked') ?? zero;
+  const glacier = L('glacier') ?? zero, icefall = L('icefall') ?? zero, crevasse = L('crevasse') ?? zero, bridge = L('bridge') ?? zero, schrund = L('schrund') ?? zero, serac = L('serac') ?? zero, cornice = L('cornice') ?? zero, blocked = L('blocked') ?? zero;
   const snowDepth = L('snowDepth') ?? Float32Array.from(surface, s => (s === SURFACE.snow ? 2 : s === SURFACE.firn ? 4 : 0));
   // distances (m) to open crevasses (the bergschrund's gap counts) and to serac blocks
   const crevDist = distanceTo(nx, nz, dx, k => (crevasse[k] > 0.5 || schrund[k] > 0.5) && bridge[k] < 0.5);
@@ -99,7 +100,7 @@ export function makeGround({ nx, nz, dx, origin, height, layers = {} }) {
   }
   const at = (A, x, z) => { const [i, j] = cell(x, z); return A[j * nx + i]; };
   const g = {
-    nx, nz, dx, x0, z0, H, slope, gx, gz, surface, glacier, crevasse, bridge, schrund, serac, cornice, blocked, snowDepth, crevDist, seracDist, weakness, ledge,
+    nx, nz, dx, x0, z0, H, slope, gx, gz, surface, glacier, icefall, crevasse, bridge, schrund, serac, cornice, blocked, snowDepth, crevDist, seracDist, weakness, ledge,
     cell, bil, at,
     heightAt: (x, z) => bil(H, x, z),
     normalAt(x, z) { const hx = (bil(H, x + dx * 0.5, z) - bil(H, x - dx * 0.5, z)) / dx, hz = (bil(H, x, z + dx * 0.5) - bil(H, x, z - dx * 0.5)) / dx, l = Math.sqrt(1 + hx * hx + hz * hz); return [-hx / l, 1 / l, -hz / l]; },
@@ -150,6 +151,8 @@ function cellCosts(G, o) {
     else c = (s === SURFACE.ice || s === SURFACE.glacier ? 3.5 : snowy ? 3.2 : 4.2) + (th - 45) * 0.12;
     if (th >= 38) c *= 1 - 0.5 * w;
     c *= [1.1, 1.6, 1.15, 1.2, 1.25, 1.15][s] ?? 1.2;
+    // (loose moraine and scree steeper than 40 degrees: a bank no one climbs if there is any way round)
+    if (s === SURFACE.moraine && th > 40) c *= 3 + (th - 40) * 0.2;
     if (open) c *= o.bridgeCost;
     if (G.glacier[k] > 0.5) c += 3 * Math.max(0, 1 - G.crevDist[k] / o.crevasseMargin);
     c += 4 * Math.max(0, 1 - G.seracDist[k] / o.seracMargin);
@@ -159,6 +162,25 @@ function cellCosts(G, o) {
 }
 
 const NB = [[1, 0], [-1, 0], [0, 1], [0, -1], [1, 1], [1, -1], [-1, 1], [-1, -1], [1, 2], [2, 1], [-1, 2], [-2, 1], [1, -2], [2, -1], [-1, -2], [-2, -1]];
+
+// every cell a straight segment passes through, in cell coordinates (cells centred on whole numbers), touching corners
+// included (Amanatides and Woo, both cells taken where it passes exactly through a corner): ok(i, j) for each; false as soon
+// as one is not
+export function segmentCells(fx, fz, tx, tz, ok) {
+  let i = Math.round(fx), j = Math.round(fz);
+  const ti = Math.round(tx), tj = Math.round(tz), dx = tx - fx, dz = tz - fz;
+  const si = Math.sign(dx), sj = Math.sign(dz);
+  const tdx = si ? Math.abs(1 / dx) : Infinity, tdz = sj ? Math.abs(1 / dz) : Infinity;
+  let tmx = si ? ((i + 0.5 * si) - fx) / dx : Infinity, tmz = sj ? ((j + 0.5 * sj) - fz) / dz : Infinity;
+  if (!ok(i, j)) return false;
+  for (let guard = 0; guard < 10000 && (i !== ti || j !== tj); guard++) {
+    if (Math.abs(tmx - tmz) < 1e-9) { if (!ok(i + si, j) || !ok(i, j + sj)) return false; i += si; j += sj; tmx += tdx; tmz += tdz; }
+    else if (tmx < tmz) { i += si; tmx += tdx; } else { j += sj; tmz += tdz; }
+    if (tmx > 1 + 1e-9 && tmz > 1 + 1e-9 && (i !== ti || j !== tj)) { i = ti; j = tj; }
+    if (!ok(i, j)) return false;
+  }
+  return true;
+}
 
 // A* over the grid between two points, inside a box; returns the cells' (x, z) or null
 function leg(G, C, from, to, o) {
@@ -181,12 +203,14 @@ function leg(G, C, from, to, o) {
       if (vi < i0 || vi > i1 || vj < j0 || vj > j1) continue;
       const v = vj * nx + vi; if (done[v]) continue;
       let cv = cost(v);
-      // a knight's move passes two cells: neither may be blocked (no hopping a narrow crevasse)
-      if (Math.abs(di) + Math.abs(dj) === 3) {
-        const a = (uj + Math.trunc(dj / 2)) * nx + ui + Math.trunc(di / 2), b = (uj + Math.round(dj / 2)) * nx + ui + Math.round(di / 2);
-        cv = Math.max(cv, cost(a), cost(b));
-      } else if (di && dj) cv = Math.max(cv, Math.min(cost(uj * nx + vi), cost(vj * nx + ui)));
       if (!Number.isFinite(cv) || !Number.isFinite(cu)) continue;
+      // a diagonal or a knight's move: every cell it passes through (corners included) may be entered, and it costs the
+      // dearest of them (no cutting a crevasse's corner, no hopping a narrow one)
+      if (di && dj) {
+        let worst = cv;
+        if (!segmentCells(ui, uj, vi, vj, (ci, cj) => { const c = cost(cj * nx + ci); if (!Number.isFinite(c)) return false; if (c > worst) worst = c; return true; })) continue;
+        cv = worst;
+      }
       const h = dx * Math.hypot(di, dj), dy = H[v] - H[u], L3 = Math.hypot(h, dy), grade = dy / h;
       const mean = (cu + cv) / 2;
       // walking ground: Tobler's hiking function (time per metre); climbing ground is already priced by its factor
@@ -214,7 +238,11 @@ function smoothLine(G, C, pts, passes) {
     for (let k = 1; k + 1 < pts.length; k++) {
       const a = pts[k - 1], b = pts[k], c = pts[k + 1], x = b[0] * 0.5 + (a[0] + c[0]) * 0.25, z = b[1] * 0.5 + (a[1] + c[1]) * 0.25;
       const now = costAt(b[0], b[1]), then = costAt(x, z);
-      if (Number.isFinite(then) && then <= now * 1.15 + 0.05) { b[0] = x; b[1] = z; }
+      if (!(Number.isFinite(then) && then <= now * 1.15 + 0.05)) continue;
+      // (and the two segments it would make cross nothing blocked: a narrow crevasse between two points)
+      const cc = (px, pz) => [(px - G.x0) / G.dx, (pz - G.z0) / G.dx], open = (ci, cj) => ci < 0 || cj < 0 || ci >= G.nx || cj >= G.nz || Number.isFinite(C[cj * G.nx + ci]);
+      const clear = [a, c].every(e => { const [fx, fz] = cc(x, z), [tx, tz] = cc(e[0], e[1]); return segmentCells(fx, fz, tx, tz, open); });
+      if (clear) { b[0] = x; b[1] = z; }
     }
   }
   return pts;
@@ -252,6 +280,15 @@ export function planRoute(G, opts) {
     acc = L - (t - o.step);
   }
   if (Math.hypot(...P[P.length - 1].map((v, c) => v - dense[dense.length - 1][c])) > o.step * 0.3) P.push(dense[dense.length - 1]);
+  // a sample the resampling left grazing a cell no one may enter (a crevasse's tip, a serac's corner) is moved off it, up to
+  // a metre and a half, to the nearest clear ground
+  const blockedAt = (x, z) => { const [i, j] = G.cell(x, z); return !Number.isFinite(C[j * G.nx + i]); };
+  for (let k = 1; k + 1 < P.length; k++) {
+    if (!blockedAt(P[k][0], P[k][2])) continue;
+    let best = null;
+    for (const r of [0.5, 1, 1.5]) { for (let a = 0; a < 16 && !best; a++) { const x = P[k][0] + r * Math.cos(a * Math.PI / 8), z = P[k][2] + r * Math.sin(a * Math.PI / 8); if (!blockedAt(x, z)) best = [x, G.heightAt(x, z), z]; } if (best) break; }
+    if (best) P[k] = best;
+  }
   const samples = describe(G, P, o);
   // 3. sections
   const sections = sectionise(samples, o);
@@ -290,7 +327,7 @@ function describe(G, P, o) {
     const across = 1 - Math.abs(hx * fx + hz * fz);
     out.push({
       i: k, s, p: [x, y, z], N, slope, heading: [hx, hz], fall: [fx, fz], across,
-      surface: Math.round(G.surface[c]), glacier: G.glacier[c] > 0.5, open: G.crevasse[c] > 0.5 || G.schrund[c] > 0.5, bridge: G.bridge[c],
+      surface: Math.round(G.surface[c]), glacier: G.glacier[c] > 0.5, icefall: G.icefall[c] > 0.5, open: G.crevasse[c] > 0.5 || G.schrund[c] > 0.5, bridge: G.bridge[c],
       schrund: G.schrund[c] > 0.5, crevDist: G.crevDist[c], seracDist: G.seracDist[c], serac: G.serac[c] > 0.5,
       ledge: G.ledge[c], weakness: G.weakness[c], snowDepth: G.snowDepth[c],
       exposure: exposure(G, x, z, y), ridge: ridgeness(G, x, z, y, hx, hz),
@@ -315,15 +352,17 @@ function exposure(G, x, z, y) {
   return e;
 }
 
-// on a ridge: the highest ground within 15 m across the way is a crest (falling away on both sides of it by 8 m out), and
-// the route keeps near it. The crest's drop (m), 0 when there is none.
+// on a ridge: the highest ground within 15 m across the way is a crest (falling away on both sides of it: a sharp arete
+// within 8 m, a broad one within 20 m), and the route keeps near it. The crest's drop (m: the lesser side, the 8 m measure
+// or a third of the 20 m one), 0 when there is none.
 function ridgeness(G, x, z, y, hx, hz) {
   const px = -hz, pz = hx;
   let best = -Infinity, off = 0;
   for (let o = -15; o <= 15; o += 1) { const h = G.heightAt(x + px * o, z + pz * o); if (h > best) { best = h; off = o; } }
   if (Math.abs(off) >= 15) return 0;
-  const a = G.heightAt(x + px * (off - 8), z + pz * (off - 8)), b = G.heightAt(x + px * (off + 8), z + pz * (off + 8));
-  return Math.max(0, Math.min(best - a, best - b));
+  const at = d => G.heightAt(x + px * (off + d), z + pz * (off + d));
+  const near = Math.min(best - at(-8), best - at(8)), far = Math.min(best - at(-20), best - at(20));
+  return Math.max(0, near, far >= 5 ? far / 3 + 2 : 0);
 }
 
 function techAngle(sm, o) { return sm.surface === SURFACE.snow || sm.surface === SURFACE.firn ? o.pitchAngle : o.rockPitchAngle; }
@@ -331,9 +370,13 @@ function techAngle(sm, o) { return sm.surface === SURFACE.snow || sm.surface ===
 function classify(sm, total, o) {
   if (sm.s > total - o.summitLength) return 'summit';
   if (sm.schrund || (sm.open && sm.glacier && sm.slope > 30)) return 'bergschrund';
+  // (the icefall: where the layer says, or near seracs; its steps up to 50 degrees are walked and cramponed, not pitched)
+  if (sm.glacier && sm.icefall && sm.slope < 50) return 'icefall';
   if (sm.glacier && sm.slope < 35) return sm.seracDist < o.icefallReach ? 'icefall' : 'glacier';
-  if (sm.slope >= techAngle(sm, o)) return 'pitch';
-  if (sm.ridge > 3 && sm.slope < 50) return 'ridge';
+  // (loose ground is never pitched: no anchor holds in it; a steep bank of it is scrambled)
+  if (sm.slope >= techAngle(sm, o) && sm.surface !== SURFACE.moraine) return 'pitch';
+  // (a moraine's crest is the moraine path, not a ridge to climb)
+  if (sm.ridge > 3 && sm.slope < 50 && sm.surface !== SURFACE.moraine) return 'ridge';
   if ((sm.surface === SURFACE.snow || sm.surface === SURFACE.firn) && sm.slope >= o.snowAngle) return 'snow';
   return 'hike';
 }
@@ -345,20 +388,20 @@ function sectionise(samples, o) {
   const schr = kind.map(k => k === 'bergschrund');
   for (let k = 0; k < n; k++) if (schr[k]) for (let d = -3; d <= 4; d++) { const q = k + d; if (q >= 0 && q < n && kind[q] !== 'summit') kind[q] = 'bergschrund'; }
   // a majority over a window, then runs shorter than 10 m join their longer neighbour (the gap and the summit stay)
-  const win = Math.max(2, Math.round(5 / o.step)), keep = new Set(['bergschrund', 'summit']);
+  const win = Math.max(2, Math.round((o.sectionWindow ?? 8) / o.step)), keep = new Set(['bergschrund', 'summit']);
   kind = kind.map((k, i) => {
     if (keep.has(k)) return k;
     const count = {}; for (let d = -win; d <= win; d++) { const q = kind[i + d]; if (q && !keep.has(q)) count[q] = (count[q] ?? 0) + 1; }
     // pitch wins ties: steep ground is never smoothed into walking
     return Object.entries(count).sort((a, b) => b[1] - a[1] || (b[0] === 'pitch') - (a[0] === 'pitch'))[0]?.[0] ?? k;
   });
-  for (let pass = 0; pass < 4; pass++) {
+  for (let pass = 0; pass < 8; pass++) {
     const runs = toRuns(kind);
     let changed = false;
     for (let r = 0; r < runs.length; r++) {
       const R = runs[r]; if (keep.has(R.kind)) continue;
       const len = samples[R.to].s - samples[R.from].s;
-      if (len >= 10 || runs.length === 1) continue;
+      if (len >= (o.minSection ?? 25) || runs.length === 1) continue;
       const prev = runs[r - 1], next = runs[r + 1];
       const pick = !prev ? next : !next ? prev : keep.has(prev.kind) ? next : keep.has(next.kind) ? prev : (prev.to - prev.from >= next.to - next.from ? prev : next);
       if (!pick || keep.has(pick.kind)) continue;
@@ -367,6 +410,8 @@ function sectionise(samples, o) {
     }
     if (!changed) break;
   }
+  // a short stretch of open glacier between two of the icefall is the icefall's (under 120 m)
+  { const runs = toRuns(kind); for (let r = 1; r + 1 < runs.length; r++) if (runs[r].kind === 'glacier' && runs[r - 1].kind === 'icefall' && runs[r + 1].kind === 'icefall' && samples[runs[r].to].s - samples[runs[r].from].s < 120) for (let i = runs[r].from; i <= runs[r].to; i++) kind[i] = 'icefall'; }
   return toRuns(kind).map((R, idx) => {
     const ss = samples.slice(R.from, R.to + 1);
     for (const sm of ss) sm.section = idx;
@@ -382,11 +427,11 @@ const dominant = list => { const c = {}; for (const v of list) c[v] = (c[v] ?? 0
 
 function sectionName(sec) {
   switch (sec.kind) {
-    case 'hike': return sec.ground === SURFACE.snow || sec.ground === SURFACE.firn ? 'Boot track' : 'Moraine path';
+    case 'hike': return sec.ground === SURFACE.snow || sec.ground === SURFACE.firn ? 'Boot track' : sec.ground === SURFACE.moraine ? 'Moraine path' : sec.ground === SURFACE.rock ? 'Scramble' : 'Path on the ice';
     case 'glacier': return 'Glacier crossing';
     case 'icefall': return 'Icefall corridor';
     case 'bergschrund': return 'Bergschrund';
-    case 'pitch': return sec.ground === SURFACE.rock ? 'Headwall: rock pitches' : sec.ground === SURFACE.ice || sec.ground === SURFACE.glacier ? 'Headwall: ice pitches' : 'Steep snow pitches';
+    case 'pitch': return sec.ground === SURFACE.rock ? 'Rock pitches' : sec.ground === SURFACE.glacier ? 'Ice step' : sec.ground === SURFACE.ice ? 'Ice pitches' : 'Steep snow pitches';
     case 'snow': return 'Snow slope';
     case 'ridge': return 'Summit ridge';
     case 'summit': return 'Summit';
@@ -410,7 +455,7 @@ function pitchGradeText(ss) {
 }
 function sectionGrade(sec, ss) {
   switch (sec.kind) {
-    case 'hike': return sec.maxSlope < 15 ? 'T2' : sec.maxSlope < 22 ? 'T3' : 'T4';
+    case 'hike': return sec.ground === SURFACE.rock ? (sec.meanSlope < 30 ? 'T4' : sec.meanSlope < 38 ? 'T5' : 'T6') : sec.meanSlope < 12 ? 'T2' : sec.meanSlope < 20 ? 'T3' : 'T4';
     case 'glacier': return 'F';
     case 'icefall': return 'PD';
     case 'bergschrund': return 'PD+';
@@ -543,7 +588,7 @@ function placePitches(G, samples, sections, pitches, moves, add, o) {
 
 // protection on a pitch: the first piece soon off the belay (so a fall never comes onto the anchor), a piece a metre or so
 // below every hard or exposed move (the start of a steeper step than the pitch's own, or of a traverse high over a drop),
-// and the gaps never wider than the climbing allows: 8 m on easy ground (under 50 degrees), 5 m moderate, 3.5 m hard (over 65)
+// and the gaps never wider than the climbing allows: 8 m under 55 degrees, 6 m to 70, 4 m above
 function protectPitch(G, samples, pitch, moves, add, o) {
   const ss = samples.slice(pitch.from, pitch.to + 1), median = [...ss.map(sm => sm.slope)].sort((a, b) => a - b)[Math.floor(ss.length / 2)];
   const from = pitch.protectFrom ?? pitch.from, s0 = samples[from].s, sEnd = samples[pitch.to].s;
@@ -552,10 +597,13 @@ function protectPitch(G, samples, pitch, moves, add, o) {
     // (never later than asked: a gap only closes)
     let q = soundNear(G, samples, k, 1.2, from + 1, Math.min(k, pitch.to - 1));
     if (q < 0) q = k;
-    const sm = samples[q], p = beside(G, sm, 0.25, 0), gnd = anchorGround(G, p[0], p[2]) ?? anchorGround(G, sm.p[0], sm.p[2]) ?? 'rock';
+    // (beside the line if that is sound, else on the line itself; neither sound: no piece here)
+    const sm = samples[q], b = beside(G, sm, 0.25, 0), p = anchorGround(G, b[0], b[2]) ? b : anchorGround(G, sm.p[0], sm.p[2]) ? sm.p.slice() : null;
+    if (!p) return null;
+    const gnd = anchorGround(G, p[0], p[2]);
     const kind = gnd === 'rock' ? (sm.weakness > 0.45 ? 'piton' : 'bolt') : PIECE[gnd];
     const a = add({ kind, role: 'protection', at: p, normal: G.normalAt(p[0], p[2]), ground: G.surfaceAt(p[0], p[2]), groundKind: gnd, s: sm.s, sample: q, pitch: pitch.index, draw: kind === 'picket' ? 'sling' : 'quickdraw', protects: why });
-    pitch.protection.push(a.id); last = sm.s; steepest = 0;
+    pitch.protection.push(a.id); last = sm.s; steepest = sm.slope;
     return a;
   };
   // the moves: where the ground turns hard (steeper than the pitch's middle by 6 degrees, a step up of 8 degrees in 3 m, or
@@ -564,7 +612,7 @@ function protectPitch(G, samples, pitch, moves, add, o) {
   for (let k = from + 1; k < pitch.to; k++) {
     const sm = samples[k];
     if (sEnd - sm.s < 1.5) break;
-    if (sm.s - last < 0.01) steepest = 0;
+    if (sm.s - last < 0.01) steepest = sm.slope;
     // (the gap allowed is set by the steepest ground since the last piece, and by what is just ahead: a mantel onto a ledge
     // is clipped before, not after)
     const ahead = samples[Math.min(pitch.to, atS(samples, sm.s + 2))];
@@ -577,13 +625,12 @@ function protectPitch(G, samples, pitch, moves, add, o) {
       runStart = sm.s; inRun = true;
       const up = Math.round(sm.s - s0);
       moves.push({ s: sm.s, sample: k, pitch: pitch.index, hard, exposed, slope: +sm.slope.toFixed(1), exposure: Math.round(sm.exposure) });
-      if (sm.s - last > 2.5) place(Math.max(from + 1, atS(samples, sm.s - 1)), hard && exposed ? `the hard, exposed move ${up} m up the pitch` : hard ? `the steep move ${up} m up the pitch` : `the exposed traverse ${up} m up the pitch`);
-      continue;
+      if (sm.s - last > 2.5) { place(Math.max(from + 1, atS(samples, sm.s - 1)), hard && exposed ? `the hard, exposed move ${up} m up the pitch` : hard ? `the steep move ${up} m up the pitch` : `the exposed traverse ${up} m up the pitch`); continue; }
     }
     if (!flagged) inRun = false;
-    const gap = steepest < 50 ? 8 : steepest < 64 ? 5 : 3.5;
+    const gap = steepest < 55 ? 8 : steepest < 70 ? 6 : 4;
     if (last === s0 && sm.s - s0 >= 2.5) place(k, 'the first clip off the belay, so a fall never comes onto the anchor');
-    else if (sm.s - last >= gap) place(k, `a runner on ${Math.round(sm.slope)}\u00b0 ground`);
+    else if (sm.s - last >= gap - 0.05) place(k, `a runner on ${Math.round(sm.slope)}\u00b0 ground`);
   }
 }
 
@@ -593,14 +640,17 @@ function placeFixedLines(G, samples, sections, pitches, anchors, lines, add, o) 
   const runs = [];
   // the pitches: stretch by stretch
   for (const sec of sections) if (sec.kind === 'pitch') { const last = runs[runs.length - 1]; if (last && last.kind === 'fixed' && last.to + 1 >= sec.from) last.to = sec.to; else runs.push({ kind: 'fixed', from: sec.from, to: sec.to, why: 'headwall' }); }
-  // exposed traverses elsewhere: steep, high above a drop and across the slope, for 12 m or more
+  // exposed ground elsewhere: steep (33 degrees or more), high above a drop (50 m) and crossing the slope (or over 40
+  // degrees whichever way it goes), on ground that takes anchors (no fixed line across loose moraine); gaps under 10 m
+  // closed, 20 m or more
+  const exposedAt = sm => sm.slope >= 33 && sm.exposure >= 50 && (sm.across > 0.45 || sm.slope >= 40) && sm.surface !== SURFACE.moraine && !['pitch', 'bergschrund', 'summit', 'glacier', 'icefall'].includes(sections[sm.section].kind);
+  const flags = samples.map(exposedAt);
+  for (let k = 0, last = -1; k < samples.length; k++) if (flags[k]) { if (last >= 0 && samples[k].s - samples[last].s < 10) for (let q = last + 1; q < k; q++) if (!['pitch', 'bergschrund', 'summit', 'glacier', 'icefall'].includes(sections[samples[q].section].kind)) flags[q] = true; last = k; }
   let start = -1;
   for (let k = 0; k <= samples.length; k++) {
-    const sm = samples[k];
-    // (on ground that takes anchors: no fixed line across loose moraine)
-    const on = sm && sm.slope >= 33 && sm.exposure >= 40 && sm.across > 0.65 && sm.surface !== SURFACE.moraine && !['pitch', 'bergschrund', 'summit', 'glacier', 'icefall'].includes(sections[sm.section].kind);
+    const on = k < samples.length && flags[k];
     if (on && start < 0) start = k;
-    if (!on && start >= 0) { if (samples[k - 1].s - samples[start].s >= 12) runs.push({ kind: 'fixed', from: start, to: k - 1, why: 'exposed traverse' }); start = -1; }
+    if (!on && start >= 0) { if (samples[k - 1].s - samples[start].s >= 20) runs.push({ kind: 'fixed', from: start, to: k - 1, why: 'exposed traverse' }); start = -1; }
   }
   for (const R of runs) {
     // anchors along the run: the start, then every 15 to 30 m, the end
@@ -619,19 +669,11 @@ function placeFixedLines(G, samples, sections, pitches, anchors, lines, add, o) 
     const endAnchor = usable.filter(a => a.kind === 'station' && Math.abs(a.s - sEnd) < 7).pop() ?? fixedPoint(G, samples, R.to, R, add, 'the fixed line\'s upper end');
     // (an intermediate of our own too near the end is dropped: the end anchor does its work)
     if (chain.length > 1 && endAnchor.s - chain[chain.length - 1].s < 10 && chain[chain.length - 1].kind !== 'station' && chain[chain.length - 1].role === 'fixed') chain.pop();
+    // (and the last span no longer than the rule either: a point of its own halfway)
+    if (endAnchor !== chain[chain.length - 1] && endAnchor.s - chain[chain.length - 1].s > o.fixedEvery[1]) chain.push(fixedPoint(G, samples, atS(samples, (endAnchor.s + chain[chain.length - 1].s) / 2), R, add, 'an intermediate fixed-line anchor'));
     if (endAnchor !== chain[chain.length - 1]) chain.push(endAnchor);
-    // a sling at rock edges: where a span's chord would pass inside the rock, a deviation at the worst point
-    for (let guard = 0; guard < 200; guard++) {
-      let worst = null;
-      for (let c = 0; c + 1 < chain.length; c++) {
-        const e = edgeOf(G, samples, chain[c], chain[c + 1]);
-        if (e && !slingCovers(chain, samples[e.k].s) && (!worst || e.depth > worst.depth)) worst = { ...e, c };
-      }
-      if (!worst) break;
-      const sm = samples[worst.k], p = beside(G, sm, 0.2, 0);
-      const sl = add({ kind: 'sling', role: 'fixed', at: p, normal: G.normalAt(p[0], p[2]), ground: sm.surface, groundKind: 'rock', s: sm.s, sample: worst.k, protects: 'a rock edge: the fixed line is redirected through a sling on a bolt so it cannot saw over it', edge: +worst.depth.toFixed(3) });
-      chain.splice(worst.c + 1, 0, sl);
-    }
+    const inChain0 = new Set(chain.map(a => a.id));
+    slingEdges(G, samples, chain, usable.filter(a => a.through && !inChain0.has(a.id)), add, 'fixed', 'the fixed line');
     // ropes of at most 100 m, end to end at shared anchors; through the quickdraws on the protection between
     const inChain = new Set(chain.map(a => a.id)), redirects = usable.filter(a => a.through && !inChain.has(a.id));
     let first = 0;
@@ -641,6 +683,24 @@ function placeFixedLines(G, samples, sections, pitches, anchors, lines, add, o) 
     pushLine(G, samples, lines, chain.slice(first), 'fixed', R.why, redirects);
     for (const r of redirects) if (lines.some(L => L.through.includes(r.id))) r.protects += '; the fixed line runs through its quickdraw';
     for (const a of chain) { a.fixed = true; if (a.role === 'protection') a.protects += '; the fixed line is clipped here'; }
+  }
+}
+
+// a sling at rock edges: where the rope between two pins (the anchors, and the redirects between them) would pass inside
+// the rock, a deviation at the worst point, until no edge is left uncovered (slings go into the chain, in order)
+function slingEdges(G, samples, chain, redirects, add, role, what) {
+  const pinnedSeq = () => [...chain, ...redirects.filter(r => r.s > chain[0].s + 1 && r.s < chain[chain.length - 1].s - 1 && !chain.some(a => Math.abs(a.s - r.s) < 1)).map(r => ({ ...r, rope: r.through, redirect: true }))].sort((a, b) => a.s - b.s);
+  for (let guard = 0; guard < 200; guard++) {
+    let worst = null;
+    const seq = pinnedSeq();
+    for (let c = 0; c + 1 < seq.length; c++) {
+      const e = edgeOf(G, samples, seq[c], seq[c + 1]);
+      if (e && !slingCovers(chain, samples[e.k].s) && (!worst || e.depth > worst.depth)) worst = { ...e, c: chain.indexOf(chain.filter(a => a.s <= samples[e.k].s).pop() ?? chain[0]) };
+    }
+    if (!worst) break;
+    const sm = samples[worst.k], b = beside(G, sm, 0.2, 0), p = ['rock', 'ice'].includes(anchorGround(G, b[0], b[2])) ? b : sm.p.slice(), gk = anchorGround(G, p[0], p[2]) === 'ice' ? 'ice' : 'rock';
+    const sl = add({ kind: 'sling', role, at: p, normal: G.normalAt(p[0], p[2]), ground: G.surfaceAt(p[0], p[2]), groundKind: gk, s: sm.s, sample: worst.k, protects: `a rock edge: ${what} is redirected through a sling on ${gk === 'ice' ? 'an ice screw' : 'a bolt'} so it cannot saw over it`, edge: +worst.depth.toFixed(3) });
+    chain.splice(worst.c + 1, 0, sl);
   }
 }
 
@@ -654,7 +714,8 @@ function fixedPoint(G, samples, k, R, add, why) {
 }
 
 // where the straight rope from a to b would pass inside rock: the route's ground standing out past the chord (measured from
-// the chord's nearest point along the ground's own normal) by more than 4 cm; the worst sample, the edge's apex
+// the chord's nearest point along the ground's own normal) by more than 8 cm (a rope laid over a rounded bulge by less does
+// not saw); the worst sample, the edge's apex
 function edgeOf(G, samples, a, b) {
   const lo = Math.min(a.sample, b.sample), hi = Math.max(a.sample, b.sample);
   // (the rope runs through each anchor's carabiner, a few centimetres off the surface)
@@ -664,7 +725,7 @@ function edgeOf(G, samples, a, b) {
     const sm = samples[k]; if (sm.surface !== SURFACE.rock) continue;
     const q = sm.p, t = Math.min(1, Math.max(0, ((q[0] - A[0]) * d[0] + (q[1] - A[1]) * d[1] + (q[2] - A[2]) * d[2]) / dd));
     const c = [A[0] + d[0] * t, A[1] + d[1] * t, A[2] + d[2] * t], depth = (q[0] - c[0]) * sm.N[0] + (q[1] - c[1]) * sm.N[1] + (q[2] - c[2]) * sm.N[2];
-    if (depth > 0.04 && (!worst || depth > worst.depth)) worst = { k, depth };
+    if (depth > 0.08 && (!worst || depth > worst.depth)) worst = { k, depth };
   }
   return worst;
 }
@@ -703,11 +764,14 @@ function placeHandlines(G, samples, sections, lines, add, o) {
     // below the lower lip and above the upper one, on sound snow
     let lo = soundNear(G, samples, Math.max(0, sec.from - 2), 6, Math.max(0, sec.from - 10), sec.to), hi = soundNear(G, samples, Math.min(samples.length - 1, sec.to + 3), 6, sec.from, Math.min(samples.length - 1, sec.to + 12));
     if (lo < 0) lo = Math.max(0, sec.from - 2); if (hi < 0) hi = Math.min(samples.length - 1, sec.to + 3);
-    const mk = (k, why) => { const sm = samples[k], gnd = anchorGround(G, sm.p[0], sm.p[2]) ?? 'snow', kind = gnd === 'rock' ? 'bolt' : gnd === 'ice' ? 'screw' : gnd === 'soft' ? 'deadman' : 'picket', p = beside(G, sm, 0.5, 0); return add({ kind, role: 'handline', at: p, normal: G.normalAt(p[0], p[2]), ground: sm.surface, groundKind: gnd, s: sm.s, sample: k, protects: why }); };
+    // (the piece goes into what is under it, half a metre beside the track)
+    const mk = (k, why) => { const sm = samples[k], p = beside(G, sm, 0.5, 0), gnd = anchorGround(G, p[0], p[2]) ?? anchorGround(G, sm.p[0], sm.p[2]) ?? 'snow', kind = gnd === 'rock' ? 'bolt' : gnd === 'ice' ? 'screw' : gnd === 'soft' ? 'deadman' : 'picket'; return add({ kind, role: 'handline', at: p, normal: G.normalAt(p[0], p[2]), ground: G.surfaceAt(p[0], p[2]), groundKind: gnd, s: sm.s, sample: k, protects: why }); };
     const chain = [mk(lo, 'the handline\'s lower anchor, below the bergschrund')];
     // intermediates every 15 m on a long crossing
     for (let s = samples[lo].s + 15; s < samples[hi].s - 8; s += 15) chain.push(mk(atS(samples, s), 'the handline across the snow plug'));
     chain.push(mk(hi, 'the handline\'s upper anchor, above the upper lip'));
+    // (a lip of rock between its anchors takes a sling too, as on the fixed lines)
+    slingEdges(G, samples, chain, [], add, 'handline', 'the handline');
     pushLine(G, samples, lines, chain, 'handline', 'bergschrund');
   }
 }
@@ -725,8 +789,9 @@ function placeMarkers(G, samples, sections, add, o) {
       for (let k = sec.from; k <= sec.to; k++) {
         const sm = samples[k], prev = samples[k - 1];
         if (!prev) continue;
-        if (sm.open && !prev.open) at.push({ k: Math.max(sec.from, atS(samples, sm.s - 2.5)), why: 'the near end of a snowbridge: cross one at a time, rope tight' });
-        if (!sm.open && prev.open) at.push({ k: Math.min(sec.to, atS(samples, sm.s + 2.5)), why: 'the far end of the snowbridge' });
+        // (a narrow crevasse is stepped across; a wider one crossed on a snowbridge, one at a time)
+        if (sm.open && !prev.open) at.push({ k: Math.max(sec.from, atS(samples, sm.s - 2.5)), why: sm.bridge < 0.6 ? 'a narrow crevasse: a long step across, rope tight' : 'the near end of a snowbridge: cross one at a time, rope tight' });
+        if (!sm.open && prev.open) at.push({ k: Math.min(sec.to, atS(samples, sm.s + 2.5)), why: prev.bridge < 0.6 ? 'the far side of the narrow crevasse' : 'the far end of the snowbridge' });
       }
     }
     // turns: the heading swinging more than 35 degrees over 12 m
@@ -736,7 +801,7 @@ function placeMarkers(G, samples, sections, add, o) {
     }
     at.sort((a, b) => a.k - b.k);
     const kept = [];
-    for (const m of at) { const last = kept[kept.length - 1]; if (last && samples[m.k].s - samples[last.k].s < (glacier ? 4 : 15)) { if (/snowbridge/.test(m.why)) kept[kept.length - 1] = m; continue; } kept.push(m); }
+    for (const m of at) { const last = kept[kept.length - 1]; if (last && samples[m.k].s - samples[last.k].s < (glacier ? 4 : 15)) { if (/snowbridge|narrow crevasse/.test(m.why)) kept[kept.length - 1] = m; continue; } kept.push(m); }
     for (const m of kept) {
       const sm = samples[m.k], p = beside(G, sm, side, 0);
       add({ kind, role: 'marker', at: p, normal: [0, 1, 0], ground: sm.surface, groundKind: null, s: sm.s, sample: m.k, section: sec.index, protects: m.why });
@@ -770,7 +835,8 @@ function check(G, samples, sections, pitches, anchors, lines, moves, o) {
   r.fixedSpans = all.length ? { min: +Math.min(...(inner.length ? inner : all)).toFixed(1), max: +Math.max(...all).toFixed(1), lastMin: +Math.min(...all).toFixed(1) } : null;
   r.rockEdgesUnprotected = edges;
   // the route never enters an open crevasse except on a bridge, a serac or the cornice zone
-  r.onOpenCrevasse = samples.filter(sm => sm.open && sm.bridge < o.bridgeMin).length;
+  const openOn = samples.filter(sm => sm.open && sm.bridge < o.bridgeMin);
+  r.onOpenCrevasse = openOn.length; if (openOn.length) r.openAt = openOn.slice(0, 6).map(sm => [+sm.s.toFixed(1), +sm.p[0].toFixed(1), +sm.p[2].toFixed(1)]);
   r.onSerac = samples.filter(sm => sm.serac).length;
   r.inCornice = samples.filter(sm => { const [i, j] = G.cell(sm.p[0], sm.p[2]); return G.cornice[j * G.nx + i] > 0.5; }).length;
   r.counts = Object.fromEntries(ANCHOR_KINDS.map(k => [k, anchors.filter(a => a.kind === k).length]));
@@ -782,7 +848,8 @@ function check(G, samples, sections, pitches, anchors, lines, moves, o) {
 function soundFor(G, a) {
   const gnd = anchorGround(G, a.at[0], a.at[2]);
   if (!gnd) return false;
-  if (a.kind === 'bolt' || a.kind === 'piton' || a.kind === 'sling') return gnd === 'rock';
+  if (a.kind === 'bolt' || a.kind === 'piton') return gnd === 'rock';
+  if (a.kind === 'sling') return gnd === 'rock' || gnd === 'ice';
   if (a.kind === 'screw' || a.kind === 'vthread') return gnd === 'ice';
   if (a.kind === 'picket') return gnd === 'snow' || gnd === 'soft';
   if (a.kind === 'deadman') return gnd === 'soft' || gnd === 'snow';
@@ -880,7 +947,7 @@ export function packRoute(plan, climb = null) {
     overall: plan.overall, length: R.length, ascent: R.ascent,
     sections: plan.sections.map(x => ({ index: x.index, kind: x.kind, name: x.name, grade: x.grade, ground: x.groundName, s0: +x.s0.toFixed(1), s1: +x.s1.toFixed(1), length: +x.length.toFixed(1), rise: +x.rise.toFixed(1), maxSlope: x.maxSlope, meanSlope: x.meanSlope, maxExposure: x.maxExposure })),
     pitches: plan.pitches.map(p => ({ index: p.index, length: p.length, grade: p.grade, ground: SURFACE_NAMES[p.ground], belays: p.belays, protection: p.protection, s0: +p.s0.toFixed(1), s1: +p.s1.toFixed(1), p0: +(p.p0 ?? p.s0).toFixed(1) })),
-    anchors: plan.anchors.map(a => ({ id: a.id, kind: a.kind, role: a.role, at: a.at.map(f), normal: a.normal.map(v => +v.toFixed(4)), rope: a.rope.map(f), ...(a.through ? { through: a.through.map(f) } : {}), fall: a.frame[2].map(v => +v.toFixed(4)), ground: SURFACE_NAMES[a.ground], s: +a.s.toFixed(1), ...(a.pitch !== undefined ? { pitch: a.pitch } : {}), ...(a.station !== undefined ? { station: a.station } : {}), ...(a.parts ? { parts: a.parts, hardware: a.hardware } : {}), ...(a.sWall ? { sWall: +a.sWall.toFixed(1) } : {}), ...(a.draw ? { draw: a.draw } : {}), ...(a.fixed ? { fixed: true } : {}), ...(a.edge ? { edge: a.edge } : {}), protects: a.protects })),
+    anchors: plan.anchors.map(a => ({ id: a.id, kind: a.kind, role: a.role, at: a.at.map(f), normal: a.normal.map(v => +v.toFixed(4)), rope: a.rope.map(f), ...(a.through ? { through: a.through.map(f) } : {}), fall: a.frame[2].map(v => +v.toFixed(4)), ground: SURFACE_NAMES[a.ground], s: +a.s.toFixed(1), ...(a.pitch !== undefined ? { pitch: a.pitch } : {}), ...(a.station !== undefined ? { station: a.station } : {}), ...(a.parts ? { parts: a.parts, hardware: a.hardware } : {}), ...(a.sWall ? { sWall: +a.sWall.toFixed(1) } : {}), ...(a.draw ? { draw: a.draw } : {}), ...(a.fixed ? { fixed: true } : {}), ...(a.edge ? { edge: a.edge, on: a.groundKind } : {}), protects: a.protects })),
     lines: plan.lines.map(L => ({ id: L.id, kind: L.kind, why: L.why, model: L.model, anchors: L.anchors, through: L.through ?? [], pinIds: L.pinIds ?? L.anchors, length: L.length })),
     moves: plan.moves, grades: plan.grades, report: R, climb,
   };

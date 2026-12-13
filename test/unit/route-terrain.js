@@ -79,13 +79,14 @@ export function glacier({ dx = 1 } = {}) {
 }
 
 // the bergschrund: a glacier at 8 degrees to a snow slope at 40 degrees; the gap at the break across the whole width, with a
-// snow plug at one place
-export function bergschrund({ dx = 1 } = {}) {
+// snow plug at one place. rockLip: the upper lip a rounded nose of bare rock that high (m), standing out of the slope
+export function bergschrund({ dx = 1, rockLip = 0 } = {}) {
   const G = grid(-60, 60, 0, 240, dx), H = G.height, Ly = G.layers, brk = 150;
   for (let j = 0; j < G.nz; j++) for (let i = 0; i < G.nx; i++) {
     const x = G.x(i), z = G.z(j), k = j * G.nx + i;
     let h = z < brk ? z * T(8) : brk * T(8) + 3 + (z - brk) * T(40);
     Ly.surface[k] = SURFACE.snow; Ly.snowDepth[k] = z < brk ? 2.5 : 1.8; Ly.glacier[k] = z < brk + 2 ? 1 : 0;
+    if (rockLip && z >= brk + 2 && z < brk + 9) { h += rockLip * gauss(z - (brk + 4.5), 1.8); Ly.surface[k] = SURFACE.rock; Ly.snowDepth[k] = 0.05; }
     if (z > brk - 2 && z < brk + 2) {
       Ly.schrund[k] = 1;
       if (Math.abs(x - 8) < 3.5) { Ly.bridge[k] = 0.9; h = brk * T(8) + (z - (brk - 2)) * 0.75; } else h -= 8;

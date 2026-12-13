@@ -19,18 +19,32 @@
 // The readers here are the only way Daedala reads a file a project (or a caller) chose: readPlainFile and openPlainFile
 // open exactly the path they are given, refuse a link at its last step, never wait on a pipe or a device, and read at most
 // a set number of bytes; readFileIn and readJsonIn confine first (a project's daedala.json and package.json, a package's
-// package.json). test/unit/security-fs-inventory.test.js fails when a raw read appears anywhere else in src/.
-import { closeSync, constants, fstatSync, lstatSync, openSync, readFileSync, readSync, realpathSync } from 'node:fs';
+// package.json). appendPlainFile is how a state file is added to (the run log): it creates or opens exactly the path it is
+// given, never through a link at its last step and never a pipe or a device. test/unit/security-fs-inventory.test.js fails
+// when a raw read or write appears anywhere else in src/ without a reason.
+import { closeSync, constants, fstatSync, lstatSync, openSync, readFileSync, readlinkSync, readSync, realpathSync, writeSync } from 'node:fs';
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { DaedalaError } from '../errors.js';
 import { runBox } from './context.js';
 import { daedalaHome } from './home.js';
 import { projectTrust, trustRootOf } from './trust.js';
 
-// a path with links followed as far as it exists (a file not written yet: its nearest folder's real path, then the rest)
-export function realish(p) {
+// A path with links followed as far as it exists: a file not written yet is its nearest folder's real path, then the rest.
+// A link whose target is not there (a dangling link) is followed too, to where it leads, since that is where a file
+// written through it would land: a project's `.daedala/log.jsonl -> /elsewhere/new-file` is /elsewhere/new-file, never a
+// path inside the project. At most LINK_HOPS links are followed; more (a loop) is a DaedalaError 'bad_link'.
+const LINK_HOPS = 40;
+export function realish(p, hops = 0) {
   const abs = resolve(p);
-  try { return realpathSync(abs); } catch { const up = dirname(abs); return up === abs ? abs : join(realish(up), basename(abs)); }
+  try { return realpathSync(abs); } catch { /* not all there: below */ }
+  let st = null;
+  try { st = lstatSync(abs); } catch { /* nothing at this name */ }
+  if (st?.isSymbolicLink()) {
+    if (hops >= LINK_HOPS) throw new DaedalaError('bad_link', `${abs} goes through more than ${LINK_HOPS} symbolic links (a loop), so it is not used.`, { hint: 'Replace the links with the file or folder itself.' });
+    return realish(resolve(dirname(abs), readlinkSync(abs)), hops + 1);
+  }
+  const up = dirname(abs);
+  return up === abs ? abs : join(realish(up, hops), basename(abs));
 }
 export const isInside = (root, p) => { const r = relative(root, p); return r === '' || (r !== '..' && !r.startsWith(`..${sep}`) && !isAbsolute(r)); };
 
@@ -98,6 +112,23 @@ export function openPlainFile(file, { code = 'bad_file', what = 'This file' } = 
   try { st = fstatSync(fd); } catch (e) { closeSync(fd); throw e; }
   if (!st.isFile()) { closeSync(fd); throw new DaedalaError(code, `${what} (${file}) is not a plain file, so it is not read.`, { details: { why: 'not a plain file' } }); }
   return { fd, size: st.size, mtimeMs: st.mtimeMs };
+}
+
+// Add text to a state file (the run log) at the path confine or statePath returned: created if it is not there (mode
+// 0644, as a write would make it), never through a link at its last step (O_NOFOLLOW) and never a pipe or a device (the
+// open does not wait, and what it opened must be a plain file). code: the error's code.
+export function appendPlainFile(file, text, { code = 'bad_file', what = 'This file' } = {}) {
+  let fd;
+  try { fd = openSync(file, constants.O_WRONLY | constants.O_CREAT | constants.O_APPEND | NOFOLLOW | NONBLOCK, 0o644); } catch (e) {
+    if (e?.code === 'ELOOP' || e?.code === 'EMLINK') throw new DaedalaError(code, `${what} (${file}) is a symbolic link, so it is not written.`, { hint: 'Replace the link with the file itself.', details: { why: 'link' } });
+    throw e;
+  }
+  try {
+    if (!fstatSync(fd).isFile()) throw new DaedalaError(code, `${what} (${file}) is not a plain file, so it is not written.`, { details: { why: 'not a plain file' } });
+    const buf = Buffer.from(String(text), 'utf8');
+    let at = 0;
+    while (at < buf.length) at += writeSync(fd, buf, at, buf.length - at);
+  } finally { closeSync(fd); }
 }
 
 // Read a file that must be a plain file (openPlainFile), at most `max` bytes. The caller has checked where it is

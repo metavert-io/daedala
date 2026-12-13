@@ -30,7 +30,7 @@ import { daedalaHome, ensureHome } from './home.js';
 import { MANIFEST, findProjectRoot } from './manifest.js';
 import { gitInfo, loadRegistry, registryFile, worktreesOf } from './registry.js';
 import { declaredSource, looseAllowed, runBox } from './context.js';
-import { confine, readFileIn, readJsonInOrNull } from './confine.js';
+import { confine, forgetLinkedState, readFileIn, readJsonInOrNull } from './confine.js';
 
 export const TRUST_FILE = 'projects.trust.json';
 export const projectTrustFile = () => join(daedalaHome(), TRUST_FILE);
@@ -99,6 +99,9 @@ export function assertRunnable(path, { via = declaredSource(), what = 'its code'
   const at = real(path);
   if (box && !(at === real(box) || at.startsWith(real(box) + sep))) throw new DaedalaError('outside_root', `${at} is outside this MCP server's root (${box}), so it does not run.`, { hint: 'Paths through MCP, links followed, stay inside the root the user started `daedala mcp --root <dir>` with.' });
   const root = trustRootOf(at);
+  // through MCP, the project that decides must be inside the root too: a project above the root neither vouches for what
+  // is in it nor has its own files read to say why not (its fingerprint and review are never computed here)
+  if (box && root && !(root === real(box) || root.startsWith(real(box) + sep))) throw new DaedalaError('outside_root', `${at} belongs to the project ${root}, which is outside this MCP server's root (${box}), so it does not run.`, { hint: 'Start `daedala mcp --root <dir>` at the project (the folder with its daedala.json or package.json), or run it from the command line.' });
   if (root) return requireTrusted(root, { what });
   if (via === 'cli' && looseAllowed()) return null;
   throw new DaedalaError('loose_file', `${at} is in no project, so ${what} does not run${via === 'cli' ? ' unless you say so' : ''}.`, { hint: via === 'cli' ? 'Run it anyway with --allow-loose, or trust the folder that holds it: `daedala project trust <dir>`.' : 'A file in no project never runs through MCP or the console: trust its folder in a terminal (`daedala project trust <dir>`) first.' });
@@ -233,6 +236,7 @@ export function trustProject(dir, { via = 'trust' } = {}) {
   const f = fingerprint(dir), t = readProjectTrust();
   t.projects[f.root] = { hash: f.hash, items: f.items, at: new Date().toISOString(), via };
   writePrivate(projectTrustFile(), { version: 1, migrated: t.migrated, projects: t.projects });
+  forgetLinkedState();   // what confine.js remembered of this project's links answers again from the new trust
   return projectTrust(f.root, { store: t });
 }
 

@@ -18,10 +18,10 @@
 // DAEDALA_NO_LOG=1 turns logging off. The log is read and written only where it stays in its project (a link that leads out
 // of an untrusted project, or out of an MCP server's root, is never followed: confine.js); a writer refused there goes
 // quiet. Log files are read as plain files (never a link at the last step, never waiting on a pipe), size-bounded.
-import { appendFileSync, existsSync, mkdirSync, renameSync, rmSync, statSync } from 'node:fs';
+import { existsSync, mkdirSync, renameSync, rmSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 import { runBox, runContext } from './context.js';
-import { readPlainFile, readPlainRange, statePath, statePathOrNull, stateRootOf } from './confine.js';
+import { appendPlainFile, readPlainFile, readPlainRange, statePath, statePathOrNull, stateRootOf } from './confine.js';
 
 export const LOG = 'log.jsonl';
 const KEEP = 3;
@@ -58,7 +58,9 @@ class Writer {
       let size = 0;
       try { size = statSync(file).size; } catch { /* new */ }
       if (size && size + text.length > maxBytes()) { rotate(dir); file = statePath(this.file, LOGFILE, opts); }
-      appendFileSync(file, text);
+      // where statePath put it (a link there, dangling or not, was followed and checked), and never through a link or into a
+      // pipe swapped in since: appendPlainFile
+      appendPlainFile(file, text, { code: 'bad_log', what: LOGFILE });
     } catch (e) {
       this.broken = true;
       if (process.env.DAEDALA_LOG_DEBUG) process.stderr.write(`daedala: run log off for ${this.dir}: ${e.message}\n`);

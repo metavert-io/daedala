@@ -16,11 +16,12 @@ import { canonical, hashOf } from '../hash.js';
 import { registry } from '../ops/index.js';
 import { activeSet, opIdentity } from '../plugins/set.js';
 import { autoActivate } from '../plugins/load.js';
-import { readdirSync, readFileSync, statSync } from 'node:fs';
+import { closeSync, readdirSync, readSync } from 'node:fs';
 import { createHash } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { join } from 'node:path';
 import { paramsFileFor, readParamsFile, paramOverrides } from '../project/params.js';
+import { openPlainFile } from '../project/confine.js';
 
 export const ENGINE_VERSION = 1;   // bump when cooking semantics change in a way that invalidates every cache entry
 
@@ -34,20 +35,35 @@ export function engineCodeHash() {
   return engineCode ??= engineOf(fileURLToPath(new URL('..', import.meta.url))).hash;
 }
 // The engine of a Daedala's src folder: { hash (what this copy's keys are made with), birth (the newest change to its
-// files, ms: a cache entry written before it was made by an older engine) }. Used by cache pruning for any copy.
+// files, ms: a cache entry written before it was made by an older engine) }. Used by cache pruning for any copy, so the
+// folder may be a project's: only its real folders and plain .js files are read (a link, a pipe or a device in it is
+// passed over, never followed or waited on), each opened as a plain file, within ENGINE_LIMITS (its files, each file's
+// size and all of them together, counted before a byte of a file is read).
+export const ENGINE_LIMITS = Object.freeze({ files: 20000, file: 16 * 1024 * 1024, bytes: 256 * 1024 * 1024 });
 export function engineOf(root) {
   if (!root.endsWith('/')) root += '/';
-  const h = createHash('sha256'), files = [];
-  let birth = 0;
+  const h = createHash('sha256'), files = [], buf = Buffer.allocUnsafe(1 << 20);
+  let birth = 0, bytes = 0;
+  const tooBig = why => new DaedalaError('engine_too_large', `${root} ${why}: that is not a Daedala src folder.`, { hint: '--daedala <dir> names the Daedala checkout that cooks in this project.' });
   const walk = dir => {
     for (const e of readdirSync(dir, { withFileTypes: true })) {
       const f = join(dir, e.name);
       if (e.isDirectory()) { if (!['cli', 'console', 'project', 'plugins'].includes(e.name)) walk(f); }
-      else if (e.name.endsWith('.js')) files.push(f);
+      else if (e.isFile() && e.name.endsWith('.js')) { files.push(f); if (files.length > ENGINE_LIMITS.files) throw tooBig(`holds more than ${ENGINE_LIMITS.files} .js files`); }
     }
   };
   walk(root);
-  for (const f of files.sort()) { h.update(f.slice(root.length)).update('\0').update(readFileSync(f)).update('\0'); const m = statSync(f).mtimeMs; if (m > birth) birth = m; }
+  for (const f of files.sort()) {
+    const { fd, size, mtimeMs } = openPlainFile(f, { code: 'bad_engine_file', what: 'A Daedala source file' });
+    try {
+      if (size > ENGINE_LIMITS.file) throw tooBig(`has a ${size}-byte file (${f.slice(root.length)})`);
+      if ((bytes += size) > ENGINE_LIMITS.bytes) throw tooBig(`holds more than ${ENGINE_LIMITS.bytes >> 20} MB of .js files`);
+      h.update(f.slice(root.length)).update('\0');
+      for (let at = 0, n; at < size && (n = readSync(fd, buf, 0, Math.min(buf.length, size - at), at)) > 0; at += n) h.update(buf.subarray(0, n));
+      h.update('\0');
+      if (mtimeMs > birth) birth = mtimeMs;
+    } finally { closeSync(fd); }
+  }
   return { hash: h.digest('hex').slice(0, 16), birth };
 }
 

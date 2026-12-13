@@ -17,7 +17,8 @@ import { basename, dirname, join, relative, resolve, sep } from 'node:path';
 import { DaedalaError } from '../errors.js';
 import { daedalaHome, ensureHome } from './home.js';
 import { MANIFEST, findProjectRoot, readManifest } from './manifest.js';
-import { confine, readJsonInOrNull, readPlainFile, readPlainRange } from './confine.js';
+import { confine, isInside, readJsonInOrNull, readPlainFile, readPlainRange, realish } from './confine.js';
+import { runBox } from './context.js';
 import { ensureTrustMigrated } from './trust.js';
 import { seedExamples } from './examples.js';
 
@@ -62,7 +63,11 @@ const branchOf = gitDir => { const h = readText(join(gitDir, 'HEAD')); if (!h) r
 // The repository a folder is in: { top (the checkout's folder), rel (the folder within it), gitDir, commonDir, branch,
 // worktree (a linked worktree, not the main checkout), main (the main checkout's folder), checkout (its .git is a folder:
 // a main checkout) }, or null outside git. Git's files are read as plain files of at most 64 kB (readText).
-export function gitInfo(dir) {
+// box: an MCP server's root, for what is shown to an agent (a project's branch, its worktrees): a .git file that points
+// outside it is not followed (no file there is read), and the folder is shown as in no repository. Trust (a worktree of a
+// trusted project) asks without one: it shows nothing, and must not depend on who asks.
+const inBox = (box, p) => { try { return isInside(realish(box), realish(p)); } catch { return false; } };
+export function gitInfo(dir, { box = null } = {}) {
   const start = realDir(dir);
   let d = start;
   for (let i = 0; i < 64; i++) {
@@ -77,11 +82,13 @@ export function gitInfo(dir) {
         const m = /^gitdir:\s*(.+)$/m.exec(readText(g) ?? '');
         if (!m) return null;
         gitDir = resolve(d, m[1].trim()); linked = true;
+        if (box && !inBox(box, gitDir)) return null;
       }
       // (a commondir means something only in a linked worktree's git folder: a main checkout's .git folder has none, and
       // one put there would point the repository's worktree list at another folder)
       const commondir = linked ? readText(join(gitDir, 'commondir')) : null;
       const commonDir = commondir ? resolve(gitDir, commondir) : gitDir;
+      if (box && !inBox(box, commonDir)) return null;
       // a linked worktree has a commondir; a submodule's .git file points at .git/modules/<name> with none: its own repo.
       // A .git file is only a pointer anyone can write: a worktree is one git made, checked both ways on real paths (its
       // gitdir is <common>/worktrees/<name>, and that folder's gitdir file points back at this .git); else this is no
@@ -111,15 +118,24 @@ function linkedBothWays(dotGit, gitDir, commonDir) {
   } catch { return false; }
 }
 
-// The worktrees of a repository (not the main checkout): [{ top, branch }]
-export function worktreesOf(commonDir) {
-  const out = [];
+// The worktrees of a repository (not the main checkout): [{ top, branch }]. Only worktrees git made: the repository's
+// worktrees/ is a real folder of its git folder (not a link to another's), each entry a real folder in it, and the
+// worktree's .git file and the entry point at each other (both ways, on real paths), so a folder a project names in a
+// worktrees/<x>/gitdir file of its own is never taken for one of its worktrees. box: as gitInfo (none outside it is read).
+const samePath = (a, b) => { try { return realpathSync(a) === realpathSync(b); } catch { return false; } };
+export function worktreesOf(commonDir, { box = null } = {}) {
+  const out = [], wdir = join(commonDir, 'worktrees');
+  try { if (!lstatSync(wdir).isDirectory()) return out; } catch { return out; }
   let names = [];
-  try { names = readdirSync(join(commonDir, 'worktrees')); } catch { return out; }
+  try { names = readdirSync(wdir, { withFileTypes: true }).filter(e => e.isDirectory()).map(e => e.name); } catch { return out; }
   for (const n of names) {
-    const gd = join(commonDir, 'worktrees', n), f = readText(join(gd, 'gitdir'));
+    const gd = join(wdir, n), f = readText(join(gd, 'gitdir'));
     if (!f) continue;
-    out.push({ top: dirname(resolve(gd, f)), branch: branchOf(gd) });
+    const dotGit = resolve(gd, f), top = dirname(dotGit);
+    if (box && !inBox(box, top)) continue;
+    const m = /^gitdir:\s*(.+)$/m.exec(readText(dotGit) ?? '');
+    if (!m || !samePath(resolve(top, m[1].trim()), gd) || !linkedBothWays(dotGit, gd, commonDir)) continue;
+    out.push({ top, branch: branchOf(gd) });
   }
   return out.sort((a, b) => a.top.localeCompare(b.top));
 }
@@ -175,12 +191,13 @@ function describeEntry(p) {
 // repository that hold the same project ({ dir, name, title?, branch, manifest, registered }). A registered worktree whose
 // main checkout holds the project is listed under it, not on its own (`daedala project tidy` removes such entries).
 // Daedala's built-in examples (kind 'example') are registered here the first time (examples.js).
-export function listProjects() {
+// Through MCP (a box), only the projects inside the server's root are looked at: nothing of the others is read.
+export function listProjects({ box = runBox() } = {}) {
   seedExamples(addProject);
   const reg = loadRegistry().projects, seen = new Set(), entries = [];
-  for (const p of reg) { const r = realDir(p.dir); if (seen.has(r)) continue; seen.add(r); entries.push(describeEntry({ ...p, dir: r })); }
+  for (const p of reg) { const r = realDir(p.dir); if (seen.has(r) || (box && !inBox(box, r))) continue; seen.add(r); entries.push(describeEntry({ ...p, dir: r })); }
   const registered = new Set(entries.map(e => e.dir));
-  const info = new Map(entries.map(e => [e.dir, e.missing ? null : gitInfo(e.dir)]));
+  const info = new Map(entries.map(e => [e.dir, e.missing ? null : gitInfo(e.dir, { box })]));
   const folded = new Set();
   for (const e of entries) {
     const g = info.get(e.dir);
@@ -195,7 +212,7 @@ export function listProjects() {
       // Daedala's own examples sit in Daedala's repository: its worktrees are Daedala's branches, not the example's
       if (!g.worktree && g.checkout && e.kind !== 'example') {
         const wts = [];
-        for (const w of worktreesOf(g.commonDir)) {
+        for (const w of worktreesOf(g.commonDir, { box })) {
           const dir = join(w.top, g.rel);
           if (dir === e.dir || (!existsSync(join(dir, MANIFEST)) && !registered.has(dir))) continue;
           const d = describeEntry({ dir, name: nameOf(dir) });
@@ -315,7 +332,7 @@ export function discoverProjects(roots = [], { depth = 5, maxDirs = 50000, timeM
       let name = basename(dir);
       try { name = reasons[0].why === 'manifest' ? readManifest(dir).manifest.name : pkg?.name ?? name; } catch { /* broken manifest: the folder's name */ }
       // a git worktree whose main checkout holds the project is that project, on another branch
-      const g = gitInfo(rp), main = g?.worktree && g.main ? join(g.main, g.rel) : null;
+      const g = gitInfo(rp, { box: runBox() }), main = g?.worktree && g.main ? join(g.main, g.rel) : null;
       found.push({ dir: rp, name, reasons, manifest: names.has(MANIFEST), registered: registered.has(rp), ...(g ? { branch: g.branch } : {}), ...(main && existsSync(join(main, MANIFEST)) ? { worktreeOf: main } : {}) });
       return;
     }

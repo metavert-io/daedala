@@ -1,7 +1,7 @@
 // The daedala command. Every command takes --json and then prints exactly one JSON object:
 //   { "ok": true, ... }   or   { "ok": false, "error": { "code", "message", "node"?, "op"?, "hint"?, "details"? } }
 // Exit status: 0 success, 1 failure (error or failed check), 2 bad command line.
-import { mkdirSync, writeFileSync, readdirSync, statSync, readFileSync, existsSync, realpathSync, renameSync } from 'node:fs';
+import { mkdirSync, writeFileSync, readdirSync, statSync, lstatSync, readFileSync, existsSync, realpathSync, renameSync } from 'node:fs';
 import { basename, dirname, join, resolve, relative, extname, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { pluginMain } from '../plugins/cli.js';
@@ -16,7 +16,7 @@ import { thumbnailInfo } from '../project/thumbnail.js';
 import { addProject, removeProject, listProjects, discoverProjects, resolveProjectDir, tidyRegistry } from '../project/registry.js';
 import { showProject } from '../project/show.js';
 import { declaredSource, runBox, withAllowLoose, withRunContext } from '../project/context.js';
-import { isInside, readJsonInOrNull, readPlainRange, realish } from '../project/confine.js';
+import { confine, isInside, readJsonInOrNull, readPlainRange, realish } from '../project/confine.js';
 import { readLog, followLog, formatEvent, parseSince, flushLogs } from '../project/log.js';
 import { runBake } from '../project/bake.js';
 import { cacheReport, pruneCache, indexFileFor, parseSize, cacheCap, formatSize } from '../project/cacheindex.js';
@@ -211,9 +211,10 @@ async function command(args) {
       const outDir = join(dirname(g.file), 'out');
       const file = resolve(args.out ?? join(outDir, `${part(rest[1])}-${view}${args.color ? `-${part(args.color)}` : ''}${args.checker ? '-checker' : ''}${args.frame !== undefined ? `-f${Number(args.frame)}` : ''}.png`));
       if (args.out === undefined) {
-        const real = p => { try { return realpathSync(p); } catch { return null; } };
+        // (out/ a link that leads nowhere yet is where it leads, a loop nowhere at all: confine.js realish)
+        const real = p => { try { return realish(p); } catch { return null; } };
         const sceneDir = real(dirname(g.file)), outReal = real(outDir);
-        if (outReal && sceneDir && !outReal.startsWith(sceneDir + sep)) throw new DaedalaError('bad_out', `${outDir} is a link that leads out of the scene's folder; the picture is not written there.`, { hint: 'Give --out <file.png>, or make out/ a plain folder.' });
+        if (!outReal || (sceneDir && !outReal.startsWith(sceneDir + sep))) throw new DaedalaError('bad_out', `${outDir} is a link that leads out of the scene's folder; the picture is not written there.`, { hint: 'Give --out <file.png>, or make out/ a plain folder.' });
       }
       // the arguments and where the picture goes are checked first, before anything cooks or renders: bad input fails
       // the same way with a GPU or without one
@@ -534,15 +535,22 @@ async function command(args) {
         if (before === null && !args.unused && !args.all && !args.stale && maxBytes === null) throw usage('cache --prune needs --stale, --unused, --older-than <time>, --max-size <size> or --all');
         let stale = null, engine = null;
         if (args.stale) {
-          const root = dirname(state), nm = join(root, 'node_modules', 'daedala');
-          const src = args.daedala ? join(resolve(args.daedala), 'src') : existsSync(nm) ? join(realpathSync(nm), 'src') : fileURLToPath(new URL('..', import.meta.url));
+          // The Daedala that cooks here: --daedala <dir> (the person's), else the project's node_modules/daedala where it
+          // really is (inside the project, or, for a project trusted here, where its person linked it: confine.js), else this
+          // one. Through MCP it must be inside the server's root, checked before anything of it is looked at; then it must
+          // be a copy of Daedala (its package.json says so); then its .js files are read as plain files, bounded (engineOf).
+          const root = dirname(state), nm = join(root, 'node_modules', 'daedala'), box = runBox();
+          let lexists = false;
+          try { lstatSync(nm); lexists = true; } catch { /* none */ }
+          const base = args.daedala ? resolve(args.daedala) : lexists ? confine(root, nm, { what: "The project's copy of Daedala (node_modules/daedala)", linked: true, hint: 'A project\'s node_modules/daedala that links out of it is read only when the project is trusted here: trust it, or give --daedala <dir>.' }) : fileURLToPath(new URL('../..', import.meta.url));
+          const src = join(base, 'src');
+          let srcAt;
+          try { srcAt = realish(src); } catch (e) { throw new DaedalaError('not_found', `No Daedala src folder at ${src} (${e.message}).`); }
+          if (box && !isInside(realish(box), srcAt)) throw new DaedalaError('outside_root', `The Daedala that cooks here (${srcAt}) is outside this MCP server's root (${box}), so its files are not read.`, { hint: 'Run `daedala cache --prune --stale` on the command line, or give --daedala <dir> inside the root.' });
           if (!existsSync(src)) throw new DaedalaError('not_found', `No Daedala src folder at ${src}.`, { hint: '--daedala <dir> names the Daedala checkout that cooks in this project.' });
-          // a copy of Daedala (its package.json says so), and through MCP one inside the server's root: its files are read
-          const named = readJsonInOrNull(dirname(src), 'package.json', { what: 'package.json', box: null })?.name ?? null;
-          if (named !== 'daedala') throw new DaedalaError('not_found', `${dirname(src)} is not a copy of Daedala (no package.json named daedala).`, { hint: '--daedala <dir> names the Daedala checkout that cooks in this project.' });
-          const box = runBox();
-          if (box && !isInside(realish(box), realish(src))) throw new DaedalaError('outside_root', `The Daedala that cooks here (${realish(src)}) is outside this MCP server's root (${box}), so its files are not read.`, { hint: 'Run `daedala cache --prune --stale` on the command line, or give --daedala <dir> inside the root.' });
-          stale = engineOf(src); engine = { src, hash: stale.hash, birth: new Date(stale.birth).toISOString() };
+          const named = readJsonInOrNull(dirname(srcAt), 'package.json', { what: 'package.json' })?.name ?? null;
+          if (named !== 'daedala') throw new DaedalaError('not_found', `${dirname(srcAt)} is not a copy of Daedala (no package.json named daedala).`, { hint: '--daedala <dir> names the Daedala checkout that cooks in this project.' });
+          stale = engineOf(srcAt); engine = { src, hash: stale.hash, birth: new Date(stale.birth).toISOString() };
         }
         const r = pruneCache(dir, index, { before, unused: args.unused, stale, maxBytes, all: args.all, dryRun: args['dry-run'], keep: currentKeys(state), keepRecent: -recentAgo });
         out(args, { ok: true, dir, ...(engine ? { engine } : {}), ...r }, `${r.dryRun ? 'would remove' : 'removed'} ${r.removed} entries (${mb(r.bytes)}: ${Object.entries(r.byReason).map(([k, v]) => `${k} ${mb(v)}`).join(', ') || 'nothing'})${r.tmp ? ` and ${r.tmp} stale temporary files` : ''}; ${r.kept} kept (${mb(r.keptBytes)})${engine ? `\nengine ${engine.hash} from ${engine.src}, last changed ${engine.birth}` : ''}`);

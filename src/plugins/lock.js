@@ -13,11 +13,11 @@
 // review), and what Daedala writes there (.daedala, out). The loader refuses to import a module from .git, .daedala or
 // out inside a pinned plugin (load.js), and a pinned plugin may hold no symbolic link that leads out of what is hashed.
 import { createHash } from 'node:crypto';
-import { chmodSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, readlinkSync, renameSync, rmSync, statSync, writeFileSync, realpathSync } from 'node:fs';
+import { chmodSync, closeSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, readlinkSync, readSync, renameSync, rmSync, statSync, writeFileSync, realpathSync } from 'node:fs';
 import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { DaedalaError } from '../errors.js';
 import { daedalaHome, ensureHome } from '../project/home.js';
-import { confine, readJsonIn, readPlainFile } from '../project/confine.js';
+import { confine, openPlainFile, readJsonIn, readPlainFile } from '../project/confine.js';
 
 export const LOCKFILE = 'daedala.plugins.json';
 export const LOCK_VERSION = 1;
@@ -30,8 +30,11 @@ export const SKIP_DIRS = new Set(['.git', 'node_modules', '.daedala', 'out', '.D
 // Not part of what an op cooks to (left out of the cache identity, still in the integrity hash): docs, tests, checks.
 const NOT_CODE = (rel) => /(^|\/)(test|tests|checks|docs|examples)\//.test(rel) || /\.(md|markdown|txt)$/i.test(rel) || /(^|\/)LICEN[CS]E[^/]*$/i.test(rel) || /\.(test|spec)\.[cm]?[jt]s$/.test(rel);
 
-// Hash a plugin's folder (or its one file): every file's sha256 by its path. Symbolic links are hashed as their target
-// text, never followed. Returns { integrity: 'sha256-<base64>', codeHash: '<16 hex>', files: { path: hex }, links: [...] }.
+// Hash a plugin's folder (or its one file): every file's sha256 by its path. Symbolic links inside it are hashed as their
+// target text, never followed; the plugin itself being a link is refused unless links: 'allow' (a project's own plugin, which
+// the loader checks where it really is), when it is followed. Each file is opened as a plain file (no pipe or device, never
+// waited on) and counted against HASH_LIMITS from its size before a byte of it is read, then streamed into its hash, so a
+// huge file costs nothing but the refusal. Returns { integrity: 'sha256-<base64>', codeHash: '<16 hex>', files: { path: hex }, links: [...] }.
 // A link that leads out of what is hashed (out of the plugin's real folder, into one of the folders skipped here, to
 // nothing, or round in a loop) would let the code that runs change while the hash stays the same: such a plugin is
 // refused ('plugin_symlink') unless links: 'allow' (a project's own plugins, which are not pinned by a hash).
@@ -52,7 +55,7 @@ export function hashPlugin(path, { links: linkRule = 'refuse' } = {}) {
     if (count > HASH_LIMITS.files || bytes > HASH_LIMITS.bytes) throw new DaedalaError('plugin_too_large', `${path} holds more than ${count > HASH_LIMITS.files ? `${HASH_LIMITS.files} files` : `${HASH_LIMITS.bytes >> 20} MB`}: that is not a plugin folder.`, { hint: 'Check the plugin\'s path (and subdir) in daedala.plugins.json.' });
   };
   if (st.isFile()) {
-    files[path.split(/[\\/]/).pop()] = sha256hex(readFileSync(path));
+    files[path.split(/[\\/]/).pop()] = hashFile(lst.isSymbolicLink() ? realpathSync(path) : path, tally);
   } else {
     const rootReal = realpathSync(path);
     const walk = dir => {
@@ -64,7 +67,7 @@ export function hashPlugin(path, { links: linkRule = 'refuse' } = {}) {
           files[rel] = sha256hex(`symlink:${target}`);
           links.push({ path: rel, target, escapes: linkEscapes(f, rootReal) });
         } else if (e.isDirectory()) walk(f);
-        else if (e.isFile()) { const data = readFileSync(f); tally(data.length); files[rel] = sha256hex(data); }
+        else if (e.isFile()) files[rel] = hashFile(f, tally);
       }
     };
     walk(path);
@@ -90,6 +93,17 @@ function linkEscapes(link, rootReal) {
   return rel.split(sep).some(s => SKIP_DIRS.has(s));
 }
 const sha256hex = d => createHash('sha256').update(d).digest('hex');
+// one plain file's sha256, its size counted (tally) before it is read, read in pieces of 1 MB
+const CHUNK = Buffer.allocUnsafe(1 << 20);
+function hashFile(f, tally) {
+  const { fd, size } = openPlainFile(f, { code: 'plugin_unreadable', what: 'A plugin file' });
+  try {
+    tally(size);
+    const h = createHash('sha256');
+    for (let at = 0, n; at < size && (n = readSync(fd, CHUNK, 0, Math.min(CHUNK.length, size - at), at)) > 0; at += n) h.update(CHUNK.subarray(0, n));
+    return h.digest('hex');
+  } finally { closeSync(fd); }
+}
 const isLink = p => { try { return lstatSync(p).isSymbolicLink(); } catch { return false; } };
 
 // Which files differ between two hashPlugin().files maps.

@@ -22,7 +22,7 @@ export function bridgeProfile(w, x, { lip = 1.2, mid = 0.35, sag = 0.06 } = {}) 
 const snowbridge = {
   name: 'snowbridge', version: 1, category: 'simulate',
   summary: "Snow bridges over crevasses, as drift fills them from the top: thick and firm at the lips, thin and sagging mid-span (sag growing with the span squared), bridged where the drift brings enough snow for the width (narrow cracks all along, wide ones in stretches), some holed where part has fallen in (static: no collapse). A signed-distance slab per crevasse, meshed. Points carry thickness, span (0 lip, 1 mid-gap), hole and bridge.",
-  inputs: { min: 1, max: 2, doc: "Crevasses as polylines along their centre on the surface, with point attributes width and depth (m); optionally the ground as a height field (the lips' height; a drift result's 'deposit' layer sets how much snow there is to bridge with)." },
+  inputs: { min: 1, max: 2, doc: "Crevasses as polylines along their centre on the surface, with point attributes width and depth (m), and optionally bridged (0..1: where a bridge is wanted (1) or the gap is open (0), in place of the snow and the noise); optionally the ground as a height field (the lips' height; a drift result's 'deposit' layer sets how much snow there is to bridge with)." },
   settings: {
     cover: { type: 'number', default: 0.75, min: 0, max: 1, doc: 'How much of the crevasses is bridged where the snow is plentiful and the gap narrow (the share falls as gaps widen past `span`).' },
     span: { type: 'number', default: 2.5, min: 0.2, doc: 'Gaps wider than this (m) are bridged less and less.' },
@@ -35,16 +35,17 @@ const snowbridge = {
     minWidth: { type: 'number', default: 0.2, min: 0, doc: 'Gaps narrower than this (m) are snowed over without a bridge (crevasses taper to nothing at their tips).' },
     mode: { type: 'enum', values: ['sdf', 'strip'], default: 'sdf', doc: "'sdf': the full slab (top, underside, broken edges, holes), meshed from a signed distance; 'strip': only the sagging top as a ribbon a few triangles across, for bridges seen from afar (a level of detail)." },
     stretch: { type: 'number', default: 25, min: 1, doc: 'Length scale of the bridged and open stretches along a crevasse, m.' },
+    endBite: { type: 'number', default: 0.8, min: 0, doc: 'How far a bridged stretch\'s end is bitten back mid-span (m, on gaps 2 m wide and more): its ends arch in from the lips, ragged.' },
     stripStep: { type: 'number', default: 2, min: 0.2, doc: "'strip': distance between the ribbon's rows along a bridge, m." },
     seed: { type: 'int', default: 1 },
   },
-  reads: ['curves: P, width, depth', 'field: height?, deposit?'], writes: ['polygons with points: thickness, span, hole, bridge', 'detail.snowbridge'],
+  reads: ['curves: P, width, depth, bridged?', 'field: height?, deposit?'], writes: ['polygons with points: thickness, span, hole, bridge', 'detail.snowbridge'],
   example: "g.snowbridge('bridges', [crevasses, glacier], { cover: 0.7, holes: 0.3 })",
-  pitfalls: ['Give the crevasses as their centrelines on the surface, with width and depth per point: the bridge sits at the lips\' height (the height field\'s, if given, else the polyline\'s own y).'],
+  pitfalls: ['Give the crevasses as their centrelines on the surface, with width and depth per point: the bridge sits at the lips\' height (the height field\'s, if given, else the polyline\'s own y).', 'A bridged attribute decides alone where its crevasse is bridged (cover, span and the snow are not used there): a designed crossing, open either side of it.'],
   cook(ctx, [cv, ground], s) {
     if (!cv.primCount) ctx.fail('missing_input', 'snowbridge needs crevasses as polylines.');
     if (!cv.points.has('width')) ctx.fail('missing_attribute', "The crevasses need a point attribute 'width' (m).");
-    const P = cv.P, W = cv.points.data('width'), D = cv.points.has('depth') ? cv.points.data('depth') : null;
+    const P = cv.P, W = cv.points.data('width'), D = cv.points.has('depth') ? cv.points.data('depth') : null, BR = cv.points.has('bridged') ? cv.points.data('bridged') : null;
     const hf = ground ? [...ground.fields.values()].find(f => f.kind === 'height' && f.layers.has('height')) : null;
     const hAt = hf ? heightSampler(hf.layer('height'), hf.dims[0], hf.dims[1], hf.dx, hf.origin[0], hf.origin[2]) : null;
     const dep = hf && hf.layers.has('deposit') ? heightSampler(hf.layer('deposit'), hf.dims[0], hf.dims[1], hf.dx, hf.origin[0], hf.origin[2]) : null;
@@ -62,7 +63,7 @@ const snowbridge = {
         let t = 1; while (t < ids.length - 1 && cum[t] < d) t++;
         const f = Math.min(1, Math.max(0, (d - cum[t - 1]) / Math.max(1e-9, cum[t] - cum[t - 1]))), A = pt(ids[t - 1]), B = pt(ids[t]);
         let tx = B[0] - A[0], tz = B[2] - A[2]; const tl = Math.hypot(tx, tz) || 1; tx /= tl; tz /= tl;
-        return { x: A[0] + (B[0] - A[0]) * f, y: A[1] + (B[1] - A[1]) * f, z: A[2] + (B[2] - A[2]) * f, w: W[ids[t - 1]] + (W[ids[t]] - W[ids[t - 1]]) * f, depth: D ? D[ids[t - 1]] + (D[ids[t]] - D[ids[t - 1]]) * f : 30, tx, tz };
+        return { x: A[0] + (B[0] - A[0]) * f, y: A[1] + (B[1] - A[1]) * f, z: A[2] + (B[2] - A[2]) * f, w: W[ids[t - 1]] + (W[ids[t]] - W[ids[t - 1]]) * f, depth: D ? D[ids[t - 1]] + (D[ids[t]] - D[ids[t - 1]]) * f : 30, br: BR ? BR[ids[t - 1]] + (BR[ids[t]] - BR[ids[t - 1]]) * f : -1, tx, tz };
       };
       // which stretches are bridged: plentiful snow and a narrow gap make it likely; noise along the crevasse decides
       const wMax = Math.max(...ids.map(q => W[q]));
@@ -70,6 +71,8 @@ const snowbridge = {
         const q = along(d), supply = dep ? Math.min(1, (dep(q.x, q.z) / Math.max(depMax, 1e-9)) * 1.5 + 0.2) : 1;
         // (a crack under minWidth is just snowed over: no bridge to build; crevasses taper to that at their tips)
         if (!(q.w >= s.minWidth)) return 0;
+        // (a designed crossing: the bridged attribute alone decides)
+        if (BR) return q.br >= 0.5 ? 1 : 0;
         const want = s.cover * supply * (q.w <= s.span ? 1 : Math.exp(-(q.w - s.span) / s.span));
         // (long stretches bridged or open, as drift fills a crevasse from where it collects: noise over tens of metres)
         return fbm3(d / s.stretch, p * 3.7, 0.3, { seed: s.seed, octaves: 2 }) * 1.6 + 0.5 < want * 1.4 ? 1 : 0;
@@ -111,7 +114,7 @@ const snowbridge = {
         continue;
       }
       // the slab's signed distance in the crevasse's frame: x along (s), y up (v, from the lips' height), z across (n)
-      const half = wMax / 2 + s.overlap + 2 * V, vTop = 1.5, vBot = -(s.sag * wMax + s.lip + 1);
+      const half = wMax / 2 + s.overlap + 2 * V, vTop = 1.5, vBot = -(s.sag * wMax + s.lip + 1), endBite = s.endBite;
       for (const [d0, d1] of stretches) {
         const S0 = d0 - 1, S1 = d1 + 1, NS = Math.ceil((S1 - S0) / V) + 2, NV = Math.ceil((vTop - vBot) / V) + 2, NN = Math.ceil(2 * half / V) + 2;
         const fld = new Field({ kind: 'volume', dims: [NS, NV, NN], origin: [S0, vBot, -half], dx: V });
@@ -128,7 +131,7 @@ const snowbridge = {
           for (let k = 0; k < NN; k++) {
             const wq = Math.max(q.w, V), n = -half + k * V, xs = Math.min(1, Math.abs(n) / (wq / 2));
             const pr = bridgeProfile(wq, xs, { lip: s.lip, mid: s.mid, sag: s.sag });
-            const wob = 0.06 * fbm3(d / 1.3, n / 1.3, p, { seed: s.seed + 5, octaves: 2 });
+            const wob = 0.06 * fbm3(d / 1.3, n / 1.3, p, { seed: s.seed + 5, octaves: 2 }) + 0.12 * fbm3(d / 4, n / 4, p + 0.5, { seed: s.seed + 6, octaves: 2 }) * Math.min(1, Math.abs(n) / (wq / 2));
             // the top: lip to lip in a straight line less the sag, and on the ground past the lips (relative to lipY)
             const across = hL + (hR - hL) * Math.min(1, Math.max(0, (n + wq / 2) / wq)) - lipY;
             const onGround = hAt && Math.abs(n) > wq / 2 ? hAt(q.x + nx * n, q.z + nz * n) - lipY : across;
@@ -137,7 +140,10 @@ const snowbridge = {
               const v = vBot + j * V;
               let val = Math.max(v - top, bot - v);                       // the slab, between its underside and top
               val = Math.max(val, Math.abs(n) - (wq / 2 + s.overlap));   // onto the lips no further than overlap
-              val = Math.max(val, -endFade);                               // rounded off at the stretch's ends
+              // (its ends: further out at the lips, where it is thick and held, bitten back mid-span where it is thin, and
+              // ragged: a bridge's end is an arch eaten into it, not a straight cut)
+              const bite = endBite * (1 - xs * xs) * Math.min(1, wq / 2) + 0.35 * Math.abs(fbm3(d / 1.1, n / 1.1, p + 0.25, { seed: s.seed + 7, octaves: 2 }));
+              val = Math.max(val, bite - endFade);                         // rounded off at the stretch's ends
               for (const h of holes) {
                 if (h.d < d0 || h.d > d1) continue;
                 const e = Math.hypot((S0 + i * V - h.d) / h.rs, (n / (wq / 2) - h.x) / h.rn) - 1;

@@ -48,6 +48,9 @@ export const DEFAULTS = {
   summitLength: 6,         // m at the end that are the summit
   bridgeMin: 0.35,         // a snowbridge this strong (0..1) can be crossed
   bridgeCost: 5,           // cost factor on a snowbridge
+  descentCost: 0,          // extra cost on climbing down steep ground: a move down ground steeper than about 45 deg costs up to
+                           // 1 + descentCost times as much (at 70 deg and more): down-climbing is slow and the worst place to fall,
+                           // so a party traverses below a hump rather than over it and down its far side (0: off)
   smooth: 6,               // smoothing passes over the planned line
   step: 1,                 // m between samples
   margin: 200,             // m round the waypoints the planner may wander
@@ -215,7 +218,9 @@ function leg(G, C, from, to, o) {
       const mean = (cu + cv) / 2;
       // walking ground: Tobler's hiking function (time per metre); climbing ground is already priced by its factor
       const effort = mean < 2.5 ? Math.exp(3.5 * Math.min(Math.abs(grade + 0.05), 1.2)) / 1.19 : 1;
-      const d = dist[u] + L3 * mean * effort;
+      // (down steep ground: dearer, by descentCost, from 45 deg to 70)
+      const down = o.descentCost > 0 && grade < -1 ? 1 + o.descentCost * Math.min(1, (-grade - 1) / 1.75) : 1;
+      const d = dist[u] + L3 * mean * effort * down;
       if (d < dist[v]) { dist[v] = d; parent[v] = u; heap.push(d + heur(v), v); }
     }
   }
@@ -861,52 +866,197 @@ function soundFor(G, a) {
 // a believable pace compressed into `duration` seconds (long walks compressed most), and where it looks: ahead along the
 // line; on pitches at the next anchor, or at the rope in hand when that is far; down the exposure while it holds at each
 // belay; into a crevasse as it comes to a snowbridge or passes near one. A stop with a card at the start of each section.
-// -> { keys: [[t, eye, look, kind]], cards: [{ t, section, title, grade, ground, length, rise, anchors }], holds, duration }
-export function climbKeys(plan, { eyeHeight = 1.65, duration = 240, stops = true, stopTime = 3.5, belayHold = 2.2 } = {}) {
-  const { samples, sections, anchors } = plan, keys = [], cards = [], holds = [];
+// Three moments to take in, each optional:
+//   bridge: { at: [x, z] (the crossing nearest it; by default the longest), min (m of span, 2), pace (m/s across, 0.9), look
+//     (s held to each side, 2.2), down (deg, 38), card: { title, rows, note } }: a snowbridge crossed slowly, a pause in its
+//     middle to look left and right along the crevasse and down into it, then on
+//   views: [{ look: [x, y, z], along: [x, z] (look this way: a feature seen in profile), away: [x, z] (stand on the other
+//     side of it), dist: [near, far] (m, [20, 90]), hold (s, 6), title, rows, note }]: a hold on the approach to a feature
+//     (a cornice from below on its windward side), framed on it, with a card
+//   panorama: { seconds (28), down (deg, 14: the first look, at the ground just climbed), out (deg, 3: then out at the
+//     horizon), at: [x, z] (where to stand for it, walked to from the route's end: the highest safe point, with a ground;
+//     by default the route's end), floor (m: the height stood on there when it is not the ground's, e.g. a cornice's
+//     windward snow), toward: [x, z] (faced first: by default back down the route, the glacier's middle), radius (m, 600), marks:
+//     [{ at: [x, y, z], title, text }] (a caption as the turn comes to each), card }: at the top, a slow full turn, eased in
+//     and out
+// Their holds, and the slow walk, are part of `duration`.
+// -> { keys: [[t, eye, look, kind]], cards: [{ t, section, title, grade, ground, length, rise, anchors } or { t, kind:
+//   'view', title, rows, note, hold }], captions: [[t, title, text]], holds, bridge, panorama, duration }
+export function climbKeys(plan, o = {}) {
+  // (the slow walk over a bridge takes longer than the walk it replaces: measured once, and the rest made that much faster)
+  const first = climbOnce(plan, o, 0), over = first.duration - (o.duration ?? 240);
+  return over > 0.5 ? climbOnce(plan, o, over) : first;
+}
+function climbOnce(plan, { eyeHeight = 1.65, duration = 240, stops = true, stopTime = 3.5, belayHold = 2.2, ground = null, bridge = null, views = [], panorama = null } = {}, pad = 0) {
+  const { samples, sections, anchors } = plan, keys = [], cards = [], holds = [], captions = [];
   // real time per metre at a believable pace (m/s): walking, roped on a glacier, threading seracs, climbing
   const pace = { hike: 1.1, glacier: 0.9, icefall: 0.6, bergschrund: 0.25, pitch: 0.12, snow: 0.5, ridge: 0.4, summit: 0.3 };
   let tReal = 0;
   const realAt = []; for (let k = 0; k < samples.length; k++) { if (k) tReal += (samples[k].s - samples[k - 1].s) / (pace[sections[samples[k].section].kind] ?? 0.5); realAt.push(tReal); }
   const belays = anchors.filter(a => a.kind === 'station'), nBelays = stops ? belays.filter(b => sections.some(sec => b.sample > sec.from && b.sample < sec.to)).length : 0;
+  const BR = bridge ? bridgeStop(plan, bridge, ground) : null, VW = (views ?? []).map(v => viewStop(plan, v, eyeHeight)).filter(Boolean);
+  const PANO = panorama ? { seconds: panorama.seconds ?? 28, lead: 1.2, tail: 1.5 } : null;
+  if (PANO && panorama.at && (ground || Number.isFinite(panorama.floor))) { const top = samples[samples.length - 1]; PANO.lead = Math.max(PANO.lead, Math.hypot(panorama.at[0] - top.p[0], panorama.at[1] - top.p[2]) / 0.7 + 0.8); }
   const secReal = sections.map(sec => realAt[sec.to] - realAt[sec.from]), w = secReal.map(t => Math.max(t, 1) ** 0.45);
-  const fixed = (stops ? stopTime * sections.length : 0) + belayHold * nBelays;
+  const fixed = pad + (stops ? stopTime * sections.length : 0) + belayHold * nBelays + (BR ? BR.seconds : 0) + VW.reduce((a, v) => a + v.hold, 0) + (PANO ? PANO.lead + PANO.seconds + PANO.tail : 0);
   const scale = Math.max(1, duration - fixed) / w.reduce((a, b) => a + b, 0);
   const step = Math.max(1, Math.round(4 / (plan.step ?? 1)));
-  let T = 0;
+  let T = 0, bridgeOut = null;
   for (const [i, sec] of sections.entries()) {
-    const span = w[i] * scale, ks = [];
+    const span = w[i] * scale;
+    let ks = [];
     for (let k = sec.from; k <= sec.to; k += step) ks.push(k);
     if (ks[ks.length - 1] !== sec.to) ks.push(sec.to);
+    // (the snowbridge's stretch is keyed by its own walk, from where it slows to where it is back to pace)
+    const br = BR && BR.kIn > sec.from && BR.kIn <= sec.to ? BR : null;
+    if (br) { ks = ks.filter(k => k < br.kIn || k > br.kOut); ks.push(br.kIn); ks.sort((a, b) => a - b); }
     if (stops) {
       cards.push({ t: +T.toFixed(2), section: sec.index, title: sec.name, grade: sec.grade, ground: sec.groundName, length: Math.round(sec.length), rise: Math.round(sec.rise), anchors: anchorSummary(anchors, sec) });
       const k = ks[0], e = eye(samples[k], eyeHeight), l = look(plan, k, sec.kind, e);
       keys.push([+T.toFixed(3), e, l, 'stop']); T += stopTime; keys.push([+T.toFixed(3), e, l, sec.kind]);
     }
-    const t0 = T, secBelays = belays.filter(b => b.sample > sec.from && b.sample < sec.to);
+    const t0 = T, secBelays = belays.filter(b => b.sample > sec.from && b.sample < sec.to), secViews = VW.filter(v => v.k > sec.from && v.k <= sec.to);
     let extra = 0;
-    for (const k of ks) {
-      const f = secReal[i] > 0 ? (realAt[k] - realAt[sec.from]) / secReal[i] : 0, e = eye(samples[k], eyeHeight);
+    const tAt = k => t0 + (secReal[i] > 0 ? (realAt[k] - realAt[sec.from]) / secReal[i] : 0) * span + extra;
+    for (const [n, k] of ks.entries()) {
+      if (br && k === br.kIn) {
+        const tIn = tAt(k), W = bridgeWalk(plan, br, eyeHeight, sec.length / Math.max(span, 1e-6));
+        for (const q of W.keys) keys.push([+(tIn + q[0]).toFixed(3), q[1], q[2], 'bridge']);
+        captions.push([+(tIn + W.mid).toFixed(2), br.card?.title ?? 'Snowbridge', br.text]);
+        cards.push({ t: +(tIn + W.mid).toFixed(2), kind: 'view', hold: W.hold, title: br.card?.title ?? 'Snowbridge', rows: br.card?.rows ?? [['Span', `${br.span.toFixed(0)} m over the crevasse`], ['Crossed', 'one at a time, the rope tight, between the wands']], note: br.card?.note ?? null });
+        bridgeOut = { t: +(tIn + W.mid).toFixed(2), hold: W.hold, at: br.mid, span: +br.span.toFixed(1) };
+        extra += W.duration - (tAt(br.kOut) - tIn);
+        continue;
+      }
       // (the stop's last key already stands at the section's first point)
-      if (stops && k === ks[0]) continue;
-      keys.push([+(t0 + f * span + extra).toFixed(3), e, look(plan, k, sec.kind, e), sec.kind]);
+      if (!(stops && k === ks[0])) { const e = eye(samples[k], eyeHeight); keys.push([+tAt(k).toFixed(3), e, look(plan, k, sec.kind, e), sec.kind]); }
+      const next = ks[n + 1] ?? k + step;
       // a belay on the way: hold there looking down the exposure, then go on
-      const b = secBelays.find(b => b.sample >= k && b.sample < k + step);
+      const b = secBelays.find(b => b.sample >= k && b.sample < next);
       if (b) {
-        const kb = b.sample, eb = eye(samples[kb], eyeHeight), tb = t0 + ((realAt[kb] - realAt[sec.from]) / Math.max(secReal[i], 1e-6)) * span + extra;
+        const kb = b.sample, eb = eye(samples[kb], eyeHeight), tb = tAt(kb);
         const down = downLook(samples[kb], eb);
         keys.push([+(tb + 0.01).toFixed(3), eb, down, 'belay']); keys.push([+(tb + belayHold).toFixed(3), eb, down, 'belay']);
         holds.push({ t: +tb.toFixed(2), station: b.id, pitch: b.pitch });
         extra += belayHold;
       }
+      // a view on the way: hold there, framed on it, with its card
+      const v = secViews.find(v => v.k >= k && v.k < next);
+      if (v) {
+        const ev = eye(samples[v.k], eyeHeight), tv = tAt(v.k);
+        keys.push([+(tv + 0.01).toFixed(3), ev, v.look, 'view']); keys.push([+(tv + v.hold).toFixed(3), ev, v.look, 'view']);
+        cards.push({ t: +(tv + 0.8).toFixed(2), kind: 'view', hold: v.hold - 1.2, title: v.title, rows: v.rows ?? [], note: v.note ?? null });
+        if (v.title) captions.push([+(tv + 0.01).toFixed(2), v.title, v.caption ?? '']);
+        extra += v.hold;
+      }
     }
     T = t0 + span + extra;
+  }
+  // the top: a slow full turn, eased in and out: first back down the way up and a little down, then out at the horizon
+  let panoOut = null;
+  if (PANO) {
+    const top = samples[samples.length - 1], e0 = eye(top, eyeHeight), R = panorama.radius ?? 600;
+    // (stepped up to the stand-point when there is one: on the ground's height there, eye high)
+    const e = panorama.at && (ground || Number.isFinite(panorama.floor)) ? [panorama.at[0], (Number.isFinite(panorama.floor) ? panorama.floor : ground.heightAt(panorama.at[0], panorama.at[1])) + eyeHeight, panorama.at[1]] : e0, walk = Math.hypot(e[0] - e0[0], e[1] - e0[1], e[2] - e0[2]);
+    if (walk > 0.3) { PANO.lead = Math.max(PANO.lead, walk / 0.7 + 0.8); keys.push([+(T + walk / 0.7).toFixed(3), e, [e[0] + (e[0] - e0[0]) * 20, e[1] - 2, e[2] + (e[2] - e0[2]) * 20], 'panorama']); }
+    const glac = samples.filter(sm => sm.glacier), tw = panorama.toward ?? (glac.length ? [glac.reduce((a, sm) => a + sm.p[0], 0) / glac.length, glac.reduce((a, sm) => a + sm.p[2], 0) / glac.length] : [samples[0].p[0], samples[0].p[2]]);
+    const yaw0 = Math.atan2(tw[0] - e[0], -(tw[1] - e[2])), D = (panorama.down ?? 14) * Math.PI / 180, O = (panorama.out ?? 3) * Math.PI / 180;
+    // (bearings clockwise from north, north being -z; the turn is clockwise)
+    const at = (yaw, pitch) => [e[0] + Math.sin(yaw) * Math.cos(pitch) * R, e[1] - Math.sin(pitch) * R, e[2] - Math.cos(yaw) * Math.cos(pitch) * R];
+    const ease = u => 0.5 - 0.5 * Math.cos(Math.PI * u), sm3 = u => u * u * (3 - 2 * u), tilt = u => D + (O - D) * sm3(Math.min(1, u / 0.35));
+    const tS = T + PANO.lead, n = Math.ceil(PANO.seconds / 0.5), yaws = [];
+    keys.push([+tS.toFixed(3), e, at(yaw0, D), 'panorama']);
+    for (let j = 1; j <= n; j++) { const u = j / n, y = yaw0 + 2 * Math.PI * ease(u); keys.push([+(tS + u * PANO.seconds).toFixed(3), e, at(y, tilt(u)), 'panorama']); yaws.push([+(tS + u * PANO.seconds).toFixed(2), +y.toFixed(4)]); }
+    keys.push([+(tS + PANO.seconds + PANO.tail).toFixed(3), e, at(yaw0 + 2 * Math.PI, O), 'panorama']);
+    // a caption as the turn comes to each mark (the eased angle inverted)
+    for (const m of panorama.marks ?? []) {
+      const b = Math.atan2(m.at[0] - e[0], -(m.at[2] - e[2])), f = (((b - yaw0) % (2 * Math.PI)) + 2 * Math.PI) % (2 * Math.PI) / (2 * Math.PI);
+      captions.push([+(tS + Math.acos(1 - 2 * f) / Math.PI * PANO.seconds).toFixed(2), m.title, m.text ?? '']);
+    }
+    if (panorama.card) cards.push({ t: +tS.toFixed(2), kind: 'view', hold: Math.min(10, PANO.seconds), title: panorama.card.title, rows: panorama.card.rows ?? [], note: panorama.card.note ?? null });
+    panoOut = { t: +tS.toFixed(2), seconds: PANO.seconds, eye: e.map(v => +v.toFixed(3)), yaw0: +yaw0.toFixed(4), yaws };
+    T = tS + PANO.seconds + PANO.tail;
   }
   keys.sort((a, b) => a[0] - b[0]);
   // no two keys at one time (a path's timing divides by the gaps)
   for (let k = 1; k < keys.length; k++) if (keys[k][0] <= keys[k - 1][0]) keys[k][0] = +(keys[k - 1][0] + 0.01).toFixed(3);
-  return { keys, cards, holds, duration: +T.toFixed(2) };
+  captions.sort((a, b) => a[0] - b[0]); cards.sort((a, b) => a.t - b.t);
+  return { keys, cards, captions, holds, bridge: bridgeOut, panorama: panoOut, duration: +T.toFixed(2) };
 }
+
+// the snowbridge to stop on: a run of samples over a crevasse on a bridge sound enough to walk (0.6 and up: not a narrow
+// gap stepped across), the one nearest `at` or the longest; where the walk slows (24 m before its near lip), its middle,
+// where it is back to pace (16 m past the far lip), and the crevasse's run there (the open cells round it, or across the line)
+function bridgeStop(plan, o, G) {
+  const { samples, sections } = plan, runs = [];
+  for (let k = 0; k < samples.length; k++) {
+    const sm = samples[k]; if (!(sm.open && !sm.schrund && sm.bridge >= 0.6)) continue;
+    const r = runs[runs.length - 1]; if (r && k - r.b <= 2) r.b = k; else runs.push({ a: k, b: k });
+  }
+  for (const r of runs) r.span = samples[r.b].s - samples[r.a].s + (plan.step ?? 1);
+  const ok = runs.filter(r => r.span >= (o.min ?? 2));
+  if (!ok.length) return null;
+  const mid = r => samples[(r.a + r.b) >> 1].p;
+  const r = o.at ? ok.sort((x, y) => Math.hypot(mid(x)[0] - o.at[0], mid(x)[2] - o.at[1]) - Math.hypot(mid(y)[0] - o.at[0], mid(y)[2] - o.at[1]))[0] : ok.sort((x, y) => y.span - x.span)[0];
+  if (o.at && Math.hypot(mid(r)[0] - o.at[0], mid(r)[2] - o.at[1]) > 40) return null;
+  const sec = sections[samples[r.a].section], sA = samples[r.a].s, sB = samples[r.b].s;
+  const kIn = Math.max(sec.from + 1, atS(samples, sA - 24)), kA = Math.max(kIn, atS(samples, sA - 3)), kM = (r.a + r.b) >> 1, kB = Math.min(sec.to, atS(samples, sB + 3)), kOut = Math.min(sec.to, Math.max(kB, atS(samples, sB + 16)));
+  // the crevasse's run: the principal axis of the open cells within 12 m of the middle (across the line without a ground)
+  const sm = samples[kM], h = sm.heading, left = [h[1], -h[0]];
+  let axis = left.slice();
+  if (G) {
+    let n = 0, mx = 0, mz = 0; const pts = [];
+    for (let dz = -12; dz <= 12; dz += G.dx) for (let dx = -12; dx <= 12; dx += G.dx) {
+      if (dx * dx + dz * dz > 144) continue;
+      const [i, j] = G.cell(sm.p[0] + dx, sm.p[2] + dz); if (i < 0 || j < 0 || i >= G.nx || j >= G.nz) continue;
+      const c = j * G.nx + i; if (G.crevasse[c] > 0.5 && !(G.schrund[c] > 0.5)) { pts.push([dx, dz]); mx += dx; mz += dz; n++; }
+    }
+    if (n > 4) {
+      mx /= n; mz /= n; let a = 0, b = 0, c = 0; for (const [x, z] of pts) { a += (x - mx) ** 2; b += (x - mx) * (z - mz); c += (z - mz) ** 2; }
+      const th = 0.5 * Math.atan2(2 * b, a - c); axis = [Math.cos(th), Math.sin(th)];
+    }
+  }
+  if (axis[0] * left[0] + axis[1] * left[1] < 0) axis = [-axis[0], -axis[1]];
+  return { ...o, kIn, kA, kM, kB, kOut, span: r.span, mid: sm.p.map(v => +v.toFixed(2)), left: axis, seconds: 0.8 + 2.2 + 1.6 + 1.6 + 1.8 + 2 * (o.look ?? 2.2), text: o.text ?? `${r.span.toFixed(0)} m of snow over the crevasse: one at a time, the rope tight` };
+}
+
+// the walk over the bridge: slowing from the section's pace to a careful walk over 21 m, across to the middle, a pause to
+// look ahead, then left along the crevasse and down into it, then right (by way of ahead, so the gaze swings round the
+// front), ahead again, across and back up to pace. Times from the walk's start; the middle's moment; how long it holds.
+function bridgeWalk(plan, br, eyeHeight, vTour) {
+  const { samples } = plan, slow = br.pace ?? 0.9, vT = Math.max(vTour, slow), keys = [];
+  const sIn = samples[br.kIn].s, sA = samples[br.kA].s, sB = samples[br.kB].s, sOut = samples[br.kOut].s;
+  const ss = u => u * u * (3 - 2 * u);
+  const v = s => (s < sA ? slow + (vT - slow) * (1 - ss(Math.min(1, (s - sIn) / Math.max(sA - sIn, 1e-6)))) : s > sB ? slow + (vT - slow) * ss(Math.min(1, (s - sB) / Math.max(sOut - sB, 1e-6))) : slow);
+  const ahead = (k, down = 0.3) => { const q = samples[Math.min(samples.length - 1, k + 8)].p, e = eye(samples[k], eyeHeight); return [q[0], e[1] - down - 0.6, q[2]]; };
+  let t = 0;
+  for (let k = br.kIn; k <= br.kM; k++) { if (k > br.kIn) t += (samples[k].s - samples[k - 1].s) / v((samples[k].s + samples[k - 1].s) / 2); if (k === br.kIn || k === br.kM || k >= br.kA || (k - br.kIn) % 2 === 0) keys.push([t, eye(samples[k], eyeHeight), ahead(k)]); }
+  const mid = t, eM = eye(samples[br.kM], eyeHeight), a = br.left, dn = Math.tan((br.down ?? 38) * Math.PI / 180) * 9, hd = samples[br.kM].heading, hold = br.look ?? 2.2;
+  const side = sgn => [eM[0] + a[0] * 9 * sgn + hd[0] * 0.8, eM[1] - dn, eM[2] + a[1] * 9 * sgn + hd[1] * 0.8], front = [eM[0] + hd[0] * 9, eM[1] - dn * 0.5, eM[2] + hd[1] * 9];
+  for (const [dt, l] of [[0.8, ahead(br.kM)], [2.2, side(1)], [hold, side(1)], [1.6, front], [1.6, side(-1)], [hold, side(-1)], [1.8, ahead(br.kM)]]) { t += dt; keys.push([t, eM, l]); }
+  const held = t - mid;
+  for (let k = br.kM + 1; k <= br.kOut; k++) { t += (samples[k].s - samples[k - 1].s) / v((samples[k].s + samples[k - 1].s) / 2); if (k === br.kOut || k <= br.kB || (k - br.kB) % 2 === 0) keys.push([t, eye(samples[k], eyeHeight), ahead(k)]); }
+  return { keys, mid, hold: held, duration: t };
+}
+
+// a view's vantage: on the route before the feature (where the route comes nearest it), within `dist` of it, below it, not on
+// its far side, looking as nearly `along` as the route allows
+function viewStop(plan, v, eyeHeight) {
+  const { samples } = plan, L = v.look, dist = v.dist ?? [20, 90], n2 = q => { const l = Math.hypot(q[0], q[1]) || 1; return [q[0] / l, q[1] / l]; };
+  const al = v.along ? n2(v.along) : null, aw = v.away ? n2(v.away) : null;
+  let kn = 0, dn = Infinity; for (let k = 0; k < samples.length; k++) { const d = Math.hypot(samples[k].p[0] - L[0], samples[k].p[2] - L[2]); if (d < dn) { dn = d; kn = k; } }
+  let best = -1, bs = -Infinity;
+  for (let k = 1; k < kn; k++) {
+    const sm = samples[k], dx = L[0] - sm.p[0], dz = L[2] - sm.p[2], d = Math.hypot(dx, dz);
+    if (d < dist[0] || d > dist[1] || sm.p[1] + eyeHeight > L[1] + 0.5) continue;
+    if (aw && (sm.p[0] - L[0]) * aw[0] + (sm.p[2] - L[2]) * aw[1] > 0) continue;
+    // (in line with the feature, then nearer the middle of the range)
+    const sc = (al ? Math.abs(dx * al[0] + dz * al[1]) / d : 1) - 0.002 * Math.abs(d - (dist[0] + dist[1]) / 2);
+    if (sc > bs) { bs = sc; best = k; }
+  }
+  return best >= 0 ? { ...v, k: best, hold: v.hold ?? 6 } : null;
+}
+
 function eye(sm, h) {
   // on steep ground the eye stands out from the face (a climber leans back off it) as well as up
   const steep = Math.min(1, Math.max(0, (sm.slope - 35) / 40)), up = h * (1 - 0.45 * steep), out = 0.55 * steep;

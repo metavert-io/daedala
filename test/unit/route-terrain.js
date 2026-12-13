@@ -183,3 +183,18 @@ export function mountain({ dx = 1 } = {}) {
   const waypoints = [[-30, 10], [-30, 250], [0, 700], [6, schr], [0, wallFoot - 6], [0, prof.end + 30], [8, ridgeStart + 10], [12, 1490]];
   return { ...G, waypoints, wallFoot, wallEnd: prof.end, ridgeStart, schr };
 }
+
+// two ways down 20 m between walls: straight down a 70 deg step (x near 0), or a detour out to x = out and back where the
+// same 20 m go down gently (for descentCost)
+export function twoWays({ out = 45 } = {}) {
+  const G = grid(-20, 80, 0, 200, 1), H = G.height, Ly = G.layers; Ly.blocked = new Float32Array(G.nx * G.nz);
+  const sm = (a, b, x) => { const t = Math.max(0, Math.min(1, (x - a) / (b - a))); return t * t * (3 - 2 * t); };
+  for (let j = 0; j < G.nz; j++) for (let i = 0; i < G.nx; i++) {
+    const x = G.x(i), z = G.z(j), k = j * G.nx + i;
+    const inA = Math.abs(x) <= 3, inB = (Math.abs(x - out) <= 3 && z >= 40 && z <= 160) || ((Math.abs(z - 40) <= 3 || Math.abs(z - 160) <= 3) && x >= 0 && x <= out + 3);
+    H[k] = 120 - (inA ? 20 * sm(100, 107, z) : 20 * sm(40, 160, z)) + z * 0.02;
+    Ly.surface[k] = SURFACE.snow; Ly.snowDepth[k] = 1.5; Ly.blocked[k] = inA || inB ? 0 : 1;
+  }
+  return { ...G, waypoints: [[0, 10], [0, 190]] };
+}
+

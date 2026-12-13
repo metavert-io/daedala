@@ -88,4 +88,24 @@ export default graph('cornice-bridge', g => {
   });
   g.assert('tapered_and_short_crevasses', tips, { expect: ['point.P.nan == 0', 'detail.tips.atTip == 0', 'detail.tips.points > 100'], values: ['detail.tips'] });
   g.assert('far_bridges_are_light_ribbons', ts, { expect: ['prims > 10', 'prims < 2000', 'point.P.nan == 0'], values: ['prims'] });
+
+  // 5: a designed crossing: a 6 m gap, 100 m long, bridged only where its bridged attribute says (x from -6 to +6), open
+  // either side of it, whatever cover and span would give
+  const designed = g.generate('designed_crevasse', {
+    code: () => {
+      const P: number[] = [], width: number[] = [], depth: number[] = [], bridged: number[] = [], ids: number[] = [];
+      for (let i = 0; i <= 50; i++) { const x = -50 + i * 2; P.push(x, 0, 0); width.push(6); depth.push(35); bridged.push(Math.abs(x) <= 6 ? 1 : 0); ids.push(i); }
+      return { P, polys: [ids], closed: false, attribs: { width: { type: 'f32', data: width }, depth: { type: 'f32', data: depth }, bridged: { type: 'f32', data: bridged } } };
+    },
+  });
+  const db = g.snowbridge('designed_bridge', [designed, level], { cover: 0.1, span: 0.5, holes: 1, sag: 0.09, lip: 1.4, mid: 0.3, seed: 4 });
+  const dspan = g.wrangle('designed_span', db, {
+    reads: ['P', 'span', 'thickness'], writes: {},
+    code: ({ n, P, span, thickness, detail }) => {
+      let x0 = Infinity, x1 = -Infinity, midTop = -1e9, lipTop = -1e9, midT = 0, mc = 0;
+      for (let i = 0; i < n; i++) { const x = P[i * 3]; x0 = Math.min(x0, x); x1 = Math.max(x1, x); if (Math.abs(x) < 3) { if (span[i] > 0.9) { midTop = Math.max(midTop, P[i * 3 + 1]); midT += thickness[i]; mc++; } else if (span[i] < 0.1 && span[i] > 0) lipTop = Math.max(lipTop, P[i * 3 + 1]); } }
+      detail.designed = { x0, x1, sag: lipTop - midTop, mid: mc ? midT / mc : null, bridged: detail.snowbridge.crevasses[0].bridged };
+    },
+  });
+  g.assert('designed_crossing_bridged_where_asked', dspan, { expect: ['detail.designed.x0 > -9', 'detail.designed.x1 < 9', 'detail.designed.x0 < -4', 'detail.designed.x1 > 4', 'detail.designed.sag > 0.3', 'detail.designed.mid < 0.6'], values: ['detail.designed'] });
 });

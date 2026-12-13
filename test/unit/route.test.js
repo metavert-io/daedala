@@ -195,6 +195,78 @@ test('the guided climb: eye at 1.65 m over walking ground, stops with cards, in 
   assert.ok(c.cards.every(x => x.title && x.anchors), 'each card names its section and anchors');
 });
 
+test('the guided climb\'s moments: a snowbridge crossed slowly with a look down into the crevasse both ways', () => {
+  const { G, plan: p } = plan('mountain');
+  p.step = 1;
+  const c = climbKeys(p, { duration: 300, ground: G, bridge: {} });
+  assert.ok(Math.abs(c.duration - 300) < 1, `${c.duration} s, the slow walk included`);
+  for (let k = 1; k < c.keys.length; k++) assert.ok(c.keys[k][0] > c.keys[k - 1][0], 'keys strictly in time order');
+  assert.ok(c.bridge && c.bridge.span >= 2, 'a snowbridge on the line');
+  const bk = c.keys.filter(k => k[3] === 'bridge'), mid = bk.find(k => k[0] >= c.bridge.t - 1e-6), held = bk.filter(k => Math.hypot(k[1][0] - mid[1][0], k[1][1] - mid[1][1], k[1][2] - mid[1][2]) < 1e-6);
+  assert.ok(held[held.length - 1][0] - held[0][0] > 10, 'it pauses in the middle');
+  // the looks: down into the crevasse to either side of the line, by way of the front
+  const sm = p.samples.reduce((b, q) => (Math.hypot(q.p[0] - mid[1][0], q.p[2] - mid[1][2]) < Math.hypot(b.p[0] - mid[1][0], b.p[2] - mid[1][2]) ? q : b)), left = [sm.heading[1], -sm.heading[0]];
+  const sides = held.map(k => ((k[2][0] - k[1][0]) * left[0] + (k[2][2] - k[1][2]) * left[1]) / Math.hypot(k[2][0] - k[1][0], k[2][2] - k[1][2]));
+  assert.ok(sides.some(x => x > 0.7) && sides.some(x => x < -0.7), 'left and right');
+  assert.ok(held.filter(k => k[1][1] - k[2][1] > 5).length >= 4, 'down into it');
+  // slow across: the eye's speed between the near lip and the middle a careful walk
+  const before = bk.filter(k => k[0] < c.bridge.t).slice(-4);
+  for (let k = 1; k < before.length; k++) { const v = Math.hypot(...[0, 1, 2].map(i => before[k][1][i] - before[k - 1][1][i])) / (before[k][0] - before[k - 1][0]); assert.ok(v < 1.3, `${v.toFixed(2)} m/s on the bridge`); }
+  assert.ok(c.cards.some(x => x.kind === 'view' && x.title === 'Snowbridge') && c.captions.some(x => x[1] === 'Snowbridge'), 'a card and a caption');
+});
+
+test('the guided climb\'s moments: the cornice framed from below on its windward side, looking along the ridge', () => {
+  const { G, F, plan: p } = plan('mountain');
+  p.step = 1;
+  const z = F.ridgeStart + 120, look = [22, G.heightAt(20, z) - 0.5, z];
+  const c = climbKeys(p, { duration: 300, views: [{ look, along: [0, 1], away: [1, 0], dist: [20, 90], hold: 6, title: 'Cornice', rows: [['Overhang', '3 m']] }] });
+  const vk = c.keys.filter(k => k[3] === 'view');
+  assert.equal(vk.length, 2);
+  const e = vk[0][1], d = [look[0] - e[0], look[2] - e[2]], l = Math.hypot(...d);
+  assert.ok(l >= 20 && l <= 90, `${l.toFixed(0)} m off`);
+  assert.ok(e[0] < 22 && e[1] < look[1] + 2, 'windward and below');
+  assert.ok(Math.abs(d[1]) / l > Math.cos(35 * Math.PI / 180), 'looking along the ridge');
+  assert.ok(vk[1][0] - vk[0][0] >= 5.9 && vk.every(k => k[2] === look), 'held on it');
+  assert.ok(c.cards.some(x => x.kind === 'view' && x.title === 'Cornice' && x.rows.length));
+  assert.ok(Math.abs(c.duration - 300) < 1);
+});
+
+test('the guided climb\'s moments: at the top a slow full turn, eased, from the way up and a little down to the horizon', () => {
+  const { plan: p } = plan('mountain');
+  p.step = 1;
+  const marks = [{ at: [-30, 0, 250], title: 'The glacier' }, { at: [400, 0, 1490], title: 'East' }, { at: [-400, 0, 1490], title: 'West' }];
+  const c = climbKeys(p, { duration: 300, panorama: { seconds: 28, marks, card: { title: 'From the summit', rows: [['The glacier', 'below']] } } });
+  assert.ok(Math.abs(c.duration - 300) < 1);
+  const pk = c.keys.filter(k => k[3] === 'panorama'), e = pk[0][1];
+  assert.ok(pk.every(k => k[1] === e), 'the eye stands still');
+  assert.ok(Math.abs(pk[pk.length - 2][0] - pk[0][0] - 28) < 0.05, 'a 28 s turn');
+  const yaw = k => Math.atan2(k[2][0] - e[0], -(k[2][2] - e[2])), pitch = k => Math.atan2(e[1] - k[2][1], Math.hypot(k[2][0] - e[0], k[2][2] - e[2])) * 180 / Math.PI;
+  let turned = 0; const steps = [];
+  for (let k = 1; k < pk.length; k++) { let d = yaw(pk[k]) - yaw(pk[k - 1]); d -= 2 * Math.PI * Math.round(d / (2 * Math.PI)); turned += d; steps.push(d / (pk[k][0] - pk[k - 1][0])); }
+  assert.ok(Math.abs(turned - 2 * Math.PI) < 0.02, `turned ${(turned * 180 / Math.PI).toFixed(1)} degrees`);
+  assert.ok(steps.every(v => v >= -1e-9), 'one way round');
+  assert.ok(steps[0] < 0.1 && steps[steps.length - 2] < 0.1 && Math.max(...steps) < 0.4, 'eased in and out, never fast');
+  assert.ok(Math.abs(pitch(pk[0]) - 14) < 0.5 && Math.abs(pitch(pk[pk.length - 1]) - 3) < 0.5, 'down at first, then out');
+  // it starts facing back down the way up (the glacier), and names each mark as it comes round to it
+  const g = p.samples.filter(sm => sm.glacier), gc = [g.reduce((a, sm) => a + sm.p[0], 0) / g.length, g.reduce((a, sm) => a + sm.p[2], 0) / g.length];
+  assert.ok(Math.abs(yaw(pk[0]) - Math.atan2(gc[0] - e[0], -(gc[1] - e[2]))) < 0.01);
+  const caps = c.captions.filter(x => marks.some(m => m.title === x[1]));
+  assert.equal(caps.length, 3);
+  for (const [t, title] of caps) { const m = marks.find(q => q.title === title), k = pk.reduce((b, q) => (Math.abs(q[0] - t) < Math.abs(b[0] - t) ? q : b)); let d = yaw(k) - Math.atan2(m.at[0] - e[0], -(m.at[2] - e[2])); d -= 2 * Math.PI * Math.round(d / (2 * Math.PI)); assert.ok(Math.abs(d) < 0.25, `${title} named facing it (${(d * 180 / Math.PI).toFixed(0)} degrees off)`); }
+  assert.ok(c.cards.some(x => x.kind === 'view' && x.title === 'From the summit'));
+});
+
+test('the guided climb\'s moments: the turn stood at a stand-point off the route\'s end, on what is underfoot there', () => {
+  const { G, plan: p } = plan('mountain');
+  p.step = 1;
+  const end = p.samples[p.samples.length - 1].p, at = [end[0] + 3, end[2] + 2];
+  const c = climbKeys(p, { duration: 300, ground: G, panorama: { at, floor: G.heightAt(at[0], at[1]) + 1.2 } });
+  const pk = c.keys.filter(k => k[3] === 'panorama'), e = pk[pk.length - 1][1];
+  assert.ok(Math.abs(e[0] - at[0]) < 1e-9 && Math.abs(e[2] - at[1]) < 1e-9 && Math.abs(e[1] - (G.heightAt(at[0], at[1]) + 1.2 + 1.65)) < 1e-6, 'eye high over the floor at the stand-point');
+  assert.ok(pk[0][1] === e && pk[0][0] > c.keys.find(k => k[3] === 'panorama')[0] - 1e-9, 'walked there first');
+  assert.ok(Math.abs(c.duration - 300) < 1);
+});
+
 test('route op: the route, its anchors and its fixed lines as geometry, and the rope op hangs the lines', async () => {
   const { values } = await cook(graph('t', g => {
     // the headwall again, built in a fieldwrangle: an approach, a 70 degree face with a ledge, snow above
@@ -243,3 +315,17 @@ test('a crevasse one cell thick running diagonally is never slipped across (no c
   const xs = p.samples.filter(sm => sm.p[2] > 25 && sm.p[2] < 95).map(sm => sm.p[0]);
   assert.ok(Math.min(...xs) < 12 || Math.max(...xs) > 108, 'round an end');
 });
+
+test('descentCost: a 70 deg step is climbed down only without it; with it the line takes the long gentle way, and still climbs up the step', () => {
+  const F = T.twoWays(), G = makeGround(F);
+  const worstDown = p => { let w = 0; for (let k = 1; k < p.samples.length; k++) { const a = p.samples[k - 1], b = p.samples[k], h = Math.hypot(b.p[0] - a.p[0], b.p[2] - a.p[2]); if (h > 0.05) w = Math.max(w, (a.p[1] - b.p[1]) / h); } return Math.atan(w) * 180 / Math.PI; };
+  const maxX = p => Math.max(...p.samples.map(q => q.p[0]));
+  const plain = planRoute(G, { waypoints: F.waypoints }), careful = planRoute(G, { waypoints: F.waypoints, descentCost: 3 });
+  assert.ok(plain.ok && careful.ok);
+  assert.ok(worstDown(plain) > 60 && maxX(plain) < 10, `without it, straight down the step (${worstDown(plain).toFixed(0)} deg)`);
+  assert.ok(worstDown(careful) < 30 && maxX(careful) > 40, `with it, the gentle way round (${worstDown(careful).toFixed(0)} deg, out to x ${maxX(careful).toFixed(0)})`);
+  // (going up, the step is no dearer: the line still climbs it)
+  const up = planRoute(G, { waypoints: [...F.waypoints].reverse(), descentCost: 3 });
+  assert.ok(up.ok && maxX(up) < 10, 'up the step all the same');
+});
+

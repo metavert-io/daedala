@@ -237,7 +237,9 @@ with `daedala guide 5`). This skill is the short version; where they differ, the
   polylines) storm by storm in sections, joined as a signed distance and meshed: points carry strata, crack, grow and root
   (a page grows them in a time-lapse by mixing root to P at `grow`). `snowbridge` spans crevasse polylines (width, depth):
   thick at the lips, thin and sagging mid-span, wide gaps bridged less, some holed; points carry thickness (thin snow glows
-  blue), span, hole. Both are heavy at small voxels (0.15 to 0.3 m): decimate for distance.
+  blue), span, hole. Both are heavy at small voxels (0.15 to 0.3 m): decimate for distance. A designed crossing: give the
+  crevasse polyline a `bridged` point attribute (1 over the bridge, 0 elsewhere) and only that stretch is bridged, the gap
+  open either side of it, whatever `cover` and `span` say.
 - **Rime and the snow's look:** `rime` grows rime thickness into the wind on meshes (Makkonen: E w V t / rho; thin things
   catch more); `daedala/nodes/snow`: `snowShading({ position, normal, color, roughness, cover, depth, crust, slab, wind })`
   (powder, crust with sastrugi, slab, glints as polished facets lit by the scene, subsurface blue) and `rimeShading` (white
@@ -534,6 +536,15 @@ with `daedala guide 5`). This skill is the short version; where they differ, the
   with crushed grooves, `joints` as cracks and gullies, roughness), surface nets, wound outward, meeting
   the ground at the box's sides; draw the ground sunk by its `faceSink` layer under it. Points carry ledge, overhang, crack,
   bed, steep (for lichen on ledges, ice in cracks, wet streaks).
+- **Close-up rock and its ice along a route:** `crag` takes a face's coarse signed distance (an `sdf` volume), a path (the
+  route up the face) and optionally a mask (a rockface's `faceSink`), and meshes craggy, jointed rock near the path in levels
+  of detail (`lods: [{ dx, reach }]`): blocks cut by the beds and two joint sets (joints staggered bed to bed), each with a
+  planar face set out or back (`relief`, `swell`), corners cut (`chamfer`), some fallen out (`missing`: niches, roofs),
+  cracks floored `crackDepth` down; water ice in flows traced down the fall line (gathering in gullies and corners), wet
+  rock round them. Points: N, ice (m), wet, crack, recess, proud, block, edge, gone; prims: lod, s (along the path), side.
+  `detail.crag` holds the field's settings, path and flows: `daedala/solvers/crag`'s `cragField` over the same base gives
+  the same surface anywhere (put anchors and ropes on it), and its drips feed `icicles`. Mesh only near the path (cells
+  grow with reach x length / dx^2); draw one level per place.
 - **Terrain:** `erode` (rain and slumping) keeps mass exactly; set `seaLevel` so rivers end somewhere. `shortestpath` routes
   rivers, veins or cracks over a mesh; `subdivide` first if the mesh is coarse or uneven.
 - **Particles:** `mpm` particles can be held until a `release` time and blown by `wind`; `floorFriction` sets the ground.

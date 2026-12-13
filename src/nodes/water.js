@@ -18,7 +18,8 @@
 //   three's depth buffers (standard, reversed, logarithmic). In a transparent material it reads the opaque scene's depth.
 // screenReflection({ positionView, normalView | directionView, steps = 20, maxDistance = 250, thickness = 3, color }) ->
 //   { color: vec3, hit: float 0..1 }: the reflected ray marched through the depth buffer in view space (each step farther
-//   than the last, then a few halvings at the crossing); hit fades at the screen's edges and with distance. color(uv) reads
+//   than the last; a hit only where the ray crosses from in front of the scene to behind it by less than `thickness`, then
+//   a few halvings at the crossing); hit fades at the screen's edges and with distance. color(uv) reads
 //   the scene's colour (default: three's viewportSharedTexture). For water give directionView yourself, kept above the
 //   surface's plane: a ripple can tilt a ray down into the bed, which the depth buffer holds under the water.
 // waterBody({ medium, path, depth }) -> { transmit: vec3, body: vec3 }: what the water lets through along a path of
@@ -106,13 +107,15 @@ const toScreen = q => { const c = cameraProjectionMatrix.mul(vec4(q, 1)), n = c.
 export function screenReflection({ positionView, normalView = null, directionView = null, steps = 20, maxDistance = 250, thickness = 3, color = uv => viewportSharedTexture(uv).rgb }) {
   const r = Fn(() => {
     const P = positionView, R = directionView ? normalize(directionView) : normalize(reflect(normalize(P), normalView));
-    const t = float(0.6).toVar(), tPrev = float(0).toVar(), hit = float(0).toVar(), uvHit = vec2(0).toVar();
+    const t = float(0.6).toVar(), tPrev = float(0).toVar(), hit = float(0).toVar(), uvHit = vec2(0).toVar(), wasFront = float(1).toVar();
     const grow = Math.pow(maxDistance / 0.6, 1 / steps);
     Loop(steps, () => {
       const Q = P.add(R.mul(t)), uv = toScreen(Q);
       If(uv.x.lessThan(0).or(uv.x.greaterThan(1)).or(uv.y.lessThan(0)).or(uv.y.greaterThan(1)).or(Q.z.greaterThan(-0.05)), () => { Break(); });
       const sz = sceneViewZ(uv), behind = sz.sub(Q.z);
-      If(behind.greaterThan(0).and(behind.lessThan(max(thickness, t.mul(0.08)))), () => {
+      // (a crossing only: in front at the last step, behind now, and not by more than the surface could be thick, else the
+      // ray has passed under something rather than into it)
+      If(behind.greaterThan(0).and(wasFront.greaterThan(0.5)).and(behind.lessThan(max(thickness, t.mul(0.04)))), () => {
         // (halve back to the crossing)
         const lo = tPrev.toVar(), hi = t.toVar();
         Loop(4, () => { const m = lo.add(hi).mul(0.5), Qm = P.add(R.mul(m)), bm = sceneViewZ(toScreen(Qm)).sub(Qm.z); If(bm.greaterThan(0), () => { hi.assign(m); }).Else(() => { lo.assign(m); }); });
@@ -120,6 +123,7 @@ export function screenReflection({ positionView, normalView = null, directionVie
         uvHit.assign(uvh); hit.assign(smoothstep(0, 0.08, edge).mul(smoothstep(maxDistance, maxDistance * 0.5, hi)));
         Break();
       });
+      wasFront.assign(select(behind.lessThan(0), float(1), float(0)));
       tPrev.assign(t); t.mulAssign(grow);
     });
     return vec4(color(uvHit), hit);

@@ -8,7 +8,7 @@ JSON schema that agents read before they write (`daedala describe --json`), and 
 with a hint. The GPU solvers (shallow water, smoke, fire, sand and snow, 3D liquid, cloth, flocks, erosion and more) are
 three.js TSL that runs headless in Node through Dawn to bake, and live in the browser from the same module.
 
-https://github.com/user-attachments/assets/1b19af01-6f1b-4624-abc4-b2ac541b86d4
+https://github.com/user-attachments/assets/56002f28-2b3e-474c-b8bc-3460c3e98803
 
 ## Quick start
 

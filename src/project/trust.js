@@ -30,19 +30,22 @@ import { daedalaHome, ensureHome } from './home.js';
 import { MANIFEST, findProjectRoot } from './manifest.js';
 import { gitInfo, loadRegistry, registryFile, worktreesOf } from './registry.js';
 import { declaredSource, looseAllowed, runBox } from './context.js';
-import { confine, forgetLinkedState, readFileIn, readJsonInOrNull } from './confine.js';
+import { confine, forgetLinkedState, isInside, readFileIn, readJsonInOrNull, realish } from './confine.js';
 
 export const TRUST_FILE = 'projects.trust.json';
 export const projectTrustFile = () => join(daedalaHome(), TRUST_FILE);
 // Daedala's own folder: what ships with it (examples, test scenes) is trusted as part of the install
 const OWN = (() => { const p = fileURLToPath(new URL('../..', import.meta.url)).replace(/[\\/]$/, ''); try { return realpathSync(p); } catch { return p; } })();
-const real = p => { const abs = resolve(p); try { return realpathSync(abs); } catch { return abs; } };
+// where a path really is, the kernel's way, a path not there yet and a dangling link included (confine.js realish); a loop
+// of links is a DaedalaError 'bad_link', which refuses whatever asked
+const real = p => realish(p);
 // What ships with Daedala: its own folder, and what is in its examples/ and test/ folders. A folder someone puts
 // anywhere else inside a Daedala checkout is a project like any other, and so is a package installed under one of them
 // (examples/<x>/node_modules/<pkg>, after an `npm install` in an example): what npm put there never shipped with Daedala.
 const SHIPPED = ['examples', 'test'].map(d => join(OWN, d));
 export const isBuiltin = dir => {
-  const r = real(dir);
+  let r;
+  try { r = real(dir); } catch { return false; }
   if (r === OWN) return true;
   return SHIPPED.some(d => (r === d || r.startsWith(d + sep)) && !relative(OWN, r).split(sep).includes('node_modules'));
 };
@@ -59,6 +62,7 @@ export const isBuiltin = dir => {
 const OTHER_MARKERS = ['daedala.plugins.json', 'package.json'];
 export function trustRootOf(start) {
   if (!start) return null;
+  // (where it really is, a file not there yet too: every folder above is then a real one, and so is every candidate)
   let dir = real(start);
   try { if (!statSync(dir).isDirectory()) dir = dirname(dir); } catch { dir = dirname(dir); }
   const manifest = findProjectRoot(dir);
@@ -72,7 +76,7 @@ export function trustRootOf(start) {
   try { for (const p of loadRegistry().projects) { const r = real(p.dir); if (holds(r) && (!registered || r.length > registered.length)) registered = r; } } catch { /* no registry */ }
   try { for (const r of Object.keys(readProjectTrust().projects)) if (holds(r) && (!vouched || r.length > vouched.length)) vouched = r; } catch { /* no trust store */ }
   // every candidate is a folder holding `dir` (real paths): the longest is the deepest
-  return [manifest ? real(manifest) : null, marker, registered, vouched, packageFloor(dir)].filter(Boolean).sort((a, b) => b.length - a.length)[0] ?? null;
+  return [manifest, marker, registered, vouched, packageFloor(dir)].filter(Boolean).map(real).sort((a, b) => b.length - a.length)[0] ?? null;
 }
 
 // The installed package a folder is in: the deepest node_modules/<name> (or node_modules/@scope/<name>) holding it, or the
@@ -96,12 +100,13 @@ export function packageFloor(dir) {
 // null) is its author's, and is not checked here. Returns the trust state, or null when nothing was checked.
 export function assertRunnable(path, { via = declaredSource(), what = 'its code', box = runBox() } = {}) {
   if (!via) return null;
-  const at = real(path);
-  if (box && !(at === real(box) || at.startsWith(real(box) + sep))) throw new DaedalaError('outside_root', `${at} is outside this MCP server's root (${box}), so it does not run.`, { hint: 'Paths through MCP, links followed, stay inside the root the user started `daedala mcp --root <dir>` with.' });
+  // where it really is (a file not there yet, under a link to somewhere else, is there), and the root the same way
+  const at = real(path), b = box ? real(box) : null;
+  if (b && !isInside(b, at)) throw new DaedalaError('outside_root', `${at} is outside this MCP server's root (${box}), so it does not run.`, { hint: 'Paths through MCP, links followed, stay inside the root the user started `daedala mcp --root <dir>` with.' });
   const root = trustRootOf(at);
   // through MCP, the project that decides must be inside the root too: a project above the root neither vouches for what
   // is in it nor has its own files read to say why not (its fingerprint and review are never computed here)
-  if (box && root && !(root === real(box) || root.startsWith(real(box) + sep))) throw new DaedalaError('outside_root', `${at} belongs to the project ${root}, which is outside this MCP server's root (${box}), so it does not run.`, { hint: 'Start `daedala mcp --root <dir>` at the project (the folder with its daedala.json or package.json), or run it from the command line.' });
+  if (b && root && !isInside(b, root)) throw new DaedalaError('outside_root', `${at} belongs to the project ${root}, which is outside this MCP server's root (${box}), so it does not run.`, { hint: 'Start `daedala mcp --root <dir>` at the project (the folder with its daedala.json or package.json), or run it from the command line.' });
   if (root) return requireTrusted(root, { what });
   if (via === 'cli' && looseAllowed()) return null;
   throw new DaedalaError('loose_file', `${at} is in no project, so ${what} does not run${via === 'cli' ? ' unless you say so' : ''}.`, { hint: via === 'cli' ? 'Run it anyway with --allow-loose, or trust the folder that holds it: `daedala project trust <dir>`.' : 'A file in no project never runs through MCP or the console: trust its folder in a terminal (`daedala project trust <dir>`) first.' });

@@ -245,7 +245,7 @@ export function planFor(root, { box = runBox() } = {}) {
       let at = null;
       try { at = realish(p); } catch (err) { stop('broken', { code: err.code ?? 'bad_link', message: err.message, hint: err.hint }); continue; }
       if (!isInside(realish(root), at)) {
-        const why = runnableProblem(at, { what: 'its plugins' });
+        const why = runnableProblem(at, { what: 'its plugins', box });
         if (why) { stop(['project_untrusted', 'project_changed'].includes(why.code) ? 'untrusted' : 'broken', { code: why.code, message: `${source.path} is a link to ${at}, outside the project: ${why.message}`, hint: why.hint }); continue; }
       }
       if (!existsSync(p)) { stop('broken', { code: 'plugin_missing', message: `${source.path} is a link to ${at}, which is not there.`, hint: 'Remove the link, or put the plugin there.' }); continue; }
@@ -273,7 +273,7 @@ export function planFor(root, { box = runBox() } = {}) {
         Object.assign(e, { status: 'broken', problem: { code: 'outside_root', message: `${e.source?.path ?? e.dir} leads to ${realish(e.entry)}, outside this MCP server's root (${box}), so it is not looked at or loaded through MCP.`, hint: 'Keep a project\'s plugins inside it, or use the command line.' } });
         delete e.entry; delete e.dir; continue;
       }
-      const why = runnableProblem(e.entry, { what: 'its plugins' });
+      const why = runnableProblem(e.entry, { what: 'its plugins', box });
       if (why) { Object.assign(e, { status: ['project_untrusted', 'project_changed'].includes(why.code) ? 'untrusted' : 'broken', problem: { code: why.code, message: why.message, hint: why.hint } }); delete e.entry; }
     }
   }

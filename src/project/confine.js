@@ -22,29 +22,45 @@
 // package.json). appendPlainFile is how a state file is added to (the run log): it creates or opens exactly the path it is
 // given, never through a link at its last step and never a pipe or a device. test/unit/security-fs-inventory.test.js fails
 // when a raw read or write appears anywhere else in src/ without a reason.
-import { closeSync, constants, fstatSync, lstatSync, openSync, readFileSync, readlinkSync, readSync, realpathSync, writeSync } from 'node:fs';
-import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
+import { closeSync, constants, fstatSync, lstatSync, openSync, readFileSync, readlinkSync, readSync, writeSync } from 'node:fs';
+import { dirname, isAbsolute, join, parse as parsePath, relative, resolve, sep } from 'node:path';
 import { DaedalaError } from '../errors.js';
 import { runBox } from './context.js';
 import { daedalaHome } from './home.js';
 import { projectTrust, trustRootOf } from './trust.js';
 
-// A path with links followed as far as it exists: a file not written yet is its nearest folder's real path, then the rest.
-// A link whose target is not there (a dangling link) is followed too, to where it leads, since that is where a file
-// written through it would land: a project's `.daedala/log.jsonl -> /elsewhere/new-file` is /elsewhere/new-file, never a
-// path inside the project. At most LINK_HOPS links are followed; more (a loop) is a DaedalaError 'bad_link'.
+// Where a path really is, the way the kernel would follow it: each component left to right from the root, every link
+// followed where it is met (its target read and walked in its place, relative to the folder the walk is really in), and a
+// `..` taken from the folder the walk has reached, after the links before it, never by cutting the text (`sym/..` is the
+// parent of where `sym` leads, not the folder holding `sym`). A component that is not there is taken as a folder that will
+// be made (so a file not written yet is its real folder, then its name), and a link whose target is not there (a dangling
+// link) is followed to where it leads, since that is where a file written through it would land. At most LINK_HOPS links
+// are followed; more (a loop) is a DaedalaError 'bad_link'. A relative path is from the working folder, its `..` kept for
+// the walk.
 const LINK_HOPS = 40;
-export function realish(p, hops = 0) {
-  const abs = resolve(p);
-  try { return realpathSync(abs); } catch { /* not all there: below */ }
-  let st = null;
-  try { st = lstatSync(abs); } catch { /* nothing at this name */ }
-  if (st?.isSymbolicLink()) {
-    if (hops >= LINK_HOPS) throw new DaedalaError('bad_link', `${abs} goes through more than ${LINK_HOPS} symbolic links (a loop), so it is not used.`, { hint: 'Replace the links with the file or folder itself.' });
-    return realish(resolve(dirname(abs), readlinkSync(abs)), hops + 1);
+const SPLIT = process.platform === 'win32' ? /[\\/]+/ : /\/+/;
+const rootOf = p => parsePath(p).root || sep;
+export function realish(p) {
+  const raw = String(p), abs = isAbsolute(raw) ? raw : `${process.cwd()}${sep}${raw}`;
+  let cur = rootOf(abs), hops = 0;
+  const queue = abs.slice(cur.length).split(SPLIT);
+  while (queue.length) {
+    const seg = queue.shift();
+    if (!seg || seg === '.') continue;
+    if (seg === '..') { cur = dirname(cur); continue; }
+    const next = join(cur, seg);
+    let st = null;
+    try { st = lstatSync(next); } catch { /* not there (or not a folder on the way): taken as one to be made */ }
+    if (st?.isSymbolicLink()) {
+      if (++hops > LINK_HOPS) throw new DaedalaError('bad_link', `${abs} goes through more than ${LINK_HOPS} symbolic links (a loop), so it is not used.`, { hint: 'Replace the links with the file or folder itself.' });
+      const target = readlinkSync(next);
+      if (isAbsolute(target)) cur = rootOf(target);
+      queue.unshift(...target.slice(isAbsolute(target) ? rootOf(target).length : 0).split(SPLIT));
+      continue;
+    }
+    cur = next;
   }
-  const up = dirname(abs);
-  return up === abs ? abs : join(realish(up, hops), basename(abs));
+  return cur;
 }
 export const isInside = (root, p) => { const r = relative(root, p); return r === '' || (r !== '..' && !r.startsWith(`..${sep}`) && !isAbsolute(r)); };
 
@@ -67,7 +83,8 @@ export const forgetLinkedState = () => linkedCache.clear();
 //   linked: a link out of the project is followed when the project is trusted and the call is not boxed outside it (state)
 //   code:   the error code for leaving the project (default 'outside_project')
 export function confine(root, path, { what = 'This file', box = runBox(), linked = false, code = 'outside_project', hint } = {}) {
-  const realRoot = realish(root), abs = resolve(root, String(path)), at = realish(abs);
+  // (the path as named, its `..` left for realish to take where the walk really is: never cut out of the text first)
+  const realRoot = realish(root), abs = isAbsolute(String(path)) ? String(path) : `${resolve(root)}${sep}${path}`, at = realish(abs);
   if (box) {
     const b = realish(box);
     if (!isInside(b, at)) throw new DaedalaError('outside_root', `${what} (${abs}) ${at !== abs ? `leads to ${at}, ` : 'is '}outside this MCP server's root (${b}), so it is not read or written.`, { hint: 'Through MCP, every file Daedala touches stays inside the root the user started `daedala mcp --root <dir>` with, links followed. Keep the project\'s files (and its .daedala folder) inside it, or use the command line.' });

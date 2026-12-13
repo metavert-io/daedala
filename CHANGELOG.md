@@ -52,6 +52,22 @@ A sixth audit found six more, now closed:
 - **Worktrees** are listed (and opened by the console) only when git made them: the worktree's `.git` file and the
   repository's entry point at each other.
 
+A seventh audit found five more, now closed:
+
+- **Paths are followed the way the operating system follows them.** One name at a time from the left: a link's target
+  from the folder really reached, and a `..` after the link before it, never by cutting the text (`sym/..` is the parent
+  of where `sym` leads). A path that used to pass a check on its text while the system took it elsewhere (a plugin
+  command's `--out` through MCP, `daedala test` on `link/../..`) is now checked where it really goes.
+- **Commands use what was checked.** Through MCP, every path a call names is replaced by where it really is before the
+  command runs; `daedala test`, `graph`, `cook`, `inspect`, `render` and `params` use the scene or folder as resolved and
+  checked, and list only that folder; render and page shots write to the folder as resolved.
+- **Through MCP, a file not there yet** under a link to a project outside the root belongs to that project: refused,
+  and nothing of that project read. Every candidate for the project that decides is resolved the same way.
+- **glTF:** at most 256 buffers; each buffer file read once; the model, its buffer files and its data: URIs share one
+  budget of 1 GB, counted before each is read.
+- **`cache --prune --stale`:** a project's copy of Daedala's `src` (and the folder holding it) is confined to the project
+  as the copy is, and must be a folder.
+
 ## [0.1.0] - 2026-12-13
 
 The first public release.

@@ -68,24 +68,28 @@ export async function thumbnailFromPage(root, { url, out, alt } = {}) {
   const abs = resolve(root, rel);
   // inside the project once links are followed, a dangling one included (the browser writes the picture there: a link must
   // not send it elsewhere), and not a link itself (the shot writes to the name it is given)
-  if (!abs.startsWith(resolve(root) + sep) || !realish(abs).startsWith(realish(resolve(root)) + sep)) throw new DaedalaError('usage', `--out ${rel} must be inside the project.`);
+  // and the shot is then taken to that checked place, never to the name again
+  if (!abs.startsWith(resolve(root) + sep)) throw new DaedalaError('usage', `--out ${rel} must be inside the project.`);
   let isLink = false;
   try { isLink = lstatSync(abs).isSymbolicLink(); } catch { /* not there yet */ }
   if (isLink) throw new DaedalaError('usage', `--out ${rel} is a symbolic link: the picture is not written through it.`, { hint: 'Delete the link, or name another file.' });
+  let at;
+  try { at = realish(abs); } catch { at = null; }
+  if (!at || !at.startsWith(realish(resolve(root)) + sep)) throw new DaedalaError('usage', `--out ${rel} must be inside the project.`);
   let used;
   if (page.shot) {
     const sh = shotCommand(page.shot);
-    const r = await run(sh.file, sh.args, { cwd: root, shell: sh.shell, env: { ...process.env, DAEDALA_SHOT_URL: target, DAEDALA_SHOT_OUT: abs } });
+    const r = await run(sh.file, sh.args, { cwd: root, shell: sh.shell, env: { ...process.env, DAEDALA_SHOT_URL: target, DAEDALA_SHOT_OUT: at } });
     if (r.code !== 0) throw new DaedalaError('shot_failed', `The page's shot command (${page.shot}) failed.`, { hint: r.err.split('\n').filter(Boolean).slice(-3).join(' ') || 'Run it yourself in the project to see why.' });
     used = 'page.shot';
   } else {
     const chrome = findChrome();
     if (!chrome) throw new DaedalaError('no_browser', 'No Chrome or Chromium was found to take the picture with.', { hint: 'Add a "shot" command to daedala.json\'s page, or set CHROME_PATH.' });
-    const r = await run(chrome, ['--headless=new', '--hide-scrollbars', '--no-first-run', `--window-size=${THUMB_SIZE.width},${THUMB_SIZE.height}`, '--virtual-time-budget=8000', `--screenshot=${abs}`, target], { cwd: root });
-    if (r.code !== 0 || !existsSync(abs)) throw new DaedalaError('shot_failed', 'The browser could not take the picture.', { hint: r.err.split('\n').filter(Boolean).slice(-2).join(' ') || 'Try the page in a browser.' });
+    const r = await run(chrome, ['--headless=new', '--hide-scrollbars', '--no-first-run', `--window-size=${THUMB_SIZE.width},${THUMB_SIZE.height}`, '--virtual-time-budget=8000', `--screenshot=${at}`, target], { cwd: root });
+    if (r.code !== 0 || !existsSync(at)) throw new DaedalaError('shot_failed', 'The browser could not take the picture.', { hint: r.err.split('\n').filter(Boolean).slice(-2).join(' ') || 'Try the page in a browser.' });
     used = 'chrome';
   }
-  const img = imageInfo(abs);
+  const img = imageInfo(at);
   if (!img) throw new DaedalaError('shot_failed', `${rel} is not a picture after the shot.`, { hint: 'Check the shot command writes a PNG, JPEG or WebP to its <out.png> argument.' });
   const prev = thumbnailSpec(manifest);
   const thumbnail = { src: relative(root, abs).split(sep).join('/'), alt: alt ?? prev?.alt ?? `${manifest.title ?? manifest.name}: its page` };

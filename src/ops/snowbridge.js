@@ -32,6 +32,10 @@ const snowbridge = {
     holes: { type: 'number', default: 0.25, min: 0, max: 1, doc: 'Share of bridged stretches with a hole where part has fallen in.' },
     overlap: { type: 'number', default: 1.2, min: 0, doc: 'How far the bridge runs onto each lip, m (it merges into the snow there).' },
     voxel: { type: 'number', default: 0.15, min: 0.03, max: 1, doc: 'Mesh voxel, m.' },
+    minWidth: { type: 'number', default: 0.2, min: 0, doc: 'Gaps narrower than this (m) are snowed over without a bridge (crevasses taper to nothing at their tips).' },
+    mode: { type: 'enum', values: ['sdf', 'strip'], default: 'sdf', doc: "'sdf': the full slab (top, underside, broken edges, holes), meshed from a signed distance; 'strip': only the sagging top as a ribbon a few triangles across, for bridges seen from afar (a level of detail)." },
+    stretch: { type: 'number', default: 25, min: 1, doc: 'Length scale of the bridged and open stretches along a crevasse, m.' },
+    stripStep: { type: 'number', default: 2, min: 0.2, doc: "'strip': distance between the ribbon's rows along a bridge, m." },
     seed: { type: 'int', default: 1 },
   },
   reads: ['curves: P, width, depth', 'field: height?, deposit?'], writes: ['polygons with points: thickness, span, hole, bridge', 'detail.snowbridge'],
@@ -64,8 +68,11 @@ const snowbridge = {
       const wMax = Math.max(...ids.map(q => W[q]));
       const bridged = d => {
         const q = along(d), supply = dep ? Math.min(1, (dep(q.x, q.z) / Math.max(depMax, 1e-9)) * 1.5 + 0.2) : 1;
+        // (a crack under minWidth is just snowed over: no bridge to build; crevasses taper to that at their tips)
+        if (!(q.w >= s.minWidth)) return 0;
         const want = s.cover * supply * (q.w <= s.span ? 1 : Math.exp(-(q.w - s.span) / s.span));
-        return fbm3(d / 9, p * 3.7, 0.3, { seed: s.seed, octaves: 2 }) * 1.6 + 0.5 < want * 1.4 ? 1 : 0;
+        // (long stretches bridged or open, as drift fills a crevasse from where it collects: noise over tens of metres)
+        return fbm3(d / s.stretch, p * 3.7, 0.3, { seed: s.seed, octaves: 2 }) * 1.6 + 0.5 < want * 1.4 ? 1 : 0;
       };
       // holes: per bridged stretch, maybe one, an ellipse somewhere mid-span
       const NSd = Math.ceil(len / V) + 1;
@@ -74,10 +81,35 @@ const snowbridge = {
       const holes = [];
       for (const [d0, d1] of stretches) if (R() < s.holes && d1 - d0 > 2) {
         const at = d0 + (d1 - d0) * (0.3 + 0.4 * R()), q = along(at);
-        holes.push({ d: at, x: (R() - 0.5) * 0.4, rs: Math.min((d1 - d0) * 0.3, q.w * (0.4 + 0.5 * R())), rn: 0.25 + 0.3 * R() });
+        const h = { d: at, x: (R() - 0.5) * 0.4, rs: Math.min((d1 - d0) * 0.3, q.w * (0.4 + 0.5 * R())), rn: 0.25 + 0.3 * R() };
+        if (q.w >= 0.6 && h.rs >= 0.3) holes.push(h);
       }
       report.push({ crevasse: p, length: len, width: wMax, bridged: stretches.map(([u, v]) => [+u.toFixed(2), +v.toFixed(2)]), holes: holes.length });
       if (!stretches.length) continue;
+      if (s.mode === 'strip') {
+        // the far version: the top only, rows across the gap (lip overlap, lip, middle, lip, lip overlap), sagging
+        for (const [d0, d1] of stretches) {
+          const rows = Math.max(2, Math.ceil((d1 - d0) / s.stripStep) + 1), base = outP.length / 3;
+          for (let r = 0; r < rows; r++) {
+            const d = d0 + (d1 - d0) * r / (rows - 1), q = along(d), nx = -q.tz, nz = q.tx, hw = q.w / 2 + 0.3;
+            const hR = hAt ? hAt(q.x + nx * hw, q.z + nz * hw) : q.y, hL = hAt ? hAt(q.x - nx * hw, q.z - nz * hw) : q.y;
+            const wq = Math.max(q.w, V), end = Math.min(1, Math.min(d - d0, d1 - d) / 0.8);
+            for (const a of [-1.5, -1, 0, 1, 1.5]) {
+              const n = a * wq / 2 + (Math.abs(a) > 1 ? Math.sign(a) * (s.overlap - wq / 4) : 0), xs = Math.min(1, Math.abs(a));
+              const pr = bridgeProfile(wq, xs, { lip: s.lip, mid: s.mid, sag: s.sag });
+              // (from lip to lip in a straight line less the sag; past the lips, on the ground)
+              const y = Math.abs(a) > 1 && hAt ? hAt(q.x + nx * n * end, q.z + nz * n * end) : hL + (hR - hL) * (a + 1) / 2 - pr.sag;
+              outP.push(q.x + nx * n * end, y, q.z + nz * n * end);
+              aThick.push(pr.thickness); aSpan.push(1 - xs); aHole.push(0); aBridge.push(p);
+            }
+          }
+          for (let r = 0; r + 1 < rows; r++) for (let c2 = 0; c2 < 4; c2++) {
+            const a = base + r * 5 + c2, b = a + 1, c3 = a + 5, d3 = a + 6;
+            outT.push(a, b, c3, b, d3, c3);   // (facing up: across x along)
+          }
+        }
+        continue;
+      }
       // the slab's signed distance in the crevasse's frame: x along (s), y up (v, from the lips' height), z across (n)
       const half = wMax / 2 + s.overlap + 2 * V, vTop = 1.5, vBot = -(s.sag * wMax + s.lip + 1);
       for (const [d0, d1] of stretches) {
@@ -89,26 +121,29 @@ const snowbridge = {
           const d = Math.min(len, Math.max(0, S0 + i * V)), q = along(d);
           // the lips' height: the ground's either side, else the centreline's own
           const nx = -q.tz, nz = q.tx, hw = q.w / 2 + 0.3;
-          const lipY = hAt ? Math.max(hAt(q.x + nx * hw, q.z + nz * hw), hAt(q.x - nx * hw, q.z - nz * hw)) : q.y;
+          const hR = hAt ? hAt(q.x + nx * hw, q.z + nz * hw) : q.y, hL = hAt ? hAt(q.x - nx * hw, q.z - nz * hw) : q.y, lipY = Math.max(hL, hR);
           frame.push({ ...q, nx, nz, lipY });
           // how far into the stretch (rounded ends)
           const endFade = Math.min(S0 + i * V - d0, d1 - (S0 + i * V));
           for (let k = 0; k < NN; k++) {
-            const n = -half + k * V, xs = Math.min(1, Math.abs(n) / Math.max(q.w / 2, 0.05));
-            const pr = bridgeProfile(q.w, xs, { lip: s.lip, mid: s.mid, sag: s.sag });
+            const wq = Math.max(q.w, V), n = -half + k * V, xs = Math.min(1, Math.abs(n) / (wq / 2));
+            const pr = bridgeProfile(wq, xs, { lip: s.lip, mid: s.mid, sag: s.sag });
             const wob = 0.06 * fbm3(d / 1.3, n / 1.3, p, { seed: s.seed + 5, octaves: 2 });
-            const top = -pr.sag + wob, bot = top - pr.thickness;
+            // the top: lip to lip in a straight line less the sag, and on the ground past the lips (relative to lipY)
+            const across = hL + (hR - hL) * Math.min(1, Math.max(0, (n + wq / 2) / wq)) - lipY;
+            const onGround = hAt && Math.abs(n) > wq / 2 ? hAt(q.x + nx * n, q.z + nz * n) - lipY : across;
+            const top = (Math.abs(n) > wq / 2 ? onGround : across - pr.sag) + wob, bot = top - pr.thickness;
             for (let j = 0; j < NV; j++) {
               const v = vBot + j * V;
               let val = Math.max(v - top, bot - v);                       // the slab, between its underside and top
-              val = Math.max(val, Math.abs(n) - (q.w / 2 + s.overlap));   // onto the lips no further than overlap
+              val = Math.max(val, Math.abs(n) - (wq / 2 + s.overlap));   // onto the lips no further than overlap
               val = Math.max(val, -endFade);                               // rounded off at the stretch's ends
               for (const h of holes) {
                 if (h.d < d0 || h.d > d1) continue;
-                const e = Math.hypot((S0 + i * V - h.d) / h.rs, (n / (q.w / 2) - h.x) / h.rn) - 1;
-                val = Math.max(val, -e * Math.min(h.rs, q.w * h.rn / 2) - 0.08 * fbm3(d * 2, n * 2, 7, { seed: s.seed + 9 }));
+                const e = Math.hypot((S0 + i * V - h.d) / h.rs, (n / (wq / 2) - h.x) / h.rn) - 1;
+                val = Math.max(val, -e * Math.min(h.rs, wq * h.rn / 2) - 0.08 * fbm3(d * 2, n * 2, 7, { seed: s.seed + 9 }));
               }
-              sd[i + NS * (j + NV * k)] = val;
+              sd[i + NS * (j + NV * k)] = Number.isFinite(val) ? val : 1;
             }
           }
         }
@@ -117,9 +152,9 @@ const snowbridge = {
           const sv = m.P[q * 3], v = m.P[q * 3 + 1], n = m.P[q * 3 + 2];
           const i = Math.max(0, Math.min(NS - 1, Math.round((sv - S0) / V))), f = frame[i];
           outP.push(f.x + f.tx * (sv - (S0 + i * V)) + f.nx * n, f.lipY + v, f.z + f.tz * (sv - (S0 + i * V)) + f.nz * n);
-          const xs = Math.min(1, Math.abs(n) / Math.max(f.w / 2, 0.05)), pr = bridgeProfile(f.w, xs, { lip: s.lip, mid: s.mid, sag: s.sag });
+          const fw = Math.max(f.w, V), xs = Math.min(1, Math.abs(n) / (fw / 2)), pr = bridgeProfile(fw, xs, { lip: s.lip, mid: s.mid, sag: s.sag });
           aThick.push(pr.thickness); aSpan.push(1 - xs);
-          let hole = 0; for (const h of holes) { const e = Math.hypot((sv - h.d) / h.rs, (n / (f.w / 2) - h.x) / h.rn); if (e < 1.35) hole = Math.max(hole, 1 - Math.max(0, e - 0.9) / 0.45); }
+          let hole = 0; for (const h of holes) { const e = Math.hypot((sv - h.d) / h.rs, (n / (fw / 2) - h.x) / h.rn); if (e < 1.35) hole = Math.max(hole, 1 - Math.max(0, e - 0.9) / 0.45); }
           aHole.push(hole); aBridge.push(p);
         }
         // (along, up, across) = (T, y, T x y) is right-handed: the winding stays

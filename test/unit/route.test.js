@@ -28,6 +28,7 @@ test('headwall: the face is climbed in pitches no longer than 55 m, belays at le
   assert.deepEqual(p.report.unsound, [], 'every anchor on ground that holds its kind');
   const rockPieces = p.anchors.filter(a => a.groundKind === 'rock' && a.role !== 'marker' && a.kind !== 'station');
   assert.ok(rockPieces.every(a => ['bolt', 'piton', 'sling'].includes(a.kind)), 'rock takes bolts, pitons and slings');
+  assert.ok(p.anchors.filter(a => a.kind === 'sling').every(a => a.groundKind === 'rock' || a.groundKind === 'ice'), 'slings hang from a bolt or a screw');
   assert.ok(p.anchors.some(a => a.kind === 'piton'), 'pitons in the groove\'s cracks');
   assert.ok(p.anchors.some(a => a.kind === 'screw'), 'ice screws where the groove holds ice');
 });
@@ -45,9 +46,14 @@ test('headwall: a piece before every hard or exposed move, the first clip soon o
     assert.ok(pro.length, `pitch ${pt.index} has protection`);
     // (measured from the station, which on a ledge is in the wall behind the stance)
     assert.ok(pro[0].s - pt.p0 <= 4, `first piece ${(pro[0].s - pt.p0).toFixed(1)} m off the station`);
-    // the largest gap: 8 m even on the easiest ground; on this face (over 60 degrees) no more than 5
+    // gaps by the rule: the steepest ground between two pieces sets how far apart they may be (8 m under 55 degrees, 6 m to
+    // 70, 4 m above), plus the last metre and a half to the belay at the top
     const at = [pt.p0, ...pro.map(a => a.s), pt.s1];
-    for (let k = 1; k < at.length; k++) assert.ok(at[k] - at[k - 1] <= 5.6, `gap of ${(at[k] - at[k - 1]).toFixed(1)} m on pitch ${pt.index}`);
+    for (let k = 1; k < at.length; k++) {
+      const steep = Math.max(...p.samples.filter(sm => sm.s >= at[k - 1] && sm.s <= at[k] + 2).map(sm => sm.slope));
+      const allowed = (steep < 55 ? 8 : steep < 70 ? 6 : 4) + 1.6;
+      assert.ok(at[k] - at[k - 1] <= allowed, `gap of ${(at[k] - at[k - 1]).toFixed(1)} m on ${steep.toFixed(0)} degree ground, pitch ${pt.index}`);
+    }
   }
 });
 
@@ -121,6 +127,16 @@ test('bergschrund: crossed on its snow plug, with a handline anchored above and 
   for (const a of ends) assert.ok(['picket', 'deadman'].includes(a.kind), `${a.kind} in the snow`);
   assert.deepEqual(p.report.unsound, []);
   void G;
+});
+
+test('bergschrund: a rock lip between the handline\'s anchors takes a sling, as on the fixed lines', () => {
+  const F = T.bergschrund({ rockLip: 1 }), p = planRoute(makeGround(F), { waypoints: F.waypoints });
+  const hl = p.lines.filter(L => L.kind === 'handline');
+  assert.equal(hl.length, 1);
+  const slings = hl[0].anchors.map(id => p.anchors[id]).filter(a => a.kind === 'sling');
+  assert.ok(slings.length >= 1 && slings.every(a => a.groundKind === 'rock' && a.at[2] > F.brk + 2 && a.at[2] < F.brk + 9), 'a sling on the rock lip');
+  assert.equal(p.report.rockEdgesUnprotected, 0);
+  assert.deepEqual(p.report.unsound, []);
 });
 
 test('corniced ridge: the line stays on the windward side below the crest, out of the cornice to its fracture line', () => {
@@ -211,4 +227,19 @@ test('route op: the route, its anchors and its fixed lines as geometry, and the 
   assert.equal(ropes.primCount, lines.primCount);
   assert.ok(ropes.detail.rope.peakTension < ropes.detail.rope.limit);
   assert.ok(R.climb.keys.length > 10 && R.climb.cards.length === R.sections.length);
+});
+
+test('a crevasse one cell thick running diagonally is never slipped across (no corner cutting, no knight\'s jump)', () => {
+  const nx = 120, nz = 120, N = nx * nz, L = v => new Float32Array(N).fill(v);
+  const crevasse = L(0), height = L(0), glacier = L(1), surface = L(SURFACE.snow), snowDepth = L(2.5);
+  // a diagonal gap, one cell wide, from (10, 30) to (110, 90) with its ends open at 15 cells from the edges
+  for (let t = 0; t <= 1; t += 0.002) { const i = Math.round(10 + 100 * t), k = Math.round(30 + 60 * t); crevasse[k * nx + i] = 1; }
+  for (let k = 0; k < nz; k++) for (let i = 0; i < nx; i++) height[k * nx + i] = k * 0.05;
+  const G = makeGround({ nx, nz, dx: 1, origin: [0, 0], height, layers: { surface, glacier, crevasse, snowDepth } });
+  const p = planRoute(G, { waypoints: [[60, 10], [60, 110]], margin: 200 });
+  assert.ok(p.ok);
+  assert.equal(p.report.onOpenCrevasse, 0);
+  // the line goes round an end of the gap
+  const xs = p.samples.filter(sm => sm.p[2] > 25 && sm.p[2] < 95).map(sm => sm.p[0]);
+  assert.ok(Math.min(...xs) < 12 || Math.max(...xs) > 108, 'round an end');
 });

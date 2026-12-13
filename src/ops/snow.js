@@ -33,6 +33,9 @@ const common = {
   fetch: { type: 'number', default: 40, min: 0.1, doc: 'Distance over which moving snow picks up toward its load, m.' },
   settle: { type: 'number', default: 12, min: 0.1, doc: 'Distance over which moving snow drops out when the wind slackens, m.' },
   crustTime: { type: 'number', default: 12, min: 0.01, doc: 'Hours of wind above the threshold to form a full wind crust.' },
+  ddf: { type: 'number', default: 5, min: 0, doc: 'Melt: mm of water a degree C above freezing a day (snow 3 to 6, firn and ice more).' },
+  sunMelt: { type: 'number', default: 4, min: 0, doc: 'Melt in sunshine: mm of water a day on a slope square to the sun (south-facing slopes most), when the air is near or above freezing.' },
+  sun: { type: 'vec3', default: [0, 0.8, 0.6], doc: "The sun's mean direction for melt (the season's midday sun; +z is south)." },
 };
 
 // the height-field run: the wind (if any), then the snowpack for `hours`
@@ -60,7 +63,7 @@ async function runField(ctx, src, s, drift) {
   const pack = createSnowpack(gpu.renderer, {
     nx, nz, dx, origin: [ox, oz], ground: h, wind, swe: initial, density: s.density, age: s.age * 3600, edges: s.edges, temperature: s.temperature,
     refY: s.refY, lapse: s.lapse, fallSpeed: s.fallSpeed, rays: s.rays, turbulence: s.turbulence, fetch: s.fetch, settle: s.settle, plaster: s.plaster,
-    repose: s.repose, crustTime: s.crustTime * 3600,
+    repose: s.repose, crustTime: s.crustTime * 3600, ddf: s.ddf / 1000 / 86400, sunMelt: s.sunMelt / 1000 / 86400, sun: s.sun,
   });
   pack.U.snowfall.value = s.snowfall / 1000 / 3600;
   pack.U.windSpeed.value = s.windSpeed;

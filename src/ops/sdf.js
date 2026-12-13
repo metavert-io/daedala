@@ -60,7 +60,7 @@ function triRegion(px, py, pz, T, t) {
 }
 
 const sdf = {
-  name: 'sdf', version: 3, category: 'fields',
+  name: 'sdf', version: 4, category: 'fields',
   summary: 'A signed-distance volume: for each cell of a box, the distance (m) to the nearest surface of the inputs (closed meshes and height fields, their union), negative inside the solid. The shared shape boids avoid, particles and strands are kept out of, and a flow solver flows round. Pages read it with daedala/solvers/sdf (distance and normal on the CPU and in TSL).',
   inputs: { min: 1, max: 4, doc: 'Closed meshes (polygons) and/or height fields (their first height field with a height layer: below the ground is inside). The result is their union.' },
   settings: {
@@ -78,6 +78,7 @@ const sdf = {
       if (!(ok(v) || (Array.isArray(v) && v.every(ok)))) fail('setting_type', `sign must be 'parity', 'normals' or a list of them by input, got ${JSON.stringify(v)}.`, { node, op: op.name });
       return Array.isArray(v) ? v.slice() : v;
     } },
+    use: { type: 'any', default: 'auto', doc: "What to measure of an input that holds both polygons and a height field, one for all or a list by input: 'auto' (the height field), 'mesh' (only its polygons), 'height', 'both'.", check: (v, key, op, node) => { const ok = x => ['auto', 'mesh', 'height', 'both'].includes(x); if (!(ok(v) || (Array.isArray(v) && v.every(ok)))) fail('setting_type', `use must be 'auto', 'mesh', 'height', 'both' or a list of them by input, got ${JSON.stringify(v)}.`, { node, op: op.name }); return v; } },
     normalsBand: { type: 'number', default: -1, doc: "With sign 'normals': further than this (m) from the mesh is outside (an open mesh says nothing about far away); -1: four cells." },
     resample: { type: 'number', default: 0.5, min: 0.05, max: 4, doc: 'Height fields are measured as triangles this many cells apart (in the volume\'s cells; not finer than the field\'s own).' },
     name: { type: 'string', default: 'sdf', doc: 'Name of the volume field (and of its layer).' },
@@ -96,7 +97,8 @@ const sdf = {
     const bmin = [Infinity, Infinity, Infinity], bmax = [-Infinity, -Infinity, -Infinity];
     const grow = (x, y, z) => { if (x < bmin[0]) bmin[0] = x; if (y < bmin[1]) bmin[1] = y; if (z < bmin[2]) bmin[2] = z; if (x > bmax[0]) bmax[0] = x; if (y > bmax[1]) bmax[1] = y; if (z > bmax[2]) bmax[2] = z; };
     for (const [q, g] of inputs.entries()) {
-      const hf = [...g.fields.values()].find(f => f.kind === 'height' && f.layers.has('height'));
+      const use = Array.isArray(s.use) ? (s.use[q] ?? 'auto') : s.use;
+      const hf = use === 'mesh' ? null : [...g.fields.values()].find(f => f.kind === 'height' && f.layers.has('height'));
       if (hf) {
         const first = tris.length / 9;
         const H = hf.layer('height'), [fnx, fnz] = hf.dims, at = fieldSampler(hf, { fail: () => null });
@@ -112,7 +114,7 @@ const sdf = {
         const last = tris.length / 9;
         bmin[1] = Math.min(bmin[1], lowest);
         solids.push({ kind: 'height', first, last, below: (x, y, z) => { const cx = Math.min(Math.max(x, x0), x1), cz = Math.min(Math.max(z, z0), z1); return y < at(cx, cz)(H); } });
-        continue;
+        if (use !== 'both') continue;
       }
       if (!g.primCount || !g.points.has('P')) ctx.fail('bad_input', `Input ${q} has neither polygons nor a height field.`, { hint: 'Give closed meshes (box, sphere, load, sweep with caps...) or a height field.' });
       const { tri } = triangulate(g), P = g.P, first = tris.length / 9;

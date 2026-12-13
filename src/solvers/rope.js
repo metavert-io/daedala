@@ -25,7 +25,7 @@
 // env: { wind(x, y, z, t) -> [u, v, w] or a constant [u, v, w], gust (0..1, turbulence intensity), snowfall (mm/h water),
 //   lwc (g/m^3 supercooled liquid water: rime) or rimeFlux(x, y, z, t) (kg/m^2/s on a surface facing the wind), temperature
 //   (C), snowSurface(x, z) (m), timeScale (weather seconds per second: a time-lapse grows snow and rime faster; 1 by default),
-//   time (s) }
+//   windRef (m/s: the weather's steady wind; a sleeping line wakes when it changes by a fifth, not at every gust), time (s) }
 import { createCables } from './cables.js';
 
 // Rope models: invented, generic, no brands. mass kg/m, diameter m, ea N (stiffness: tension at 100 % strain), strength N
@@ -178,22 +178,22 @@ export function createRope(o) {
   }
   if (o.ground) for (const L of lines) L.plane = planeCache(L);
   const substeps = o.substeps ?? 24;
-  // the ground under each node as a plane, refreshed when the node has moved 15 cm across it (a rope's own motion is far
-  // smaller): the ground's own queries are costly and a node asks every substep
+  // the ground under each node as a plane through its nearest surface point (the node less its distance along the ground's
+  // normal there), refreshed when the node has moved 15 cm (a rope's own motion is far smaller): the ground's own queries are
+  // costly and a node asks every substep. Height fields and signed distances alike.
   function planeCache(L) {
-    const n = L.count, C = new Float64Array(n * 6).fill(NaN), g = o.ground;
-    const at = (x, z, i) => {
-      const k = i * 6;
-      if (!(Math.abs(x - C[k]) < 0.15 && Math.abs(z - C[k + 1]) < 0.15)) {
-        const h = g.distance(x, 0, z), N = g.normal(x, 0, z);
-        // (distance at y = 0 is -h over the secant: the height is -distance * secant = -d / N.y)
-        C[k] = x; C[k + 1] = z; C[k + 2] = -h / Math.max(N[1], 0.05); C[k + 3] = N[0]; C[k + 4] = N[1]; C[k + 5] = N[2];
+    const n = L.count, C = new Float64Array(n * 9).fill(NaN), g = o.ground;
+    const at = (x, y, z, i) => {
+      const k = i * 9;
+      if (!(Math.abs(x - C[k + 6]) < 0.15 && Math.abs(y - C[k + 7]) < 0.15 && Math.abs(z - C[k + 8]) < 0.15)) {
+        const d = g.distance(x, y, z), N = g.normal(x, y, z);
+        C[k] = x - N[0] * d; C[k + 1] = y - N[1] * d; C[k + 2] = z - N[2] * d; C[k + 3] = N[0]; C[k + 4] = N[1]; C[k + 5] = N[2]; C[k + 6] = x; C[k + 7] = y; C[k + 8] = z;
       }
       return k;
     };
     return {
-      distance: (x, y, z, i) => { const k = at(x, z, i); return (x - C[k]) * C[k + 3] + (y - C[k + 2]) * C[k + 4] + (z - C[k + 1]) * C[k + 5]; },
-      normal: (x, y, z, i) => { const k = at(x, z, i); return [C[k + 3], C[k + 4], C[k + 5]]; },
+      distance: (x, y, z, i) => { const k = at(x, y, z, i); return (x - C[k]) * C[k + 3] + (y - C[k + 1]) * C[k + 4] + (z - C[k + 2]) * C[k + 5]; },
+      normal: (x, y, z, i) => { const k = at(x, y, z, i); return [C[k + 3], C[k + 4], C[k + 5]]; },
     };
   }
   let time = 0;
@@ -286,7 +286,8 @@ export function createRope(o) {
       if (!L.active) continue;
       // asleep: nothing changing and nothing moving (under a centimetre a second for a second) while the wind at the line
       // stays as it was when it fell still (within a fifth): no work and nothing to upload. A change of wind wakes it.
-      const W = !wind ? 0 : maxWind(L, env);
+      // (the weather's steady wind when it gives one: a gust does not wake a sleeping line, a change of weather does)
+      const W = !wind ? 0 : env.windRef ?? maxWind(L, env);
       if (L.still > 60 && !changed && Math.abs(W - L.sleepWind) <= 0.2 * Math.max(L.sleepWind, 1)) continue;
       if (L.still > 60) L.still = 0;
       // the air at each node, once for the step (the weather's field and the turbulence are the costly part)

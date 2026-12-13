@@ -514,6 +514,26 @@ with `daedala guide 5`). This skill is the short version; where they differ, the
   pieces start as one body; `glueStrength` (N) lets pieces break off on impact, but it must exceed the static loads (weight).
 - **Air:** `smoke` with `inflow` is a wind tunnel (in at x-min, out at x-max); `probes` record velocity and give a frequency.
   A perfectly symmetric setup never sheds vortices: offset something by a fraction of a cell.
+- **Glaciers:** `glacier` grows a valley glacier over a height field (the bed) by the shallow-ice approximation to steady
+  state for a mass balance (`ela`, `beta`, caps; `shed` keeps snow off steep headwalls): layers ice, surface, ux/uz, slide,
+  balance, e1/e2/eAngle (surface strain rates), sigma1 (kPa), nye (crevasse depth), crevasse (0..1 mask); polylines for the
+  crevasses (prim kind 0 transverse, 1 marginal, 2 splaying, 3 icefall, 4 bergschrund; point width, depth, lipUp) opened where
+  sigma1 passes `crevasses.threshold`, across its axis, to Nye's depth. Assert on `detail.glacier.budget.residual` (ice
+  conserved), `accumulation + ablation` (steady flux) and `steady`. It is plain JS: keep grids to a few hundred thousand
+  cells (16 m over a valley). `erode: { years, every, Kg }` carves the bed by sliding over deep time (cirques, U-troughs);
+  the engine hash covers all of Daedala, so freeze a long run to a file if you will keep editing Daedala.
+  `crevasses.minWidth` keeps gaps open enough to see into away from their tapering tips. `seracs` (v3) breaks the icefall
+  (bed steeper than `slope`) with no lattice: Poisson-disk sites of varying `size` (closer along the flow by `aspect`), each
+  block its power-diagram cell shrunk by its own crevasse (`gap`), the slab stepped into `tier`s (`terrace`), blocks built
+  convex from half-spaces (walls tilted, fresh `cuts`, `broken` ones low, `towers`, big ones `split`), leaned down the
+  step, rolled (`tilt`), a few `topple`d, rounded snow caps (`cap`), fallen pieces (`rubble`, `holes`). One mesh: prims
+  fresh (0 old surface, 1 fresh fracture), snow (caps); point up, N (smooth on caps). `corridor` keeps every point of
+  every block clear of a route's lane. It writes `icefallDrop` for the floor between them; no `fracture` pass is needed.
+- **Rock faces a height field cannot hold:** `rockface` makes a box's steep ground into a mesh from a signed-distance field
+  (bedding `strata` with ledges and roofs, thick and thin beds by `strata.vary`, `faults` that shift the beds block by block
+  with crushed grooves, `joints` as cracks and gullies, roughness), surface nets, wound outward, meeting
+  the ground at the box's sides; draw the ground sunk by its `faceSink` layer under it. Points carry ledge, overhang, crack,
+  bed, steep (for lichen on ledges, ice in cracks, wet streaks).
 - **Terrain:** `erode` (rain and slumping) keeps mass exactly; set `seaLevel` so rivers end somewhere. `shortestpath` routes
   rivers, veins or cracks over a mesh; `subdivide` first if the mesh is coarse or uneven.
 - **Particles:** `mpm` particles can be held until a `release` time and blown by `wind`; `floorFriction` sets the ground.

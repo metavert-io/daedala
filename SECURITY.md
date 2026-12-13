@@ -81,7 +81,9 @@ Daedala runs on your machine with your permissions. Its security model, in plain
   vouches for nothing in it: a scene runs only when the project it belongs to (the folder with its `daedala.json` or
   `package.json`) is inside the root, so start the server at the project, as it does by default; and it works from the
   root even when started elsewhere. Git's files outside the root (a `.git` file pointing elsewhere) are not read to show
-  a branch. What Daedala reads and writes for a
+  a branch. Every path a call names is checked where it really is, and the command then runs on that checked path, not on
+  the text the call gave (so a link or a `..` in it cannot lead the command anywhere the check did not see). What
+  Daedala reads and writes for a
   call stays inside the root too, links followed: the project's params file, its plugin lockfile and the plugins it names
   by a path or finds in a `node_modules` folder (one outside the root is not looked at, hashed or loaded), and everything
   in its `.daedala` folder (the cache, the log, graph snapshots, outputs.json). It runs only its actions (scenes,
@@ -145,10 +147,12 @@ token and sessions, the registry and both trust stores 0600. A home an older ver
 private again the next time Daedala writes to it. Cache files, glTF models, streamed caches and lockfiles from a project
 are read with bounds checked before anything is allocated, and without reading anything outside the project. A glTF
 accessor is bounded by the bytes behind it (one with no data at all, which stands for zeros, by a small fixed cap), a
-model makes at most 16.7 million triangles and places at most 262,144 mesh primitives (empty ones count), and a model
-file or buffer is a plain file of at most 1 GB. A plugin's files are hashed one plain file at a time, each counted
-against the plugin's size limit before it is read; `cache --prune --stale` reads a project's copy of Daedala (inside the
-project, or where the person who trusts it linked it) the same way: its plain `.js` files only, within fixed limits.
+model makes at most 16.7 million triangles and places at most 262,144 mesh primitives (empty ones count), names at most
+256 buffers, and reads at most 1 GB in all: the model file, each buffer file it names (once, however many buffers name
+it, as a plain file) and its data: URIs together, each counted before it is read. A plugin's files are hashed one plain file at a time, each counted
+against the plugin's size limit before it is read; `cache --prune --stale` reads a project's copy of Daedala (its folder
+and its `src`, inside the project, or where the person who trusts it linked them) the same way: its plain `.js` files
+only, within fixed limits.
 
 What Daedala keeps for a project, and the files it reads from one on its own account, go through one check that looks at
 where each really is (links followed) before it is opened: the project's `daedala.json` and `package.json` (and a
@@ -157,8 +161,10 @@ link), the plugin lockfile, and the project's `.daedala` folder with its cache, 
 outputs record. A link that leads out of the project is not followed, so a project from elsewhere cannot make Daedala
 read, write or delete a file outside it (another project's log, your token) by shipping a link: a `daedala.json` that is
 a link out of its project is a broken manifest, and nothing of the file it leads to is read or shown. Each path is
-resolved once and that result is what is checked and opened, and a link whose target is not there yet counts as where
-it leads, since a file written through it would land there. These files are opened as plain files only (a pipe or a
+resolved once and that result is what is checked and opened. A path is followed the way the operating system follows
+it: one name at a time from the left, every link where it is met (relative to the folder really reached), a `..` from
+the folder the walk has reached after the links before it, and a link whose target is not there yet to where it leads,
+since a file written through it would land there. These files are opened as plain files only (a pipe or a
 device is refused at once, never waited on) and read up to a size cap (4 MB for `daedala.json` and `package.json`; the
 console's geometry preview reads a project's own cache files, at most 512 MB each); the run log is added to the same
 way, never through a link at its name. A test in the repository fails when

@@ -17,6 +17,7 @@ import { basename, dirname, join, relative, resolve, sep } from 'node:path';
 import { DaedalaError } from '../errors.js';
 import { daedalaHome, ensureHome } from './home.js';
 import { MANIFEST, findProjectRoot, readManifest } from './manifest.js';
+import { confine, readJsonInOrNull, readPlainFile, readPlainRange } from './confine.js';
 import { ensureTrustMigrated } from './trust.js';
 import { seedExamples } from './examples.js';
 
@@ -48,16 +49,19 @@ function saveRegistry(reg) {
 // a project's name: its manifest's, else package.json's, else the folder's
 function nameOf(dir) {
   try { return readManifest(dir).manifest.name; } catch { /* no manifest, or a broken one */ }
-  try { const n = JSON.parse(readFileSync(join(dir, 'package.json'), 'utf8')).name; if (typeof n === 'string' && n) return n; } catch { /* none */ }
+  const n = readJsonInOrNull(dir, 'package.json', { what: 'package.json' })?.name; if (typeof n === 'string' && n) return n;
   return basename(dir);
 }
 
 // ------------------------------------------------------------------ git: repositories and their worktrees
-const readText = f => { try { return readFileSync(f, 'utf8').trim(); } catch { return null; } };
+// A git pointer file (.git, HEAD, commondir, gitdir): a plain file of at most 64 kB, never a link, a pipe or a device
+// (a project can put any of them in its folder: reading one must never wait, or take in a file it leads to)
+const readText = f => { try { return readPlainFile(f, { max: 65536, code: 'bad_git_file', what: 'A git file' }).trim(); } catch { return null; } };
 const branchOf = gitDir => { const h = readText(join(gitDir, 'HEAD')); if (!h) return null; const m = /^ref:\s*refs\/heads\/(.+)$/.exec(h); return m ? m[1] : `detached ${h.slice(0, 7)}`; };
 
 // The repository a folder is in: { top (the checkout's folder), rel (the folder within it), gitDir, commonDir, branch,
-// worktree (a linked worktree, not the main checkout), main (the main checkout's folder) }, or null outside git.
+// worktree (a linked worktree, not the main checkout), main (the main checkout's folder), checkout (its .git is a folder:
+// a main checkout) }, or null outside git. Git's files are read as plain files of at most 64 kB (readText).
 export function gitInfo(dir) {
   const start = realDir(dir);
   let d = start;
@@ -74,7 +78,9 @@ export function gitInfo(dir) {
         if (!m) return null;
         gitDir = resolve(d, m[1].trim()); linked = true;
       }
-      const commondir = readText(join(gitDir, 'commondir'));
+      // (a commondir means something only in a linked worktree's git folder: a main checkout's .git folder has none, and
+      // one put there would point the repository's worktree list at another folder)
+      const commondir = linked ? readText(join(gitDir, 'commondir')) : null;
       const commonDir = commondir ? resolve(gitDir, commondir) : gitDir;
       // a linked worktree has a commondir; a submodule's .git file points at .git/modules/<name> with none: its own repo.
       // A .git file is only a pointer anyone can write: a worktree is one git made, checked both ways on real paths (its
@@ -83,7 +89,9 @@ export function gitInfo(dir) {
       if (linked && commondir && !linkedBothWays(g, gitDir, commonDir)) return null;
       const worktree = linked && !!commondir;
       const main = basename(commonDir) === '.git' ? dirname(commonDir) : null;
-      return { top: d, rel: relative(d, start), gitDir, commonDir, branch: branchOf(gitDir), worktree: worktree && main !== d, main: worktree ? main : d };
+      // checkout: a main checkout (its .git a folder in it), whose worktrees are listed from that folder; a .git file with no
+      // commondir (a submodule, or a pointer anyone can write) is a repository of its own, with no worktrees listed
+      return { top: d, rel: relative(d, start), gitDir, commonDir, branch: branchOf(gitDir), worktree: worktree && main !== d, main: worktree ? main : d, checkout: !linked };
     }
     const up = dirname(d);
     if (up === d) return null;
@@ -185,7 +193,7 @@ export function listProjects() {
     if (g) {
       e.git = { branch: g.branch, worktree: g.worktree, ...(g.worktree ? { main: join(g.main, g.rel) } : {}) };
       // Daedala's own examples sit in Daedala's repository: its worktrees are Daedala's branches, not the example's
-      if (!g.worktree && e.kind !== 'example') {
+      if (!g.worktree && g.checkout && e.kind !== 'example') {
         const wts = [];
         for (const w of worktreesOf(g.commonDir)) {
           const dir = join(w.top, g.rel);
@@ -291,13 +299,16 @@ export function discoverProjects(roots = [], { depth = 5, maxDirs = 50000, timeM
     let entries; try { entries = readdirSync(dir, { withFileTypes: true }); } catch { return; }
     const names = new Set(entries.map(e => e.name)), reasons = [];
     let pkg = null;
-    if (names.has('package.json')) { try { const f = join(dir, 'package.json'); if (statSync(f).size < 1e6) pkg = JSON.parse(readFileSync(f, 'utf8')); } catch { /* unreadable */ } }
+    // its own package.json only (inside the folder, links followed; a plain file under 1 MB): confine.js
+    if (names.has('package.json')) pkg = readJsonInOrNull(dir, 'package.json', { what: 'package.json', max: 1e6 });
     if (pkg?.name === 'daedala') { engines++; return; }   // Daedala itself (a checkout or worktree), not a project using it
     if (names.has(MANIFEST)) reasons.push({ why: 'manifest', detail: MANIFEST });
     const dep = pkg && ['dependencies', 'devDependencies', 'peerDependencies'].map(k => pkg[k]?.daedala).find(Boolean);
     if (dep) reasons.push({ why: 'dependency', detail: `package.json depends on daedala (${dep})` });
     if (names.has('scenes')) {
-      const scenes = sceneFiles(join(dir, 'scenes'));
+      let sdir = null;
+      try { sdir = confine(dir, 'scenes'); } catch { /* a scenes folder that leads out of the folder: not looked in */ }
+      const scenes = sdir ? sceneFiles(sdir) : [];
       if (scenes.length) reasons.push({ why: 'scenes', detail: `${scenes.length}${scenes.length >= 8 ? '+' : ''} scene file${scenes.length > 1 ? 's' : ''} export graph(...): ${scenes.slice(0, 3).map(f => `scenes/${f}`).join(', ')}` });
     }
     if (reasons.length) {
@@ -332,7 +343,7 @@ function sceneFiles(dir) {
       if (out.length >= 8) return;
       const p = join(d, e.name), r = rel ? `${rel}/${e.name}` : e.name;
       if (e.isFile() && SCENE_EXT.test(e.name)) {
-        try { if (statSync(p).size < 512e3 && SCENE.test(readFileSync(p, 'utf8'))) out.push(r); } catch { /* unreadable */ }
+        try { const h = readPlainRange(p, { bytes: 512e3, what: 'A scene file' }); if (h.size < 512e3 && SCENE.test(h.buf.toString('utf8'))) out.push(r); } catch { /* unreadable */ }
       } else if (e.isDirectory() && level < 1 && !e.name.startsWith('.') && e.name !== 'node_modules') scan(p, r, level + 1);
     }
   };

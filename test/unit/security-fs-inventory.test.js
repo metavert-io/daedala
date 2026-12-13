@@ -1,0 +1,123 @@
+// Every raw file read, write, delete, folder listing, dynamic import and child process in src/, held against the list
+// below, file by file and call by call (fs-sites.js finds them by reading the code). The audits kept finding a read or an
+// exec of a file a project chose that went around Daedala's two choke points:
+//
+//   - project/confine.js for files: confine/statePath (where a path really is, inside its project and an MCP root), then
+//     readPlainFile/openPlainFile/readPlainRange (no link at the last step, never a pipe or a device, a size cap), or
+//     readFileIn/readJsonIn, which do both (a project's daedala.json, a package's package.json);
+//   - project/trust.js assertRunnable for anything that runs (a scene, a project's own plugin, a bake, a page build or shot).
+//
+// So a new raw call anywhere in src/ fails this test until someone has looked at it: route it through those, or, when
+// the path is not one a project or a caller chose (Daedala's own files, its home, a temporary file it made), add it here
+// with why. The counts are exact, so a call removed is taken off the list too.
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { existsSync } from 'node:fs';
+import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { KINDS, codeOf, scan, sitesIn } from './fs-sites.js';
+
+const ROOT = fileURLToPath(new URL('../..', import.meta.url));
+
+const OWN = "Daedala's own files (its package.json, docs, src), never a project's";
+const HOME = "Daedala's home (~/.daedala: registry, trust stores, console config and sessions): its own files, 0600";
+const TRUSTED_SCENE = 'what a trusted scene asks for: these run inside a cook, after loadGraph passed assertRunnable (a scene is code with full access)';
+const WORKER = "Daedala's own worker modules (a fixed URL next to the code)";
+
+// file -> { why, <api>: count }
+const ALLOWED = {
+  // ------------------------------------------------------------------ the choke points themselves
+  'src/project/confine.js': { why: 'the safe file layer: openPlainFile (O_NOFOLLOW | O_NONBLOCK, a plain file) and readPlainFile, which every other reader uses', openSync: 1, readFileSync: 1 },
+  'src/index.js': { why: 'loadGraph imports a scene only after assertRunnable on its real path', 'import()': 1 },
+  'src/plugins/load.js': { why: "a plugin's entry: a project's own only after assertRunnable (and the plan's real-path checks), a pinned one only when its files hash to what is pinned and trusted; plugins/ listed where it really is (confine, inside the project); its own package.json", 'import()': 1, 'require()': 1, readdirSync: 1, readFileSync: 1 },
+  'src/project/bake.js': { why: "a bake runs only after assertRunnable on the project", spawn: 1 },
+  'src/project/page.js': { why: 'a page build runs only after assertRunnable; its sources are walked where they really are (confine), through real folders only', readdirSync: 1, spawn: 1 },
+  'src/project/pageshot.js': { why: "a page shot runs only after assertRunnable/requireTrusted; the browser is looked for in Playwright's own cache", readdirSync: 2, spawn: 1 },
+  'src/console/jobs.js': { why: "a job runs only after the console's trust check (runsProjectCode, trustedOr409); its output goes to a private temporary file (mkdtemp, 'wx')", openSync: 1, readFileSync: 1, rmSync: 1, spawn: 1 },
+  'src/plugins/inspect.js': { why: "the inspection process (Node's permission model): a pinned plugin's review, or a project's own plugin after assertRunnable (report.js)", spawnSync: 1 },
+  'src/plugins/inspect-child.js': { why: 'inside the inspection process, which may read only the plugin\'s own files', 'import()': 1 },
+  'src/host/loader-hooks.js': { why: 'the module Node is loading, read for its types to be stripped: the import was decided before (assertRunnable, the plugin plan)', readFile: 1 },
+
+  // ------------------------------------------------------------------ a project's state, checked through confine.js first
+  'src/project/snapshots.js': { why: 'graph snapshots: every path named from the state folder and resolved once (statePath), folders listed and files read where checked (readPlainFile), temporary files made afresh', readdirSync: 6, renameSync: 1, rmSync: 2, writeFileSync: 1 },
+  'src/project/cacheindex.js': { why: 'the cache folder and index where statePath put them; only plain files in it are listed, pruned or written', readdirSync: 1, renameSync: 1, rmSync: 3, writeFileSync: 1 },
+  'src/project/log.js': { why: 'the run log where statePath put it (read with readPlainFile/readPlainRange); rotation inside that folder', appendFileSync: 1, renameSync: 1, rmSync: 1 },
+  'src/project/outputs.js': { why: 'outputs.json where statePath put it (temporary file made afresh); output files hashed through openPlainFile', renameSync: 1, rmSync: 1, writeFileSync: 1 },
+  'src/project/params.js': { why: "the params file inside the project (paramsFileIn: confine), written by an exclusive temporary file and a rename", renameSync: 1, rmSync: 1, writeFileSync: 1 },
+  'src/graph/cook.js': { why: "the cache folder statePath returned (resolved once), written by an exclusive temporary file and a rename; cache files read with readPlainFile", renameSync: 1, rmSync: 1, writeFileSync: 1 },
+  'src/project/show.js': { why: 'the cache folder where statePath put it, its plain files only', readdirSync: 1 },
+  'src/console/preview.js': { why: 'the cache folder where statePath put it, its plain files only (read with readPlainFile, at most PREVIEW_MAX)', readdirSync: 1 },
+  'src/project/glob.js': { why: "a project's globs: real folders under its root only (lstat), never through a link, node_modules, .git or .daedala", readdirSync: 1 },
+
+  // ------------------------------------------------------------------ Daedala's own files and its home
+  'src/project/trust.js': { why: `${HOME}; a project's own files go through readFileIn/readJsonIn, its plugins/ through confine`, readFileSync: 2, readdirSync: 1, renameSync: 1, writeFileSync: 1 },
+  'src/project/registry.js': { why: `${HOME}; discovery walks the roots it was given (links only inside them), a scenes folder where confine puts it, files through readPlainRange/readJsonIn; a repository's worktrees list`, readFileSync: 1, readdirSync: 3, renameSync: 1, writeFileSync: 1 },
+  'src/project/examples.js': { why: `${OWN} (its examples) and ${HOME}`, readFileSync: 1, readdirSync: 1, renameSync: 1, writeFileSync: 1 },
+  'src/project/copy.js': { why: OWN, readFileSync: 1 },
+  'src/project/manifest.js': { why: 'writeManifest: the command line\'s init and plugin add, by an exclusive temporary file renamed over daedala.json (readers go through readFileIn)', renameSync: 1, rmSync: 1, writeFileSync: 1 },
+  'src/plugins/lock.js': { why: `hashPlugin reads a plugin's files without following a link (links are read as links); ${HOME} (the plugin trust store); the lockfile written by an exclusive temporary file`, readFileSync: 3, readdirSync: 1, readlinkSync: 4, renameSync: 1, rmSync: 1, writeFileSync: 1 },
+  'src/plugins/sources.js': { why: 'plugin add and install (never through MCP): git and npm with fixed arguments into Daedala\'s store or a private temporary folder', execFileSync: 3, renameSync: 1, rmSync: 4 },
+  'src/plugins/cli.js': { why: "plugin new: the folder the person named (the command line only), checked empty, then scaffolded", readdirSync: 1, writeFileSync: 1 },
+  'src/console/auth.js': { why: HOME, readFileSync: 3, renameSync: 2, writeFileSync: 2 },
+  'src/console/urls.js': { why: HOME, readFileSync: 3 },
+  'src/console/cli.js': { why: `${HOME}; the TLS files the person named; a private temporary page to open the browser with`, readFileSync: 3, renameSync: 1, rmSync: 2, spawn: 1, writeFileSync: 2 },
+  'src/console/server.js': { why: `${OWN} (the app, the guide) and ${HOME} (the runtime file); a thumbnail opened with openPlainFile; benchmarks of Daedala or a trusted project's copy`, createReadStream: 2, readFileSync: 2, readdirSync: 1, rmSync: 1, writeFileSync: 1 },
+  'src/console/view.js': { why: "a trusted project's built page: real paths inside dist (or its public folder), no dot files, checked before they are sent", createReadStream: 2 },
+  'src/console/views.js': { why: "the cache folder where statePath put it, its plain files only; benchmark budgets of Daedala or a trusted project's copy", readFileSync: 1, readdirSync: 2 },
+  'src/cli/main.js': { why: `${OWN}; init, demo and render write where the person said (render's picture checked inside the scene's folder, by a rename); test lists a folder's plain files, each then through assertRunnable`, readFileSync: 2, readdirSync: 2, renameSync: 1, writeFileSync: 4 },
+  'src/cli/mcp.js': { why: OWN, readFileSync: 1 },
+  'src/cli/catalog.js': { why: OWN, readFileSync: 3 },
+  'src/graph/graph.js': { why: `${OWN} (the engine hash), or for cache --prune --stale a copy checked to be Daedala (and, through MCP, inside the root)`, readFileSync: 1, readdirSync: 1 },
+  'src/ops/index.js': { why: OWN, readFileSync: 1 },
+  'src/geo/manifold.js': { why: "Daedala's own dependency's package.json", readFileSync: 1 },
+
+  // ------------------------------------------------------------------ what a trusted scene's ops do
+  'src/ops/load.js': { why: `${TRUSTED_SCENE}; a glTF's buffers only from the model's own folder, every size bounded before it is allocated`, readFileSync: 4 },
+  'src/ops/export.js': { why: TRUSTED_SCENE, writeFileSync: 1 },
+  'src/cache/writer.js': { why: TRUSTED_SCENE, rmSync: 1, writeFileSync: 2 },
+  'src/host/image.js': { why: TRUSTED_SCENE, writeFileSync: 1 },
+  'src/host/impostor.js': { why: TRUSTED_SCENE, writeFileSync: 1 },
+  'src/host/vat.js': { why: TRUSTED_SCENE, writeFileSync: 2 },
+  'src/collide/index.js': { why: WORKER, Worker: 1 },
+  'src/ops/occlusion.js': { why: WORKER, Worker: 1 },
+  'src/ops/weather.js': { why: WORKER, Worker: 1 },
+  'src/project/profile.js': { why: 'a worker made from a fixed string (measuring memory), no file', Worker: 1 },
+};
+
+test('every raw file read, write, listing, dynamic import and child process in src/ is one this list knows', () => {
+  const sites = scan(ROOT), by = new Map();
+  for (const s of sites) { const m = by.get(s.file) ?? new Map(); m.set(s.api, [...(m.get(s.api) ?? []), s.line]); by.set(s.file, m); }
+  const problems = [];
+  for (const [file, apis] of by) {
+    const allowed = ALLOWED[file];
+    for (const [api, lines] of apis) {
+      const want = allowed?.[api] ?? 0;
+      if (lines.length > want) problems.push(`${file}:${lines.join(',')}: ${lines.length} ${api} call${lines.length > 1 ? 's' : ''}, ${want} known. Route it through src/project/confine.js (readFileIn, readJsonIn, readPlainFile; confine or statePath first) or assertRunnable, or, for a path no project or caller chose, add it to ALLOWED with why.`);
+      if (lines.length < want) problems.push(`${file}: ${lines.length} ${api} call${lines.length === 1 ? '' : 's'}, ${want} listed: take the one gone off ALLOWED.`);
+    }
+  }
+  for (const [file, allowed] of Object.entries(ALLOWED)) {
+    assert.ok(typeof allowed.why === 'string' && allowed.why.length > 10, `${file}: say why`);
+    for (const [api, n] of Object.entries(allowed)) if (api !== 'why' && !by.get(file)?.has(api) && n > 0) problems.push(`${file}: no ${api} call any more, ${n} listed: take it off ALLOWED.`);
+    assert.ok(existsSync(join(ROOT, file)), `${file} is listed but not there`);
+  }
+  assert.deepEqual(problems, [], `\n${problems.join('\n')}`);
+});
+
+test('the scan reads code, not words: comments, strings and regular expressions are skipped; calls in template code are not', () => {
+  const src = [
+    "import { readFileSync as rf, statSync } from 'node:fs';",
+    "import * as fs from 'node:fs';",
+    "import { spawn } from 'node:child_process';",
+    "// readFileSync(x) in a comment, rf(x) too",
+    "/* rf(a) */ const msg = 'rf(b)', re = /rf\\(c\\)/;",
+    "const t = `rf(d) ${rf(e)}`;",
+    "rf(f); statSync(g); fs.readdirSync(h); spawn('x'); const spawnLike = () => 0; spawnLike();",
+    "await import(name); await import('./fixed.js');",
+  ].join('\n');
+  const got = sitesIn('x.js', src).map(s => `${s.line}:${s.api}`).sort();
+  assert.deepEqual(got, ['6:readFileSync', '7:readFileSync', '7:readdirSync', '7:spawn', '8:import()']);
+  assert.equal(codeOf("a('x // y'); b()").includes('b()'), true);
+  // every kind is one scan knows
+  for (const k of Object.values(KINDS).flat()) assert.equal(typeof k, 'string');
+});

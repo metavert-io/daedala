@@ -4,6 +4,7 @@
 import { existsSync, readFileSync, realpathSync } from 'node:fs';
 import { join } from 'node:path';
 import { readManifest } from './manifest.js';
+import { readJsonInOrNull } from './confine.js';
 import { projectTrust } from './trust.js';
 import { fileURLToPath } from 'node:url';
 
@@ -23,6 +24,6 @@ export function daedalaFor(root) {
   try { real = realpathSync(join(root, 'node_modules', 'daedala')); } catch { /* none */ }
   if (!real || !existsSync(join(real, 'bin', 'daedala.js')) || real === OWN_ROOT) return { dir: OWN_ROOT, version: OWN_VERSION, own: true };
   let c = copies.get(real);
-  if (!c) { let version = null; try { version = JSON.parse(readFileSync(join(real, 'package.json'), 'utf8')).version; } catch { /* unreadable */ } c = { dir: real, version, own: false }; copies.set(real, c); }
+  if (!c) { const v = readJsonInOrNull(real, 'package.json', { what: 'package.json', box: null })?.version; c = { dir: real, version: typeof v === 'string' ? v : null, own: false }; copies.set(real, c); }
   return c;
 }

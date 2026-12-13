@@ -10,18 +10,21 @@
 //   .daedala/graphs/<graph>/<hash>.json    each version in full (the last 10), for diffs and old keys
 //
 // Read and written only where they stay in the project (confine.js): a folder or file that leads out is refused (readers
-// throw for it; a cook skips its snapshot), and a file in graphs/ that leads out is passed over in a listing.
+// throw for it; a cook skips its snapshot), and a file in graphs/ that leads out is passed over in a listing. Every path is
+// named from the state folder as the caller gave it (.daedala/graphs/<graph>/<hash>.json) and resolved once: a path one
+// check returned is never checked again as if a project had named it (it may have lost its .daedala on the way, and with
+// it the project it must stay in). Files are read as plain files (no link at the last step, no pipe), size-bounded.
 //
 // hash: 16 hex of the graph's node names, keys and outputs. why 'engine': the same settings and inputs under another key,
 // that is Daedala's own code (or a file a node reads, such as load's glTF) changed.
-import { closeSync, existsSync, mkdirSync, openSync, readFileSync, readSync, readdirSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readdirSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { createHash } from 'node:crypto';
 import { canonical } from '../hash.js';
 import { registry } from '../ops/index.js';
 import { engineCodeHash } from '../graph/graph.js';
 import { runContext } from './context.js';
-import { statePath, statePathOrNull } from './confine.js';
+import { readPlainFile, readPlainRange, statePath, statePathOrNull, stateRootOf } from './confine.js';
 
 const HISTORY = 20, VERSIONS = 10;
 // a graph's name as a file name: never '.', '..' or a dot file (graph('..', ...) would otherwise write, and prune, .daedala/)
@@ -37,21 +40,27 @@ const graphHash = (graph, keys) => {
 };
 
 function headHash(file) {
-  let fd;
-  try { fd = openSync(file, 'r'); const b = Buffer.alloc(256), n = readSync(fd, b, 0, 256, 0); return b.toString('utf8', 0, n).match(/"hash":"([0-9a-f]+)"/)?.[1] ?? null; } catch { return null; } finally { if (fd !== undefined) closeSync(fd); }
+  try { return readPlainRange(file, { bytes: 256, what: SNAP }).buf.toString('utf8').match(/"hash":"([0-9a-f]+)"/)?.[1] ?? null; } catch { return null; }
 }
-const writeAtomic = (file, text) => { const tmp = `${file}.${process.pid}.tmp`; writeFileSync(tmp, text); renameSync(tmp, file); };
-const SNAP = 'A graph snapshot';
+// a new file in a checked folder: the temporary name made afresh ('wx': never written through a link left there)
+const writeAtomic = (file, text) => { const tmp = `${file}.${process.pid}.tmp`; rmSync(tmp, { force: true }); writeFileSync(tmp, text, { flag: 'wx' }); renameSync(tmp, file); };
+const SNAP = 'A graph snapshot', MAX = 64 * 1024 * 1024;
+const readSnap = at => JSON.parse(readPlainFile(at, { max: MAX, code: 'bad_snapshot', what: SNAP }));
+// Where a file under <state>/graphs really is, checked; its boundary is the project holding the state folder as named
+const snapPath = (state, segs, what = SNAP) => statePath(join(state, 'graphs', ...segs), what, { root: stateRootOf(state) });
+const snapPathOrNull = (state, segs) => statePathOrNull(join(state, 'graphs', ...segs), SNAP, { root: stateRootOf(state) });
+const FOLDER = 'The graph snapshots\' folder';
 
 // Snapshot the graph if it changed since its last snapshot. keys: the cook's Map of full keys. Returns the hash.
 export function snapshotGraph(state, graph, keys, extra = {}) {
   const hash = graphHash(graph, keys), name = safeName(graph.name), file0 = join(state, 'graphs', `${name}.json`);
   if (seen.get(file0) === hash) return hash;
   // the graphs folder and this graph's files, where they really are (throws when they lead out: the cook skips it)
-  const dir = statePath(join(state, 'graphs'), SNAP), file = statePath(join(dir, `${name}.json`), SNAP), vdir = statePath(join(dir, name), SNAP);
+  snapPath(state, []);
+  const file = snapPath(state, [`${name}.json`]), vdir = snapPath(state, [name]);
   if (headHash(file) === hash) { seen.set(file0, hash); return hash; }
   let prev = null;
-  try { prev = JSON.parse(readFileSync(file, 'utf8')); } catch { /* the first */ }
+  try { prev = readSnap(file); } catch { /* the first */ }
   const c = runContext(), engine = engineCodeHash();
   const nodes = [...graph.nodes.values()].map(n => ({ name: n.name, op: n.op, version: (graph.ops ?? registry).get(n.op)?.version ?? null, inputs: n.inputs, settings: canonical(n.settings), key: keys.get(n.name) }));
   const params = graph.params?.size ? { params: [...graph.params].map(([name, p]) => ({ name, ...p })) } : {};
@@ -60,11 +69,12 @@ export function snapshotGraph(state, graph, keys, extra = {}) {
   snap.history = [change, ...(prev?.history ?? [])].slice(0, HISTORY);
   mkdirSync(vdir, { recursive: true });
   const { history, ...version } = snap;
-  writeAtomic(join(vdir, `${hash}.json`), JSON.stringify(version));
+  writeAtomic(snapPath(state, [name, `${hash}.json`]), JSON.stringify(version));
   writeAtomic(file, JSON.stringify(snap));
-  // keep the last VERSIONS versions in full
+  // keep the last VERSIONS versions in full (each looked at where it is, named from the state folder; a link that leads
+  // out is passed over, never followed, and only what is in the checked folder is removed)
   const keep = new Set(snap.history.slice(0, VERSIONS).map(h => `${h.hash}.json`));
-  for (const f of readdirSync(vdir)) if (f.endsWith('.json') && !keep.has(f)) rmSync(join(vdir, f), { force: true });
+  for (const f of readdirSync(vdir)) if (f.endsWith('.json') && !keep.has(f) && snapPathOrNull(state, [name, f])) rmSync(join(vdir, f), { force: true });
   seen.set(file0, hash);
   return hash;
 }
@@ -91,14 +101,14 @@ export function diffNodes(a, b) {
 }
 
 export function listSnapshots(state) {
-  const dir = statePath(join(state, 'graphs'), 'The graph snapshots\' folder');
+  const dir = snapPath(state, [], FOLDER);
   if (!existsSync(dir)) return [];
   const out = [];
   for (const f of readdirSync(dir)) {
     if (!f.endsWith('.json')) continue;
-    const at = statePathOrNull(join(dir, f), SNAP);
+    const at = snapPathOrNull(state, [f]);
     if (!at) continue;
-    try { const s = JSON.parse(readFileSync(at, 'utf8')); out.push({ graph: s.graph, hash: s.hash, ts: s.ts, file: s.file, nodes: s.nodes.length, versions: s.history?.length ?? 1, source: s.source }); } catch { /* half-written */ }
+    try { const s = readSnap(at); out.push({ graph: s.graph, hash: s.hash, ts: s.ts, file: s.file, nodes: s.nodes.length, versions: s.history?.length ?? 1, source: s.source }); } catch { /* half-written */ }
   }
   return out.sort((a, b) => b.ts.localeCompare(a.ts));
 }
@@ -106,25 +116,26 @@ export function listSnapshots(state) {
 // The latest snapshot of a graph, or one version of it (a hash or its first characters: hex, nothing else).
 export function readSnapshot(state, graphName, hash) {
   if (hash && !/^[0-9a-f]{1,64}$/.test(String(hash))) return null;
-  const name = safeName(graphName), file = statePath(join(state, 'graphs', `${name}.json`), SNAP);
+  const name = safeName(graphName), file = snapPath(state, [`${name}.json`]);
   if (!existsSync(file)) return null;
-  const latest = JSON.parse(readFileSync(file, 'utf8'));
+  const latest = readSnap(file);
   if (!hash || latest.hash.startsWith(hash)) return latest;
-  const dir = statePath(join(state, 'graphs', name), SNAP), f = existsSync(dir) ? readdirSync(dir).find(x => x.startsWith(hash)) : null;
-  return f ? { ...JSON.parse(readFileSync(statePath(join(dir, f), SNAP), 'utf8')), history: latest.history } : null;
+  const dir = snapPath(state, [name]), f = existsSync(dir) ? readdirSync(dir).find(x => x.startsWith(hash) && x.endsWith('.json')) : null;
+  return f ? { ...readSnap(snapPath(state, [name, f])), history: latest.history } : null;
 }
 
 // Which graph versions made a cache key (or a key's first characters): [{ graph, hash, ts, node, op, settings, current }].
 export function findKey(state, prefix) {
-  const dir = statePath(join(state, 'graphs'), 'The graph snapshots\' folder'), out = [];
+  const dir = snapPath(state, [], FOLDER), out = [];
   if (!existsSync(dir) || !prefix) return out;
   for (const f of readdirSync(dir)) {
     if (!f.endsWith('.json')) continue;
-    const at = statePathOrNull(join(dir, f), SNAP);
-    let latest; try { latest = JSON.parse(readFileSync(at, 'utf8')); } catch { continue; }
-    const versions = [latest];
-    const vdir = statePathOrNull(join(dir, f.slice(0, -5)), SNAP);
-    if (vdir && existsSync(vdir)) for (const v of readdirSync(vdir)) if (v.endsWith('.json') && v !== `${latest.hash}.json`) { const vf = statePathOrNull(join(vdir, v), SNAP); if (!vf) continue; try { versions.push(JSON.parse(readFileSync(vf, 'utf8'))); } catch { /* skip */ } }
+    const at = snapPathOrNull(state, [f]);
+    if (!at) continue;
+    let latest; try { latest = readSnap(at); } catch { continue; }
+    const versions = [latest], g = f.slice(0, -5);
+    const vdir = snapPathOrNull(state, [g]);
+    if (vdir && existsSync(vdir)) for (const v of readdirSync(vdir)) if (v.endsWith('.json') && v !== `${latest.hash}.json`) { const vf = snapPathOrNull(state, [g, v]); if (!vf) continue; try { versions.push(readSnap(vf)); } catch { /* skip */ } }
     for (const s of versions) for (const n of s.nodes) if (n.key.startsWith(prefix)) out.push({ graph: s.graph, hash: s.hash, ts: s.ts, node: n.name, op: n.op, key: n.key, settings: n.settings, inputs: n.inputs, current: s === latest });
   }
   return out.sort((a, b) => b.ts.localeCompare(a.ts));
@@ -132,13 +143,13 @@ export function findKey(state, prefix) {
 
 // Every key the graphs' latest snapshots use: what cache --prune keeps.
 export function currentKeys(state) {
-  const dir = statePath(join(state, 'graphs'), 'The graph snapshots\' folder'), keys = new Set();
+  const dir = snapPath(state, [], FOLDER), keys = new Set();
   if (!existsSync(dir)) return keys;
   for (const f of readdirSync(dir)) {
     if (!f.endsWith('.json')) continue;
-    const at = statePathOrNull(join(dir, f), SNAP);
+    const at = snapPathOrNull(state, [f]);
     if (!at) continue;
-    try { for (const n of JSON.parse(readFileSync(at, 'utf8')).nodes) keys.add(n.key); } catch { /* skip */ }
+    try { for (const n of readSnap(at).nodes) keys.add(n.key); } catch { /* skip */ }
   }
   return keys;
 }

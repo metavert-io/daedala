@@ -16,7 +16,7 @@ import { thumbnailInfo } from '../project/thumbnail.js';
 import { addProject, removeProject, listProjects, discoverProjects, resolveProjectDir, tidyRegistry } from '../project/registry.js';
 import { showProject } from '../project/show.js';
 import { declaredSource, runBox, withAllowLoose, withRunContext } from '../project/context.js';
-import { isInside, realish } from '../project/confine.js';
+import { isInside, readJsonInOrNull, readPlainRange, realish } from '../project/confine.js';
 import { readLog, followLog, formatEvent, parseSince, flushLogs } from '../project/log.js';
 import { runBake } from '../project/bake.js';
 import { cacheReport, pruneCache, indexFileFor, parseSize, cacheCap, formatSize } from '../project/cacheindex.js';
@@ -538,7 +538,7 @@ async function command(args) {
           const src = args.daedala ? join(resolve(args.daedala), 'src') : existsSync(nm) ? join(realpathSync(nm), 'src') : fileURLToPath(new URL('..', import.meta.url));
           if (!existsSync(src)) throw new DaedalaError('not_found', `No Daedala src folder at ${src}.`, { hint: '--daedala <dir> names the Daedala checkout that cooks in this project.' });
           // a copy of Daedala (its package.json says so), and through MCP one inside the server's root: its files are read
-          let named = null; try { named = JSON.parse(readFileSync(join(src, '..', 'package.json'), 'utf8')).name; } catch { /* below */ }
+          const named = readJsonInOrNull(dirname(src), 'package.json', { what: 'package.json', box: null })?.name ?? null;
           if (named !== 'daedala') throw new DaedalaError('not_found', `${dirname(src)} is not a copy of Daedala (no package.json named daedala).`, { hint: '--daedala <dir> names the Daedala checkout that cooks in this project.' });
           const box = runBox();
           if (box && !isInside(realish(box), realish(src))) throw new DaedalaError('outside_root', `The Daedala that cooks here (${realish(src)}) is outside this MCP server's root (${box}), so its files are not read.`, { hint: 'Run `daedala cache --prune --stale` on the command line, or give --daedala <dir> inside the root.' });
@@ -702,7 +702,8 @@ async function askYes(question) {
   rl.close();
   return /^y(es)?$/i.test(answer.trim());
 }
-const hasDefaultExport = f => { try { return /export\s+default\b/.test(readFileSync(f, 'utf8')); } catch { return true; } };
+// (a file checked by assertRunnable first: looked into where it really is, as a plain file, its first 4 MB)
+const hasDefaultExport = f => { try { return /export\s+default\b/.test(readPlainRange(realpathSync(f), { bytes: 4 * 1024 * 1024, what: 'A scene file' }).buf.toString('utf8')); } catch { return true; } };
 
 // who: { source, agent, run? } for the run log (the CLI is 'cli'; the MCP server passes 'mcp' and its client's name; the
 // console 'console' and, so it can find the command's events in the log, the run id it chose)

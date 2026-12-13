@@ -1,6 +1,6 @@
 // One project in full, for `daedala project show` and the console: its manifest, scenes, bakes with the files they wrote,
 // outputs, params, page, the Daedala version it wants, and its cache.
-import { existsSync, readFileSync, readdirSync, statSync } from 'node:fs';
+import { existsSync, readdirSync, statSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { MANIFEST, readManifest, versionCheck, withDefaults } from './manifest.js';
 import { expandGlobs } from './glob.js';
@@ -10,7 +10,7 @@ import { readOutputs } from './outputs.js';
 import { listSnapshots } from './snapshots.js';
 import { thumbnailInfo } from './thumbnail.js';
 import { paramsFileIn, readParamsFile } from './params.js';
-import { statePath, statePathOrNull } from './confine.js';
+import { readPlainRange, statePath, statePathOrNull } from './confine.js';
 
 // files matched by globs, with their total size and newest time; the first `list` of them by name
 export function fileSummary(root, globs, list = 200) {
@@ -34,12 +34,13 @@ export function cacheSummary(dir) {
 
 // A scene is a module whose default export is a graph; the rest a manifest's globs match (helpers a scene imports, bake
 // steps, plans) are listed as modules, never offered as scenes.
+// (files the glob found: plain files in real folders of the project; each looked into as a plain file, its first 4 MB)
 const SCENE_RE = /export\s+default\b/;
 export function splitScenes(root, files) {
   const scenes = [], modules = [];
   for (const f of files) {
     let text = '';
-    try { text = readFileSync(join(root, f), 'utf8'); } catch { /* unreadable: list it as a module */ }
+    try { text = readPlainRange(join(root, f), { bytes: 4 * 1024 * 1024, what: 'A scene file' }).buf.toString('utf8'); } catch { /* unreadable: list it as a module */ }
     (SCENE_RE.test(text) ? scenes : modules).push(f);
   }
   return { scenes, modules };

@@ -3,7 +3,7 @@
 // A node's key is the hash of its op, op version, settings and its inputs' keys (Graph.keys). Results are kept in memory
 // for the process and on disk under <graph folder>/.daedala/cache, so a change re-cooks only the nodes downstream of it.
 // Ops marked `sideEffect` (exports) always run. Ops marked `noDiskCache` are kept in memory only.
-import { closeSync, constants, fstatSync, mkdirSync, openSync, readFileSync, renameSync, writeFileSync, existsSync } from 'node:fs';
+import { mkdirSync, renameSync, rmSync, writeFileSync, existsSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { asDaedalaError, DaedalaError, fail } from '../errors.js';
 import { Geometry, encode, decode } from '../geo/geometry.js';
@@ -11,7 +11,7 @@ import { registry } from '../ops/index.js';
 import { getGpu, gpuErrorCount } from '../host/gpu.js';
 import { findProjectRoot } from '../project/manifest.js';
 import { startCook } from '../project/track.js';
-import { statePath } from '../project/confine.js';
+import { readPlainFile, statePath } from '../project/confine.js';
 
 const memo = new Map();   // key -> Geometry, for the life of the process
 const memoBytes = new Map();   // key -> its cache file's size, when known
@@ -32,13 +32,14 @@ export async function cook(graph, opts = {}) {
   const { force = false, keepGoing = false, log = () => {} } = opts;
   // the project's cache, where it really is: inside the project (or, for a trusted project, where its person linked it),
   // and through MCP inside the server's root (project/confine.js); a cache folder a script names itself is its own
+  // (checked once: the files are read and written in the folder this returns, not through the path again)
   const cacheDir = opts.cacheDir ?? cacheDirFor(graph);
-  if (!opts.cacheDir) statePath(cacheDir, "The project's cache");
+  const cacheAt = opts.cacheDir ? cacheDir : statePath(cacheDir, "The project's cache");
   const targets = opts.targets?.length ? opts.targets : graph.outputs.length ? graph.outputs : graph.leaves();
   // the run log and the registry (see src/project/track.js): never allowed to break or slow the cook
   const track = startCook(graph, { cacheDir, explicit: !!opts.cacheDir, targets, force });
   try {
-    const r = await cookNodes(graph, { force, keepGoing, log, cacheDir, targets, track });
+    const r = await cookNodes(graph, { force, keepGoing, log, cacheDir: cacheAt, targets, track });
     track.end({ ok: true, asserts: r.asserts });
     return r;
   } catch (e) {
@@ -99,7 +100,8 @@ async function cookNodes(graph, { force, keepGoing, log, cacheDir, targets, trac
         if (!op.noDiskCache) {
           mkdirSync(cacheDir, { recursive: true });
           const tmp = `${file}.${process.pid}.tmp`, buf = encode(value);
-          writeFileSync(tmp, buf);
+          rmSync(tmp, { force: true });
+          writeFileSync(tmp, buf, { flag: 'wx' });
           renameSync(tmp, file);
           memoBytes.set(key, bytes = buf.length);
         }
@@ -116,8 +118,6 @@ async function cookNodes(graph, { force, keepGoing, log, cacheDir, targets, trac
 
 export function clearMemo() { memo.clear(); memoBytes.clear(); }
 
-function readCacheFile(file) {
-  const fd = openSync(file, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0));
-  try { if (!fstatSync(fd).isFile()) throw new Error('not a plain file'); return readFileSync(fd); } finally { closeSync(fd); }
-}
+// a plain file (no link at the last step, no pipe), read in full: a trusted project's own cache, so no cap beyond Node's
+const readCacheFile = file => readPlainFile(file, { max: Number.MAX_SAFE_INTEGER, code: 'bad_cache_file', what: 'A cache file', encoding: null });
 export { DaedalaError };

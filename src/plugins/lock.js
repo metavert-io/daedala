@@ -13,11 +13,11 @@
 // review), and what Daedala writes there (.daedala, out). The loader refuses to import a module from .git, .daedala or
 // out inside a pinned plugin (load.js), and a pinned plugin may hold no symbolic link that leads out of what is hashed.
 import { createHash } from 'node:crypto';
-import { chmodSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, readlinkSync, renameSync, statSync, writeFileSync, realpathSync } from 'node:fs';
+import { chmodSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, readlinkSync, renameSync, rmSync, statSync, writeFileSync, realpathSync } from 'node:fs';
 import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { DaedalaError } from '../errors.js';
 import { daedalaHome, ensureHome } from '../project/home.js';
-import { confine, readPlainFile } from '../project/confine.js';
+import { confine, readJsonIn, readPlainFile } from '../project/confine.js';
 
 export const LOCKFILE = 'daedala.plugins.json';
 export const LOCK_VERSION = 1;
@@ -125,20 +125,21 @@ export function writeLock(root, lock) {
 }
 
 // daedala.json may list the project's plugins (names, or { name, namespaced? }): read here, and kept in step by add and remove.
+// (the project's own daedala.json only: inside it, links followed, a plain file of at most 4 MB; confine.js)
+const readOwnManifest = root => readJsonIn(root, 'daedala.json', { what: "The project's daedala.json", code: 'bad_manifest', max: 4 * 1024 * 1024 });
 export function readManifestPlugins(root) {
-  const file = join(root, 'daedala.json');
-  if (!existsSync(file)) return null;
   try {
-    const m = JSON.parse(readFileSync(file, 'utf8'));
+    const m = readOwnManifest(root);
+    if (m === null) return null;
     return Array.isArray(m.plugins) ? m.plugins.map(p => (typeof p === 'string' ? { name: p } : p)).filter(p => p && typeof p.name === 'string') : [];
   } catch { return null; }
 }
 
 export function updateManifestPlugins(root, fn) {
   const file = join(root, 'daedala.json');
-  if (!existsSync(file)) return false;
   let m;
-  try { m = JSON.parse(readFileSync(file, 'utf8')); } catch { return false; }
+  try { m = readOwnManifest(root); } catch { return false; }
+  if (!m || typeof m !== 'object' || Array.isArray(m)) return false;
   const list = Array.isArray(m.plugins) ? m.plugins : [];
   const next = fn(list);
   if (JSON.stringify(next) === JSON.stringify(list)) return false;
@@ -191,6 +192,27 @@ export const storeDir = () => join(daedalaHome(), 'plugins');
 // The store folder of a git source at a commit: <store>/git/<the URL as one folder name>/<commit>. The name is one path
 // segment of safe characters; a URL that would make it empty, '.' or '..' gets a name from its hash instead, so no URL
 // leads out of the store.
+// A git source's subdir inside a checkout in the store: a real folder of the repository, reached through no symbolic link
+// (a link would let the pinned commit stand for files elsewhere on this machine), its real path inside the checkout's. The
+// checkout itself when there is no subdir. Checked when a source is fetched and again every time a lock entry is located
+// (load.js locate): a lockfile can name any subdir of any checkout already in the store. Throws 'bad_source'.
+export function storeSubdir(base, subdir, label = base) {
+  if (!subdir) return base;
+  const bad = why => new DaedalaError('bad_source', `${label}: subdir '${subdir}' ${why}.`, { hint: 'Give a folder of the repository itself, not a link.' });
+  if (typeof subdir !== 'string' || isAbsolute(subdir) || subdir.split(/[\\/]/).includes('..')) throw bad('leaves the repository');
+  let p = base;
+  for (const seg of subdir.split(/[\\/]/).filter(Boolean)) {
+    p = join(p, seg);
+    let st;
+    try { st = lstatSync(p); } catch { throw bad('is not in it'); }
+    if (st.isSymbolicLink()) throw bad('passes through a symbolic link');
+  }
+  let real, top;
+  try { real = realpathSync(p); top = realpathSync(base); } catch { throw bad('is not in it'); }
+  if (!(real === top || real.startsWith(top + sep))) throw bad('leads out of the repository');
+  return p;
+}
+
 export function storePathFor(url, commit) {
   if (typeof commit !== 'string' || !/^([0-9a-f]{40}|[0-9a-f]{64})$/.test(commit)) throw new DaedalaError('bad_source', `'${String(commit).slice(0, 80)}' is not a commit id.`);
   let clean = String(url).replace(/^git\+/, '').replace(/^[a-z]+:\/\//, '').replace(/^git@([^:]+):/, '$1/').replace(/\.git$/, '').replace(/[^A-Za-z0-9._-]+/g, '_').replace(/^_+/, '').slice(0, 120);
@@ -209,8 +231,10 @@ function sortKeys(v) {
 export function writeJSON(file, value, { mode } = {}) {
   if (mode) ensureHome();
   mkdirSync(dirname(file), { recursive: true, ...(mode ? { mode: 0o700 } : {}) });
+  // (the temporary file made afresh: never written through a link left at its name)
   const tmp = `${file}.${process.pid}.tmp`;
-  writeFileSync(tmp, JSON.stringify(value, null, 2) + '\n', mode ? { mode } : undefined);
+  rmSync(tmp, { force: true });
+  writeFileSync(tmp, JSON.stringify(value, null, 2) + '\n', { flag: 'wx', ...(mode ? { mode } : {}) });
   if (mode) chmodSync(tmp, mode);
   renameSync(tmp, file);
 }

@@ -122,7 +122,8 @@ test('jobs: stdout goes to a new file with a random name in a private folder, re
   // the job looks at the folders it can see while it runs
   const script = `const fs = require('fs'), os = require('os'), path = require('path');
 const dirs = fs.readdirSync(os.tmpdir()).filter(n => n.startsWith('daedala-job-')).map(n => path.join(os.tmpdir(), n)).filter(d => { try { return fs.readdirSync(d).length; } catch { return false; } });
-const seen = dirs.map(d => ({ dir: d, mode: fs.statSync(d).mode & 0o777, files: fs.readdirSync(d).map(f => ({ name: f, mode: fs.statSync(path.join(d, f)).mode & 0o777 })) }));
+const me = fs.fstatSync(1).ino;
+const seen = dirs.map(d => ({ dir: d, mode: fs.statSync(d).mode & 0o777, files: fs.readdirSync(d).map(f => { const st = fs.statSync(path.join(d, f)); return { name: f, mode: st.mode & 0o777, mine: st.ino === me }; }) }));
 const old = fs.readdirSync(os.tmpdir()).filter(n => n.startsWith('daedala-console-' + ${process.pid} + '-'));
 console.log(JSON.stringify({ ok: true, seen, old }));`;
   const job = new Jobs().start({ argv: ['x'], copy: { dir: OWN }, kind: 'run', exec: { cmd: process.execPath, args: ['-e', script] } });
@@ -131,7 +132,9 @@ console.log(JSON.stringify({ ok: true, seen, old }));`;
   const { seen, old } = job.result;
   assert.deepEqual(old, [], 'a predictable file in the shared temp folder');
   assert.ok(seen.length >= 1, 'no private folder for the job\'s stdout');
-  const mine = seen.find(s => s.files.length === 1 && /^[0-9a-f]{24}\.out$/.test(s.files[0].name));
+  // this job's own folder: its file is the job's stdout (other processes, other test files' consoles among them, may have
+  // job folders of their own in the shared temp folder at the same time)
+  const mine = seen.find(s => s.files.length === 1 && s.files[0].mine && /^[0-9a-f]{24}\.out$/.test(s.files[0].name));
   assert.ok(mine, JSON.stringify(seen));
   assert.equal(mine.mode, 0o700); assert.equal(mine.files[0].mode, 0o600);
   assert.ok(!existsSync(mine.dir), 'the folder is removed afterwards');

@@ -75,7 +75,8 @@ function addRoot(dir, kind) {
 }
 const safeReal = p => { try { return realpathSync(p); } catch { return null; } };
 // is this path (links followed as far as it exists) outside the MCP server's root?
-const outsideBox = (box, p) => !isInside(realish(box), realish(p));
+// (a path whose links do not resolve, a loop, is outside: refused)
+const outsideBox = (box, p) => { try { return !isInside(realish(box), realish(p)); } catch { return true; } };
 const isInside = (root, p) => { const r = relative(root, p); return r === '' || (!!r && r !== '..' && !r.startsWith(`..${sep}`) && !isAbsolute(r)); };
 // A module a pinned plugin's code imports must be one its hash covers, Daedala's own, or an npm dependency.
 let daedalaReal = null;
@@ -236,7 +237,21 @@ export function planFor(root, { box = runBox() } = {}) {
       const p = join(root, 'plugins', e.name);
       if (e.isFile() && !FILE_EXT.includes(extname(e.name))) continue;
       if (!e.isFile() && !e.isDirectory() && !e.isSymbolicLink()) continue;
-      const { entry, problem } = entryInfo(p), source = { type: 'project', path: `plugins/${e.name}` };
+      const source = { type: 'project', path: `plugins/${e.name}` };
+      // where it really is, before anything of it is read (its package.json, its entry): through MCP inside the server's
+      // root; a link to somewhere else is that place's code, not looked into unless that place may run (assertRunnable)
+      const stop = (status, problem) => plan.entries.push({ kind: 'project', status, source, problem });
+      if (box && outsideBox(box, p)) { stop('broken', { code: 'outside_root', message: `${source.path} leads outside this MCP server's root (${box}), so it is not looked at or loaded through MCP.`, hint: 'Keep a project\'s plugins inside it, or use the command line.' }); continue; }
+      let at = null;
+      try { at = realish(p); } catch (err) { stop('broken', { code: err.code ?? 'bad_link', message: err.message, hint: err.hint }); continue; }
+      if (!isInside(realish(root), at)) {
+        const why = runnableProblem(at, { what: 'its plugins' });
+        if (why) { stop(['project_untrusted', 'project_changed'].includes(why.code) ? 'untrusted' : 'broken', { code: why.code, message: `${source.path} is a link to ${at}, outside the project: ${why.message}`, hint: why.hint }); continue; }
+      }
+      if (!existsSync(p)) { stop('broken', { code: 'plugin_missing', message: `${source.path} is a link to ${at}, which is not there.`, hint: 'Remove the link, or put the plugin there.' }); continue; }
+      let info;
+      try { info = entryInfo(p); } catch (err) { stop('broken', { code: err.code ?? 'bad_plugin', message: String(err.message ?? err) }); continue; }
+      const { entry, problem } = info;
       plan.entries.push(entry ? { kind: 'project', dir: p, entry, status: 'ok', source } : { kind: 'project', dir: p, status: 'broken', source, problem: problem ?? noEntry(p) });
     }
   }

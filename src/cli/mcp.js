@@ -14,7 +14,7 @@
 // plugin trust, no --trust or --yes, no project add, which trusts what it adds), starts the console or another MCP
 // server, or makes a project. Trusting stays a person's act, in their terminal or the console.
 import { existsSync, readFileSync, realpathSync, statSync } from 'node:fs';
-import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
+import { isAbsolute, relative, resolve, sep } from 'node:path';
 import { createInterface } from 'node:readline';
 import { capture } from './main.js';
 import { commandOf } from './argv.js';
@@ -23,7 +23,7 @@ import { resolveProjectDir } from '../project/registry.js';
 import { findRoot } from '../plugins/load.js';
 import { parseSource } from '../plugins/sources.js';
 import { DaedalaError } from '../errors.js';
-import { readPlainFile } from '../project/confine.js';
+import { readPlainFile, realish } from '../project/confine.js';
 
 export const ACTIONS = ['graph', 'cook', 'inspect', 'render', 'test', 'project', 'bake', 'log', 'cache', 'history', 'outputs', 'params', 'profile', 'plugin', 'catalog'];
 // of the actions with sub-commands, those an agent may use (the first is what no sub-command means)
@@ -78,11 +78,10 @@ export function mcpRoot(given, cwd = process.cwd()) {
   try { return realpathSync(p); } catch { return resolve(p); }
 }
 
-// a path with links followed as far as it exists (a file not written yet: its nearest folder's real path, then the rest)
-function realish(p) {
-  try { return realpathSync(p); } catch { const up = dirname(p); return up === p ? p : join(realish(up), basename(p)); }
-}
+// a path with links followed as far as it exists, a dangling link to where it leads (confine.js realish, the one copy)
 const inside = (root, p) => { const r = relative(root, p); return r === '' || (r !== '..' && !r.startsWith(`..${sep}`) && !isAbsolute(r)); };
+// inside, for a path whose links may not resolve at all (a loop): never inside
+const insideReal = (root, p) => { try { return inside(root, realish(p)); } catch { return false; } };
 
 const refuse = (code, message, hint) => ({ code: 2, result: { ok: false, error: { code, message, ...(hint ? { hint } : {}) } } });
 const outside = (what, p, root) => refuse('outside_root', `${what} ${p} is outside this MCP server's root (${root}).`, `Paths through MCP stay inside ${root}. To work elsewhere, the user starts \`daedala mcp --root <dir>\` there.`);
@@ -179,8 +178,8 @@ export async function call(name, a = {}, who = { source: 'mcp' }, ctx = {}) {
     const r = await capture(argv, { ...who, box: root });
     // the registered projects an agent sees are those inside the root
     if (a.action === 'project' && Array.isArray(r.result?.projects)) {
-      r.result.projects = r.result.projects.filter(p => typeof p.dir === 'string' && inside(root, realish(p.dir)));
-      for (const p of r.result.projects) if (Array.isArray(p.worktrees)) p.worktrees = p.worktrees.filter(w => inside(root, realish(w.dir)));
+      r.result.projects = r.result.projects.filter(p => typeof p.dir === 'string' && insideReal(root, p.dir));
+      for (const p of r.result.projects) if (Array.isArray(p.worktrees)) p.worktrees = p.worktrees.filter(w => insideReal(root, w.dir));
     }
     return r;
   }
@@ -192,7 +191,7 @@ export async function serve({ root: given } = {}) {
   const root = mcpRoot(given);
   // a server started outside its root works from the root: what a call names by default (the working folder's project,
   // its plugins for find and describe) is the root's, never the folder outside it
-  if (!inside(root, realish(process.cwd()))) process.chdir(root);
+  if (!insideReal(root, process.cwd())) process.chdir(root);
   const cwd = process.cwd();
   const send = m => process.stdout.write(JSON.stringify(m) + '\n');
   const rl = createInterface({ input: process.stdin });
@@ -215,7 +214,7 @@ export async function serve({ root: given } = {}) {
         const { code, result } = await call(params?.name, params?.arguments, who, { root, cwd });
         const content = [{ type: 'text', text: JSON.stringify(result, null, 1) }];
         // the picture only from inside the root (the --out check keeps it there; this makes sure)
-        if (params?.name === 'daedala_run' && params?.arguments?.action === 'render' && result.ok && typeof result.file === 'string' && existsSync(result.file) && inside(root, realish(result.file))) {
+        if (params?.name === 'daedala_run' && params?.arguments?.action === 'render' && result.ok && typeof result.file === 'string' && existsSync(result.file) && insideReal(root, result.file)) {
           // the picture where it really is (checked inside the root just now), a plain file of at most 64 MB
           try { content.push({ type: 'image', data: readPlainFile(realish(result.file), { max: 64 * 1024 * 1024, what: 'The picture', encoding: null }).toString('base64'), mimeType: 'image/png' }); } catch { /* not a picture to send */ }
         }

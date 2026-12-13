@@ -32,6 +32,26 @@ A fifth audit found ways around the fourth's file layer; the pattern is closed, 
   project is refused, links and pipes in it passed over), at most 512 MB a file.
 - **Built in** no longer covers a package installed under Daedala's `examples/` or `test/`: it is its own project.
 
+A sixth audit found six more, now closed:
+
+- **Dangling links.** A link whose target is not there yet counts as where it leads, so it can no longer pass for a file
+  inside the project: a project's `.daedala/log.jsonl` pointing at a file that did not exist used to have the run log
+  create that file (through MCP, and when the console cancelled a job of a project not trusted). The log is added to with
+  O_NOFOLLOW, as a plain file only.
+- **Through MCP, the project decides only inside the root.** A scene runs only when its project (the folder with its
+  `daedala.json` or `package.json`) is inside the server's root: a project above the root neither vouches for it nor has
+  its manifest read. A `plugins/<name>` link that leads out of the root is not looked into, and a `.git` file pointing
+  out of it is not followed to show a branch.
+- **`cache --prune --stale`** reads a project's copy of Daedala only inside the project (or, for a project trusted here,
+  where its person linked it), through MCP only inside the root and checked before anything is read, and only its plain
+  `.js` files, within fixed limits.
+- **Plugin hashing** counts each file against the size limit before reading it (a one-file plugin too) and streams it;
+  `plugin show` reports a pinned plugin whose folder is a link without hashing what it leads to.
+- **glTF:** at most 262,144 mesh primitives placed (empty ones count, and keep nothing); model files and buffers are read
+  as plain files of at most 1 GB.
+- **Worktrees** are listed (and opened by the console) only when git made them: the worktree's `.git` file and the
+  repository's entry point at each other.
+
 ## [0.1.0] - 2026-12-13
 
 The first public release.

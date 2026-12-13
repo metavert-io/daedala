@@ -1,7 +1,7 @@
 // What a project's plugins are and what state they are in, as JSON: `daedala plugin list` and `plugin show`, `doctor`, and
 // the console (listPlugins, showPlugin are exported from 'daedala').
 import { dirname } from 'node:path';
-import { existsSync } from 'node:fs';
+import { existsSync, lstatSync, readlinkSync } from 'node:fs';
 import { DaedalaError, suggest } from '../errors.js';
 import { describePlugin } from './define.js';
 import { entryOf, loadPluginSet, planFor, pluginRootOf, sourceLabel, readPackage } from './load.js';
@@ -18,7 +18,7 @@ const NOT_LOOKED = {
   elsewhere: 'Not looked at: its files are not in this project (it is a link to somewhere else), so they are neither hashed nor run as this project\'s code.',
 };
 // Are a project's own plugin's files in the project where they really are (and, through MCP, in the server's root)?
-const ownFiles = (root, dir) => { const r = realish(dir), box = runBox(); return !!root && isInside(realish(root), r) && (!box || isInside(realish(box), r)); };
+const ownFiles = (root, dir) => { try { const r = realish(dir), box = runBox(); return !!root && isInside(realish(root), r) && (!box || isInside(realish(box), r)); } catch { return false; } };
 const statusOfCode = code => (/_collision$/.test(code) ? 'collision' : code === 'plugin_incompatible' ? 'incompatible' : code === 'plugin_missing' ? 'missing' : 'broken');
 
 function summary(plugin, info, set) {
@@ -72,6 +72,11 @@ export async function showPlugin(start, name) {
     const own = ['self', 'project'].includes(e?.kind ?? problem?.kind);
     // a project's own plugin whose files are not in the project (a folder in plugins/ that links elsewhere): not read here
     if (own && e?.dir && !ownFiles(root, e.dir)) { out.contributes = null; out.inspection = NOT_LOOKED.elsewhere; return out; }
+    // a pinned plugin (git, npm, path) whose own folder or file is a link: the link is what is wrong with it, so that is what
+    // is shown; what it leads to is not hashed or looked at (it is not the files the lockfile names)
+    let rootLink = null;
+    if (!own && e?.dir) { try { if (lstatSync(e.dir).isSymbolicLink()) rootLink = readlinkSync(e.dir); } catch { /* not there */ } }
+    if (rootLink !== null) { out.dir = e.dir; out.links = [{ path: '.', target: rootLink, escapes: true }]; out.contributes = null; return out; }
     if (e?.dir && existsSync(e.dir)) {
       // hashed to show it, links and all (a link out of a pinned plugin's files is why it is refused: shown, never run)
       const hash = e.hash ?? hashPlugin(e.dir, { links: 'allow' }), entry = entryOf(e.dir);

@@ -408,7 +408,8 @@ line:
 
 The server works inside a root: `daedala mcp --root <dir>`, else the project holding the folder it starts in. Every path a
 call names (a scene, a project, `--out`) must be inside it, and so must every file Daedala reads or writes for the call,
-links followed (the project's `.daedala` folder, its params file, a plugin named by a path or found in `node_modules`). Through MCP an agent cannot add, install or trust a plugin
+links followed (the project's `.daedala` folder, its params file, a plugin named by a path or found in `node_modules`), and
+so must the project a scene belongs to (its `daedala.json` or `package.json` folder). Through MCP an agent cannot add, install or trust a plugin
 (adding one runs its code to describe it), trust or add a project (adding trusts), start the console or make a project:
 those stay yours.
 

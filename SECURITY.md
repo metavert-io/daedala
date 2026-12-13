@@ -47,7 +47,7 @@ Daedala runs on your machine with your permissions. Its security model, in plain
     it, and not a package installed under them (`npm install` in an example makes `node_modules/<name>` a project of its
     own, as anywhere else). A git worktree of a trusted project is trusted while it runs the same things; a worktree counts only when git
     made it (its `.git` file and the repository's `worktrees/` entry point at each other), never because a `.git` file
-    says so.
+    says so, and a project's worktrees are listed (and the console opens them) only when they are such worktrees.
 - **Scenes are code.** A scene is a JavaScript or TypeScript module; cooking it runs it, and the code ops (`wrangle`,
   `fieldwrangle`, `generate`, `kernel`) run the functions it contains. Trust only projects whose scenes you would run as
   programs.
@@ -77,8 +77,11 @@ Daedala runs on your machine with your permissions. Its security model, in plain
 - **The MCP server** (`daedala mcp`) speaks over stdio to the agent that started it. It works inside a root (`--root
   <dir>`, else the project holding the working folder, else the working folder): every path a call names must stay
   inside it, and nothing outside it (links followed) is imported or run, whatever path led there; a project above the
-  root lends it no plugins (`plugin` and `catalog` refuse a project whose plugins would come from above the root); and it
-  works from the root even when started elsewhere. What Daedala reads and writes for a
+  root lends it no plugins (`plugin` and `catalog` refuse a project whose plugins would come from above the root) and
+  vouches for nothing in it: a scene runs only when the project it belongs to (the folder with its `daedala.json` or
+  `package.json`) is inside the root, so start the server at the project, as it does by default; and it works from the
+  root even when started elsewhere. Git's files outside the root (a `.git` file pointing elsewhere) are not read to show
+  a branch. What Daedala reads and writes for a
   call stays inside the root too, links followed: the project's params file, its plugin lockfile and the plugins it names
   by a path or finds in a `node_modules` folder (one outside the root is not looked at, hashed or loaded), and everything
   in its `.daedala` folder (the cache, the log, graph snapshots, outputs.json). It runs only its actions (scenes,
@@ -141,8 +144,11 @@ same as running commands as you, so it is locked down by default:
 token and sessions, the registry and both trust stores 0600. A home an older version left readable by others is made
 private again the next time Daedala writes to it. Cache files, glTF models, streamed caches and lockfiles from a project
 are read with bounds checked before anything is allocated, and without reading anything outside the project. A glTF
-accessor is bounded by the bytes behind it (one with no data at all, which stands for zeros, by a small fixed cap), and
-a model makes at most 16.7 million triangles.
+accessor is bounded by the bytes behind it (one with no data at all, which stands for zeros, by a small fixed cap), a
+model makes at most 16.7 million triangles and places at most 262,144 mesh primitives (empty ones count), and a model
+file or buffer is a plain file of at most 1 GB. A plugin's files are hashed one plain file at a time, each counted
+against the plugin's size limit before it is read; `cache --prune --stale` reads a project's copy of Daedala (inside the
+project, or where the person who trusts it linked it) the same way: its plain `.js` files only, within fixed limits.
 
 What Daedala keeps for a project, and the files it reads from one on its own account, go through one check that looks at
 where each really is (links followed) before it is opened: the project's `daedala.json` and `package.json` (and a
@@ -151,9 +157,11 @@ link), the plugin lockfile, and the project's `.daedala` folder with its cache, 
 outputs record. A link that leads out of the project is not followed, so a project from elsewhere cannot make Daedala
 read, write or delete a file outside it (another project's log, your token) by shipping a link: a `daedala.json` that is
 a link out of its project is a broken manifest, and nothing of the file it leads to is read or shown. Each path is
-resolved once and that result is what is checked and opened. These files are opened as plain files only (a pipe or a
+resolved once and that result is what is checked and opened, and a link whose target is not there yet counts as where
+it leads, since a file written through it would land there. These files are opened as plain files only (a pipe or a
 device is refused at once, never waited on) and read up to a size cap (4 MB for `daedala.json` and `package.json`; the
-console's geometry preview reads a project's own cache files, at most 512 MB each). A test in the repository fails when
+console's geometry preview reads a project's own cache files, at most 512 MB each); the run log is added to the same
+way, never through a link at its name. A test in the repository fails when
 code in `src/` reads, writes, lists or runs anything outside these checks without saying why. One exception, for your
 own layout: a project you trust may keep its `.daedala` folder (or its cache) on another disk through a link you made;
 Daedala follows it on the command line and in the console, and through MCP only when it stays inside the server's root.
@@ -168,6 +176,9 @@ A cache file that is itself a link is never read.
   `daedala console pair` (or `daedala console url`'s one-time link). Links with the token in them (`/login?token=`) no
   longer sign anyone in.
 - **A project whose own commands changed since** (a bake added, say) asks to be trusted again before it runs.
+- **An MCP root inside a project.** `daedala mcp --root <dir>` with a folder below the project's own (its `daedala.json`
+  or `package.json` is above the root) no longer runs that project's scenes: give the project's folder as the root (the
+  default when the server starts in the project).
 - **A folder with its own `package.json` inside a project is its own project.** Scenes kept in such a folder (a `web/`
   page's folder, say, or a `scenes/` folder with a `package.json` of its own) need that folder trusted too: `daedala
   project trust <folder>`. Files under `node_modules` never run as a project's scenes.

@@ -199,14 +199,12 @@ async function command(args) {
       need(2, 'a scene file and a node name');
       sceneTrusted(rest[0]);
       const g = await loadGraph(rest[0]);
-      const r = await cook(g, { targets: [rest[1]] });
       const [w, h] = (args.size ?? '960x640').split('x').map(Number);
       if (!(w > 0 && h > 0)) throw usage('--size must look like 960x640');
       const view = args.view ?? 'persp';
       if (!['persp', 'top', 'front', 'side', 'sheet'].includes(view)) throw usage('--view is persp, top, front, side or sheet');
       if (args.frame !== undefined && !/^\d+$/.test(String(args.frame))) throw usage('--frame needs a frame number, e.g. --frame 12');
       if (args.checker !== undefined && !(Number(args.checker) > 0)) throw usage('--checker needs a number of squares, e.g. --checker 16');
-      const img = await render(r.values.get(rest[1]), { view, width: w, height: h, color: args.color, frame: args.frame !== undefined ? Number(args.frame) : undefined, checker: args.checker !== undefined ? Number(args.checker) : undefined });
       // the default picture: out/ beside the scene, its name made only of safe characters, and out/ (once links are
       // followed) still beside the scene
       const part = x => String(x).replace(/[^A-Za-z0-9._-]+/g, '_').replace(/^\.+/, '_');
@@ -217,6 +215,10 @@ async function command(args) {
         const sceneDir = real(dirname(g.file)), outReal = real(outDir);
         if (outReal && sceneDir && !outReal.startsWith(sceneDir + sep)) throw new DaedalaError('bad_out', `${outDir} is a link that leads out of the scene's folder; the picture is not written there.`, { hint: 'Give --out <file.png>, or make out/ a plain folder.' });
       }
+      // the arguments and where the picture goes are checked first, before anything cooks or renders: bad input fails
+      // the same way with a GPU or without one
+      const r = await cook(g, { targets: [rest[1]] });
+      const img = await render(r.values.get(rest[1]), { view, width: w, height: h, color: args.color, frame: args.frame !== undefined ? Number(args.frame) : undefined, checker: args.checker !== undefined ? Number(args.checker) : undefined });
       mkdirSync(dirname(file), { recursive: true });
       // written beside it and renamed over it: a link already at that name is replaced, never written through
       const tmp = join(dirname(file), `.${basename(file)}.${process.pid}.${Date.now().toString(36)}.tmp`);

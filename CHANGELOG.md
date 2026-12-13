@@ -6,6 +6,8 @@ may change the stable interface described in the README, and a patch version (0.
 
 ## [Unreleased]
 
+## [0.1.1] - 2026-12-13
+
 ### Added
 
 - `daedala/nodes/ground`: ground materials for a page's terrain: `untiled` (a texture whose tile never shows, array
@@ -210,4 +212,6 @@ version runs; browsers sign in once more (old sessions have no key, and `/login?
 - Tested on macOS on Apple Silicon. Linux and Windows run the CPU parts; the GPU solvers need a WebGPU adapter through
   Dawn and are untested there. `daedala doctor` explains what is missing and what to do.
 
+[Unreleased]: https://github.com/metavert-io/daedala/compare/v0.1.1...HEAD
+[0.1.1]: https://github.com/metavert-io/daedala/releases/tag/v0.1.1
 [0.1.0]: https://github.com/metavert-io/daedala/releases/tag/v0.1.0

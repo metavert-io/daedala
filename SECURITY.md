@@ -44,7 +44,8 @@ Daedala runs on your machine with your permissions. Its security model, in plain
     what that code does in turn (package.json scripts, a bundler's config).
   - Daedala's own examples (the built-in projects it registers the first time it lists your projects) and its test
     scenes are trusted as part of the install: Daedala's folder, its `examples/` and its `test/`, nothing else put in
-    it. A git worktree of a trusted project is trusted while it runs the same things; a worktree counts only when git
+    it, and not a package installed under them (`npm install` in an example makes `node_modules/<name>` a project of its
+    own, as anywhere else). A git worktree of a trusted project is trusted while it runs the same things; a worktree counts only when git
     made it (its `.git` file and the repository's `worktrees/` entry point at each other), never because a `.git` file
     says so.
 - **Scenes are code.** A scene is a JavaScript or TypeScript module; cooking it runs it, and the code ops (`wrangle`,
@@ -67,12 +68,17 @@ Daedala runs on your machine with your permissions. Its security model, in plain
   project's `package.json` and `node_modules` change only when you trust it. Describing a project's own plugins runs them,
   so it waits until the project is trusted.
   `daedala plugin install` checks every lockfile entry before fetching anything, and does not fetch repositories on
-  this machine (`file://`) that a lockfile names. A project's own `plugins/` folder is the project's code: it loads when
-  the project is trusted.
+  this machine (`file://`) that a lockfile names. A git entry's `subdir` must be a real folder of the checkout in
+  Daedala's store, reached through no link, every time the entry is used; a checkout `plugin add` fetched only to be
+  looked at is removed again when you do not trust it. A project's own `plugins/` folder is the project's code: it loads
+  when the project is trusted, and only from inside the project: a `plugins/` that is a link out of it lends the project
+  nothing, and a folder in it that is a link to somewhere else is that place's code, which loads (and `plugin show`
+  hashes or looks at) only when that place is trusted (and, through MCP, inside the root).
 - **The MCP server** (`daedala mcp`) speaks over stdio to the agent that started it. It works inside a root (`--root
   <dir>`, else the project holding the working folder, else the working folder): every path a call names must stay
   inside it, and nothing outside it (links followed) is imported or run, whatever path led there; a project above the
-  root lends it no plugins; and it works from the root even when started elsewhere. What Daedala reads and writes for a
+  root lends it no plugins (`plugin` and `catalog` refuse a project whose plugins would come from above the root); and it
+  works from the root even when started elsewhere. What Daedala reads and writes for a
   call stays inside the root too, links followed: the project's params file, its plugin lockfile and the plugins it names
   by a path or finds in a `node_modules` folder (one outside the root is not looked at, hashed or loaded), and everything
   in its `.daedala` folder (the cache, the log, graph snapshots, outputs.json). It runs only its actions (scenes,
@@ -116,8 +122,10 @@ same as running commands as you, so it is locked down by default:
   console (a link from another site to the console's `/open/<project>` shows where the page stands and waits for its
   button), and hands that browser a one-time
   ticket for that page alone, in the link's `#fragment`, which the page address's own page posts back; the page's
-  session cookie is SameSite=Strict, so a link from another site, or a page on another port of this host, does not carry
-  it. Only trusted projects' pages are served; no page may be framed; the page address lists no
+  session cookie is SameSite=Strict, so a link from another site does not carry it. (A page on another port of this
+  host is the same site to a browser: it can open the page address with the cookie, as a link would, but not read it;
+  its fetches there are refused, and the browser keeps one origin from reading another's page.) Only trusted
+  projects' pages are served; no page may be framed; the page address lists no
   projects and says nothing of their builds; a page's files are served only from its built folder (and data a bake wrote
   in its public folder), checked on their real paths (no dot files, no links out). Pages of trusted projects share that
   one origin, so a page could read another trusted project's page that the same browser has opened; projects you have
@@ -137,10 +145,16 @@ accessor is bounded by the bytes behind it (one with no data at all, which stand
 a model makes at most 16.7 million triangles.
 
 What Daedala keeps for a project, and the files it reads from one on its own account, go through one check that looks at
-where each really is (links followed) before it is opened: the params file (a plain file inside the project, never a
+where each really is (links followed) before it is opened: the project's `daedala.json` and `package.json` (and a
+plugin's or a package's `package.json`, inside its own folder), the params file (a plain file inside the project, never a
 link), the plugin lockfile, and the project's `.daedala` folder with its cache, cache index, run log, graph snapshots and
 outputs record. A link that leads out of the project is not followed, so a project from elsewhere cannot make Daedala
-read, write or delete a file outside it (another project's log, your token) by shipping a link. One exception, for your
+read, write or delete a file outside it (another project's log, your token) by shipping a link: a `daedala.json` that is
+a link out of its project is a broken manifest, and nothing of the file it leads to is read or shown. Each path is
+resolved once and that result is what is checked and opened. These files are opened as plain files only (a pipe or a
+device is refused at once, never waited on) and read up to a size cap (4 MB for `daedala.json` and `package.json`; the
+console's geometry preview reads a project's own cache files, at most 512 MB each). A test in the repository fails when
+code in `src/` reads, writes, lists or runs anything outside these checks without saying why. One exception, for your
 own layout: a project you trust may keep its `.daedala` folder (or its cache) on another disk through a link you made;
 Daedala follows it on the command line and in the console, and through MCP only when it stays inside the server's root.
 A cache file that is itself a link is never read.
@@ -160,6 +174,8 @@ A cache file that is itself a link is never read.
 - **Links out of a project's files.** A params file that is a link, a lockfile or `.daedala` contents that lead out of
   an untrusted project, and anything outside an MCP server's root, are refused with an error saying which file and
   where it leads. A trusted project's `.daedala` (or `.daedala/cache`) linked to another disk keeps working outside MCP.
+  A `daedala.json` or `package.json` that is a link out of its project is not read (a link inside the project still
+  is), nor is a `plugins/` folder that leads out of it; put the file or folder in the project.
 
 ## Supply chain
 

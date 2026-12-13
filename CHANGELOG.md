@@ -4,6 +4,34 @@ All notable changes to Daedala are recorded here. The format follows [Keep a Cha
 and versions follow [semantic versioning](https://semver.org/) with the 0.x rule: until 1.0, a minor version (0.2.0)
 may change the stable interface described in the README, and a patch version (0.1.1) does not.
 
+## [Unreleased]
+
+### Security
+
+A fifth audit found ways around the fourth's file layer; the pattern is closed, not only the instances:
+
+- **One read path.** Every file Daedala reads because a project (or a caller) chose it goes through `confine.js`: where it
+  really is, inside its project and an MCP root, opened as a plain file (never a link at the last step, a pipe or a
+  device) up to a size cap. A test fails when code in `src/` reads, writes, lists or runs anything outside these checks
+  (or `assertRunnable`) without saying why.
+- **Graph snapshots** resolve each path once, from the `.daedala` folder they were named from: a path already resolved
+  is never checked again as if a project had named it, so `history`, `project show`, `cache --prune --unused` and a
+  cook's snapshot no longer reach a file outside an untrusted project through two links (the console's token among
+  them). A state path with no `.daedala` in it has no boundary of its own and is refused.
+- **`daedala.json` and `package.json`** are read only where they stay in their folder: one that is a link out of its
+  project is a broken manifest, and nothing of the file it leads to (its fields, its first bytes in a parse error, a
+  hash in the trust fingerprint) comes back; a pipe or a device there is refused at once instead of hanging the CLI, MCP
+  or the console.
+- **`plugin show`** works from the project the plugin loader uses (through MCP, never one above the root) and treats a
+  project's own plugin as the loader does, where it really is: a folder in `plugins/` that is a link elsewhere is not
+  hashed or looked at unless that place is trusted (and inside the root); looking at one runs only past
+  `assertRunnable`. A `plugins/` folder that leads out of the project lends it nothing.
+- **Git plugins.** A lock entry's `subdir` must be a real folder of the checkout in the store, through no link, every
+  time it is used; `plugin add` removes a checkout it fetched when the person does not trust it.
+- **The console's geometry preview** reads only the project's own cache (a cache folder linked out of an untrusted
+  project is refused, links and pipes in it passed over), at most 512 MB a file.
+- **Built in** no longer covers a package installed under Daedala's `examples/` or `test/`: it is its own project.
+
 ## [0.1.0] - 2026-12-13
 
 The first public release.

@@ -616,6 +616,34 @@ Use these instead of guessing what happened:
   instance lists to the view yourself, with a margin for shadows cast into it.
 - **Impostor hand-off:** a band of 6 to 12 m. Wider bands show a screen-door dither on many things at once (no TAA).
   Frames need about as many texels as the thing covers on screen at the hand-off distance.
+- **Depth: reversed float, not logarithmic.** `new WebGPURenderer({ reversedDepthBuffer: true })` is as precise from
+  half a metre to the horizon as `logarithmicDepthBuffer`, but no material writes its own depth: the GPU's early depth
+  test (and an Apple GPU's hidden-surface removal) skip shading what is hidden again, which in a dense scene with a
+  costly ground shader was most of the frame (one page's frame fell to a third at street level). Depth bias
+  (`polygonOffset`) works again too, so check decals and remove it from transparent water over low banks. SkyMesh puts its
+  dome at z = w (the near plane when reversed): set its `vertexNode` to `vec4(v.x, v.y, 0, v.w)`. A copy of the depth
+  buffer (`viewportDepthTexture`) must have its format: `daedala/nodes/water`'s `sceneViewZ` does it.
+- **Ground that does not tile, alias or stair-step:** `daedala/nodes/ground`. `untiled(tex, uv, { grad, layer })` hides a
+  photo's repeat (pass gradients taken in uniform flow when you sample inside a branch); `flattenImage` takes a photo's
+  blotches out first; `heightBlend` lets the higher material's grains show where two meet; `categoryWeights` +
+  `smoothEdge` draw a land-cover or biome grid with clean edges instead of its cells; `aaStep`/`aaSquare` filter edges,
+  rows and hedges over the pixel; `noise4` (one texture sample, four noises, mip-filtered with distance) instead of ALU
+  noise for colour variation. Many materials in one shader: put them in array textures (`layer`), WebGPU allows 16
+  textures and 16 samplers and 8 storage buffers a stage.
+- **Rivers and lakes:** `daedala/nodes/water`: `flowNormal` carries a `rippleTexture` downstream (two-phase flow map,
+  contrast kept through the cycle; a layer's `stretch` gives a river's streaks; fade fine layers with distance by giving a
+  node weight), `sceneViewZ` gives the path through the water for `createMedium({ type: 'river' })`'s `beam`/`body`, and
+  `screenReflection` marches the depth buffer (give it a direction kept above the water's plane). Read the scene behind
+  with `viewportSharedTexture` for the bed seen through it; fade the surface out over its last few centimetres of depth
+  for a shoreline. A ribbon's water cells often mark only a river's middle: keep trees and grass out of the whole bed.
+- **Grass:** `daedala/nodes/grass`'s `createGrass` (lattices fixed in the world, three compute passes each with its own
+  storage buffers, only when the camera moves): give it the ground as drawn, a density that is 0 on streets, water and
+  ploughed land, and the ground's own colour rules so the blades melt into the texture where they end; draw it only near
+  the ground.
+- **Frame rate:** `daedala/perf`'s `createResolution({ apply: s => scenePass.setResolutionScale(s) })`, fed each frame's
+  interval: down a step when frames run late, probing back up when they keep time. Turn it off for screenshot and
+  measuring tools. A sun shadow map need not be drawn every frame from the air: with `shadow.autoUpdate = false`, three
+  reads the last map with the matrices it was drawn with, so still things keep exact shadows between redraws.
 
 The solvers are browser-safe subpaths: `daedala/solvers/swe` (shallow water), `daedala/solvers/smoke`,
 `daedala/solvers/cables`, `daedala/solvers/mpm`. In Vite, set `resolve.dedupe: ['three']` so they share the page's three.

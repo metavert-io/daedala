@@ -11,7 +11,7 @@
 // band, so the reds go first and the greens drift toward blue as a band's red end dies (what a single e^-cL per channel
 // cannot do).
 //
-// createMedium({ type: 'reef' | 'ocean' | 'lagoon' | 'coastal' | 'turbid' (or { chl, cdom, particles, mineral }), level
+// createMedium({ type: 'reef' | 'ocean' | 'lagoon' | 'coastal' | 'turbid' | 'river' (or { chl, cdom, particles, mineral }), level
 // (the surface's y), sunDir: Vector3 (toward the sun), sunColor, ior, bodyGain, maxDistance })
 // -> { U, lut, cpu: { beam(L), down(d), body(d), criticalAngle, fresnel(cosI) }, beam(L), down(d), body(d), sunGain(p),
 //      ambientGain(p), waterPath(p, cam), fog(color, p, cam), surfaceFromBelow({ normal, view, sky, below }),
@@ -32,6 +32,7 @@ export const WATER_TYPES = {
   lagoon: { chl: 0.3, cdom: 0.04, particles: 0.1, mineral: 0.45 },  // milky turquoise over white sand: 10 to 20 m
   coastal: { chl: 1.5, cdom: 0.2, particles: 0.5, mineral: 0.8 },    // green coastal water: 5 to 10 m
   turbid: { chl: 3, cdom: 0.5, particles: 2, mineral: 5 },           // stirred-up: a metre or two
+  river: { chl: 4, cdom: 0.8, particles: 0.8, mineral: 1.6 },         // a lowland river: olive green and brown, a metre or so
 };
 
 const lobe = (l, mu, s1, s2) => { const t = (l - mu) / (l < mu ? s1 : s2); return Math.exp(-0.5 * t * t); };

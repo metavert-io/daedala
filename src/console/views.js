@@ -25,7 +25,7 @@ export function graphState(sceneAbs, g, { jobs = [] } = {}) {
   // what is in the cache, where it really is (project/confine.js: never through a link out of an untrusted project)
   const cacheAt = statePath(cacheDir, "The project's cache");
   const files = new Map();
-  try { for (const f of readdirSync(cacheAt)) if (f.endsWith('.dgeo')) files.set(f.slice(0, 16), f); } catch { /* not cooked yet */ }
+  try { for (const e of readdirSync(cacheAt, { withFileTypes: true })) if (e.isFile() && e.name.endsWith('.dgeo')) files.set(e.name.slice(0, 16), e.name); } catch { /* not cooked yet */ }
   const index = new Map();
   for (const [k, e] of Object.entries(readIndex(indexFileFor(state, cacheDir)).entries)) index.set(k.slice(0, 16), { key: k, ...e });
   const events = readLog(state, { graph: g.graph, limit: 20000 });

@@ -218,10 +218,13 @@ const SUB = {
   async add(a, [spec], ctx) {
     if (!spec) throw usage('plugin add needs a source: a GitHub URL, an npm package name or a path');
     const root = projectRoot(a), source = parseSource(spec, { subdir: a.subdir ?? '' });
-    let dir, lockSource, reviewCopy = null;
+    // fetched: a checkout this add put in the store, removed again unless the person trusts it (what was only looked at
+    // does not stay on this machine for a lockfile to name later)
+    let dir, lockSource, reviewCopy = null, fetched = null, added = false;
     try {
     if (source.type === 'git') {
       const f = fetchGit(source);
+      fetched = f.fresh ? { url: source.url, commit: f.commit } : null;
       dir = f.dir; lockSource = { type: 'git', url: source.url, ...(source.ref ? { ref: source.ref } : {}), commit: f.commit, ...(source.subdir ? { subdir: source.subdir } : {}) };
     } else if (source.type === 'npm') {
       // installed already, or --trust: the project's copy (installed as before). Otherwise a copy in a private temporary
@@ -256,9 +259,10 @@ const SUB = {
     writeLock(root, lock);
     trustPlugin({ integrity: r.integrity, name, version: r.version, source: sourceLabel(lockSource), files: r.fileHashes });
     const manifest = updateManifestPlugins(root, list => (list.some(p => (typeof p === 'string' ? p : p?.name) === name) ? list : [...list, name]));
+    added = true;
     ctx.out(a, { ok: true, added: true, trusted: true, replaced: !!replacing, lockfile: join(root, LOCKFILE), manifest, review: publicReview(r) }, `${a.trust ? `${text}\n` : ''}${replacing ? 'updated' : 'added'} ${name} ${r.version} (${sourceLabel(lockSource)}) to ${join(root, LOCKFILE)}; trusted here`);
     return 0;
-    } finally { reviewCopy?.drop(); }
+    } finally { reviewCopy?.drop(); if (fetched && !added) { try { dropStore(fetched); } catch { /* best effort */ } } }
   },
 
   async remove(a, [name], ctx) {

@@ -23,6 +23,7 @@ import { resolveProjectDir } from '../project/registry.js';
 import { findRoot } from '../plugins/load.js';
 import { parseSource } from '../plugins/sources.js';
 import { DaedalaError } from '../errors.js';
+import { readPlainFile } from '../project/confine.js';
 
 export const ACTIONS = ['graph', 'cook', 'inspect', 'render', 'test', 'project', 'bake', 'log', 'cache', 'history', 'outputs', 'params', 'profile', 'plugin', 'catalog'];
 // of the actions with sub-commands, those an agent may use (the first is what no sub-command means)
@@ -140,6 +141,11 @@ function check(a, argv, root, cwd) {
     if (typeof c.opts?.project !== 'string') {
       if (PROJECT_ACTIONS.includes(c.cmd)) { const p = realish(findProjectRoot(cwd) ?? cwd); if (!inside(root, p)) return outside('The working folder\'s project', p, root); }
       if (c.cmd === 'plugin' || c.cmd === 'catalog') { const p = findRoot(cwd); if (p && !inside(root, realish(p))) return outside('The working folder\'s project', realish(p), root); }
+    } else if (c.cmd === 'plugin' || c.cmd === 'catalog') {
+      // the folder the plugin loader works from is the nearest with a lockfile, daedala.json or package.json at or above the
+      // project named: that one must be inside the root too (a folder with none of them would lend it the one above)
+      const p = findRoot(projectAt(c.opts.project));
+      if (p && !inside(root, realish(p))) return outside('The plugins\' project', realish(p), root);
     }
   } catch (e) {
     // a project name that is not registered, a source that is not one: the command's own error
@@ -209,7 +215,10 @@ export async function serve({ root: given } = {}) {
         const { code, result } = await call(params?.name, params?.arguments, who, { root, cwd });
         const content = [{ type: 'text', text: JSON.stringify(result, null, 1) }];
         // the picture only from inside the root (the --out check keeps it there; this makes sure)
-        if (params?.name === 'daedala_run' && params?.arguments?.action === 'render' && result.ok && typeof result.file === 'string' && existsSync(result.file) && inside(root, realish(result.file))) content.push({ type: 'image', data: readFileSync(result.file).toString('base64'), mimeType: 'image/png' });
+        if (params?.name === 'daedala_run' && params?.arguments?.action === 'render' && result.ok && typeof result.file === 'string' && existsSync(result.file) && inside(root, realish(result.file))) {
+          // the picture where it really is (checked inside the root just now), a plain file of at most 64 MB
+          try { content.push({ type: 'image', data: readPlainFile(realish(result.file), { max: 64 * 1024 * 1024, what: 'The picture', encoding: null }).toString('base64'), mimeType: 'image/png' }); } catch { /* not a picture to send */ }
+        }
         send({ jsonrpc: '2.0', id, result: { content, isError: code !== 0 } });
       } else send({ jsonrpc: '2.0', id, error: { code: -32601, message: `Method not found: ${method}` } });
     } catch (e) { send({ jsonrpc: '2.0', id, error: { code: -32603, message: String(e?.message ?? e) } }); }

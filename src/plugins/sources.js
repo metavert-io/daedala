@@ -1,11 +1,11 @@
 // Where plugins come from, and getting their files: git (GitHub or any git URL, checked out at an exact commit into the
 // store), npm (an installed package, pinned at its exact version) and a path (a folder elsewhere on this machine).
 import { execFileSync } from 'node:child_process';
-import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, statSync } from 'node:fs';
-import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
+import { existsSync, mkdirSync, mkdtempSync, renameSync, rmSync, statSync } from 'node:fs';
+import { dirname, isAbsolute, join, relative, resolve } from 'node:path';
 import { homedir, tmpdir } from 'node:os';
 import { DaedalaError } from '../errors.js';
-import { hashPlugin, storeDir, storePathFor } from './lock.js';
+import { hashPlugin, storeDir, storePathFor, storeSubdir } from './lock.js';
 import { ensureHome } from '../project/home.js';
 import { locateNpm, NPM_NAME, readPackage } from './load.js';
 
@@ -72,7 +72,7 @@ export function fetchGit(source) {
   if (want && !/^([0-9a-f]{40}|[0-9a-f]{64})$/.test(want)) throw new DaedalaError('bad_source', `'${want}' is not a commit id.`);
   if (want) {
     const dir = storePathFor(source.url, want);
-    if (existsSync(dir)) return { commit: want, dir: subdirIn(dir, source, want), store: dir };
+    if (existsSync(dir)) return { commit: want, dir: subdirIn(dir, source, want), store: dir, fresh: false };
   }
   const tmpRoot = join(storeDir(), '.tmp');
   ensureHome();
@@ -92,30 +92,17 @@ export function fetchGit(source) {
     if (want && commit !== want) throw new DaedalaError('git_failed', `Asked for commit ${want}, got ${commit}.`);
     subdirIn(tmp, source, commit);
     rmSync(join(tmp, '.git'), { recursive: true, force: true });
-    const dest = storePathFor(source.url, commit);
-    if (!existsSync(dest)) { mkdirSync(dirname(dest), { recursive: true }); renameSync(tmp, dest); }
-    return { commit, dir: subdirIn(dest, source, commit), store: dest };
+    const dest = storePathFor(source.url, commit), fresh = !existsSync(dest);
+    if (fresh) { mkdirSync(dirname(dest), { recursive: true }); renameSync(tmp, dest); }
+    // fresh: this fetch put the checkout in the store (plugin add removes it again when the person does not trust it)
+    return { commit, dir: subdirIn(dest, source, commit), store: dest, fresh };
   } finally {
     rmSync(tmp, { recursive: true, force: true });
   }
 }
 
-// A git source's subdir inside a checkout: a real folder of the repository, reached through no symbolic link (a link would
-// let the pinned commit stand for files elsewhere on this machine). The checkout itself when there is no subdir.
-function subdirIn(base, source, commit) {
-  if (!source.subdir) return base;
-  const bad = why => new DaedalaError('bad_source', `${source.url} at ${String(commit).slice(0, 7)}: subdir '${source.subdir}' ${why}.`, { hint: 'Give a folder of the repository itself, not a link.' });
-  let p = base;
-  for (const seg of String(source.subdir).split(/[\\/]/).filter(Boolean)) {
-    p = join(p, seg);
-    let st;
-    try { st = lstatSync(p); } catch { throw bad('is not in it'); }
-    if (st.isSymbolicLink()) throw bad('passes through a symbolic link');
-  }
-  const real = realpathSync(p), top = realpathSync(base);
-  if (!(real === top || real.startsWith(top + sep))) throw bad('leads out of the repository');
-  return p;
-}
+// A git source's subdir inside a checkout (lock.js storeSubdir: a real folder of it, through no link)
+const subdirIn = (base, source, commit) => storeSubdir(base, source.subdir, `${source.url} at ${String(commit).slice(0, 7)}`);
 
 // Remove a store copy (to fetch it again).
 export function dropStore(source) {

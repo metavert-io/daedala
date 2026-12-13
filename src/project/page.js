@@ -13,6 +13,7 @@ import { SKIP_DIRS, expandGlobs } from './glob.js';
 import { readManifest } from './manifest.js';
 import { daedalaFor } from './copy.js';
 import { assertRunnable } from './trust.js';
+import { confine } from './confine.js';
 
 const inside = (root, p) => p === root || p.startsWith(root + sep);
 const WALK_LIMIT = 20000;
@@ -58,9 +59,13 @@ export function pageStatus(root) {
   if (!spec) return { viewable: false, reason: 'no_dist', message: 'Its daedala.json has no page.dist: the folder its page builds into.', hint: 'Add "page": { "build": "npx vite build web", "dist": "web/dist" } to daedala.json.' };
   let built = null;
   try { const st = statSync(spec.entryFile); if (st.isFile()) built = st.mtimeMs; } catch { /* not built */ }
-  // the sources: the folder holding dist (web/ for web/dist), or the project when dist sits at its root
+  // the sources: the folder holding dist (web/ for web/dist), or the project when dist sits at its root; walked where it
+  // really is, only inside the project (or where a trusted project's person linked it): confine.js
   const src = dirname(spec.dist) === root ? root : dirname(spec.dist);
-  const newest = newestUnder(src, spec.dist);
+  let srcAt = null;
+  try { srcAt = confine(root, src, { what: "The page's source folder", linked: true }); } catch { /* leads out: not looked in */ }
+  const walked = srcAt ? newestUnder(srcAt, join(srcAt, relative(src, spec.dist))) : { mtime: null, file: null, truncated: false };
+  const newest = { ...walked, file: walked.file ? join(src, relative(srcAt, walked.file)) : null };
   const declared = manifest.outputs ?? [];
   const found = declared.length ? expandGlobs(root, declared, { limit: WALK_LIMIT }).files.length : 0;
   const stale = !built || (newest.mtime !== null && newest.mtime > built + 1);

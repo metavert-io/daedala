@@ -28,6 +28,7 @@ import { cacheDirOfScene } from './views.js';
 import { followLog } from '../project/log.js';
 import { listProjects, realDir } from '../project/registry.js';
 import { daedalaHome, ensureHome } from '../project/home.js';
+import { openPlainFile } from '../project/confine.js';
 
 export const DIST = join(OWN_ROOT, 'dist', 'console');
 const SECURITY = {
@@ -41,6 +42,8 @@ const SECURITY = {
 };
 const TYPES = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.json': 'application/json', '.svg': 'image/svg+xml', '.png': 'image/png', '.woff2': 'font/woff2', '.ico': 'image/x-icon', '.txt': 'text/plain; charset=utf-8', '.map': 'application/json' };
 
+// what a DaedalaError from a reader means as an HTTP status (anything else is the server's fault: 500)
+const ERROR_STATUS = { project_untrusted: 409, project_changed: 409, outside_project: 403, outside_root: 403, bad_cache_file: 422 };
 class HttpError extends Error { constructor(status, code, message, hint, details) { super(message); this.status = status; this.code = code; this.hint = hint; this.details = details; } }
 // A project's code runs only when it is trusted here: else 409 with the review (details.trust), which the app's dialog shows
 function trustedOr409(root, what) {
@@ -285,8 +288,11 @@ export async function startConsole({ port = 4430, listen = '127.0.0.1', allow = 
       // only the picture the project declares, inside the project, and only when it is one
       const root = projectDir(q.get('dir')), t = projectThumb(root);
       if (!t?.file || !t.exists || !THUMB_TYPES[t.format]) throw new HttpError(404, 'no_thumb', 'This project has no thumbnail.', 'Add "thumbnail": "thumbnail.jpg" (1280 x 720) to its daedala.json.');
-      res.writeHead(200, { ...SECURITY, 'content-type': THUMB_TYPES[t.format], 'cache-control': 'private, max-age=300', 'content-length': statSync(t.file).size });
-      createReadStream(t.file).on('error', () => res.destroy()).pipe(res);
+      // the real path thumbnailInfo checked inside the project, opened as a plain file (never a link or a pipe put there since)
+      let opened;
+      try { opened = openPlainFile(t.file, { what: 'The thumbnail' }); } catch { throw new HttpError(404, 'no_thumb', 'This project has no thumbnail.'); }
+      res.writeHead(200, { ...SECURITY, 'content-type': THUMB_TYPES[t.format], 'cache-control': 'private, max-age=300', 'content-length': opened.size });
+      createReadStream(null, { fd: opened.fd, end: Math.max(0, opened.size - 1) }).on('error', () => res.destroy()).pipe(res);
       return;
     }
     if (path === '/api/project-card' && m === 'GET') {
@@ -362,7 +368,7 @@ export async function startConsole({ port = 4430, listen = '127.0.0.1', allow = 
       await api(req, res, url, who);
     } catch (e) {
       if (res.headersSent) { try { res.end(); } catch { /* closed */ } return; }
-      sendError(res, e instanceof HttpError ? e : { status: ['project_untrusted', 'project_changed'].includes(e?.code) ? 409 : 500, code: e?.code && typeof e.code === 'string' ? e.code : 'crash', message: String(e?.message ?? e), hint: e?.hint, details: e?.details });
+      sendError(res, e instanceof HttpError ? e : { status: ERROR_STATUS[e?.code] ?? 500, code: e?.code && typeof e.code === 'string' ? e.code : 'crash', message: String(e?.message ?? e), hint: e?.hint, details: e?.details });
     }
   };
   const server = tls ? https.createServer({ cert: tls.cert, key: tls.key }, handler) : http.createServer(handler);

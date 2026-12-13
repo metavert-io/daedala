@@ -21,13 +21,15 @@
 //   than the last; a hit only where the ray crosses from in front of the scene to behind it by less than `thickness`, then
 //   a few halvings at the crossing); hit fades at the screen's edges and with distance. color(uv) reads
 //   the scene's colour (default: three's viewportSharedTexture). For water give directionView yourself, kept above the
-//   surface's plane: a ripple can tilt a ray down into the bed, which the depth buffer holds under the water.
+//   surface's plane (a ripple can tilt a ray down into the bed, which the depth buffer holds under the water), and level,
+//   the surface's world height: a hit counts only where what the camera sees at that pixel stands above it (else the ray
+//   would strike the bed seen through the water).
 // waterBody({ medium, path, depth }) -> { transmit: vec3, body: vec3 }: what the water lets through along a path of
 //   `path` metres, and the light it scatters back from a depth `depth` (from daedala/solvers/medium's createMedium: the
 //   river's own colour, not a tint).
 // flowBlendJS(t, cycle, jitter) -> { w0, w1, f0, f1 }: the cross-fade's weights and phases (plain JS, for checks).
 import * as THREE from 'three/webgpu';
-import { Fn, float, vec2, vec3, vec4, fract, abs, max, min, mix, sqrt, normalize, texture, clamp, smoothstep, length, dot, reflect, If, Loop, Break, screenUV, viewportSharedTexture, viewportDepthTexture, cameraNear, cameraFar, cameraProjectionMatrix, perspectiveDepthToViewZ, logarithmicDepthToViewZ, select } from 'three/tsl';
+import { Fn, float, vec2, vec3, vec4, fract, abs, max, min, mix, sqrt, normalize, texture, clamp, smoothstep, length, dot, reflect, If, Loop, Break, screenUV, viewportSharedTexture, viewportDepthTexture, cameraNear, cameraFar, cameraProjectionMatrix, cameraWorldMatrix, perspectiveDepthToViewZ, logarithmicDepthToViewZ, select } from 'three/tsl';
 import { valueNoise } from './ground.js';
 
 const node = v => (typeof v === 'number' ? float(v) : v);
@@ -104,7 +106,7 @@ export const sceneViewZ = Fn(([uv], builder) => {
   return perspectiveDepthToViewZ(z, cameraNear, cameraFar);
 });
 const toScreen = q => { const c = cameraProjectionMatrix.mul(vec4(q, 1)), n = c.xy.div(c.w); return vec2(n.x.mul(0.5).add(0.5), n.y.mul(-0.5).add(0.5)); };
-export function screenReflection({ positionView, normalView = null, directionView = null, steps = 20, maxDistance = 250, thickness = 3, color = uv => viewportSharedTexture(uv).rgb }) {
+export function screenReflection({ positionView, normalView = null, directionView = null, steps = 20, maxDistance = 250, thickness = 3, level = null, color = uv => viewportSharedTexture(uv).rgb }) {
   const r = Fn(() => {
     const P = positionView, R = directionView ? normalize(directionView) : normalize(reflect(normalize(P), normalView));
     const t = float(0.6).toVar(), tPrev = float(0).toVar(), hit = float(0).toVar(), uvHit = vec2(0).toVar(), wasFront = float(1).toVar();
@@ -115,7 +117,10 @@ export function screenReflection({ positionView, normalView = null, directionVie
       const sz = sceneViewZ(uv), behind = sz.sub(Q.z);
       // (a crossing only: in front at the last step, behind now, and not by more than the surface could be thick, else the
       // ray has passed under something rather than into it)
-      If(behind.greaterThan(0).and(wasFront.greaterThan(0.5)).and(behind.lessThan(max(thickness, t.mul(0.04)))), () => {
+      // (with a level: what the camera sees at that pixel must stand above it; under a transparent surface the depth buffer
+      // holds the bed, which a reflected ray would otherwise strike from above)
+      const above = level == null ? Q.z.lessThan(1e9) : cameraWorldMatrix.mul(vec4(Q.mul(sz.div(min(Q.z, -1e-4))), 1)).y.greaterThan(node(level).add(0.05));
+      If(behind.greaterThan(0).and(wasFront.greaterThan(0.5)).and(behind.lessThan(max(thickness, t.mul(0.04)))).and(above), () => {
         // (halve back to the crossing)
         const lo = tPrev.toVar(), hi = t.toVar();
         Loop(4, () => { const m = lo.add(hi).mul(0.5), Qm = P.add(R.mul(m)), bm = sceneViewZ(toScreen(Qm)).sub(Qm.z); If(bm.greaterThan(0), () => { hi.assign(m); }).Else(() => { lo.assign(m); }); });

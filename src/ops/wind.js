@@ -1,0 +1,131 @@
+// wind: a steady 3D wind over terrain (src/solvers/wind.js on the GPU): faster over crests, channelled along valleys and
+// through cols, turning over in the lee of steep crests. Writes the wind near the ground as height-field layers and the
+// whole field as a volume, for snow, fire, cloth, ropes and particles to use.
+import { Field } from '../geo/geometry.js';
+import { pickField } from './code.js';
+import { meshQuery } from '../geo/query.js';
+import { trapGpuErrors } from '../host/gpu.js';
+import { heightSampler, shelterSx, subgridShape } from '../solvers/wind.js';
+
+// cells of the wind's box inside the obstacles (closed meshes, an sdf volume), with their own vertical spacing
+async function meshSolids(obstacles, dims, org, dx, dy) {
+  const [NX, NY, NZ] = dims, solid = new Float32Array(NX * NY * NZ);
+  if (!obstacles) return { solid, count: 0 };
+  const vf = [...obstacles.fields.values()].find(f => f.kind === 'volume' && f.layers.has('sdf'));
+  const sd = vf ? (await import('../solvers/sdf.js')).createSdf({ data: vf.layer('sdf'), dims: vf.dims, origin: vf.origin, dx: vf.dx }) : null;
+  const meshes = obstacles.primCount ? meshQuery(obstacles) : null;
+  const inside = (x, y, z) => { let n = 0, oy = y; for (let t = 0; t < 64; t++) { const h = meshes.intersect(x, oy, z, 0, 1e3, 0); if (!h) break; n++; oy = h.y + 1e-5; } return n % 2 === 1; };
+  let count = 0;
+  for (let k = 0; k < NZ; k++) for (let j = 0; j < NY; j++) for (let i = 0; i < NX; i++) {
+    const x = org[0] + (i + 0.5) * dx, y = org[1] + (j + 0.5) * dy, z = org[2] + (k + 0.5) * dx, id = i + NX * (j + NY * k);
+    if ((sd && sd.distanceAt(x, y, z) < 0) || (meshes && inside(x, y, z))) { solid[id] = 1; count++; }
+  }
+  return { solid, count };
+}
+
+const windOp = {
+  name: 'wind', version: 1, category: 'simulate',
+  summary: "A steady 3D wind over terrain, on the GPU: mass-consistent flow (the free wind with a boundary-layer profile, made divergence-free round the ground by a weighted projection, multigrid) that speeds up over crests, slows at the foot of slopes, goes round and along valleys and through cols in stable air, and turns over in a separation bubble behind crests whose lee is steeper than `separate`. Writes the wind near the ground as height-field layers (windX, windY, windZ, speedup, shelter (Winstral's Sx), sep) and the field as a volume 'wind' (u, v, w, flag). Pages solve the same live with daedala/solvers/wind.",
+  inputs: { min: 1, max: 2, doc: "A height field with a 'height' layer; optionally obstacles: closed meshes (rock faces, seracs, buildings) or a volume with an 'sdf' layer." },
+  settings: {
+    field: { type: 'string', default: '', doc: 'Which field (default: the only one).' },
+    toward: { type: 'number', default: 0, doc: 'Direction the wind blows toward, degrees (0 = +x, 90 = +z).' },
+    speed: { type: 'number', default: 10, min: 0, doc: 'The free wind above the boundary layer, m/s.' },
+    dx: { type: 'number', default: 0, min: 0, doc: "The wind's cell size, m (0: about 128 cells across the field, at least the field's own)." },
+    dy: { type: 'number', default: 0, min: 0, doc: 'Vertical cell size, m (0: as dx). Finer near-ground layers for little cost; the volume is written at dx.' },
+    top: { type: 'number', default: 0, min: 0, doc: 'Height of the box above the highest ground, m (0: the larger of 400 m and 0.6 of the relief).' },
+    stability: { type: 'number', default: 1, min: 0.1, max: 20, doc: 'How much harder air rises than turns (alpha_v / alpha_h): 1 neutral (potential flow over crests), 2 to 5 stable (round hills, along valleys, through cols).' },
+    z0: { type: 'number', default: 0.003, min: 1e-6, doc: 'Surface roughness, m (snow 1e-4 to 1e-3, rough snowy ground 0.003, scree 0.03).' },
+    depth: { type: 'number', default: 200, min: 0, doc: 'Boundary layer: a log profile from the ground up to this height, the free wind above (0: uniform).' },
+    separate: { type: 'number', default: 22, min: 1, max: 90, doc: 'A crest whose lee falls away more steeply than this (deg) sheds a separation bubble (90: none).' },
+    descent: { type: 'number', default: 10, min: 1, max: 45, doc: "The dividing streamline's descent from the crest, deg: the bubble reattaches about 1 / tan(descent) crest heights downwind." },
+    reverse: { type: 'number', default: 0.3, min: 0, max: 1, doc: 'Speed of the back-flow near the ground in a bubble, as a share of the wind above it.' },
+    reach: { type: 'number', default: 1200, min: 0, doc: 'How far upwind a crest can shelter, m (the longest bubble).' },
+    probe: { type: 'number', default: 5, min: 0.1, doc: 'Height above the ground of the surface layers, m.' },
+    shelterReach: { type: 'number', default: 100, min: 0, doc: "Winstral's Sx is measured over this far upwind, m (100 to 300)." },
+    subgrid: { type: 'number', default: 0.5, min: 0, max: 2, doc: "Gain of the terrain's small-scale shape below the wind's cells on the surface layers (MicroMet's curvature term): crests faster, hollows slower." },
+    cycles: { type: 'int', default: 16, min: 1, max: 200, doc: 'Multigrid V-cycles (each cuts the divergence about threefold to tenfold, less on grids much finer vertically than across).' },
+    gust: { type: 'number', default: 0.2, min: 0, max: 1, doc: 'Gust intensity for pages (written to detail; the layers are the mean wind).' },
+    sides: { type: 'enum', values: ['open', 'closed-z'], default: 'open', doc: "The box's sides: 'open' (air flows in and out of all four), 'closed-z' (walls at the z sides: an infinite ridge or valley along z, for checks)." },
+  },
+  reads: ['field: height'], writes: ['field: windX, windY, windZ, speedup, shelter, sep', "field 'wind' (volume): u, v, w, flag", 'detail.wind'],
+  example: "g.wind('air', mountain, { toward: 0, speed: 15, stability: 2 })",
+  pitfalls: [
+    'The box follows the field: a ridge cut by the field\'s edge is a cliff where the field ends. Leave a margin of flat or falling ground.',
+    'Cells are staircase steps: crests lower than a couple of cells barely show in the 3D field; the surface layers add the small-scale shape (subgrid).',
+    'The lee bubble is a model, not a resolved eddy: its size follows the crest\'s height and `descent`, its back-flow `reverse`.',
+  ],
+  cook: async (ctx, [src, obstacles], s) => {
+    const g = src.clone();
+    const [, f] = pickField(ctx, g, s.field);
+    if (f.kind !== 'height' || !f.layers.has('height')) ctx.fail('missing_layer', "wind needs a height field with a 'height' layer.");
+    const [hx, hz] = f.dims, hdx = f.dx, ho = f.origin, h = f.layer('height');
+    const W = hx * hdx, D = hz * hdx;
+    const dx = s.dx > 0 ? s.dx : Math.max(hdx, Math.max(W, D) / 128);
+    const dy = s.dy > 0 ? s.dy : dx;
+    const even8 = v => Math.max(8, Math.ceil(v / 8) * 8);
+    const NX = even8(W / dx), NZ = even8(D / dx);
+    let hmin = Infinity, hmax = -Infinity; for (const v of h) { if (v < hmin) hmin = v; if (v > hmax) hmax = v; }
+    const top = hmax + (s.top > 0 ? s.top : Math.max(400, 0.6 * (hmax - hmin)));
+    const bottom = hmin - dy, NY = even8((top - bottom) / dy);
+    if (NX * NY * NZ > 24e6) ctx.fail('too_big', `The wind's box would have ${(NX * NY * NZ / 1e6).toFixed(1)} million cells.`, { hint: 'Give a larger dx (and dy).' });
+    const org = [ho[0] + W / 2 - NX * dx / 2, bottom, ho[2] + D / 2 - NZ * dx / 2];
+    // the ground per column: the mean of the field over the column's square (3 x 3 samples)
+    const at = heightSampler(h, hx, hz, hdx, ho[0], ho[2]), ground = new Float32Array(NX * NZ);
+    for (let k = 0; k < NZ; k++) for (let i = 0; i < NX; i++) {
+      let m = 0; for (let a = 0; a < 3; a++) for (let b = 0; b < 3; b++) m += at(org[0] + (i + (a + 0.5) / 3) * dx, org[2] + (k + (b + 0.5) / 3) * dx);
+      ground[k * NX + i] = m / 9;
+    }
+    const { solid, count: meshCells } = await meshSolids(obstacles, [NX, NY, NZ], org, dx, dy);
+    const gpu = await ctx.gpu();
+    const { createWind } = await import('../solvers/wind.js');
+    const t0 = performance.now();
+    const wind = createWind(gpu.renderer, { nx: NX, ny: NY, nz: NZ, dx, dy, origin: org, ground, solid: meshCells ? solid : null, stability: s.stability, profile: { z0: s.z0, depth: s.depth }, separate: s.separate, descent: s.descent, reverse: s.reverse, reach: s.reach, cycles: s.cycles, sides: s.sides, speed: s.speed, gust: { intensity: s.gust } });
+    let snap, check;
+    await trapGpuErrors(gpu, 'the wind solver', async () => { wind.solve({ toward: s.toward }); snap = await wind.readback(); check = await wind.residualCheck(); });
+    const ms = performance.now() - t0;
+    const V = snap.vel;
+    for (let q = 0; q < V.length; q++) if (!Number.isFinite(V[q])) ctx.fail('sim_diverged', `The wind became ${V[q]} at cell ${Math.floor(q / 4)}.`, { hint: 'Try more cycles or a coarser dy.' });
+
+    // surface layers at the height field's own cells
+    const n = hx * hz, wx = new Float32Array(n), wy = new Float32Array(n), wz = new Float32Array(n), sup = new Float32Array(n), sep = new Float32Array(n);
+    const free = s.depth > 0 ? Math.min(1, Math.log(s.probe / s.z0 + 1) / Math.log(s.depth / s.z0 + 1)) : 1;
+    const sub = s.subgrid > 0 ? subgridShape(h, hx, hz, hdx, ho[0], ho[2], s.toward, dx) : null;
+    const tmp = [0, 0, 0, 0];
+    let maxUp = 0, reverseCells = 0, a = s.toward * Math.PI / 180;
+    const ux = Math.cos(a), uz = Math.sin(a);
+    for (let k = 0; k < hz; k++) for (let i = 0; i < hx; i++) {
+      const c = k * hx + i, x = ho[0] + (i + 0.5) * hdx, z = ho[2] + (k + 0.5) * hdx;
+      const m = wind.sampleMean(snap, x, h[c] + s.probe, z, tmp);
+      let fac = 1;
+      if (sub) fac = Math.min(1.8, Math.max(0.3, 1 + s.subgrid * Math.max(-0.5, Math.min(0.5, sub.curvature[c] * 2)) + 0.1 * s.subgrid * Math.max(-0.5, Math.min(0.5, sub.slope[c]))));
+      wx[c] = m[0] * s.speed * fac; wy[c] = m[1] * s.speed * fac; wz[c] = m[2] * s.speed * fac; sep[c] = m[3] > 0.5 ? 1 : 0;
+      sup[c] = Math.hypot(m[0], m[1], m[2]) * fac / free;
+      if (sup[c] > maxUp) maxUp = sup[c];
+      if (m[0] * ux + m[2] * uz < 0) reverseCells++;
+    }
+    f.setLayer('windX', wx); f.setLayer('windY', wy); f.setLayer('windZ', wz); f.setLayer('speedup', sup); f.setLayer('sep', sep);
+    f.setLayer('shelter', shelterSx(h, hx, hz, hdx, ho[0], ho[2], s.toward, s.shelterReach));
+
+    // the volume, at dx in every direction (resampled up the column when dy differs)
+    const NYo = dy === dx ? NY : Math.max(2, Math.round(NY * dy / dx));
+    const vol = new Field({ kind: 'volume', dims: [NX, NYo, NZ], origin: org, dx });
+    const U = new Float32Array(NX * NYo * NZ), Vv = new Float32Array(NX * NYo * NZ), Wv = new Float32Array(NX * NYo * NZ), Fl = new Float32Array(NX * NYo * NZ);
+    let bubble = 0;
+    for (let k = 0; k < NZ; k++) for (let j = 0; j < NYo; j++) for (let i = 0; i < NX; i++) {
+      const id = i + NX * (j + NYo * k);
+      const m = dy === dx ? [V[id * 4], V[id * 4 + 1], V[id * 4 + 2], V[id * 4 + 3]] : wind.sampleMean(snap, org[0] + (i + 0.5) * dx, org[1] + (j + 0.5) * dx, org[2] + (k + 0.5) * dx, tmp);
+      U[id] = m[0] * s.speed; Vv[id] = m[1] * s.speed; Wv[id] = m[2] * s.speed; Fl[id] = m[3] > 0.5 ? 1 : m[3] < -0.5 ? -1 : 0;
+      if (Fl[id] === 1) bubble++;
+    }
+    vol.setLayer('u', U); vol.setLayer('v', Vv); vol.setLayer('w', Wv); vol.setLayer('flag', Fl);
+    g.fields.set('wind', vol);
+    g.detail.wind = {
+      toward: s.toward, speed: s.speed, stability: s.stability, gust: s.gust, dims: [NX, NY, NZ], dx, dy, origin: org, meshCells,
+      maxDivergence: check.maxDiv * s.speed, airCells: check.air, bubbleCells: bubble, maxSpeedup: maxUp, reverseCells, ms: Math.round(ms),
+    };
+    return g;
+  },
+};
+
+export default [windOp];

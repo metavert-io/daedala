@@ -1,0 +1,13 @@
+{
+  "$schema": "../../schema/daedala.schema.json",
+  "name": "wind",
+  "title": "Wind tunnel",
+  "description": "A wind tunnel round a twisted, pierced sculpture: Daedala's smoke solver baked to looping time slices of the air's velocity, and about a million and a half smoke particles carried through them live on the GPU.",
+  "scenes": ["scenes/*.ts"],
+  "bakes": [{ "name": "bake", "run": "node bake.mjs", "outputs": ["web/public/data/**"], "scenes": ["scenes/*.ts"], "doc": "The sculpture and plinth (glb with sky visibility), their distance field, and 20 looping time slices of the wind tunnel's velocity: one to two minutes on an M-series GPU from a cold cache, 8.5 MB." }],
+  "outputs": ["web/public/data/**"],
+  "params": "daedala.params.json",
+  "page": { "build": "npx vite build web", "dist": "web/dist", "entry": "index.html", "run": "npx vite web", "dev": "http://127.0.0.1:4441/" },
+  "thumbnail": { "src": "thumbnail.jpg", "alt": "Smoke streaks in blue flowing past a glossy black twisted sculpture with two openings, breaking into a gold turbulent wake behind it, over a dark mirrored floor" },
+  "daedala": ">=0.1.0"
+}

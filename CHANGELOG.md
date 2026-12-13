@@ -1,0 +1,138 @@
+# Changelog
+
+All notable changes to Daedala are recorded here. The format follows [Keep a Changelog](https://keepachangelog.com/),
+and versions follow [semantic versioning](https://semver.org/) with the 0.x rule: until 1.0, a minor version (0.2.0)
+may change the stable interface described in the README, and a patch version (0.1.1) does not.
+
+## [0.1.0] - 2026-12-13
+
+The first public release.
+
+### Scenes, graphs and the command line
+
+- Scenes are graphs written in TypeScript or JavaScript: `graph('name', g => { ... })`, one node per op call, checked as
+  it is built (unknown ops and settings, wrong types and ranges fail with a typed error that names the node, the op and
+  a hint).
+- Commands: `find`, `describe`, `graph`, `cook`, `inspect`, `render`, `test`, `doctor`, `init`, `demo`, `catalog`,
+  `guide`, `skill`, `mcp`, `console`, `plugin`, and for projects `project`, `bake`, `log`, `cache`, `history`,
+  `outputs`, `params`, `profile`, `view`, `build-page`. Every command takes `--json` and prints one JSON object.
+- A content-addressed cache: each node's result is stored under a hash of its op, settings, inputs and Daedala's own
+  code, so a change re-cooks only what depends on it. The cache keeps an index, prunes what an older engine made, and
+  stays under a cap (5 GB by default; `DAEDALA_CACHE_MAX` or `cache.maxSize` in `daedala.json`), least recently used
+  first.
+- Checks inside the graph (`assert`), run by `daedala test`; understood failures are marked `known` with a reason.
+- Params (`g.param`), set from the command line, a params file or the console.
+- Projects: a `daedala.json` manifest (schema in `schema/daedala.schema.json`) with scenes, bakes, outputs, params, a
+  page and a thumbnail; a registry of your projects; a run log, graph snapshots and output provenance in `.daedala/`.
+
+### Ops
+
+95 ops, each with a JSON schema that `daedala describe --json` prints:
+
+- **source:** grid, box, sphere, line, points, heightfield
+- **make:** load (glTF), creature, stone, icicles
+- **modify:** transform, noise, normal, merge, blast, smooth, subdivide, resample, extrude, fracture, reduce, remesh,
+  bevel, boolean (through Manifold), uv
+- **place:** scatter, copytopoints, sweep, settle, ecoscatter
+- **build and city:** facade, weather; streets, network, blocks, parcels, buildings, roofs, skeleton, inset,
+  centrality, traffic, economy
+- **grow:** colonize, conifer, treeskeleton, needles, fuel, lsystem, leaf, twig, blades, moss, coral, polyps,
+  shortestpath
+- **fields:** sample, fieldnoise, occlusion, pattern, erode, medium, sdf, streambed, streampower, uplift, climate,
+  hydrology
+- **simulate:** fill and mpm (granular and fluid particles), shallow (shallow water), smoke, combustion, rigid (Rapier),
+  cables, particles, cloth, ocean, caustics, strands, boids, firespread, lightning, succession, liquid (3D FLIP/APIC)
+- **code:** wrangle, fieldwrangle, generate, kernel (three.js TSL on the GPU)
+- **check:** assert
+- **export and bake:** export (binary glTF), cache (streamed frames), bake (texture layers), vat (vertex animation
+  textures), impostor (octahedral impostors)
+
+### GPU solvers and page modules
+
+- Solvers written in three.js TSL that run headless in Node through Dawn (the `webgpu` package) and live in browser
+  pages from the same module: 41 under `daedala/solvers/*`, 12 drawing nodes under `daedala/nodes/*`, and page modules
+  for collision, walking, picking, sound, cached playback and cities.
+- Physics checks in `test/physics/` against known answers (dam breaks, normal depth, vortex shedding, buoyancy, fire
+  spread against BehavePlus, and more), run by `npm test`.
+
+### For agents
+
+- An MCP server (`daedala mcp`) with three tools: `daedala_find`, `daedala_describe` and `daedala_run`.
+- An agent skill (`daedala skill`), the guide (`daedala guide`) and the catalog (`daedala catalog`).
+- TypeScript types for every op's settings, generated from the schemas (`types/ops.d.ts`).
+
+### Console
+
+- `daedala console`: a web app for your projects on this machine (127.0.0.1 by default): projects, scenes as graphs
+  with an inspector and a 3D view, bakes, outputs, params, activity, checks, cache, profiling, plugins, the doctor, the
+  catalog and the guide. Sign-in by pairing code or a one-time link; server mode behind HTTPS with `--listen` and
+  `--public-url`.
+
+### Plugins
+
+- Plugins add ops, solvers, nodes, commands, presets and checks. A project's own `plugins/` folder loads with it when
+  the project is trusted; plugins from GitHub, npm or a path are pinned, hashed, reviewed and trusted explicitly. `daedala plugin new` makes
+  one; `examples/plugins/contours` is a complete example.
+
+### Security
+
+Hardened before the first release, after an outside audit (SECURITY.md describes the model):
+
+- **Project trust.** A project's scenes, its own plugins and its manifest's commands run only in a project you trust on
+  this machine. `daedala init` and `daedala project add` trust what they make or add; projects found by
+  `project discover`, or cloned from elsewhere, run nothing (not even through `find`, `describe` or `doctor`) until
+  `daedala project trust <dir>` (which shows what will run) or the console's dialog. A change to what a project runs
+  asks for trust again.
+- **MCP.** An allowlist of actions, every path inside the server's root (`daedala mcp --root <dir>`), and no way to
+  trust a plugin or a project, start the console or make a project through it.
+- **Plugins.** Links out of a pinned plugin's files, an entry or a page module outside its folder, and imports from its
+  unhashed folders are refused; `plugin install` checks each lockfile entry before fetching; looking at a one-file
+  plugin before trust reads only that file.
+- **One command-line parser** for the CLI, plugins and the console: the command is the first word.
+- **The console.** A session is a cookie and a key only the console's pages hold (other servers on `localhost` receive
+  the cookie); the token is never in a URL or on a command line (`console url` prints one-time links with the code in
+  the fragment); stricter Host and Origin checks; proxy headers believed only from a local proxy; no lockout of the
+  console's own machine.
+- **Project pages.** Opening a page never builds it (the console's View builds first); a one-time ticket per page;
+  only trusted projects' pages; no framing, no project index on the page origin; files checked on real paths.
+- **Shell commands** get the values Daedala adds as arguments or environment variables, never as shell text.
+- **Parsers.** Bounds on `.dgeo` cache files, streamed caches, gzip sizes and glTF accessors; glTF buffers only from
+  the model's folder; globs that never backtrack; a manifest's params file inside the project; safe graph names; no
+  prototype lookups in expressions; private, randomly named temporary files; `~/.daedala` private (0700, files 0600).
+
+A second audit of the fixed tree closed what was left: a project without a `daedala.json` needs trust like any other; a
+worktree inherits trust only when git made it; built in means Daedala's `examples/` and `test/`; a pinned plugin imports
+nothing outside its hashed files and may not be (or sit in) a link; reviewing an npm plugin leaves the project untouched;
+MCP no longer adds or installs plugins, and keeps `project show`, `project list` and its working folder inside its root;
+`render --frame` is a number; the page thumbnail needs a trusted project; a glTF file's node tree is checked for cycles
+and size; the page ticket travels in the link's fragment and the page cookie is SameSite=Strict; behind a proxy the
+client is the last `X-Forwarded-For` address and nothing sent through it locks out the console's machine; a known scheme
+must match the Origin's; and a console run as a service no longer writes a pairing code to its log.
+
+A third audit led to one check for everything that runs: before a scene, a project's own plugin, a bake, a page build or
+a page shot runs, Daedala looks at where it really is (links followed) and requires a trusted project there. A file in
+no project runs only from the command line with `--allow-loose`; through MCP nothing outside the server's root runs and
+a project above the root lends it no plugins; pinned plugins load nothing from the folders their hash skips; a `.git`
+that is a link is no checkout; the console checks every project a command names; a link from another site to `/open/`
+builds and opens nothing until its button is pressed; glTF custom attributes count against the budget; outputs.json
+names outside the project are never looked at; and render replaces a link at its file's name instead of writing
+through it.
+
+A fourth audit led to one safe file layer for what Daedala reads and writes on a project's behalf: the params file, the
+plugin lockfile and everything in `.daedala` (cache, index, log, snapshots, outputs) are used only where they really are
+inside the project (a trusted project may link its `.daedala` to another disk) and, through MCP, inside the server's
+root, so a project's links cannot reach another file (no params file read through a link, no cache pruned or log read
+elsewhere); through MCP a plugin named by a path or found in a `node_modules` folder outside the root is not looked at;
+`plugin show` never looks inside a pinned plugin whose folder is a link. A project nested in another, and a package under
+`node_modules`, is its own trust root. glTF accessors are bounded by the bytes behind them (one with no data by a small
+cap), indices must name the primitive's points, and a model keeps its triangles in typed arrays (at most 16.7 million).
+
+**Upgrading from a pre-release build:** projects already in your registry are recorded as trusted the first time this
+version runs; browsers sign in once more (old sessions have no key, and `/login?token=` links no longer work).
+
+### Platforms
+
+- Tested on macOS on Apple Silicon. Linux and Windows run the CPU parts; the GPU solvers need a WebGPU adapter through
+  Dawn and are untested there. `daedala doctor` explains what is missing and what to do.
+
+[0.1.0]: https://github.com/metavert-io/daedala/releases/tag/v0.1.0

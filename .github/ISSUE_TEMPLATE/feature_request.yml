@@ -1,0 +1,30 @@
+name: Feature request
+description: An op, a solver, a command or a change you would like.
+labels: [enhancement]
+body:
+  - type: textarea
+    id: want
+    attributes:
+      label: What you want to make or do
+      description: The scene, simulation or workflow you have in mind, and where Daedala falls short today.
+    validations:
+      required: true
+  - type: textarea
+    id: idea
+    attributes:
+      label: What would help
+      description: The op, setting or command you picture, with how a scene or an agent would use it. References (papers, known answers to check it against) are welcome.
+  - type: textarea
+    id: tried
+    attributes:
+      label: What you tried
+      description: Workarounds, plugins, or other ops you combined.
+  - type: dropdown
+    id: plugin
+    attributes:
+      label: Could it be a plugin?
+      description: Much new work fits as a plugin (`daedala plugin new`), which you can publish yourself.
+      options:
+        - Not sure
+        - It needs a change in the core
+        - It could be a plugin

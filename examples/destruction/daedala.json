@@ -1,0 +1,13 @@
+{
+  "$schema": "../../schema/daedala.schema.json",
+  "name": "destruction",
+  "title": "Scrubbable destruction",
+  "description": "A Doric temple porch built stone by stone with Daedala's hard-surface ops, cut into Voronoi pieces and knocked down by a boulder with the rigid solver. The page plays the baked collapse in the vertex shader, so time can be dragged either way.",
+  "scenes": ["scenes/*.ts"],
+  "bakes": [{ "name": "bake", "run": "node bake.mjs", "outputs": ["web/public/data/**"], "scenes": ["scenes/*.ts"], "doc": "Builds the temple, cuts it, runs the settle and the 8 s collapse, measures the weathering, then writes 13 MB of meshes, per-frame piece transforms and dust emitters to web/public/data/. About 30 s from an empty cache, a few seconds after." }],
+  "outputs": ["web/public/data/**"],
+  "params": "daedala.params.json",
+  "page": { "build": "npx vite build web", "dist": "web/dist", "entry": "index.html", "run": "npx vite web", "dev": "http://127.0.0.1:4443/" },
+  "thumbnail": { "src": "thumbnail.jpg", "alt": "A Doric porch of fluted marble columns collapsing in a desert: the right half of the front row shatters into pieces and roof slabs tumble off in a cloud of dust." },
+  "daedala": ">=0.1.0"
+}

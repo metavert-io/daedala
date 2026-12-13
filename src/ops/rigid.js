@@ -1,0 +1,161 @@
+// rigid: rigid bodies falling, sliding and settling, with Rapier.
+import { Geometry, triangulate } from '../geo/geometry.js';
+import { getRapier } from '../host/physics.js';
+import { createRigidWorld } from '../solvers/rigid.js';
+
+// Connected parts: points joined by polygons (union-find). Loose points are parts of their own.
+function connectedParts(g) {
+  const n = g.pointCount, up = Int32Array.from({ length: n }, (_, i) => i);
+  const root = i => { while (up[i] !== i) { up[i] = up[up[i]]; i = up[i]; } return i; };
+  for (let p = 0; p < g.primCount; p++) {
+    const a = g.primStart[p], b = g.primStart[p + 1];
+    for (let k = a + 1; k < b; k++) { const x = root(g.vertPoint[a]), y = root(g.vertPoint[k]); if (x !== y) up[x] = y; }
+  }
+  return Int32Array.from({ length: n }, (_, i) => root(i));
+}
+
+const rigid = {
+  name: 'rigid', version: 2, category: 'simulate',
+  summary: 'Rigid bodies falling, sliding, tumbling and settling (Rapier). Each piece of the first input becomes a convex body; the second input is static ground and obstacles (any polygons). Outputs the pieces where they ended up.',
+  inputs: { min: 1, max: 2, doc: 'Pieces (each connected part, or points grouped by an attribute), then optional static colliders.' },
+  settings: {
+    piece: { type: 'string', default: '', doc: "Point attribute saying which piece each point belongs to; '' (default): each connected part of the mesh is a piece." },
+    seconds: { type: 'number', default: 2, min: 0 },
+    fps: { type: 'int', default: 60, min: 1, max: 1000 },
+    substeps: { type: 'int', default: 4, min: 1, max: 100 },
+    gravity: { type: 'number', default: 9.81 },
+    friction: { type: 'number', default: 0.6, min: 0, doc: 'Coulomb friction coefficient for every contact (bodies and colliders).' },
+    restitution: { type: 'number', default: 0.1, min: 0, max: 1, doc: 'Bounciness: 0 stops dead, 1 bounces back fully.' },
+    density: { type: 'number', default: 2600, min: 1e-6, doc: 'kg/m^3 (stone about 2600).' },
+    linearDamping: { type: 'number', default: 0, min: 0, doc: 'Slows every body\'s motion (per second): drag, such as water.' },
+    angularDamping: { type: 'number', default: 0, min: 0, doc: 'Slows every body\'s spin (per second): stands in for rolling resistance, which the engine does not have, so rounded stones do not roll far on gentle slopes.' },
+    size: { type: 'number', default: 0, min: 0, doc: 'The typical size of the pieces in metres, which sets contact tolerances (0: the median piece size).' },
+    glue: { type: 'string', default: '', doc: 'An attribute (point or prim): pieces with the same value start glued into one body. Empty: every piece on its own.' },
+    glueStrength: { type: 'number', default: 0, min: 0, doc: 'Newtons: a glued piece breaks free when a contact pushes on it harder than this (a resting body pushes on the ground with its weight, m g). 0: the glue never breaks.' },
+    gap: { type: 'number', default: 0, min: 0, doc: 'Shrink each body\'s collision shape toward its centre by this much (m), so pieces that fit exactly (from fracture) start apart instead of overlapping by rounding and being thrown off. The drawn pieces are not shrunk. A millimetre or two.' },
+    bakeFps: { type: 'int', default: 0, min: 0, doc: 'Frames recorded per second (0 = only the final state). Must divide fps.' },
+    water: {
+      type: 'object', default: {}, doc: "Water the pieces float in: { level: 0, current: [vx, vz], density: 1025, waves: { wind, heading (degrees), fetch, swell: [height, period, heading], seed } }. Pieces less dense than it float (buoyancy on a grid of points through each piece, drag toward the water's motion).",
+      check: (v, key, op, node) => { for (const k of Object.keys(v)) if (!['level', 'current', 'density', 'waves'].includes(k)) fail('setting_type', `rigid water has no '${k}' (node '${node}').`, { node, op: op.name }); return structuredClone(v); },
+    },
+    moorings: { type: 'array', default: [], doc: 'Lines that only pull: [{ at: [x, y, z] (the nearest piece point), anchor: [x, y, z], length }].' },
+  },
+  reads: ['P', '(piece)', 'N?', 'v? (starting velocity, averaged per piece)', 'density? (per piece)', '(glue attribute)'], writes: ['P', 'N', 'v', 'frames: P', 'detail.rigid'],
+  example: "g.rigid('settle', [pebbles, ground], { seconds: 2.5, friction: 0.9, restitution: 0.03 })",
+  pitfalls: [
+    'Bodies are the convex hulls of their pieces: hollows and concave shapes are filled in.',
+    'Static colliders are triangle meshes: thin shells collide from both sides; give a solid ground some extent.',
+    'Pieces that start overlapping each other or the colliders are pushed apart violently. Pieces that fit exactly (from fracture) overlap by rounding: give them a gap of a millimetre or two.',
+    'There is no rolling resistance: rounded bodies roll on any slope. angularDamping slows them.',
+  ],
+  cook: async (ctx, [src, statics], s) => {
+    const R = await getRapier();
+    const n = src.pointCount, P = src.P;
+    if (!n) return src.clone();
+    let pid;
+    if (s.piece) {
+      if (!src.points.has(s.piece)) ctx.fail('missing_attribute', `rigid groups points into pieces by '${s.piece}', which the input does not have.`, { hint: `Point attributes here: ${src.points.names().join(', ')}. Leave piece empty to use each connected part.` });
+      pid = src.points.data(s.piece);
+    } else pid = connectedParts(src);
+    if (s.bakeFps && s.fps % s.bakeFps) ctx.fail('setting_range', `bakeFps (${s.bakeFps}) must divide fps (${s.fps}).`);
+
+    // pieces: their points, centroid and size
+    const groups = new Map();
+    for (let i = 0; i < n; i++) { const k = pid[i]; let a = groups.get(k); if (!a) groups.set(k, a = []); a.push(i); }
+    const pieces = [...groups.values()].map(idx => {
+      let cx = 0, cy = 0, cz = 0;
+      for (const i of idx) { cx += P[i * 3]; cy += P[i * 3 + 1]; cz += P[i * 3 + 2]; }
+      cx /= idx.length; cy /= idx.length; cz /= idx.length;
+      const local = new Float32Array(idx.length * 3);
+      let r = 0;
+      idx.forEach((i, j) => { local[j * 3] = P[i * 3] - cx; local[j * 3 + 1] = P[i * 3 + 1] - cy; local[j * 3 + 2] = P[i * 3 + 2] - cz; r = Math.max(r, Math.hypot(local[j * 3], local[j * 3 + 1], local[j * 3 + 2])); });
+      return { idx, c: [cx, cy, cz], local, r };
+    });
+    const sizes = pieces.map(p => 2 * p.r).sort((a, b) => a - b), size = s.size || sizes[Math.floor(sizes.length / 2)] || 1;
+
+    // the world (src/solvers/rigid.js, shared with pages): static colliders, then the pieces, glued as the glue attribute says
+    const world = createRigidWorld(R, { gravity: s.gravity, size, dt: 1 / (s.fps * s.substeps), friction: s.friction, restitution: s.restitution, linearDamping: s.linearDamping, angularDamping: s.angularDamping, gap: s.gap, glueStrength: s.glue && s.glueStrength > 0 ? s.glueStrength : 0 });
+    if (statics?.primCount) {
+      const { tri } = triangulate(statics), V = Float32Array.from(statics.P), I = new Uint32Array(tri.length);
+      for (let k = 0; k < tri.length; k++) I[k] = statics.vertPoint[tri[k]];
+      try { world.addStatic(V, I); } catch (e) { ctx.fail('bad_geometry', e.message); }
+    }
+    const v0 = src.points.has('v') ? src.points.data('v', { type: 'f32', size: 3 }) : null;
+    // glue: which pieces start as one body (the glue attribute's value at a piece's first point, or its first polygon)
+    const clusterOf = pieces.map((_, k) => k);
+    if (s.glue) {
+      let val;
+      if (src.points.has(s.glue)) { const a = src.points.data(s.glue); val = p => a[p.idx[0]]; }
+      else if (src.prims.has(s.glue)) { const a = src.prims.data(s.glue), primOf = new Int32Array(n).fill(-1); for (let q = 0; q < src.primCount; q++) for (let k = src.primStart[q]; k < src.primStart[q + 1]; k++) if (primOf[src.vertPoint[k]] < 0) primOf[src.vertPoint[k]] = q; val = p => a[primOf[p.idx[0]]]; }
+      else ctx.fail('missing_attribute', `glue names '${s.glue}', which is neither a point nor a prim attribute here.`);
+      const ids = new Map(); pieces.forEach((p, k) => { const key = val(p); clusterOf[k] = Number.isNaN(key) ? -1 - k : (ids.has(key) ? ids.get(key) : (ids.set(key, ids.size), ids.size - 1)); });
+    }
+    const dens = src.points.has('density') ? src.points.data('density', { type: 'f32', size: 1 }) : null;   // per piece (its first point), else the setting
+    try {
+      world.addPieces(pieces.map(p => ({ local: p.local, c: p.c, density: dens ? dens[p.idx[0]] : s.density })), {
+        cluster: Int32Array.from(clusterOf),
+        velocity: v0 ? (c, members) => { let vx = 0, vy = 0, vz = 0, cnt = 0; for (const k of members) for (const i of pieces[k].idx) { vx += v0[i * 3]; vy += v0[i * 3 + 1]; vz += v0[i * 3 + 2]; cnt++; } return [vx / cnt, vy / cnt, vz / cnt]; } : null,
+      });
+    } catch (e) {
+      if (e.code !== 'bad_geometry') throw e;
+      const p = pieces[e.piece];
+      ctx.fail('bad_geometry', `Piece ${e.piece}${s.piece ? ` (${s.piece} = ${pid[p.idx[0]]})` : ''}, ${p.idx.length} points, has no convex hull: it is flat or a single point.`, { hint: 'Rigid bodies need some thickness: remove flat pieces (blast) or extrude them.' });
+    }
+
+    // water: every piece floats (a 3 x 3 x 3 grid of slabs through its bounds, its collider's volume shared among them); lines
+    if (s.water && Object.keys(s.water).length) {
+      let sea = null;
+      if (s.water.waves) { const { createOcean } = await import('../solvers/ocean.js'), W = s.water.waves, deg = Math.PI / 180; sea = createOcean({ wind: W.wind ?? 8, heading: (W.heading ?? 0) * deg, fetch: W.fetch ?? 20000, swell: W.swell ? { height: W.swell[0], period: W.swell[1], heading: W.swell[2] * deg } : undefined, seed: W.seed ?? 1 }); }
+      const level = s.water.level ?? 0, cur = s.water.current ?? [0, 0];
+      const water = sea ? (x, z, t) => level + sea.heightAt(x, z, t) : () => level;
+      const flow = sea ? (x, y, z, t) => { const v = sea.velocityAt(x, y - level, z, t); return [v[0] + cur[0], v[1], v[2] + cur[1]]; } : (cur[0] || cur[1]) ? () => [cur[0], 0, cur[1]] : null;
+      pieces.forEach((p, k) => {
+        const mn = [Infinity, Infinity, Infinity], mx = [-Infinity, -Infinity, -Infinity];
+        for (let j = 0; j < p.local.length; j += 3) for (let c = 0; c < 3; c++) { mn[c] = Math.min(mn[c], p.local[j + c]); mx[c] = Math.max(mx[c], p.local[j + c]); }
+        const pts = []; for (const a of [1 / 6, 1 / 2, 5 / 6]) for (const b of [1 / 6, 1 / 2, 5 / 6]) for (const c of [1 / 6, 1 / 2, 5 / 6]) pts.push(mn[0] + (mx[0] - mn[0]) * a, mn[1] + (mx[1] - mn[1]) * b, mn[2] + (mx[2] - mn[2]) * c);
+        const vol = world.volume(k) || (mx[0] - mn[0]) * (mx[1] - mn[1]) * (mx[2] - mn[2]);
+        world.addFloater(k, { points: pts, volumes: vol / 27, heights: (mx[1] - mn[1]) / 3, water, flow, density: s.water.density ?? 1025 });
+      });
+    }
+    for (const m of s.moorings) {
+      let best = 0, bd = Infinity; for (let i = 0; i < n; i++) { const d = (P[i * 3] - m.at[0]) ** 2 + (P[i * 3 + 1] - m.at[1]) ** 2 + (P[i * 3 + 2] - m.at[2]) ** 2; if (d < bd) { bd = d; best = i; } }
+      const k = pieces.findIndex(p => p.idx.includes(best)), p = pieces[k];
+      world.addRope(k, [P[best * 3] - p.c[0], P[best * 3 + 1] - p.c[1], P[best * 3 + 2] - p.c[2]], m.anchor, m.length);
+    }
+
+    // place every point of every piece by its collision shape's transform (the body's, with the piece's offset in it)
+    const place = (out, normals) => {
+      pieces.forEach((p, k) => {
+        const { t, q } = world.transform(k);
+        const { x, y, z, w } = q;
+        const m = [1 - 2 * (y * y + z * z), 2 * (x * y - z * w), 2 * (x * z + y * w), 2 * (x * y + z * w), 1 - 2 * (x * x + z * z), 2 * (y * z - x * w), 2 * (x * z - y * w), 2 * (y * z + x * w), 1 - 2 * (x * x + y * y)];
+        p.idx.forEach((i, j) => {
+          const lx = p.local[j * 3], ly = p.local[j * 3 + 1], lz = p.local[j * 3 + 2];
+          out[i * 3] = m[0] * lx + m[1] * ly + m[2] * lz + t.x; out[i * 3 + 1] = m[3] * lx + m[4] * ly + m[5] * lz + t.y; out[i * 3 + 2] = m[6] * lx + m[7] * ly + m[8] * lz + t.z;
+          if (normals) { const [nx, ny, nz] = [normals.src[i * 3], normals.src[i * 3 + 1], normals.src[i * 3 + 2]]; normals.dst[i * 3] = m[0] * nx + m[1] * ny + m[2] * nz; normals.dst[i * 3 + 1] = m[3] * nx + m[4] * ny + m[5] * nz; normals.dst[i * 3 + 2] = m[6] * nx + m[7] * ny + m[8] * nz; }
+        });
+      });
+    };
+    const steps = Math.round(s.seconds * s.fps), every = s.bakeFps ? s.fps / s.bakeFps : 0, frames = [], times = [];
+    if (every) { frames.push(Float32Array.from(P)); times.push(0); }
+    for (let k = 1; k <= steps; k++) {
+      for (let j = 0; j < s.substeps; j++) world.step();
+      if (every && k % every === 0) { const f = new Float32Array(n * 3); place(f); frames.push(f); times.push(k / s.fps); }
+    }
+
+    const g = src.clone();
+    const N = g.points.has('N') ? { src: src.points.data('N', { type: 'f32', size: 3 }), dst: g.points.data('N') } : null;
+    place(g.P, N);
+    const v = g.points.has('v') ? g.points.data('v', { type: 'f32', size: 3 }) : g.points.add('v', 'f32', 3).data;
+    let maxSpeed = 0, asleep = 0;
+    const bodies = world.bodies();
+    for (const b of bodies) { const lv = b.linvel(); maxSpeed = Math.max(maxSpeed, Math.hypot(lv.x, lv.y, lv.z)); if (b.isSleeping()) asleep++; }
+    pieces.forEach((p, k) => { const lv = world.velocity(k); for (const i of p.idx) { v[i * 3] = lv.x; v[i * 3 + 1] = lv.y; v[i * 3 + 2] = lv.z; } });
+    if (every) { const data = new Float32Array(frames.length * n * 3); frames.forEach((f, k) => data.set(f, k * n * 3)); g.frames = { fps: s.bakeFps, times: Float32Array.from(times), attribs: new Map([['P', { size: 3, data }]]) }; }
+    g.detail.rigid = { bodies: bodies.length, pieces: pieces.length, broken: world.broken, seconds: steps / s.fps, substeps: s.substeps, size: +size.toPrecision(4), asleep, maxSpeed: +maxSpeed.toPrecision(4) };
+    world.free();
+    return g;
+  },
+};
+
+export default [rigid];

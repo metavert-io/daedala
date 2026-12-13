@@ -1,0 +1,643 @@
+---
+name: daedala
+description: Build procedural 3D geometry and physics simulations with Daedala (terrain and erosion, curves, scattering, trees, routes over surfaces, water on terrain, particles of water/sand/snow, smoke, steam and wind tunnels, cables, rigid bodies, fracture and breakable glue, glTF in and out), checked by assertions and rendered headless. Use when the user wants a scene, terrain, simulation or baked 3D data made from code, or works in a project that has a scenes/ folder of Daedala graphs.
+---
+
+# Daedala
+
+Daedala is procedural 3D and physics simulation for agents: a scene is a TypeScript/JavaScript file whose default export is
+`graph('name', g => { ... })`. Nodes are ops (`g.<op>(name, inputs?, settings)`); results are cached by content; mistakes come
+back as structured errors with a hint. The GPU runs headless in Node (WebGPU), and the solvers also run live in a web page.
+
+The full walkthrough, for people and agents, is the guide: `daedala guide` (docs/guide.md in the package; section by section
+with `daedala guide 5`). This skill is the short version; where they differ, the guide is current.
+
+## Work this way
+
+1. **Find and read ops before using them.** `daedala find <words>` lists ops; `daedala describe <op>` gives settings, inputs,
+   an example and pitfalls. Do not guess setting names: unknown ones are errors (with a "did you mean").
+2. **Write the scene**, one stage per function (`export function buildX(g) { return g.once('x', () => ...) }`) so later
+   stages can build on it without making it twice.
+3. **Put checks in the scene**: `g.assert(name, node, { expect: [...], values: [...] })` over what `daedala inspect` shows
+   (`points`, `bbox.size.y`, `point.v.maxLength`, `fields.terrain.layers.water.mean`, `detail.shallow.drainRate`...). Prefer
+   known answers (physics formulas, conservation, published measurements). Mark understood failures `known: 'date: why'`.
+4. **Run**: `daedala test <scene|folder>`, `daedala inspect <scene> <node>`, `daedala render <scene> <node> --view top`.
+   Add `--json` for one machine-readable object. Look at renders before saying something looks right.
+
+## Rules that matter
+
+- Code ops (`wrangle`, `fieldwrangle`, `generate`): constants go in `params`. The cache key holds the code's source text and
+  the settings; values or helper functions the code captures from outside are NOT in it, so changing them would serve stale
+  results. Use the helpers the code receives (noise, randf, curl, spline, quat, smooth, lerp, input(k).nearest/inside/
+  intersect/sample).
+- Wrangles declare `reads` and `writes`; changing a read-only attribute or writing NaN is an error naming the element.
+- Simulations refuse unstable time steps and say how many substeps they need; GPU validation errors fail the op.
+- Units are metres, seconds, kilograms; y is up.
+
+## Patterns worth knowing
+
+- **Buildings:** `facade` turns closed footprints (prim attributes `height`, `floor`, `seed`, `front`, `lod`) into finished
+  buildings. Points carry `mat` (0 wall, 1 frame, 2 glass, 3 trim, 4 shop glass, 5 shutter, 6 fascia, 7 roof, 8 parapet,
+  9 roof stuff, 10 door, 11 unit, 12 beacon), `uv` in metres, and per pane `wuv`, `wsize` and `wid` for interior mapping.
+  Split by `mat` to give each part its own material; give distant buildings `lod: 1`. For variety, give each building its own
+  settings as prim attributes (window_width, bay_min, ledge_every, balconies, balconyStyle, bayWindows, grilles, ribbon, fins,
+  cornice, ...); mat 13 is grille bars.
+- **Particles:** `particles` takes emitters (`rate` per second or a `burst`), gravity, `drag` toward `wind`, and an optional
+  ground (a height field input) where they `die`, `bounce` or `slide`. Pages import `daedala/solvers/particles` and call
+  `emit()` per event (splashes, sparks) with any TSL `groundNode` or `windNode`.
+- **A mason's stone (a waterfall's water-falling stone):** `stone` with `dress: [{ seed, dir: [x, z], origin: [x, z], face,
+  lean, channels: [[t, halfWidth, depth]], rough, ledge, steps, wear, chips }]` splits that stone's front to a rough plane
+  leaning back (bedding ledges, chipped arrises), cuts its top level and the channels as worn dishes (full depth across their
+  width, rising gently beyond it: the sheet spreads), and wears the lip round; in the world's frame, whatever the stone's
+  yaw. `head: 0` keeps a tall stone's head from breaking on a slant (a blunt, mossable top).
+- **A waterfall:** `shallow` with `spill: { drop }` adds points where the water pours over an edge (dir, speed, depth, q per
+  metre: q * dx adds up to the flow; `drop` picks the big brink from a cascade's steps); a live solver's `sim.spill()` does
+  it on the GPU (`update()`, `read()`, `at(i)` for emitters). `brink: 'critical'` gives the free overfall's brink (0.715 of
+  critical depth, Rouse) instead of the solved cell's speed: a shallow solve over a worn lip throws the water too far. Throw particles from them with `particles.emitter(fn)` and keep
+  them out of the stonework with `sdf: createSdf(...).tsl` (or any `{ distance(p), normal(p) }`), `skin`, `burst` (spray off
+  hard strikes), `cling` (water running down the stone: `kind`, `adhesion`, `drag`) and `onSurface` (wet it:
+  `wet.touch(p, amount)`); `landing: { level, onLand: (p) => ripples.hit(p, 1), splash }` ends them in the pool and rings it.
+  `extra: true` carries a vec4 of your own per particle (which strand, where it left the lip); `readStats()` counts what
+  became of them. The op: `g.particles(name, [ground, sdfVolume], { skin, burst, cling, ... })`.
+- **Bubbles and marine snow:** `particles` with `mode: 'bubble'` (emitters' `size` [min, max] radius at the surface; `level`,
+  `flow`, `merge`) or `mode: 'tracer'` (`flow`, `sink`, `jitter`). Pages: `createParticles(renderer, { mode, flowNode, level })`,
+  `buffers.size` for drawing, `readPops()` for where bubbles burst (rings on the surface, sounds).
+- **Cloth:** `cloth` takes a polygon sheet (`pin` > 0 holds points), `ties` to anchors with a `strength` (N) that break,
+  `wind` with `gust`, a ground, and `rain` (mm/h) that pools where the cloth faces up and pours off a free edge once that edge
+  drops below the pool (detail.cloth.spilled). Pages import `daedala/solvers/cloth` (plain JS) and read `spills` each step.
+  Keep sheets coarse (a few hundred points); long-range tethers keep wet cloth from stretching. `obstacles` (boxes) keep it out
+  of signs, poles and crates.
+- **One solver's air driving another:** a page's `createSmoke(renderer, { ..., origin })` gives `velocityNode(p)` (a TSL node
+  of a world position: pass it as `particles`' `windNode` or use it in any compute pass) and `readVelocity()` +
+  `velocityAt(snapshot, x, y, z)` on the CPU (for cables and cloth; refresh the snapshot every few frames).
+- **Rigid bodies live:** `daedala/solvers/rigid` is the rigid op's world (convex-hull pieces, glue that breaks past
+  `glueStrength`, static triangle meshes). A page loads Rapier (`@dimforge/rapier3d-simd-compat`, `await R.init()`), makes
+  `createRigidWorld(R, {...})`, `addStatic(V, I)`, `addPieces(pieces, { cluster, velocity })`, then `step()` and
+  `transform(k)` each frame; `events` lists the pieces that broke free on the last step.
+- **Where water has been:** `shallow` with `record: true` adds `wetTime` (s) and `runLength` (m) layers: long wet and slow
+  is where silt and grime settle; long runs are clean, washed channels.
+- **Seaweed and other strands:** `strands` grows a chain from each root point (attributes `dir`, `length`) that floats up
+  (`buoyancy`) and streams with `flow` under the water `level`, and falls limp onto the ground (a height field input) above
+  it. Pages use `daedala/solvers/strands` with `level(xz)`, `flow(p)`, `ground(xz)` as TSL functions (e.g. read from a live
+  shallow-water simulation), and draw ribbons from `buffers.pos` (nodes per strand, `w` the segment length), or use
+  `strandRibbons(strands, { ribbons, width })` for a template mesh and its position and normal nodes (mesh.count = strands).
+  Seen close (a hand's breadth from the lens), draw `strandTubes(strands, { sides, rings, cap, width })` instead: round
+  fingers, smooth along (a Catmull-Rom through the nodes), closed in rounded tips; `strandTubePoint(strands, strand, u,
+  around, width)` is the same surface in any pass.
+  Seagrass and soft corals: `restore` (springs back), `surge` ([x, y, z] m/s, period), `sdf` to keep out of rock; `flow(p, t)`
+  can be a flow solver's `velocityNode`.
+  At the surface they blend from floating to lying over `wetBand` (5 cm) with `surfaceDamping`, so a falling tide or a
+  lapping film leaves them still, not bobbing; give `level` as a smooth surface (bed + depth, not a jump when a cell dries)
+  and `ground` interpolated, or they step as they slide across cells. The op's `tide: { to, seconds, swell }` moves the water.
+- **Floating and mooring:** `rigid` with `water: { level, current, waves }` floats every piece (Archimedes on a grid of slabs,
+  drag toward the water) and `moorings: [{ at, anchor, length }]` ties them with lines that only pull. Pages use the rigid
+  world: `addFloater(k, { points, volumes, heights, water(x, z, t), flow(x, y, z, t) })`, `addRope(k, at, to, length)` (to a
+  world point or `{ piece, at }`), `addKinematic([...])` + `moveKinematic(k, position)` for a float riding the tide.
+- **Tides, surf and tide pools:** `shallow` with `sea: { layer, level, tide: [range, period], waves: {...} }` draws the cells
+  a layer weights (a band along the open edges, 1 at the edge fading inward) toward the sea's level and, with waves, their flow:
+  the tide floods and drains the shore, waves break and run up, pools fill and keep their water. A page passes
+  `sea: { weight, level: (xz, t) => TSL, velocity }` and `origin` to `createSWE` and sets `U.seaLevel` for the tide.
+- **Surf: foam and spray:** `shallow` with `foam: { make, life }` writes a `foam` layer (0..1): made where the water breaks
+  (Froude number, steep fronts), carried with the flow (it gathers in lines along currents) and fading by e every `life` s.
+  Pages pass `foam` to `createSWE` and read the fourth channel of `watA` (depth times foam). `sim.impact(i)` (TSL) is how hard
+  the water in cell i runs into rock rising above it (m/s, and its direction); feed it to `particles.emitter(fn, { tries })`,
+  whose tries each return `{ chance, at, velocity }` and take pool slots on the GPU only when they come up: spray off ledges.
+- **The sea:** `ocean` gives a displaced grid at a time (wind, heading in degrees, fetch, swell [height, period, heading]); Hs
+  follows JONSWAP growth. Pages import `daedala/solvers/ocean`: `createOcean({...})` has `heightAt`, `velocityAt`,
+  `displacement`, `jacobian` on the CPU, `tsl.height(xz, t)` / `tsl.displacement(xz, t)` in shaders and compute passes, and
+  `bake(renderer, res)` for displacement and normal textures over its tile; `setWind` changes the sea smoothly.
+- **A current in water:** `smoke` with `water: true` and `current: [ux, uz]` runs water through the box (in at the upstream
+  faces, out at the downstream ones) round obstacles: closed meshes, a height field, or an `sdf` volume (the reef). It squeezes
+  faster past corners and eddies behind heads; `wallDrag` slows it over the ground. Pages pass `current` to `createSmoke` and
+  `setCurrent([ux, uz])` to change its speed live (the water in the box rescales at once); `velocityNode(p)` is the current
+  for boids, strands and particles.
+- **Caustics:** `caustics` counts refracted sunlight under a surface (its own ocean on a tile, or a height field's `surface`
+  layer) at `depths`: layers c0.. (1 on average). Pages: `createCaustics(renderer, { height: xz => TSL, tile, res, depths,
+  sun })` from `daedala/solvers/caustics`, `update()` each frame (or every other), and `node(positionWorld)` as a gain on the
+  sun's light (e.g. a DirectionalLight's `colorNode`): even above the water, the net below it, evening out past the last depth.
+  The default method ('jacobian') is noise-free at one ray a texel; give it ripples of 0.3 to 2 m (shorter ones focus within a
+  metre and glitter) and a tile of 16 to 32 m so texels are a couple of centimetres. 'splat' counts every ray (exact, noisy).
+- **Under water:** `daedala/solvers/medium`'s `createMedium({ type: 'reef' | 'ocean' | 'lagoon' | 'coastal' | 'turbid' })` gives
+  TSL nodes from spectral lookups: `sunGain(p)`/`ambientGain(p)` (a light's `colorNode` times these tints it by depth),
+  `fog(color, p, cam)` (for `scene.fogNode`: dimmed and tinted along the water part of the line of sight, the water's colour
+  in its place), `surfaceFromBelow({ normal, view, sky, below })` (Snell's window and total reflection), `shafts({ depth })`
+  (a screen pass: light scattered along each line of sight, `light(q)` e.g. caustics' `node`). `U.murk` scales visibility.
+  The `medium` op gives the same numbers to check (visibility, beam, down, body).
+- **Corals, fans, whips:** `coral` grows a colony by `form` ('branching' staghorn, 'bushy', 'tabular', 'fan' across `current`,
+  'whip', 'encrusting' over an sdf input) and gives branch curves with pscale: `sweep` them (4 to 6 sides; fans have
+  thousands of fine branches). For your own rules, `lsystem` (axiom, rules, stochastic by seed) or `colonize` with `plane`,
+  `flatten` or a third sdf input (surface growth), then `treeskeleton`. Make a few variants and instance them in a page. A
+  fan's `lattice` (0 to 1) fuses close branches into a net, `patchy` makes the net denser in patches. `polyps` puts a colony's
+  polyps along its curves (`faces: 'plane'` for a fan's two faces, 'round' for whips, `tips` for a soft coral's twig ends;
+  `spacing`, `size`, `maxRadius` to leave a bare trunk), shuffled: a page instances the first n of the colonies nearest the
+  camera (eight tentacles each, opening with the current, folding in as the camera comes within a hand's breadth or two) and
+  lets a calyx pattern on the branches stand for them further off. Where a page's material moves an instanced mesh's points
+  (sway), it moves them after the instance transform, in world units: move anything that must stay on it the same way.
+- **Patterns:** `pattern` runs Gray-Scott reaction and diffusion: presets maze, coral, spots, mitosis, worms, holes, waves (or
+  feed and kill), `stretch` to line it up. No input: an atlas field (u, v) that repeats, for textures. A mesh input: u and v
+  on its points (about ten edges across a stripe; use an evenly tessellated mesh, not a UV sphere's poles), e.g. displace by
+  v for a brain coral's grooves. Pages can run `daedala/solvers/pattern` live.
+- **Swimming animals:** `creature` makes a body from a preset (anthias, chromis, jack, clownfish, butterflyfish, parrotfish,
+  napoleon, barracuda, grey-reef-shark, whitetip, manta, eagle-ray, hawksbill, green-turtle, moon-jelly, golden-jelly,
+  giant-grouper, giant-trevally, bumphead, great-barracuda, moray (anguilliform: the whole body waves), comb-jelly, linckia and
+  cushion-star (sea stars, mode crawl: arm tips lifting in turn)) or
+  `shape` numbers, a unit long and scaled by `length`, with point attributes spine, side, fin, pivot, edge, ray, girth, gill
+  (and around on a fish's body). `detail` 0 is a school's (cheap), 1 near, 2 a hero's: a rounded head (`blunt`), deeper above
+  (`head`), an upturned `mouth` with lips, eyeballs in sockets (fin 9, their pivot the eye's centre), a gill cover, fins as
+  grids of rays (rounded with `roundFins`, else curved with the lobes' points kept). Pages build it with `buildCreature` and
+  move it with `swimNode(attributes, { phase, speed, turn, mode, gape, jaw })` from `daedala/solvers/creature` (`gape` drops
+  the lower jaw ahead of `jaw`, the body's own `buildCreature(...).jaw`; pass `edge` and `ray` for the fins' flutter) (boids
+  give phase and turn per agent). `daedala/nodes/fish` shades it: `fishScales`, `finRays`, `fishEye` (a gaze direction in the
+  body's frame turns the pupil), `gillLines`, `softEdge` for patterns' edges. A mesh may have only eight vertex buffers: pack
+  the attributes into vec4s. Fins drawn translucent are best a separate transparent mesh (a dither does not settle under
+  temporal anti-aliasing where it uncovers what is behind).
+- **Weathering:** `weather` runs rain down a facade mesh (rivulets from sill ends, ledges, units, around the openings) and
+  writes an atlas field `weather` (kind 'atlas': wet, dirt, rust, moss, soot) that each point addresses through `wuv2`
+  (-1 on roofs). For soot, give it a second input: `smoke` with `deposit: true` and the buildings as obstacles.
+
+- **Hard surface (machined parts, props, architecture):** carve with `boolean` (`[part, cutter1, cutter2]`, operation
+  `difference`, `union` or `intersection`; inputs must be closed and face outward; `weld` closes meshes whose points were
+  split; `polygons: true` gives flat faces back as convex polygons, not fans of slivers: use it before bevel and uv; one
+  input of several closed pieces, such as a set of cutters made together, is their union, so overlapping cutters cut
+  cleanly: `detail.boolean.joined`). Faces keep their input's prim attributes (`mat`) and get `operand` (0 the part, 1.. the cutters: a different
+  material inside the holes). Check `detail.boolean.volume`, `genus` (holes through) and `mesh.openEdges == 0`. Round the
+  edges with `bevel` (`width` in metres into each face, `segments` (1: chamfer), `profile` 0.5 round, 0.25 flat, toward 1
+  square, toward 0 cove; edges by `angle` or `edges: 'convex > 0 && angle > 30'`); `detail.bevel.narrowed` counts points
+  held back where a short edge or a nearby feature left no room (`proximity`: by a feature closer than twice the width; the
+  narrowing eases along the strip) (`clamp: 'global'` narrows all instead). Prim `bevel` tells strips (1) and
+  corners (2) from the original faces (0); corner normals come as vertex N. `remesh` evens out triangles (booleans leave long
+  slivers): `edgeLength`, `featureAngle` (sharper edges stay exact); `mode: 'voxel'` rebuilds anything as one closed
+  surface at `voxel` cells (overlapping pieces merge, `offset` grows or shrinks; sharp edges round off). Check
+  `detail.remesh.distance.hausdorff` against the input. Then texture coordinates last: `uv` unwraps any polygon mesh
+  (seams at edges turning more than `angle`, where the surface curves more than `curvature` steradians per chart, and any
+  edges you mark with `seams: 'seam > 0'` (a vertex attribute marks the polygon side that starts at that vertex) or by
+  position, `'abs(P.y) < 0.01'`), flattens each chart conformally and packs them with `padding` texels at `resolution`, at
+  one texel density (`texelDensity` fixes it; too large is an error naming what fits). No seam runs through a flat face: a
+  flat face with holes, or one wide beside its bevels, is its own chart, laid flat exactly (a similarity of its plane: draw
+  a dial's numerals or a label through it and they line up; `detail.uv.flatFaces` counts them). A bevel's rows and the
+  wall between them round an edge become bands, strips laid out row by row (a wheel's teeth: a few hundred charts, not
+  thousands), and small leftovers are joined to a neighbour; all within the stretch `curvature` allows. Its detail says how good it is:
+  `detail.uv.distortion` (angle in degrees, conformal ratio, area ratio; 1 is perfect), `pack.efficiency`,
+  `pack.overlapTexels` (must be 0). Look at it: `daedala render <scene> <node> --checker 16`. `output: 'point'` (default)
+  splits points along seams for export and pages; `'vertex'` keeps the mesh closed.
+- **Ships' hulls:** `generate`'s `kit.hull({ length, beam, depth, draft, cb, deadrise, bow: { run, curve }, stern: { kind:
+  'transom' | 'round' | 'pointed', width, rise, run }, sheer: [aft, fore], tumblehome })` is a closed hull with its design
+  waterline at y = 0 (bow at +x, starboard +z), its block coefficient solved to `cb`, the deck its own material; `.lines`
+  has `deckAt(x)`, `keelAt(x)`, `halfBreadth(x, y)`, `volume`, `displacement`. `kit.hullDeck(lines, { inset, from, to })`
+  is the deck's prism: `boolean` difference for bulwarks round a sunken deck, intersection with a box for a castle. Check
+  hydrostatics with a boolean intersection against a box below y = 0 (its volume is the displacement's).
+- **Floating things:** `floatPose(heightAt, x, z, yaw, { length, beam, samples })` (`daedala/solvers/ocean`, or
+  `ocean.floatPose(x, z, yaw, t)`) gives heave, pitch and roll as the plane through the surface over the waterplane:
+  waves shorter than the hull average out. Feed it the surface the page draws (faded in shallows if the page fades it).
+- **Harbours:** `daedala/city`'s `shoreCost` (land impassable, dearer near the shore and in shallows), `seaField` (Dijkstra
+  from goals) and `seaRoute` (down the field, shortened without losing clearance, rounded, checked against land) route ships;
+  give the cost grid structures in the water (piers) with a margin of more than half a cell's diagonal, past their heads
+  too, or routes between cell centres clip their corners. `createBerths(berths, { gap })` books the earliest free window
+  and never two ships on one berth.
+- **Stones:** `stone` makes one natural stone at every point (attributes kind: boulder 0, tall 1, flat 2, step 3, pebble 4,
+  block 5; size in metres; squash; yaw; seed; thin; fine for stones seen close; breaks 0 for stones a solved flow already goes
+  round). Each stands with its middle at its point: set it into the ground by moving it down (its points carry S, the blank's
+  half extents: a tall stone is usually buried to S.y * 0.5 below its middle, a boulder 0.3, a slab 0.18). Points carry
+  `edge` (0 crease, 0.5 flat, 1 sharp edge: worn pale rims, dirt in creases), `layer` (the way its bedding faces, for fine
+  joints along it), `own` (a number per stone), `rockh` (-1..1 up the stone) and `stone` (which input point). `density`
+  sets the triangle budget per square metre; points are split along sharp edges unless `split_points: false`. `reduce`
+  thins any mesh the same way (quadric error).
+- **A stream's bed:** `streambed` takes [cells (a height field at the bed's resolution, 1 to 2 cm; optional layers shore,
+  cover), the `shallow` result, stones and pebbles as meshes, a centreline] and writes layers grain (0 silt, 1/3 sand,
+  2/3 fine gravel, 1 coarse), dz (the shaping, m, within `limits` and under the water), moves (the largest grain the water
+  moves), depth, speed, margin, covered, near (to the nearest stone) and density; with `gravel: N`, points for small stones
+  (size, yaw, up, grain). A `shore` layer (signed distance to still water) turns on the shore's sorting, step and bank.
+- **Moss:** `moss` models one clump (form 'clump', about 5 cm across, foot at y = 0, seen from the front) or a patch over
+  0..width in x and z (form 'patch', with its dark floor: bake it with `bake` mode 'tile', view 'top'). Kinds haircap
+  (`capsules`, `dry` [lo, hi], `tall`), cushion (`domes`), feather (`rise`, `length`). Points carry Cd (linear: write
+  images with srgb), shade (0 deep .. 1 open) and part. For a strip of tuft cards, give each clump a prim attribute cell
+  and bake an atlas from the front; for a tile, multiply Cd by the bake's occlusion.
+- **Ambient occlusion (sky visibility):** `occlusion` (first input: a mesh's points, or a height field's cells; then the
+  occluders) casts `rays` cosine-weighted rays per point within `distance` and writes `ao` (0..1). Big height fields: `step`
+  2-4 (measured every few cells, filled between). Leaf cards and other thin things: give them as polygons with an `opacity`
+  below 1. Pages multiply the ambient light by it (pack it as a byte per vertex or cell).
+
+- **Wind over terrain:** `wind` solves a steady 3D wind over a height field (and closed meshes or an sdf volume) on the
+  GPU: mass-consistent flow (multigrid) that speeds up over crests (about H / a at a low hill's top), goes along valleys
+  and through cols in stable air (`stability` 2 to 5; 1 is potential flow) and turns over in a lee bubble behind crests
+  steeper than `separate` (reattaching about 1 / tan(`descent`) crest heights on, back-flow `reverse` of the wind above).
+  Layers windX/Y/Z at `probe` m, speedup, shelter (Winstral's Sx), sep; a volume 'wind' (u, v, w, flag). Pages:
+  `createWind(renderer, { nx, ny, nz, dx, dy, origin, ground, stability })` from `daedala/solvers/wind`, `solve({ toward })`
+  when the wind turns, `U.speed`/`U.gust` live, `windNode(p)` (TSL, gusts in) for particles, cloth, ropes, fire;
+  `readback()` + `setSnapshot` and `windAt(x, y, z, t)` on the CPU (the same gusts). Keep dims even (multigrid halves
+  them); dy about dx / 2 resolves the ground better for little cost.
+- **Snow:** `snowcover` (snowfall by flake paths through the wind, shedding past repose, settling) and `drift` (wind
+  transport: threshold by age and crust, scour, lee loading, wind slab and crust; exact mass with `edges: 'periodic'`)
+  run `daedala/solvers/snowpack` on the GPU over a height field; `snowcover` also takes a mesh (per-point flake rays).
+  Layers snow (m), swe, density, age, crust, slab, exposure, change, scour, deposit. Pages: `createSnowpack(renderer, {
+  nx, nz, dx, origin, ground, wind })`, `step(dt)` (any dt: the moving snow goes at most a cell a step), `U.snowfall`
+  (m w.e./s), `U.windSpeed`, `U.temperature`; `surfaceAt(xz)` (depth, crust, slab, moving snow) for materials and height
+  offsets, `readDepth()` for the CPU. Fresh snow drifts at 5 m/s, month-old snow needs a gale: set `age`.
+- **Cornices and snow bridges:** `cornice` grows overhanging cornices on lee crests (found on the field or given as
+  polylines) storm by storm in sections, joined as a signed distance and meshed: points carry strata, crack, grow and root
+  (a page grows them in a time-lapse by mixing root to P at `grow`). `snowbridge` spans crevasse polylines (width, depth):
+  thick at the lips, thin and sagging mid-span, wide gaps bridged less, some holed; points carry thickness (thin snow glows
+  blue), span, hole. Both are heavy at small voxels (0.15 to 0.3 m): decimate for distance.
+- **Rime and the snow's look:** `rime` grows rime thickness into the wind on meshes (Makkonen: E w V t / rho; thin things
+  catch more); `daedala/nodes/snow`: `snowShading({ position, normal, color, roughness, cover, depth, crust, slab, wind })`
+  (powder, crust with sastrugi, slab, glints as polished facets lit by the scene, subsurface blue) and `rimeShading` (white
+  feathers into the wind, an `offset` to add to the position); `createSnowfall`, `createDrift` (blowing snow where a
+  source says snow moves) and `createPuffs` (banner clouds, spindrift) take any wind node. Use `hashf` for float seeds
+  in TSL: three's `hash()` truncates a float to an integer first.
+- **Wet stone, wet ground:** `daedala/solvers/wet`: `createWet(renderer, { dims: [n0, n1, n2], dx, origin, axes, dry, reach, levels })`
+  (a box; `dims: [nx, nz]` with `ground` for a height field). In your own compute pass call `wet.touch(p, amount)` where water
+  strikes (atomic, so any number of particles may touch at once); `wet.step(dt)` each frame takes the touches up, creeps them
+  `reach` metres, dries them by e every `dry` s and holds cells under `levels` (one per column) wet. Materials read
+  `wet.wetAt(positionWorld)` (darken, gloss). `rime: {...}` plus `U.cold` freezes wet cells; `rimeAt(p)`. `U.rain` wets all.
+  A box in a turned frame (a waterfall's own): `axes: [[dx, 0, dz], [-dz, 0, dx], [0, 1, 0]]`.
+- **Ripples on a pond or a pool:** `daedala/solvers/ripples`: `createRipples(renderer, { nx, nz, dx, origin: [x, z], axes, mask,
+  speed, life, foam: { life, make, flow: p => vec2 | velocity } })`. `poke(x, z, amount, radius)` from the page (a hand, a
+  fish, a leaf: make radius at least four cells or the rings run slow), `hit(p, amount)` inside your own compute pass where
+  drops land (a particles pool's landings), `U.rain` (drops per m^2 per s) and `U.rainDent`; `step(dt)` each frame. The volume
+  is kept (dents push water aside) and non-water cells are reflecting shores. Draw the surface at level + `heightAt(p)` with
+  `normalAt(p)`, `foamAt(p)`, `bubblesAt(p)`; `insideAt(p)` fades it into other water at the grid's edge. A grid in a turned
+  frame: `axes: [[dx, dz], [-dz, dx]]`.
+- **Icicles:** `icicles` grows one from each drip point (on the underside of the edge, with a `rate` attribute): length
+  `length * cold * x e^(1 - x)`, x = rate / `peak` (none dry, longest at the peak, short where water runs too fast);
+  closed rippled spikes with `along` (0 top, 1 tip) and `root`, so a page can grow them with the season by scaling each
+  vertex toward its root. `icicleLength(rate, {...})` gives the rule.
+- **Wood that never repeats:** `daedala/nodes/wood`'s `woodGrain({ along, across, depth, seed, ring, light, dark, knots,
+  fibre, aa: true })` draws a board's grain in a page's material from its own log (rings round a pith of its own, the face
+  dipping through them into cathedral arches, runout, a knot now and then, the board's own tone). Give every board a seed
+  and its points their place across it and depth below its face (two attributes); `aa` fades rings finer than a pixel.
+
+- **Shapes to keep out of:** `sdf` turns closed meshes and height fields (their union) into a signed-distance volume (field
+  `sdf`, negative inside). Pages bake its layer and call `createSdf({ data, dims, origin, dx })` from `daedala/solvers/sdf`:
+  `distanceAt`/`normalAt` on the CPU, `tsl.distance(p)`/`tsl.normal(p)` in compute passes and shaders. Give it a box that
+  holds the surfaces nearest every cell (distances are carried only from triangles the box reaches). Inputs are measured
+  one by one and joined by least distance; `sign` per input: 'parity' for closed meshes, 'normals' for an open face (a cliff
+  hung in front of a height field), trusted within `normalsBand` of it.
+- **A tour's camera path:** `daedala/solvers/path`: `makePath({ keys: [[t, eye, look], ...], clearance, relax })` makes a
+  centripetal Catmull-Rom curve through the eyes, optimised off obstacles (`clearanceFromSamples({ surface, balls, want })`
+  for surfaces sampled with normals and things as balls, or `clearanceFromSdf(sdf, want)`), timed by arc length (a
+  monotone cubic: even speed, holds where two keys share a place), its gaze on a critically damped spring; `playPath(path)`
+  gives `{ eye, look }` at any time for a page; `path.report` has the least clearance and the acceleration (`motion`).
+- **Placing things without overlaps:** `settle` takes candidate points (P, `orient` quaternion or N and yaw, `scale`, `tpl`
+  naming the template, and optionally `priority`, `clearance`, `fixed`, `minScale`, `onGround`), a height field to stand
+  on, and the templates; it keeps what fits (shrinking, then moving, then leaving out what does not) and writes `orient`,
+  `scale`, `shrunk`, `moved`, `tilted`. Assert on `detail.settle.overlaps`, `floating` and `buried` to keep a scene clean.
+  Pages and bakes can use `daedala/solvers/settle` (`fitShape`, `settle`, `measure`) directly.
+- **Schools and flocks:** `boids` steers agents by their neighbours (apart, in line, together), per species a `goal` (with
+  `goalRadius` to roam round it), a `vortex` to mill round (a tornado: `vortexHeight` either way along the axis, `vortexTaper`
+  wider at the top, `vortexLean` [x, y, z] bending its top off the axis, `vortexFill` a ragged shell, `vortexSpread` through its
+  height, `vortexLoose` a share drifting out and back; keep `cohere` low or it breaks into balls), `predators` to flee (they split round one that moves),
+  an `sdf` input to keep `avoid` metres off, a ceiling and floor, and the `flow` that carries them. Pages use
+  `daedala/solvers/boids`: `createBoids(renderer, { species, positions, sdf: createSdf(...).tsl, flow: (p, t) => TSL })`, then
+  `step(dt)` each frame, `setSpecies(k, {...})` and `setPredator(k, at, radius, velocity)` live, and draw instances straight
+  from `buffers.pos` (xyz, species), `buffers.vel` (xyz, tail-beat phase) and `buffers.aux` (turn rate, speed, panic).
+  Levels of detail: `near([{ start, end, max, radius }])` lists, each frame (`update(cameraPosition)`), the agents of each
+  range within the radius (up to max) and flags them: draw the finer body with `count = max` reading `lists[k].ids[offset +
+  instance]` (-1: none), the plain one skipping the flagged. A fish holding a spot near its goal needs a short `goalRamp`
+  (default 2 m: the pull grows to full over that far past `goalRadius`).
+- **Walking animals:** `daedala/solvers/gait`: `createGait({ legs: [{ hip, lengths: [2 or 3], bend, fore, side }], ground: (x, z) => y,
+  stride: v => m, lift, height })`, then `step(dt, { position, yaw, speed })` each frame: each leg's `foot`, `stance` and `joints`
+  (hip, knee, (ankle), foot) to pose a skeleton, and `body` { lift, pitch, bob }. `setGait('walk' | 'trot' | 'bound' | 'biped')`.
+  Planted feet never slide; drive the animal's position yourself and the legs keep up (turning on the spot steps them too). Waders: `gait: 'wade', swing: 'step'`
+  (up out of the water, carried, set straight down) with `clear: (x, z) => waterY` and a `foothold(leg, p) => p | null` rule
+  (asked once per step: keep feet off stones, in the depth they like). Speed 0 mid-step sets the lifted foot down first.
+  `reset(feet)` stands the feet anywhere (after a landing). Birds' legs: `solveBirdLeg(hip, foot, [thigh, shank, tarsus],
+  lateral, { phi0, ratio0 })` (the thigh follows the fold, the ankle bends back); `legs[i].swing`, `.landed`, `.yaw` for toes.
+- **Bodies for walking animals:** `daedala/solvers/body`: `buildBody({ parts: [{ bone, kind: 'cone', a, b, r0, r1 } | { bone,
+  kind: 'ellipsoid', c, radii, axes? }, tag? ], cell, blend, skinBlend })` blends shapes hung on a skeleton's bones into one
+  closed skin (surface nets) with normals, `skinIndex`/`skinWeight` (four bones a vertex, from the nearest shapes) and a
+  `tag` per vertex (the part it is nearest: colour hooves, nose and eyes by it). Build the rest pose with legs straight down,
+  make a `THREE.SkinnedMesh` from it, and let the gait pose the leg bones. A cell of about a centimetre resolves a deer's
+  cannon bones; `blend` (m) sets how far shapes run into each other.
+- **Crowds of people:** `daedala/solvers/crowd`: `humanFigure({ height, build, clothing: 'trousers' | 'coat' | 'longdress' |
+  'skirt', hat })` blocks a person in on a standard skeleton with tagged parts (TAGS: skin, hair, top, bottom, shoes, hat), and
+  `bakeWalk(figure, { cell, frames, speed })` makes the body (body) and bakes one walk cycle from gait (feet planted, hips
+  dipping at double support, arms swinging against the legs) into frames of skinned positions and normals, plus a standing
+  pose; a page draws instances and plays frame = fract(distance / cycle) x frames.
+- **Buildings close up:** `daedala/city` `detailBuildings(mb)` after `buildBuildings(list, { mb: new MeshBuilder({ record: true,
+  centredU: true, face: true }) })`: every wall with real openings (reveals, glass set back, frames and glazing bars by period,
+  doors with steps, shopfronts with fascias, cornices, quoins, timber framing, balconies) and roofs with ridges, gutters,
+  dormers and chimney pots. Its layout (PATTERNS, windowColumns) is what a far shader should use, so near and far agree.
+- **An economy on a land:** `daedala/city` `resourceFields(grids)` maps a world's grids to timber, stone, ore (bodies placed by
+  the geology, exposed in valleys), clay, fishing grounds, fertile land and water power; `runEconomy({ kinds, candidates,
+  demand, imports, cost })` steps production chains decade by decade: each kind `make`s a good from what it `use`s, opens at
+  the best candidates by its `weights` over their access values (and `resource`, `place` tag, `spacing`, `maxSites`) when
+  the open sites cannot meet the need, closes when its era passes, its `reserve` is worked out or it stands idle, and
+  `reuse(site, year)` says what it becomes. Its flows balance (`flowBalance(result, year).worst` ~ 0; shortfalls are
+  recorded per site in `short`). `networkCost(net)` costs goods over streets (use a trunk network: it is a Dijkstra per
+  source), `footfall(net, { attractors })` says where shops go. The `economy` op does the same over candidate points.
+  Typologies for it: mill, warehouse, works, brickworks, gasholder, headframe, enginehouse, watermill, sawmill, shipyard,
+  bigbox, mall, deptstore, covered, theatre, ropewalk, tannery, brewery; `buildBuildings` returns their `marks` (chimney
+  tops, wheels, sheaves, hoists, slips) for a page's smoke and moving parts.
+- **Airfields:** `daedala/city` `siteRunway({ ground, length, rose, box, allowed, cost, distance, obstacles, obstacleCost })`
+  tries every centre and heading whose crosswind coverage (`windRose`, `crosswindCoverage`: ICAO's 95% at the code's
+  limit) is good enough, grades each (`runwayProfile`: the straight fit through the mean plus the ground's swells within
+  the code's local and effective limits, with its cut and fill), costs it and returns the cheapest whose approach and
+  take-off climb surfaces are clear (`surfaceLimit(rw, x, z)` is the permitted height there; `surfaceClearance` names the
+  worst penetration; `rw.precision` true, 'a' or 'b' for an instrument approach). `RUNWAY_CODES` hold Annex 14's strips,
+  grades, crosswind limits and surfaces by code. Flight: `approachTrack(rw, perf, { land, final, lead, exits, taxi })`
+  (lead-in through waypoints with coordinated turns, the glide slope as a straight line in space, the exponential flare
+  to the touchdown sink rate, braking to the first exit it can make, the taxi to the stand), `departureTrack(rw, perf, {
+  from, taxi, pushback, lineup, course })`, `pathTrack(waypoints, perf, { v, bank })`, `sampleTrack(track, t)`; tracks
+  are sampled every dt (x, y, z, heading, pitch, roll, v, phase). Noise: `trackExposure` (SEL of one pass), `ldenOf`,
+  `noiseGrid({ grid, movements })` (Lden; movements with day / evening / night counts). Frames: x east, z south, headings
+  compass radians; the wind given the way it blows.
+- **Aircraft models:** `kit.airframe(spec, { lod })` lofts a fuselage (or a flying boat's hull), airfoil wings and tails
+  (sweep, taper, dihedral), jet nacelles or cowlings with blades tagged per engine (`part` prop + index: spin them about
+  the hub in a vertex shader), retractable or fixed gear (a tailwheel's contact where asked: a level model sits nose-up),
+  floats and struts; `arrays` are ready for an instanced mesh, `marks` give the lights' places. Far level a few hundred
+  triangles. Typologies for airfields: hangar (timber, arched, portal), terminal (era '1930' | '1955' | '1972' | '2000'),
+  pier, controltower, carpark.
+- **The same plan in a page and in Node:** engines' `Math.sin`, `exp`, `log`, `pow`, `atan2`... differ in the last bits
+  (Chromium's V8 and Node's do), and so does `**` above squares; a procedural plan (streamlines through a tensor field,
+  above all) then drifts apart. `daedala/math/dmath`'s `installDeterministicMath()` on the planning worker's `Math` and on
+  the Node process that checks it makes them agree bit for bit (write `x * x`, `Math.pow`, never `x ** 3`).
+- **Traffic near a camera:** `createTraffic` cars obey junction controls (`control(node)`); `step(dt, { lod: { x, z, near,
+  far } })` steps cars beyond `near` every second call and beyond `far` every fourth (emergency vehicles always), and
+  `tr.stepped` says how many it stepped. A signal's grant is taken back in the dilemma zone (can still stop, would not
+  reach the line before the red); a car still in a junction's box is not granted it again.
+- **A church on any lot:** the `church` typology fits the largest nave the lot holds when the street-centred one will not,
+  its tower toward the street, a chapel on a tiny lot: never a plain block.
+- **Chimney smoke for a whole city:** `daedala/nodes/plumes` `createPlumes({ capacity, puffs })`: soft puffs that rise, slow,
+  grow and drift downwind, all on the GPU (one draw); `set(k, { x, y, z, kind: coal|steam|wood|kiln|fire, born, died, shift
+  })`, `commit()`; `U.time/year/tod/night/wind`. `puffAt` is its CPU twin for checks.
+- **Conifers:** `conifer` (presets douglas, ponderosa, subalpine, lodgepole, sapling, snag) -> `treeskeleton` (`output: 'graph'`
+  and `'curves'`) -> `sweep` the curves for wood, `needles` on the graph for foliage (`style` spray or tuft; `layers: 2` for full
+  sprays, `tuftCards: 3`-`4` for pine brushes; each card has `depth` in the crown and the crown normal `Nc`: in the page darken
+  cards by depth and bend their normals toward Nc, or the crown reads as scattered flat cards) -> `fuel`.
+- **Wildland fire:** `firespread` burns a height field whose `fuel` layer indexes `models` (fuel model codes: FM1..FM13,
+  GR/GS/SH/TU/TL/SB, NB9 for bare ground) with `moisture`, the 20-ft `wind` (`{ speed, toward }` in degrees) and optional
+  canopy layers (base, density, cover, height) for torching and crowning; it writes arrival, intensity, flame, crown, severity,
+  ros and state. Pages use `daedala/solvers/firespread`: `createSpread({...})`, then `ignite(x, z, t)`, `advance(t)` each frame
+  (events: surface, torch, crown, spot, out), `firebrands()` to animate embers and `spot(x, z, t)` where they land,
+  `setWind`, `setMoisture`, `removeFuel(polyline, width)`, `suppress(coverage, t)` (retardant in L/m^2 per cell: holds where
+  it reaches `retardantCoverage(model)`, puts out the flames it covers). `rothermel(model, env)` gives one fire's rates and intensity.
+- **Fire in a town:** `daedala/solvers/urbanfire` spreads fire building to building over a graph of footprints (`poly`,
+  `height`, `storeys`, `wall`: timber | board | brick | stone | metal | concrete | glass, `roof`: thatch | shingle | tile |
+  slate | metal | flat, `use`, `sprinklers`): `createUrbanFire({ buildings, wind: { speed, toward: [x, z] }, seed })`, then
+  `ignite(i, t)`, `advance(t)` (events: ignite with `how` radiation | contact | party | brand, full, roof, collapse, out,
+  controlled, demolish, brand), `suppress(i, L/s)` (water: about 1 MW a litre a second), `protect(i, L/s)` (wet walls),
+  `demolish(i)` (firebreaks), `setWind`. Per building: `stage`, `ignitedAt`, `fullAt`, `roofAt`, `collapseAt`, `outAt`,
+  `hrr(i)`. Radiation by each wall's view factor (`wallViewFactor`), flames leaning with the wind (Heskestad, Thomas),
+  party walls, firebrands onto roofs. Fires run downwind, masonry and wide streets hold, sprinklers keep it in a room.
+- **Lightning:** `lightning` grows a cloud-to-ground bolt over a height field (dielectric breakdown: the leader branches where
+  the field is strongest); points with `top` or `height` as a second input are grounded objects, struck when the leader comes
+  within the striking distance (10 I^0.65 m, `current` in kA). On sloping ground the leader drifts to higher ground; `cloud.pull`
+  (0..1, in `daedala/solvers/lightning`) keeps it under the cloud's centre so the tallest thing under the cell is struck. Polylines with `width` (1 on the main channel), `main`, `order`
+  and `time` (when the leader got there); `count` bolts at once gives where they struck in `detail.lightning`. Pages use
+  `daedala/solvers/lightning`: `createLightning({ cloud, groundAt, conductors, bounds, seed })`, `thunderDelay(m)`.
+- **Life after a fire:** `succession` takes a height field with a `severity` layer (0..1) and the stand before the fire
+  (points: species, height, alive) and runs the years after it; `at` picks the year (t = 0 the fire, 0.75 the first spring),
+  `output: 'snags'` gives the dead trees with their fall year and direction. A plant may stand for many (`stems` within
+  `spread`): draw clumps. `detail.succession.history[region][species][year]` is cover by year. Pages use
+  `daedala/solvers/succession`: `createSuccession({ nx, nz, dx, origin, severity, before })`, `run(years)`, then `at(t)` or
+  `atArrays(t)` at any time (`vigor` and `bloom` follow the seasons), `plants` with `sizeAt(plant, t)` to animate without
+  re-running, `snags`, `events`.
+- **Water in 3D:** `liquid` fills a box with particles on a grid (eight per cell at rest; `fills`, `jets`, a first input of
+  closed meshes or points), obstacles as its second input (closed meshes, a height field, an `sdf` volume), floating bodies
+  as its third (each connected part, `density`). It takes more substeps when the water is fast (`cfl`); `track: true`
+  records the volume, particles and extent per frame, `probes` the pressure and velocity at points. Use `dx` so that jets and
+  sheets are at least four cells across. Pages use `daedala/solvers/liquid`: `createLiquid(renderer, { nx, ny, nz, dx,
+  origin, particles, sdf, maxBodies })`, `fill`, `emit`, `addJet`, `step(dt, 'auto')`; `setBodies([...])` each frame from
+  Rapier and `readBodyForces()` back (force and torque, N); draw from `buffers.pos` (xyz, alive in w); `velocityNode(p)` and
+  `densityNode(p)` sample it in TSL. `pressure: 'multigrid'` is cheaper for pages; bakes keep `mgpcg`.
+  With other water: `coupleShallow(renderer, liquid, swe, { origin, bed })` (`daedala/solvers/liquid-swe`; the box on whole
+  shallow cells): `claim()`, then each frame `liquid.step`, `exchange(dt)`, `swe.step`; `retire()` hands it all back.
+  `coupleOcean(renderer, liquid, sea, { level, sides, band, rate, time })` (`liquid-ocean`; sea sides `'flow'`, `'y0'` too
+  when the box stands in deep water): the sea comes in by its own flux and leaves through the sides, a relaxation zone holds
+  velocity and level (adding and removing water), and water standing above the sea at a side runs out through it (a box may
+  cut through rock the sea washes over); `sea` is an ocean, `openSea(ocean, { depth, anchor })` (the open sea's
+  waves shoaled to a cove's depth) or `regularWaves({ height, period, depth })`; `biggestSets(sea, x, z, { span, window })`
+  finds when the sets run highest. Op: `sea: { waves | ocean, depth, sides, time: 'biggest', runup, gauges }` reports
+  `detail.liquid.sea` (mean level, each side against the sea, volumes in and out, run-up, gauges, `start`: the first frame
+  kept against the sea) and with `cache` bakes the run (after `sea.spinup`, 3 s by default with a cache, so its first frame
+  has settled into the waves; the sea's clock at that frame in its manifest; `cache: { surface: 0.4 }` keeps only the water within 0.4 m of each column's top,
+  the skin a surface drawing needs, of each layer of water in a column: a deep box's cache a fraction of the size; at sea `above: m`
+  keeps only the water standing that far over the sea's surface, what a surface drawn `over` the sea shows; a whitewater cache plays as a
+  whitewater pool). Draw it with `over: { margin, own }` and `sink: 'auto'` on the surface (the sea
+  stays drawn; the region shows where it stands clear of it). Rapier bodies: `coupleBodies(liquid,
+  [{ body, halfExtents }])` (`liquid-rigid`): `sync()` before the step, `await apply()` after.
+  Whitewater: `whitewater: true` on the op, or `createWhitewater(renderer, liquid, { count })` (`liquid-whitewater`) and
+  `step(dt)` after the liquid's; its `pool` is a particles pool (kind 0 spray, 1 foam, 2 bubbles), drawn like any other.
+  Drawing: `createLiquidSurface(renderer, liquid, { foam: whitewater.pool })` (`liquid-surface`): add `.mesh` to the scene
+  and call `update(camera)` each frame before rendering (it renders its own passes); `whitewaterMesh(pool)` draws the spray,
+  foam and bubbles. `createLiquidMesh(renderer, liquid)` (`liquid-mesh`): a GPU mesh, `update()` each frame (its shader
+  takes a while to compile the first time).
+  Caches: `cache: { dir, fps, whitewater }` on the liquid op, or `g.cache(name, node, { dir })` (rigid `bakeFps` frames,
+  points, or a volume `field`); pages: `createCachePlayer(renderer, { url })` from `daedala/cache`, `await player.ready`,
+  `player.update(t)` each frame; pass the player to `createLiquidSurface` as if it were the liquid.
+- **Textures from geometry:** `bake` photographs geometry straight on (view 'front' for things built in the xy plane, 'top' for
+  things lying flat) into an atlas field: `layers` 'alpha', 'normal' (normal_x/_y/_z as seen: x right, y up the image),
+  'height', 'thickness' (every surface crossed), 'occlusion' (sky visibility from the viewer's side) and any attribute of the
+  nearest surface (ids, masks, Cd); `sums` adds attributes up through every layer. `mode: 'atlas'` with `cells` puts each
+  piece in the cell its `cell` attribute names (0 top-left; build every piece in the same cell frame); `mode: 'tile'` wraps
+  whatever crosses an edge, for seamless tiles. Then `writeImage(result, { r: 'shade', g: 'leafid', b: ['normal_x', -1, 1],
+  a: 'alpha' }, file)` from 'daedala' (top row first; WebP with cwebp afterwards). Noise tiles: fieldwrangle with `tnoise`,
+  `tfbm`, `tcellular` (periodic: they repeat every whole tile, also when warped by each other).
+- **Walking about and clicking on things:** `daedala/collide`'s `createCollider()`: `add(name, positions, indices, { flags })`
+  (SOLID: bodies and thrown things meet it, STEP: a walker may step onto it, RAY: clicks find it; a twig is RAY only, a stone
+  all three) or `addObject(object3d, name)`, then `await build()` (a Web Worker in a page; give `worker: () => new Worker(...)`
+  if the page owns the worker file, which is one line: `import 'daedala/collide/worker'`). Then `ray(ox, oy, oz, dx, dy, dz,
+  maxT, mask, out)` (no allocation; unit dir), `raycast(o, d, maxT, mask)`, `down(x, y, z, maxDrop)`, `capsule([x, y0, z], r,
+  height, { stepBelow, ignoreBelow })`, `sphere(p, r, { from })` (give the last centre so one that passed through a face goes
+  back), `nearest(p, maxDist)`, `triangles({ mask, box })` (e.g. a Rapier static mesh of what is near). `daedala/walk`'s
+  `createWalker(camera, el, { collider, floorAt, exactFloor, canStand, terrainAt })`: `update(dt)` each frame, `drive()` from
+  code, `goTo`, `walkToward`, `pose`/`release` for a tour, `underfoot` for footsteps. `daedala/pick`'s `createPicker()` with
+  `colliderSource`, `heightSource`, `planeSource`, `pointsSource`, `sphereSource`, `customSource`; `pick(o, d)` gives the
+  nearest { kind, name, t, point, normal }. Pitfall: the ground itself is usually a height field (not in the collider): give it
+  to the walker as `floorAt` and to the picker as a `heightSource`.
+- **Sound from the simulation:** `daedala/sound` writes Float32Array samples (seeded, loops seamless): `fallingWater({ flow
+  (m^3/s), drop (m), width })`, `babble({ speed, width, depth })`, `rain({ rate (mm/h), surface: 'leaves' | 'roof' | 'water' |
+  'ground', area })`, `windInLeaves({ speed, gust, twig })`, `windBell({ pitch, kind: 'glass' | 'iron', strike })`,
+  `bambooKnock({ length, radius })`, `footstep({ surface: 'gravel' | 'stone' | 'wood' | 'moss' | 'earth', weight })`,
+  `crickets({ temperature })`, `birdSong({ kind })`, plus thunder, crackle, woodBreak, birdCall, noise; for fires
+  `churchBell({ nominal, strikes })`, `handBell`, `engineGong`, `steamWhistle`, `siren({ kind: 'mechanical' | 'wail' |
+  'yelp' | 'hilo' })` and `collapse({ size, material: 'timber' | 'masonry' })`. Clocks: `clockTick({ kind:
+  'tick' | 'tock', strength, case: { size: [w, h, d], wood, thickness, opening }, wheel, plate })` (one beat: release, drop,
+  lock; `events.lock` is when the click lands: play it there), `bellStrike({ diameter, thickness, material: 'bell-metal' |
+  'bronze' | 'brass', hammer: { contact, strength }, seconds })` (partials from `bellModes`), `hourStrike(count, { interval })`. In a page:
+  `createSoundscape(audioContext)`: `loop(name, samples)` once, then each frame `set(name, hear({ at, size, law: 'point' |
+  'line', level }, { position, right }))` (gain by distance, pan by side, cutoff duller far off); `play(samples, { gain, pan })`
+  for one-shots; `setOn(true)` after a user gesture. Make loops a few seconds long (a fall takes ~0.2 s to make at 44.1 kHz:
+  make them when sound is switched on, not at load).
+- **Leaves and foliage atlases:** `leaf` makes one organ by `preset` (maple, cherry, blossom, petal, bamboo, azalea,
+  azalea_flower, needles, cedar, frond, pinna; `shape` overrides) at the origin pointing +y, facing +z; `twig` makes a whole
+  atlas cell (preset, `variant` 0-3) with the stem at the bottom-centre of a `size` cell (preset sizes in metres). Merge the
+  cells and `bake` them with view 'front', mode 'atlas', frame [-w/2, 0, w/2, h], layers ['alpha', 'normal', 'shade',
+  'leafid', 'wood', 'thickness', 'occlusion'], `thicknessAttrib: 'thick'`, `sums: ['woodx']`. Points carry shade (multiply
+  the leaf colour by it), leafid (one random per leaf), wood (0 leaf, 0.5 petal, 1 wood), vein. A fern frond's
+  `detail.twig.plan` places every pinna, for pages that build real fronds near the camera.
+- **Grass and iris blades:** `blades` takes root points (one per blade; attributes dir, side, length, width, fold, arch,
+  twist, kind, tint, dead set each blade, else drawn from the settings' [min, max]) and an optional ground: strips of `rows`
+  x `cols` points (3: edge, keel, edge, folded `fold` half-widths into a V). Points come blade after blade, row by row: a
+  page can rebuild the strips from P and one record per blade (rows, cols, kind, tint, length, rnd, dead, fold: the
+  attributes on each blade's first point). Make tufts upstream (a generate that spreads roots round each tuft's centre).
+- **Meshes in and out:** `load` reads glTF (.glb/.gltf; `weld: true` closes meshes split at seams); `export` writes any result as
+  .glb for three.js or Blender. Custom attributes travel both ways (`foam` <-> `_FOAM`). WebGPU binds at most 8 vertex buffers a pipeline
+  (three.js binds every attribute in every pass, shadows too): past that, export packs the custom float attributes into one
+  interleaved buffer (`interleave: 'auto'`; `detail.export.vertexBuffers` says what each primitive needs). `merge` makes the
+  normals an input lacks from its own faces (never zeros), and `transform` turns corner normals (vertex N) too. Vertex attributes (bevel's and remesh's
+  corner normals, a vertex uv) go out per corner: points are split only where their corners differ (`detail.export.corners`).
+- **Modelling made things in code:** `generate`'s code gets `kit`: `const m = kit.mesh()` then `m.vert`, `m.face(idx, mat, uv)`,
+  `m.grid(rows, mat, { uv, wrap })`, `m.add(shape, matrix)`, `move`/`rot(axis, deg)`/`scale`, `push(fn(p, n))` along normals,
+  `warp`, `flip`, `outward`, `twoSided`, `uvGrain(axis)` (wood), `tag(name, value, points)` (per-point values, e.g. forced
+  occlusion), `part(name)`; shapes `kit.rbox`, `beam`, `lathe(profile, n)`, `tube(path, radii)`, `prism(n, profile)` (rounded
+  polygons, a lantern's roof), `loft`, `ellipsoid`, `stone` (a rough natural stone), `culm` (bamboo with nodes and cut tops),
+  `lashing`, `knot`; `kit.noise.fbm/vec`, `kit.curve`, `kit.bezier`, `kit.M4`, `kit.V`. Return the mesh: generate builds it (points
+  split where corner uvs differ, smooth normals over shared points, box uvs in metres, `mat`/`part` str prim attributes).
+  Shapes are made round z and turned to `axis` (default 'y'): code ported from a z-up tool can stay z-up and end with `m.zUp()`.
+- **Made things, creatures, rigs as glTF scenes:** give each polygon a part name and a material name (str prim attributes from
+  `generate`'s `primAttribs: { part: { type: 'str', data } }`) and export with `parts: 'part', material: 'mat'`: a node per part,
+  a glTF material per name (factors in `materials`). `nodes: { lid: { parent: 'box', translation, rotation, extras } }` makes a
+  pivot and a rest pose (geometry stays where it was built; the part is written in its node's frame). Named loose points become
+  empties (`empties: 'name'`). Skins: a `skeleton` of `{ name, parent, head }` bones and `joints`/`weights` point attributes (4 each);
+  morph targets: `morphs: { fold: 'foldOffset' }`. A graph can carry all of it in `detail.gltf` (nodes, skeleton, materials), and
+  several inputs export into one file. Avoid an extras key named `pivot` (three.js's GLTFLoader takes it).
+- **Climbing routes:** `route` plans a guidebook line over a height field with layers `surface` (0 rock, 1 ice, 2 firn,
+  3 snow, 4 glacier ice, 5 moraine), `glacier`, `crevasse`, `bridge` (snowbridge strength), `schrund`, `serac`,
+  `cornice` (to its fracture line), `snowDepth` (and optional `ledge`, `weakness`): `start`, `via` waypoints, `summit`.
+  Sections (hike, glacier, icefall, bergschrund, pitch, snow, ridge, summit) with grades; pitches of at most `maxPitch`
+  (55 m) with belays at ledges; anchors by rule (stations of two bolts, screws, pickets or a deadman on sound ground,
+  protection before hard or exposed moves, fixed lines anchored every 15-30 m with slings at rock edges, a bergschrund
+  handline, wands and cairns); `output: 'route' | 'anchors' | 'lines'`; `detail.route.report` holds the checks
+  (`maxPitch`, `unprotectedMoves`, `unsound`, `rockEdgesUnprotected`, `onOpenCrevasse`, `inCornice`) and
+  `detail.route.climb` a first-person climb's keys and cards. Pages: `daedala/solvers/route` (`makeGround`, `planRoute`,
+  `climbKeys`).
+- **Ropes in the weather:** `rope` hangs the route's lines (or any polylines with `pin`) as kernmantle models
+  (`static-10.5`, `dynamic-9.8`, `fixed-8`, `handline-11`, ...): catenary sag with stretch (per-link EA), cross-flow wind
+  drag with `gust`, snow caught on the rope (`snowfall`), rime growing into the wind (`lwc`, Makkonen), burial under a
+  snow layer; `detail.rope.peakTension` against `limit`. Pages: `daedala/solvers/rope` (`createRope`, `step(dt, { wind,
+  gust, snowfall, lwc, temperature, snowSurface, timeScale })`, asleep in calm air) and `daedala/nodes/rope` to draw them.
+  Hardware to hang on them: `kit.gear(kind)` / `daedala/gear` (bolt, piton, screw, vthread, picket, deadman, wand, cairn,
+  quickdraw, sling, carabiner, link, ring), each in its anchor's frame.
+- **Breaking things:** `fracture` cuts a closed mesh into Voronoi pieces (cut faces marked `inside`); `rigid` simulates them.
+  Give fitted pieces a `gap` of a millimetre or two, or rounding makes them overlap and fly apart. `glue` (an attribute) makes
+  pieces start as one body; `glueStrength` (N) lets pieces break off on impact, but it must exceed the static loads (weight).
+- **Air:** `smoke` with `inflow` is a wind tunnel (in at x-min, out at x-max); `probes` record velocity and give a frequency.
+  A perfectly symmetric setup never sheds vortices: offset something by a fraction of a cell.
+- **Terrain:** `erode` (rain and slumping) keeps mass exactly; set `seaLevel` so rivers end somewhere. `shortestpath` routes
+  rivers, veins or cracks over a mesh; `subdivide` first if the mesh is coarse or uneven.
+- **Particles:** `mpm` particles can be held until a `release` time and blown by `wind`; `floorFriction` sets the ground.
+- Examples: Daedala's built-in example projects in `examples/` (hello, wind, growth, destruction, sand, erosion, liquid-lab):
+  each has scenes with checks, a bake, a page and a README (`examples/README.md` lists them; `daedala demo` renders a few).
+
+## Plugins
+
+Ops, solvers, nodes, commands and presets also come from plugins: a project's `plugins/` folder, npm or GitHub.
+`daedala find` and `daedala describe` show each op's source (`[contours@0.1.0]`); use them the same way. A namespaced op is
+called with `g.op('contours:terrace', 'steps', ground, { ... })`; a preset with `g.preset('node', 'paddies', inputs?, overrides?)`.
+
+- **Make one:** `daedala plugin new <name>` (in a project: `plugins/<name>`, loaded with its scenes; the project stays trusted). Ops are the
+  same objects as `src/ops/*.js`; put checks in `checks/` and run `daedala plugin test <name>`. Bump an op's `version` when its
+  output changes; the cache keys hold the plugin's version and code hash, so only its nodes re-cook.
+- **Add one from elsewhere** only when the user asked for that plugin: `daedala plugin add <github-url|npm-name|path>` first,
+  which pins and hashes it and shows what it contributes without trusting it; show the user that review. `--trust` only on
+  the user's word: a plugin runs with full access to their files.
+- A project that is refused (`project_untrusted`, `project_changed`): nothing of it runs until it is trusted on this machine.
+  A project you did not make (found by discovery, cloned) is the user's to trust: show them what `daedala project trust <dir>`
+  lists and let them run it. If the change it names is one you just made at the user's request (a bake, a page command, a
+  plugin folder), say so and run `daedala project trust <dir> --yes`. Never through MCP (it refuses), never to get past a
+  refusal you did not cause.
+- A plugin that is refused (`plugin_untrusted`, `plugin_changed`, `plugin_missing`) is never worked around: report it, with
+  `daedala plugin show <name>` (which files changed); `daedala plugin trust <name>` and `plugin install --trust` are the
+  user's decisions too.
+- Pages import a plugin's modules as `daedala:<plugin>/nodes/<name>` (and `/solvers/`), with `plugins: [daedala()]` from
+  `daedala/vite` in the Vite config.
+
+## Projects: what was cooked, by whom, and what it made
+
+A project has a `daedala.json` (scenes, bakes and their outputs, params file, page); `daedala init --manifest .` writes one.
+Use these instead of guessing what happened:
+
+- `daedala project show --json`: scenes, bakes and the files they wrote, outputs, params, the last cook, bake and failure.
+- `daedala log --since 1h --json`: every cook, node (ms, size, memory, cached or not), assert, bake and output, with its source
+  (cli, mcp, script, console) and agent. `--type cook` for just the cooks; failures carry the typed error and its hint.
+- `daedala bake [name]`: run a bake from the manifest so everything it cooks is logged as one run.
+- `daedala history <graph> --json`: the graph's nodes and settings at each cook, and why keys changed (settings, inputs,
+  version, engine). `daedala outputs <file> --json`: the nodes and keys that made a file; `--verify` re-hashes.
+- `daedala cache --json` for sizes; `daedala cache --prune --stale --unused` drops what an older Daedala made and what edits
+  superseded (nothing used in the last 30 minutes goes). The disk is shared: prune after big changes.
+- `daedala profile --json`: where a project's cook time and memory go, by node and op (`DAEDALA_PROFILE=1` for peaks).
+- In bake scripts, after writing a file: `recordOutput(file, { graph: G, nodes: ['towers', 'flood'] })` (or node references,
+  a graph for its outputs, keys).
+- A person may be watching in the console (`daedala console`): it shows the same log, graphs, checks and params, and its
+  own runs are logged with source `console`. Never run `daedala console url` or `daedala console pair` for the user: their
+  links and codes sign a browser in (with `--json` they are masked); tell them to run it in their own terminal.
+- A project's page: `"page": { "build": "npx vite build web", "dist": "web/dist", "entry": "index.html" }` (relative asset
+  paths: Vite's `base: './'`). `daedala build-page` builds it (baking first when its outputs are all missing); `daedala
+  view` prints where the console serves it (`/view/<project>/`, on the console's page address) and whether the build is
+  up to date. Give the person that link; do not open or sign in to it for them.
+- A project's picture is its manifest's `"thumbnail": { "src": "thumbnail.jpg", "alt": "..." }` (JPEG, PNG or WebP inside
+  the project, 1280 x 720). `project show` warns when it is missing; never invent one, ask, or take it from the running page
+  with `daedala project thumbnail --from-page` when asked to.
+- `daedala catalog <words>` (MCP: `daedala_run` with action `catalog`) finds what Daedala can do across ops, page solvers
+  and nodes, commands, plugins and presets, with how to use each. `daedala guide` is the full walkthrough
+  (docs/guide.md): read it once when you start on Daedala.
+- Values a person may want to turn go in params: `const wind = g.param('wind', { type: 'number', default: 4, min: 0, max: 30,
+  doc: 'm/s' })`; then `daedala cook scene.ts --set wind=8` or `daedala params set wind=8`. Feed the value into settings
+  (or a code op's `params`), never only into a closure, so it is in the cache key.
+
+## For a page
+
+- **Instance buffers: never `DynamicDrawUsage`.** three r187's WebGPU renderer sends a buffer with that usage whole on
+  every render call (the shadow pass and any mirror pass too), changed or not. Leave the usage alone, and when instances
+  change set `needsUpdate` with `clearUpdateRanges(); addUpdateRange(0, count * itemSize)`. The same goes for TSL's
+  `instancedDynamicBufferAttribute` (use `instancedBufferAttribute`). One demo sent 90 MB a frame this way and spent
+  47 ms a frame in writeBuffer.
+- **InstancedMesh and eight vertex buffers:** three r187 binds an InstancedMesh's matrices as a vertex buffer (sent when
+  they change, with `addUpdateRange`) only while the geometry's attributes plus the instance buffers (matrices, colours,
+  and last frame's matrices when a pass writes velocity, as TRAA needs) number eight or fewer. Past that, up to 1,024
+  instances go into a uniform buffer it sends whole on every render call, shadow pass included: give an instanced
+  geometry only the attributes its material reads. With velocity, three copies the matrices to last frame's every frame:
+  keep each thing in the same instance slot while it stays drawn (free slots, do not repack), or its motion vectors
+  point at whatever held the slot before.
+- **Costly far things:** find them by requested triangles (geometry triangles x instances over visible meshes; three's
+  renderer.info counts instanced meshes at capacity, and an InstancedMesh whose bounds span the scene is never culled).
+  Scanned models often have no real LODs (uv seams stop simplification): draw them far off as impostors (above). Cull
+  instance lists to the view yourself, with a margin for shadows cast into it.
+- **Impostor hand-off:** a band of 6 to 12 m. Wider bands show a screen-door dither on many things at once (no TAA).
+  Frames need about as many texels as the thing covers on screen at the hand-off distance.
+
+The solvers are browser-safe subpaths: `daedala/solvers/swe` (shallow water), `daedala/solvers/smoke`,
+`daedala/solvers/cables`, `daedala/solvers/mpm`. In Vite, set `resolve.dedupe: ['three']` so they share the page's three.
+
+- **The sky's light:** `daedala/nodes/sky` is three's SkyMesh model (Preetham) as a TSL function and a JS twin:
+  `skyRadiance(dir, skyUniforms(dome))`, `horizonRadiance(viewDir, U)` for haze that meets the dome with no band at the
+  horizon (use it as `fog()`'s colour), and `createSkyEnvironment(renderer, U)` for `scene.environment` (the sky above, lit
+  ground below; `update()` when the sun moves).
+- **Trees to the horizon:** `daedala/nodes/impostor` bakes objects into a hemi-octahedral atlas (`bakeImpostors` with
+  `captureMaterials` on each mesh's `userData.impostor`) and draws one as a camera-facing quad (`impostorNodes`).
+- **Impostors (far things as one quad each):** `daedala/nodes/impostor`. Bake in the page from the meshes' own materials
+  (colour, cut-out, normal map, roughness): `bakeImpostors(renderer, [{ object, center, radius }], { frames: 12, size: 128,
+  hemi: true })` (or a mesh's `userData.impostor = captureMaterials({ colorNode, opacityNode, ... })` to say what it shows;
+  `userData.translucency` 0..1, else 1 for double-sided cut-outs). Or headless: the `impostor` op (polygons with Cd, N,
+  roughness, translucency; a bake atlas through uv for cards) then `writeImpostor(result, 'web/public/imp/x')`, and
+  `loadImpostorAtlas('imp/x.json')` in the page. Draw: `createImpostors(atlas, { capacity })` (one draw for all;
+  `set(k, x, y, z, scale, turn, slot, fade)`, `count`, `commit()`; things tilted any way: `hemi: false` in the bake,
+  `{ rotate: true }` and `rotate(k, [qx, qy, qz, qw])`, or `rotation` (a quaternion node) in `impostorNodes`), or `impostorMaterial({ atlas, center, radius, slot, turn,
+  fade, sun, depth })` on a quad, or `impostorNodes(...)` in your own material. Each fragment marches its line of sight
+  through the nearest view's depth (`parallax`: 8 steps by default; 0 for the cheapest) and reads the four nearest views
+  where they show that point, so silhouettes hold and views do not ghost; normals light it with the scene. Hand-off: the
+  mesh's material keeps `ditherKeep(fade)`, the impostor `ditherKeep(fade, true)` (same fade, from `handoff(distance, { at,
+  band })`): each pixel drawn once. Hand off at about ten radii or more; within five the flatness shows.
+  `daedala/nodes/forest`'s `createForest` draws an ecoscatter's far trees as impostors entirely on the GPU, in rings round
+  the camera that thin out with distance; `hash01Node` and `siteNode` are rand.js's hash and ecoscatter's site on the GPU,
+  bit for bit, so the page's near trees (scattered on the CPU) and the far ones are the same trees.
+
+- **Baked animation (VAT) instead of a live simulation:** the `vat` op takes any result with frames of a fixed mesh (cloth or
+  rigid with `bakeFps`, code that returns frames) and bakes a vertex animation texture: `kind` 'soft' (each point's offset
+  from rest and its normal per frame; `format` 'u16' over their box, 'half', 'u8' for small sway) or 'rigid' (each piece's
+  pivot and rotation per frame, fitted to its points: debris, fractured pieces, falling limbs; 'auto' picks). `loop`:
+  'loop' (bake whole cycles), 'clamp' (a crash), 'pingpong'. `detail.vat.error.max` is the playback's distance from the
+  source: assert on it. `writeVat(result, 'web/public/vat/x')`; the page: `const vat = await loadVat('vat/x.json')`, then
+  `vatNodes({ vat, time, offset })` -> { position, normal } for one mesh (positionNode = position, normalNode =
+  transformNormalToView(normal)), or `createVatInstances(vat, material, { capacity })` (`set(k, x, y, z, scale, yaw,
+  offset, speed)`, `count`, `commit()`: every copy in one draw, each at its own time). No CPU work per frame.
+
+## Agents with MCP
+
+`daedala mcp` serves three tools over stdio: `daedala_find`, `daedala_describe`, `daedala_run` (graph | cook | inspect |
+render | test on a scene; plugin | project | bake | log | cache | history | outputs | params with `args`, the rest of the command
+line, e.g. `{ action: 'log', args: ['--since', '1h'] }`; `set: { wind: 8 }` for params). Render results include the PNG. The
+server works inside its root (`daedala mcp --root <dir>`, else the project it starts in): paths outside it are refused (also
+through links: a project's `.daedala`, params file or a plugin path that leads out of the root gives `outside_root`), and
+trusting, `plugin add` and `install`, `project add`, `init` and `console` are not available through it.

@@ -1,0 +1,13 @@
+{
+  "$schema": "../../schema/daedala.schema.json",
+  "name": "growth",
+  "title": "Something that grows",
+  "description": "Gold veins grow over a dark ceramic figure with a hole through it, routed by shortest paths from thousands of tips to three roots, then beads and small white blossoms follow. Time is a slider, and it loops.",
+  "scenes": ["scenes/*.ts"],
+  "bakes": [{ "name": "bake", "run": "node bake.mjs", "outputs": ["web/public/data/**"], "scenes": ["scenes/*.ts"], "doc": "The figure, the veins, the spores, the blossoms, the plinth and the figure's arrival and occlusion as binary arrays in web/public/data/ (about 4 MB); about half a minute, seconds when cached." }],
+  "outputs": ["web/public/data/**"],
+  "params": "daedala.params.json",
+  "page": { "build": "npx vite build web", "dist": "web/dist", "entry": "index.html", "run": "npx vite web", "dev": "http://127.0.0.1:4442/" },
+  "thumbnail": { "src": "thumbnail.jpg", "alt": "Gold veins branching over a dark glazed figure pierced by a hole, with beads and small white blossoms" },
+  "daedala": ">=0.1.0"
+}

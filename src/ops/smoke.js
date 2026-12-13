@@ -1,0 +1,161 @@
+// smoke: smoke, steam and moving air in a box (src/solvers/smoke.js), with sources, obstacles and wind.
+import { Geometry, Field, AttribTable } from '../geo/geometry.js';
+import { parse, compileElement } from '../expr.js';
+import { fail } from '../errors.js';
+import { solidCells } from './obstacles.js';
+import { trapGpuErrors } from '../host/gpu.js';
+
+const smoke = {
+  name: 'smoke', version: 4, category: 'simulate',
+  summary: 'Smoke, steam and moving air in a box on the GPU (stable fluids on a staggered grid): sources that add smoke, heat and upward speed; buoyancy, wind, dissipation and cooling; obstacles from closed meshes, a height field or a signed-distance volume. In water: a current through the box round a reef (faster where squeezed, eddies behind heads, slowed over the ground). Outputs a volume field with density, temperature and velocity.',
+  inputs: { min: 0, max: 2, doc: 'Optional source points (attributes radius, density, temperature, speed: per-second rates and upward m/s), then optional obstacles (closed meshes, and/or a height field whose cells below its height layer are solid, and/or a volume field from sdf whose cells it puts inside are solid).' },
+  settings: {
+    min: { type: 'vec3', required: true, doc: 'Lower corner of the box (m).' },
+    max: { type: 'vec3', required: true, doc: 'Upper corner of the box (m).' },
+    dx: { type: 'number', default: 0.1, min: 1e-4, doc: 'Cell size (m).' },
+    seconds: { type: 'number', default: 2, min: 0 },
+    fps: { type: 'int', default: 30, min: 1, max: 10000 },
+    substeps: { type: 'int', default: 1, min: 1, max: 100 },
+    iterations: { type: 'int', default: 40, min: 2, max: 10000, doc: 'Pressure (Jacobi) iterations per substep: more keeps the flow closer to incompressible.' },
+    sources: {
+      type: 'array', default: [], doc: 'Spheres that add smoke: [{ at: [x, y, z], radius, density, temperature, speed }] (density and temperature per second; speed: upward m/s).',
+      check: (v, key, op, node) => v.map(e => {
+        if (!e || !Array.isArray(e.at) || e.at.length !== 3 || !e.at.every(Number.isFinite) || !(e.radius > 0)) fail('setting_type', `each source needs at: [x, y, z] and radius > 0, got ${JSON.stringify(e)}.`, { node, op: op.name });
+        return { at: e.at.slice(), radius: e.radius, density: e.density ?? 1, temperature: e.temperature ?? 0, speed: e.speed ?? 0 };
+      }),
+    },
+    buoyancy: { type: 'number', default: 1, doc: 'Upward acceleration per degree above ambient (m/s^2 per unit temperature).' },
+    weight: { type: 'number', default: 0, doc: 'Downward acceleration per unit density (heavy smoke sinks).' },
+    ambient: { type: 'number', default: 0, doc: 'The surrounding air temperature.' },
+    dissipation: { type: 'number', default: 0, min: 0, doc: 'Share of the smoke that thins out per second.' },
+    cooling: { type: 'number', default: 0, min: 0, doc: 'How fast temperature returns to ambient (per second).' },
+    wind: { type: 'vec3', default: [0, 0, 0], doc: 'Wind velocity (m/s) the air is pulled toward at windRate.' },
+    windRate: { type: 'number', default: 0, min: 0, doc: 'How fast the air takes the wind (per second); 0: no wind.' },
+    turbulence: { type: 'number', default: 0, min: 0, doc: 'An animated noise force (m/s^2) that breaks plumes into eddies; 0: none.' },
+    turbulenceScale: { type: 'number', default: 1, min: 1e-3, doc: 'Size of the turbulent eddies (m).' },
+    openTop: { type: 'bool', default: true, doc: 'Let air and smoke leave through the top (otherwise the box is closed).' },
+    initial: { type: 'strings', default: [], doc: "Starting velocity as three expressions in x, y, z (world m): ['sin(x) * cos(y)', '-cos(x) * sin(y)', '0']; projected to be incompressible." },
+    inflow: { type: 'number', default: 0, min: 0, doc: 'A wind tunnel: air enters through the x-min face at this speed (m/s) and leaves through the x-max face; it starts moving at this speed everywhere. 0: no tunnel.' },
+    current: { type: 'vec2', default: [0, 0], doc: 'A current [ux, uz] (m/s): water (or air) enters through the upstream x and z faces at this velocity and leaves through the downstream ones; it starts moving at it everywhere. [0, 0]: none.' },
+    water: { type: 'bool', default: false, doc: 'Water: no buoyancy or weight, and a closed top (the sea surface as a lid the current slips along).' },
+    wallDrag: { type: 'number', default: 0, min: 0, doc: 'How fast flow just over the ground is drawn toward half the speed of the flow above it (per second): a boundary layer, slower near the bottom.' },
+    sponge: { type: 'number', default: 3, min: 0, doc: 'Cells along each inlet where the water is held to the current (so a current at an angle comes in whole).' },
+    deposit: { type: 'bool', default: false, doc: "Record where the smoke touches obstacles: a 'deposit' layer (density x seconds in the fluid cells next to them), for soot and stains (weather's second input)." },
+    probes: { type: 'array', default: [], doc: 'Points [x, y, z] (world m) where the velocity is recorded every frame: detail.smoke.probes gives each one\'s series, and over the second half of the run its mean, spread and dominant frequency (spectral peak).' },
+  },
+  reads: ['sources: P, radius, density?, temperature?, speed?', 'obstacles: closed polygons, height field (height)'], writes: ["field 'smoke': density, temperature, speed, vx, vy, vz", 'detail.smoke'],
+  example: "g.smoke('steam', [vents, city], { min: [-10, 0, -10], max: [10, 12, 10], dx: 0.2, seconds: 8, buoyancy: 2, dissipation: 0.2, cooling: 0.3, wind: [1.5, 0, 0], windRate: 0.5 })",
+  pitfalls: [
+    'Memory and time grow with (size / dx)^3: a 20 m box at 0.2 m is a million cells.',
+    'Semi-Lagrangian advection smooths and slowly loses fine detail; the total amount of smoke is not kept exactly (detail.smoke.mass shows it).',
+  ],
+  cook: async (ctx, inputs, s) => {
+    const [srcPts, obstacles] = inputs;
+    const dims = s.max.map((v, c) => Math.round((v - s.min[c]) / s.dx));
+    if (dims.some(d => d < 2)) ctx.fail('setting_range', 'The box must be at least two cells along each axis.');
+    const [NX, NY, NZ] = dims, NC = NX * NY * NZ;
+    if (NC > 16e6) ctx.fail('too_big', `The grid would have ${(NC / 1e6).toFixed(1)} million cells.`, { hint: 'Increase dx or shrink the box.' });
+    const o = s.min, dx = s.dx, cell = (i, j, k) => [o[0] + (i + 0.5) * dx, o[1] + (j + 0.5) * dx, o[2] + (k + 0.5) * dx];
+    // solids: cells under a height field's ground, and cells inside closed meshes (ray parity)
+    const vf = obstacles ? [...obstacles.fields.values()].find(f => f.kind === 'volume' && f.layers.has('sdf')) : null;
+    const sd = vf ? (await import('../solvers/sdf.js')).createSdf({ data: vf.layer('sdf'), dims: vf.dims, origin: vf.origin, dx: vf.dx }) : null;
+    const solid = solidCells(obstacles, { dims, min: s.min, dx, sdf: sd });
+    // sources: per-second density and temperature, upward speed
+    const source = new Float32Array(NC * 4);
+    const list = s.sources.slice();
+    if (srcPts?.pointCount) {
+      const P = srcPts.P, A = n => srcPts.points.has(n) ? srcPts.points.data(n) : null, r = A('radius'), d = A('density'), t = A('temperature'), sp = A('speed');
+      if (!r) ctx.fail('missing_attribute', 'Source points need a radius attribute (m).');
+      for (let i = 0; i < srcPts.pointCount; i++) list.push({ at: [P[i * 3], P[i * 3 + 1], P[i * 3 + 2]], radius: r[i], density: d ? d[i] : 1, temperature: t ? t[i] : 0, speed: sp ? sp[i] : 0 });
+    }
+    let srcCells = 0;
+    for (const e of list) {
+      const lo = e.at.map((v, c) => Math.max(0, Math.floor((v - e.radius - o[c]) / dx))), hi = e.at.map((v, c) => Math.min(dims[c] - 1, Math.floor((v + e.radius - o[c]) / dx)));
+      for (let k = lo[2]; k <= hi[2]; k++) for (let j = lo[1]; j <= hi[1]; j++) for (let i = lo[0]; i <= hi[0]; i++) {
+        const [x, y, z] = cell(i, j, k);
+        if (Math.hypot(x - e.at[0], y - e.at[1], z - e.at[2]) > e.radius) continue;
+        const id = (i + NX * (j + NY * k)) * 4;
+        source[id] += e.density; source[id + 1] += e.temperature; source[id + 2] = Math.max(source[id + 2], e.speed); srcCells++;
+      }
+    }
+    if (list.length && !srcCells) ctx.fail('setting_range', 'The sources cover no cell centre of the box.', { hint: `Cells are ${dx} m: give each source a radius of at least ${(dx * 0.75).toFixed(3)} m, inside the box.` });
+    // initial velocity from expressions, on the faces
+    let u0 = null, v0 = null, w0 = null;
+    if (s.initial.length) {
+      if (s.initial.length !== 3) ctx.fail('setting_type', 'initial needs three expressions: [vx, vy, vz].');
+      const faces = (A, B, C, off) => { const t = new AttribTable('face', A * B * C), X = t.add('x').data, Y = t.add('y').data, Z = t.add('z').data; let q = 0; for (let k = 0; k < C; k++) for (let j = 0; j < B; j++) for (let i = 0; i < A; i++, q++) { X[q] = o[0] + (i + off[0]) * dx; Y[q] = o[1] + (j + off[1]) * dx; Z[q] = o[2] + (k + off[2]) * dx; } return t; };
+      const evalOn = (expr, t) => { const f = compileElement(parse(expr), t); return Float32Array.from({ length: t.count }, (_, q) => +f(q)); };
+      u0 = evalOn(s.initial[0], faces(NX + 1, NY, NZ, [0, 0.5, 0.5])); v0 = evalOn(s.initial[1], faces(NX, NY + 1, NZ, [0.5, 0, 0.5])); w0 = evalOn(s.initial[2], faces(NX, NY, NZ + 1, [0.5, 0.5, 0]));
+    }
+    const hasCurrent = s.current[0] !== 0 || s.current[1] !== 0;
+    if (hasCurrent && s.inflow > 0) ctx.fail('setting_range', 'Give a wind tunnel (inflow) or a current, not both.', { hint: 'A current [u, 0] along +x is a wind tunnel with a sponge at its inlet.' });
+    if (s.inflow > 0 && !u0) u0 = new Float32Array((NX + 1) * NY * NZ).fill(s.inflow);
+    if (hasCurrent && !u0) { u0 = new Float32Array((NX + 1) * NY * NZ).fill(s.current[0]); w0 = new Float32Array(NX * NY * (NZ + 1)).fill(s.current[1]); v0 = new Float32Array(NX * (NY + 1) * NZ); }
+    for (const p of s.probes) if (!Array.isArray(p) || p.length !== 3 || p.some((v, c) => !(v >= s.min[c] && v <= s.max[c]))) ctx.fail('setting_range', `Probe ${JSON.stringify(p)} is not a point [x, y, z] inside the box.`);
+    const scalars = new Float32Array(NC * 2); for (let c = 0; c < NC; c++) scalars[c * 2 + 1] = s.ambient;
+
+    const gpu = await ctx.gpu();
+    const { createSmoke } = await import('../solvers/smoke.js');
+    const steps = Math.round(s.seconds * s.fps);
+    const sim = createSmoke(gpu.renderer, { deposit: s.deposit, inflow: s.inflow, ...(hasCurrent ? { current: s.current, sponge: s.sponge } : {}), wallDrag: s.wallDrag, probes: s.probes.map(p => p.map((v, c) => (v - o[c]) / dx)), probeFrames: s.probes.length ? steps : 0, nx: NX, ny: NY, nz: NZ, dx, solid, source, u: u0, v: v0, w: w0, scalars, buoyancy: s.water ? 0 : s.buoyancy, weight: s.water ? 0 : s.weight, ambient: s.ambient, dissipation: s.dissipation, cooling: s.cooling, wind: s.wind, windRate: s.windRate, turbulence: s.turbulence, turbulenceScale: s.turbulenceScale, openTop: s.water ? false : s.openTop, iterations: s.iterations });
+    let state, rec = null;
+    await trapGpuErrors(gpu, 'the smoke solver', async () => {
+      if (s.initial.length) sim.project();
+      for (let k = 0; k < steps; k++) { sim.step(1 / s.fps, s.substeps); sim.recordProbe(k); if (k % 10 === 9) await gpu.device.queue.onSubmittedWorkDone(); }
+      state = await sim.readback();
+      rec = await sim.readProbes();
+    });
+    // the result at cell centres
+    const f = new Field({ kind: 'volume', dims: [NX, NY, NZ], origin: s.min, dx });
+    const den = new Float32Array(NC), tem = new Float32Array(NC), vx = new Float32Array(NC), vy = new Float32Array(NC), vz = new Float32Array(NC), sp = new Float32Array(NC);
+    const iu = (i, j, k) => i + (NX + 1) * (j + NY * k), iv = (i, j, k) => i + NX * (j + (NY + 1) * k), iw = (i, j, k) => i + NX * (j + NY * k);
+    let mass = 0, energy = 0, maxDiv = 0, maxSpeed = 0; const cen = [0, 0, 0];
+    for (let k = 0; k < NZ; k++) for (let j = 0; j < NY; j++) for (let i = 0; i < NX; i++) {
+      const c = i + NX * (j + NY * k);
+      den[c] = state.s[c * 2]; tem[c] = state.s[c * 2 + 1];
+      vx[c] = (state.u[iu(i, j, k)] + state.u[iu(i + 1, j, k)]) / 2; vy[c] = (state.v[iv(i, j, k)] + state.v[iv(i, j + 1, k)]) / 2; vz[c] = (state.w[iw(i, j, k)] + state.w[iw(i, j, k + 1)]) / 2;
+      sp[c] = Math.hypot(vx[c], vy[c], vz[c]); maxSpeed = Math.max(maxSpeed, sp[c]); mass += den[c] * dx ** 3; energy += 0.5 * sp[c] ** 2 * dx ** 3;
+      { const [x, y, z] = cell(i, j, k); cen[0] += den[c] * x; cen[1] += den[c] * y; cen[2] += den[c] * z; }
+      if (!solid[c]) { const d = (state.u[iu(i + 1, j, k)] - state.u[iu(i, j, k)] + state.v[iv(i, j + 1, k)] - state.v[iv(i, j, k)] + state.w[iw(i, j, k + 1)] - state.w[iw(i, j, k)]) / dx; maxDiv = Math.max(maxDiv, Math.abs(d)); }
+      if (!Number.isFinite(den[c]) || !Number.isFinite(sp[c])) ctx.fail('sim_diverged', `The smoke became ${den[c]} / ${sp[c]} at cell (${i}, ${j}, ${k}).`, { hint: 'Use more substeps or smaller sources.' });
+    }
+    // vorticity: the length of the curl, central differences between cell centres (one-sided at the walls)
+    const vort = new Float32Array(NC), at = (a, i, j, k) => a[Math.min(NX - 1, Math.max(0, i)) + NX * (Math.min(NY - 1, Math.max(0, j)) + NY * Math.min(NZ - 1, Math.max(0, k)))];
+    const d = (a, i, j, k, ax) => { const [di, dj, dk] = [ax === 0 ? 1 : 0, ax === 1 ? 1 : 0, ax === 2 ? 1 : 0], lo = [i - di, j - dj, k - dk], hi = [i + di, j + dj, k + dk], n = [NX, NY, NZ][ax], c = [i, j, k][ax];
+      const span = (Math.min(n - 1, c + 1) - Math.max(0, c - 1)) * dx; return span > 0 ? (at(a, ...hi) - at(a, ...lo)) / span : 0; };
+    for (let k = 0; k < NZ; k++) for (let j = 0; j < NY; j++) for (let i = 0; i < NX; i++) {
+      const c = i + NX * (j + NY * k);
+      if (solid[c]) continue;
+      vort[c] = Math.hypot(d(vz, i, j, k, 1) - d(vy, i, j, k, 2), d(vx, i, j, k, 2) - d(vz, i, j, k, 0), d(vy, i, j, k, 0) - d(vx, i, j, k, 1));
+    }
+    for (const [name, d] of [['density', den], ['temperature', tem], ['speed', sp], ['vx', vx], ['vy', vy], ['vz', vz], ['vorticity', vort], ['solid', solid]]) f.setLayer(name, d);
+    if (state.deposit) f.setLayer('deposit', Float32Array.from(state.deposit));
+    const g = new Geometry();
+    g.fields.set('smoke', f);
+    const total = mass / dx ** 3, centroid = total > 0 ? cen.map(v => v / total) : null;
+    const injected = list.length ? source.reduce((t, v, q) => q % 4 === 0 ? t + v : t, 0) * dx ** 3 * steps / s.fps : 0;
+    const mv = [0, 0, 0]; let fluid = 0;
+    for (let c = 0; c < NC; c++) if (!solid[c]) { mv[0] += vx[c]; mv[1] += vy[c]; mv[2] += vz[c]; fluid++; }
+    g.detail.smoke = { meanVelocity: mv.map(v => +(v / Math.max(fluid, 1)).toPrecision(6)), dims, cells: NC, solid: solid.reduce((a, b) => a + b, 0), seconds: steps / s.fps, mass, injected, centroid, kineticEnergy: energy, maxSpeed, maxDivergence: maxDiv };
+    if (rec) {
+      // per probe: the series (every frame), and over its second half each component's mean and spread, and the dominant
+      // frequency of the component that varies most: the peak of its spectrum (a direct Fourier sum, steps of a quarter of
+      // 1 / the half's duration, from two cycles per half up to a quarter of the frame rate)
+      const NPR = s.probes.length, h0 = Math.floor(steps / 2), dur = (steps - h0) / s.fps;
+      g.detail.smoke.probes = s.probes.map((at, q) => {
+        const series = [0, 1, 2].map(c => Array.from({ length: steps }, (_, t) => rec[(t * NPR + q) * 4 + c]));
+        const half = series.map(a => a.slice(h0)), mean = half.map(a => a.reduce((x, y) => x + y, 0) / a.length);
+        const std = half.map((a, c) => Math.sqrt(a.reduce((x, y) => x + (y - mean[c]) ** 2, 0) / a.length)), c = std.indexOf(Math.max(...std));
+        let best = 0, peak = 0;
+        for (let fq = 2 / dur; fq <= s.fps / 4; fq += 1 / (4 * dur)) {
+          let re = 0, im = 0; half[c].forEach((v, t) => { const ph = 2 * Math.PI * fq * t / s.fps; re += (v - mean[c]) * Math.cos(ph); im += (v - mean[c]) * Math.sin(ph); });
+          const amp = Math.hypot(re, im); if (amp > peak) { peak = amp; best = fq; }
+        }
+        return { at, mean, std, component: 'xyz'[c], frequency: best, series: series.map(a => a.map(v => +v.toFixed(4))) };
+      });
+    }
+    return g;
+  },
+};
+
+export default [smoke];

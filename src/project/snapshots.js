@@ -1,0 +1,144 @@
+// Graph snapshots: what each graph was when it was cooked, so a result can be traced to the settings that made it after
+// the code has changed. Written by cooks when a graph's keys differ from its last snapshot (an unchanged graph costs one
+// hash and a 256-byte read per process).
+//
+//   .daedala/graphs/<graph>.json           the latest: { hash, graph, ts, run, source, file, engine, outputs, params?,
+//                                          nodes: [{ name, op, version, inputs, settings, key (64 hex) }],
+//                                          history: [{ hash, ts, run, source, nodes, added, removed,
+//                                                      changed: [{ node, was, now, why: settings | version | inputs | engine,
+//                                                                  settings?: [names] }] }] }   (newest first, up to 20)
+//   .daedala/graphs/<graph>/<hash>.json    each version in full (the last 10), for diffs and old keys
+//
+// Read and written only where they stay in the project (confine.js): a folder or file that leads out is refused (readers
+// throw for it; a cook skips its snapshot), and a file in graphs/ that leads out is passed over in a listing.
+//
+// hash: 16 hex of the graph's node names, keys and outputs. why 'engine': the same settings and inputs under another key,
+// that is Daedala's own code (or a file a node reads, such as load's glTF) changed.
+import { closeSync, existsSync, mkdirSync, openSync, readFileSync, readSync, readdirSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { createHash } from 'node:crypto';
+import { canonical } from '../hash.js';
+import { registry } from '../ops/index.js';
+import { engineCodeHash } from '../graph/graph.js';
+import { runContext } from './context.js';
+import { statePath, statePathOrNull } from './confine.js';
+
+const HISTORY = 20, VERSIONS = 10;
+// a graph's name as a file name: never '.', '..' or a dot file (graph('..', ...) would otherwise write, and prune, .daedala/)
+export const safeName = n => String(n).replace(/[^A-Za-z0-9._-]+/g, '_').replace(/^\./, '_').slice(0, 120) || '_';
+const seen = new Map();   // latest file -> hash written or read, this process
+
+const graphHash = (graph, keys) => {
+  const h = createHash('sha256');
+  for (const n of graph.nodes.values()) h.update(n.name).update('\0').update(keys.get(n.name)).update('\n');
+  h.update((graph.outputs.length ? graph.outputs : graph.leaves()).join(','));
+  if (graph.params?.size) h.update(JSON.stringify([...graph.params].map(([k, p]) => [k, p.value])));
+  return h.digest('hex').slice(0, 16);
+};
+
+function headHash(file) {
+  let fd;
+  try { fd = openSync(file, 'r'); const b = Buffer.alloc(256), n = readSync(fd, b, 0, 256, 0); return b.toString('utf8', 0, n).match(/"hash":"([0-9a-f]+)"/)?.[1] ?? null; } catch { return null; } finally { if (fd !== undefined) closeSync(fd); }
+}
+const writeAtomic = (file, text) => { const tmp = `${file}.${process.pid}.tmp`; writeFileSync(tmp, text); renameSync(tmp, file); };
+const SNAP = 'A graph snapshot';
+
+// Snapshot the graph if it changed since its last snapshot. keys: the cook's Map of full keys. Returns the hash.
+export function snapshotGraph(state, graph, keys, extra = {}) {
+  const hash = graphHash(graph, keys), name = safeName(graph.name), file0 = join(state, 'graphs', `${name}.json`);
+  if (seen.get(file0) === hash) return hash;
+  // the graphs folder and this graph's files, where they really are (throws when they lead out: the cook skips it)
+  const dir = statePath(join(state, 'graphs'), SNAP), file = statePath(join(dir, `${name}.json`), SNAP), vdir = statePath(join(dir, name), SNAP);
+  if (headHash(file) === hash) { seen.set(file0, hash); return hash; }
+  let prev = null;
+  try { prev = JSON.parse(readFileSync(file, 'utf8')); } catch { /* the first */ }
+  const c = runContext(), engine = engineCodeHash();
+  const nodes = [...graph.nodes.values()].map(n => ({ name: n.name, op: n.op, version: (graph.ops ?? registry).get(n.op)?.version ?? null, inputs: n.inputs, settings: canonical(n.settings), key: keys.get(n.name) }));
+  const params = graph.params?.size ? { params: [...graph.params].map(([name, p]) => ({ name, ...p })) } : {};
+  const snap = { hash, graph: graph.name, ts: new Date().toISOString(), run: c.run, source: c.source, ...(c.agent ? { agent: c.agent } : {}), file: graph.file ?? null, engine, outputs: graph.outputs.length ? graph.outputs : graph.leaves(), ...params, ...extra, nodes };
+  const change = { hash, ts: snap.ts, run: c.run, source: c.source, nodes: nodes.length, ...diffNodes(prev, snap) };
+  snap.history = [change, ...(prev?.history ?? [])].slice(0, HISTORY);
+  mkdirSync(vdir, { recursive: true });
+  const { history, ...version } = snap;
+  writeAtomic(join(vdir, `${hash}.json`), JSON.stringify(version));
+  writeAtomic(file, JSON.stringify(snap));
+  // keep the last VERSIONS versions in full
+  const keep = new Set(snap.history.slice(0, VERSIONS).map(h => `${h.hash}.json`));
+  for (const f of readdirSync(vdir)) if (f.endsWith('.json') && !keep.has(f)) rmSync(join(vdir, f), { force: true });
+  seen.set(file0, hash);
+  return hash;
+}
+
+// What changed between two snapshots, node by node, and why each changed key changed.
+export function diffNodes(a, b) {
+  if (!a) return { added: b.nodes.map(n => n.name), removed: [], changed: [] };
+  const A = new Map(a.nodes.map(n => [n.name, n])), B = new Map(b.nodes.map(n => [n.name, n]));
+  const added = [...B.keys()].filter(k => !A.has(k)), removed = [...A.keys()].filter(k => !B.has(k)), changed = [];
+  for (const [name, nb] of B) {
+    const na = A.get(name);
+    if (!na || na.key === nb.key) continue;
+    const c = { node: name, was: na.key.slice(0, 16), now: nb.key.slice(0, 16) };
+    const sa = na.settings ?? {}, sb = nb.settings ?? {};
+    const diff = [...new Set([...Object.keys(sa), ...Object.keys(sb)])].filter(k => JSON.stringify(sa[k]) !== JSON.stringify(sb[k]));
+    if (na.op !== nb.op) c.why = 'op';
+    else if (diff.length) { c.why = 'settings'; c.settings = diff; }
+    else if (na.version !== nb.version) c.why = 'version';
+    else if (JSON.stringify(na.inputs) !== JSON.stringify(nb.inputs) || nb.inputs.some(i => A.get(i)?.key !== B.get(i)?.key)) c.why = 'inputs';
+    else c.why = 'engine';
+    changed.push(c);
+  }
+  return { added, removed, changed };
+}
+
+export function listSnapshots(state) {
+  const dir = statePath(join(state, 'graphs'), 'The graph snapshots\' folder');
+  if (!existsSync(dir)) return [];
+  const out = [];
+  for (const f of readdirSync(dir)) {
+    if (!f.endsWith('.json')) continue;
+    const at = statePathOrNull(join(dir, f), SNAP);
+    if (!at) continue;
+    try { const s = JSON.parse(readFileSync(at, 'utf8')); out.push({ graph: s.graph, hash: s.hash, ts: s.ts, file: s.file, nodes: s.nodes.length, versions: s.history?.length ?? 1, source: s.source }); } catch { /* half-written */ }
+  }
+  return out.sort((a, b) => b.ts.localeCompare(a.ts));
+}
+
+// The latest snapshot of a graph, or one version of it (a hash or its first characters: hex, nothing else).
+export function readSnapshot(state, graphName, hash) {
+  if (hash && !/^[0-9a-f]{1,64}$/.test(String(hash))) return null;
+  const name = safeName(graphName), file = statePath(join(state, 'graphs', `${name}.json`), SNAP);
+  if (!existsSync(file)) return null;
+  const latest = JSON.parse(readFileSync(file, 'utf8'));
+  if (!hash || latest.hash.startsWith(hash)) return latest;
+  const dir = statePath(join(state, 'graphs', name), SNAP), f = existsSync(dir) ? readdirSync(dir).find(x => x.startsWith(hash)) : null;
+  return f ? { ...JSON.parse(readFileSync(statePath(join(dir, f), SNAP), 'utf8')), history: latest.history } : null;
+}
+
+// Which graph versions made a cache key (or a key's first characters): [{ graph, hash, ts, node, op, settings, current }].
+export function findKey(state, prefix) {
+  const dir = statePath(join(state, 'graphs'), 'The graph snapshots\' folder'), out = [];
+  if (!existsSync(dir) || !prefix) return out;
+  for (const f of readdirSync(dir)) {
+    if (!f.endsWith('.json')) continue;
+    const at = statePathOrNull(join(dir, f), SNAP);
+    let latest; try { latest = JSON.parse(readFileSync(at, 'utf8')); } catch { continue; }
+    const versions = [latest];
+    const vdir = statePathOrNull(join(dir, f.slice(0, -5)), SNAP);
+    if (vdir && existsSync(vdir)) for (const v of readdirSync(vdir)) if (v.endsWith('.json') && v !== `${latest.hash}.json`) { const vf = statePathOrNull(join(vdir, v), SNAP); if (!vf) continue; try { versions.push(JSON.parse(readFileSync(vf, 'utf8'))); } catch { /* skip */ } }
+    for (const s of versions) for (const n of s.nodes) if (n.key.startsWith(prefix)) out.push({ graph: s.graph, hash: s.hash, ts: s.ts, node: n.name, op: n.op, key: n.key, settings: n.settings, inputs: n.inputs, current: s === latest });
+  }
+  return out.sort((a, b) => b.ts.localeCompare(a.ts));
+}
+
+// Every key the graphs' latest snapshots use: what cache --prune keeps.
+export function currentKeys(state) {
+  const dir = statePath(join(state, 'graphs'), 'The graph snapshots\' folder'), keys = new Set();
+  if (!existsSync(dir)) return keys;
+  for (const f of readdirSync(dir)) {
+    if (!f.endsWith('.json')) continue;
+    const at = statePathOrNull(join(dir, f), SNAP);
+    if (!at) continue;
+    try { for (const n of JSON.parse(readFileSync(at, 'utf8')).nodes) keys.add(n.key); } catch { /* skip */ }
+  }
+  return keys;
+}

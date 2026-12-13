@@ -1,0 +1,9 @@
+node_modules/
+dist/*
+!dist/console/
+/cache/
+.daedala/
+out/
+*.log
+.DS_Store
+local/

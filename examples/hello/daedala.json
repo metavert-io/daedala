@@ -1,0 +1,13 @@
+{
+  "$schema": "../../schema/daedala.schema.json",
+  "name": "hello",
+  "title": "First scenes",
+  "description": "The starter: four small Daedala scenes (hills with rocks, a vine and a rippling pond; a city block; a field of tower impostors; banners and a breaking block played from vertex animation textures), each shown live in three.js WebGPU beside the code that made it and its checks.",
+  "scenes": ["scenes/*.ts"],
+  "bakes": [{ "name": "bake", "run": "node bake.mjs", "outputs": ["web/public/data/**"], "scenes": ["scenes/*.ts"], "doc": "Cooks the four scenes (and their checks) and writes their glTF files, the tower's impostor atlases, the two vertex animation textures and meta.json into web/public/data/ (13 MB): about 10 s from a cold cache, 3 s after." }],
+  "outputs": ["web/public/data/**"],
+  "params": "daedala.params.json",
+  "page": { "build": "npx vite build web", "dist": "web/dist", "entry": "index.html", "run": "npx vite web", "dev": "http://127.0.0.1:4440/" },
+  "thumbnail": { "src": "thumbnail.jpg", "alt": "Green hills at golden hour round a rippling pond, grey boulders scattered over them and a leafy vine creeping across the grass" },
+  "daedala": ">=0.1.0"
+}

@@ -1,0 +1,13 @@
+{
+  "$schema": "../../schema/daedala.schema.json",
+  "name": "erosion",
+  "title": "Eroded world",
+  "description": "An 8 km island raised by colliding plates, carved by rivers over three million years and worn by rain, lit at golden hour; in the page half a million raindrops run down its flow field into glowing rivers and lakes.",
+  "scenes": ["scenes/*.ts"],
+  "bakes": [{ "name": "bake", "run": "node bake.mjs", "outputs": ["web/public/data/**"], "scenes": ["scenes/*.ts"], "doc": "The terrain, its masks and flow field, the lakes, the baked light, the forest, the boulders and their models into web/public/data/ (about 20 MB): about 25 s from a cold cache, a few seconds after." }],
+  "outputs": ["web/public/data/**"],
+  "params": "daedala.params.json",
+  "page": { "build": "npx vite build web", "dist": "web/dist", "entry": "index.html", "run": "npx vite web", "dev": "http://127.0.0.1:4445/" },
+  "thumbnail": { "src": "thumbnail.jpg", "alt": "A mountain island at golden hour: snow on the summit ridges, forested valleys with glowing rivers and a lake below" },
+  "daedala": ">=0.1.0"
+}

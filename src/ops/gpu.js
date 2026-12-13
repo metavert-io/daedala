@@ -1,0 +1,77 @@
+// kernel: your own per-element code on the GPU, written in three.js TSL. The same code runs headless here and in a page.
+import { parseAttrSpec } from './modify.js';
+import { settle } from '../host/gpu.js';
+
+const KINDS = { f32: { 1: 'float', 2: 'vec2', 3: 'vec4', 4: 'vec4' }, i32: { 1: 'int' }, u32: { 1: 'uint' } };
+
+const kernel = {
+  name: 'kernel', version: 1, category: 'code',
+  summary: 'Run per-point code on the GPU, written in three.js TSL: code(T, a) where T is the TSL namespace and a holds the attributes (a.P, a.foam...), a.index, a.count and your uniforms (a.u.name).',
+  inputs: { min: 1, max: 1 },
+  settings: {
+    reads: { type: 'strings', default: [], doc: 'Attributes the kernel only reads. They are bound read-only: writing one fails when the shader compiles.' },
+    writes: { type: 'object', default: {}, doc: "Attributes the kernel writes, with types: { P: 'f32x3', foam: 'f32' }. Kernels support f32 (1 to 4 components), i32 and u32." },
+    code: { type: 'function', required: true, doc: '(T, a) => { a.P.y.addAssign(T.sin(a.P.x.mul(a.u.freq))) }' },
+    uniforms: { type: 'object', default: {}, doc: 'Numbers or [x, y, z] vectors available as a.u.name.' },
+    iterations: { type: 'int', default: 1, min: 1, max: 100000, doc: 'Run the kernel this many times (for relaxation and other iterative passes).' },
+  },
+  example: "g.kernel('wave', grid, { writes: { P: 'f32x3' }, uniforms: { k: 2 }, code: (T, a) => { a.P.y.assign(T.sin(a.P.x.mul(a.u.k)).mul(0.3)) } })",
+  pitfalls: ['TSL builds a shader: use T.sin, .mul, .add, .assign, not JavaScript operators on attributes.', 'Vectors of 3 are stored as 4 on the GPU; that is invisible to your code.'],
+  cook: async (ctx, [src], s) => {
+    const gpu = await ctx.gpu(), T = await import('three/tsl'), THREE = gpu.THREE;
+    const g = src.clone(), n = g.pointCount;
+    if (!n) return g;
+    const bufs = {}, specs = {};
+    const bind = (name, type, size, data, readOnly) => {
+      const kind = KINDS[type]?.[size];
+      if (!kind) ctx.fail('unsupported_type', `Attribute '${name}' is ${type}x${size}; kernels support f32 with 1 to 4 components, i32 and u32.`);
+      let init = data;
+      if (size === 3) { init = new Float32Array(n * 4); for (let i = 0; i < n; i++) { init[i * 4] = data[i * 3]; init[i * 4 + 1] = data[i * 3 + 1]; init[i * 4 + 2] = data[i * 3 + 2]; } }
+      else init = data.slice();
+      let b = T.instancedArray(init, kind);
+      if (readOnly) b = b.toReadOnly();
+      bufs[name] = b; specs[name] = { type, size };
+    };
+    for (const r of s.reads) {
+      if (r in s.writes) continue;
+      const a = g.points.get(r);
+      bind(r, a.type, a.size, a.data, true);
+    }
+    for (const [w, spec] of Object.entries(s.writes)) {
+      const { type, size } = parseAttrSpec(spec, w, ctx.node, 'kernel');
+      const a = g.points.has(w) ? g.points.get(w, { type, size }) : g.points.add(w, type, size);
+      bind(w, type, size, a.data, false);
+    }
+    const u = {};
+    for (const [k, v] of Object.entries(s.uniforms)) {
+      if (typeof v === 'number') u[k] = T.uniform(v);
+      else if (Array.isArray(v) && v.length === 3) u[k] = T.uniform(new THREE.Vector3(...v));
+      else if (Array.isArray(v) && v.length === 2) u[k] = T.uniform(new THREE.Vector2(...v));
+      else ctx.fail('setting_type', `Uniform '${k}' must be a number or a 2- or 3-vector.`);
+    }
+    const fn = T.Fn(() => {
+      const a = { index: T.instanceIndex, count: n, u };
+      for (const [name, b] of Object.entries(bufs)) { const e = b.element(T.instanceIndex); a[name] = specs[name].size === 3 ? e.xyz : e; }
+      s.code(T, a);
+    })().compute(n);
+    const errors = [];
+    const onError = e => errors.push(e?.error?.message ?? e?.message ?? String(e));
+    gpu.device.addEventListener?.('uncapturederror', onError);
+    try {
+      for (let i = 0; i < s.iterations; i++) gpu.renderer.compute(fn);
+      await settle(gpu);
+    } finally { gpu.device.removeEventListener?.('uncapturederror', onError); }
+    if (errors.length) ctx.fail('kernel_failed', `The GPU rejected the kernel: ${errors[0].split('\n').slice(0, 6).join(' ')}`, { hint: 'A write to an attribute listed only in reads shows up here as an access error. Check types: TSL needs .mul/.add, not * and +.', details: { errors: errors.slice(0, 3) } });
+    for (const [w, spec] of Object.entries(s.writes)) {
+      const { type, size } = parseAttrSpec(spec, w, ctx.node, 'kernel');
+      const raw = await gpu.renderer.getArrayBufferAsync(bufs[w].value);
+      const C = type === 'f32' ? Float32Array : type === 'i32' ? Int32Array : Uint32Array, arr = new C(raw), dst = g.points.get(w).data;
+      if (size === 3) for (let i = 0; i < n; i++) { dst[i * 3] = arr[i * 4]; dst[i * 3 + 1] = arr[i * 4 + 1]; dst[i * 3 + 2] = arr[i * 4 + 2]; }
+      else dst.set(arr.subarray(0, n * size));
+      if (type === 'f32') for (let i = 0; i < dst.length; i++) if (!Number.isFinite(dst[i])) ctx.fail('nan_written', `The kernel wrote ${dst[i]} to '${w}' at point ${Math.floor(i / size)}.`);
+    }
+    return g;
+  },
+};
+
+export default [kernel];

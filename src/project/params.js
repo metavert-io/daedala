@@ -1,0 +1,92 @@
+// Params: the values a person (or the console) turns without editing a scene. A scene declares one with
+//   const wind = g.param('wind', { type: 'number', default: 4, min: 0, max: 30, step: 0.5, doc: 'Wind speed, m/s' });
+// and gets its value: `--set wind=8` on the command line first, else the project's params file (daedala.json's "params",
+// default daedala.params.json: { "wind": 8 }), else the default. The value is checked against its type and range. It
+// reaches the cache keys through the settings it feeds; a value captured by a code op's function is not in its key, so
+// pass it through that op's params setting.
+import { lstatSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { dirname, resolve, sep } from 'node:path';
+import { createHash, randomBytes } from 'node:crypto';
+import { DaedalaError } from '../errors.js';
+import { DEFAULTS, findProjectRoot, readManifest } from './manifest.js';
+import { confine, readPlainFile } from './confine.js';
+
+let overrides = {};
+let loadingFile = null;
+
+// --set values for this process (the CLI sets them per command and clears them after)
+export function setParamOverrides(o) { overrides = { ...(o ?? {}) }; }
+export const paramOverrides = () => overrides;
+// loadGraph says which scene file is being loaded, so g.param can find its project
+export function setLoadingFile(f) { const prev = loadingFile; loadingFile = f; return prev; }
+
+// The params file a graph built now reads: the project of the scene being loaded, else of the running script, else of
+// the working folder. null outside a project.
+export function paramsFileFor(start) {
+  const from = start ?? loadingFile ?? (process.argv[1] ? dirname(resolve(process.argv[1])) : null) ?? process.cwd();
+  const root = findProjectRoot(from) ?? (start || loadingFile ? null : findProjectRoot(process.cwd()));
+  if (!root) return null;
+  let name = DEFAULTS.params;
+  try { name = readManifest(root).manifest.params; } catch { /* a broken manifest: the default name */ }
+  return paramsFileIn(root, name);
+}
+
+// <root>/<name> when it stays inside the project: the path itself, and with symbolic links resolved (the folder it is
+// in, and the file when it is there), and through MCP inside the server's root (confine.js). Throws 'bad_params_file'
+// (or 'outside_root') otherwise: a params file elsewhere is never read or written. name: daedala.json's "params", else
+// the default (a folder with no daedala.json has the default).
+export function paramsFileIn(root, name = DEFAULTS.params) {
+  const abs = resolve(root, String(name));
+  const hint = 'daedala.json\'s "params" names a file inside the project (default daedala.params.json), not through a link that leads out of it.';
+  if (!abs.startsWith(resolve(root) + sep)) throw new DaedalaError('bad_params_file', `The params file ${name} is outside the project ${root}.`, { hint });
+  confine(root, abs, { what: 'The params file', code: 'bad_params_file', hint });
+  return abs;
+}
+
+const fileCache = new Map();   // file -> { mtime, values }
+// The values in a params file (named by paramsFileIn/paramsFileFor): a plain file, never a link, at most 16 MB.
+export function readParamsFile(file) {
+  if (!file) return {};
+  let st;
+  try { st = lstatSync(file); } catch { return {}; }
+  if (st.isSymbolicLink() || !st.isFile()) throw new DaedalaError('bad_params_file', `${file} is ${st.isSymbolicLink() ? 'a symbolic link' : 'not a plain file'}, so it is not read.`, { hint: 'The params file is a plain JSON file inside the project: replace the link with the file itself.' });
+  const mtime = st.mtimeMs, c = fileCache.get(file);
+  if (c && c.mtime === mtime) return c.values;
+  let values;
+  try { values = JSON.parse(readPlainFile(file, { max: 16 * 1024 * 1024, code: 'bad_params_file', what: 'The params file' })); } catch (e) {
+    if (e instanceof DaedalaError) throw e;
+    throw new DaedalaError('bad_params_file', `${file} is not valid JSON: ${e.message}`, { hint: 'It holds { "name": value, ... }; `daedala params set name=value` writes it.' });
+  }
+  if (values === null || typeof values !== 'object' || Array.isArray(values)) throw new DaedalaError('bad_params_file', `${file} must hold an object of { "name": value }.`);
+  fileCache.set(file, { mtime, values });
+  return values;
+}
+
+// A stamp of everything params depend on for a scene file now (the file's params and the --set values), so loadGraph
+// can tell when a scene must be built again in a long-lived process (MCP server, console).
+export function paramsStamp(sceneFile) {
+  const f = paramsFileFor(dirname(sceneFile));
+  let m = 0; try { m = f ? statSync(f).mtimeMs : 0; } catch { /* none */ }
+  return createHash('sha256').update(`${f}\0${m}\0${JSON.stringify(overrides)}`).digest('hex').slice(0, 12);
+}
+
+// 'name=value' -> [name, value]: the value read as JSON when it is (numbers, true, [1, 2], "text"), else as text.
+export function parseAssignment(s) {
+  const k = String(s).indexOf('=');
+  if (k <= 0) throw Object.assign(new DaedalaError('usage', `'${s}' is not name=value.`, { hint: 'Write --set wind=8 (or a JSON value: --set size=[2,3]).' }), { exitCode: 2 });
+  const name = s.slice(0, k).trim(), raw = s.slice(k + 1);
+  let value; try { value = JSON.parse(raw); } catch { value = raw; }
+  return [name, value];
+}
+
+// Write the params file (named by paramsFileIn): the values as they are, changed; written beside it and renamed over it,
+// so a link at that name is replaced, never written through.
+export function writeParams(file, changes, remove = []) {
+  const cur = readParamsFile(file), next = { ...cur, ...changes };
+  for (const k of remove) delete next[k];
+  const sorted = Object.fromEntries(Object.keys(next).sort().map(k => [k, next[k]])), tmp = `${file}.${process.pid}.${randomBytes(4).toString('hex')}.tmp`;
+  writeFileSync(tmp, JSON.stringify(sorted, null, 2) + '\n', { flag: 'wx' });
+  try { renameSync(tmp, file); } catch (e) { rmSync(tmp, { force: true }); throw e; }
+  fileCache.delete(file);
+  return sorted;
+}

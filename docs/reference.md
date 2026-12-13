@@ -1,0 +1,259 @@
+# Reference
+
+Everything Daedala has, in one place: the ops, the commands, projects and their state, the page modules, plugins and the
+physics checks. For a walk-through, read [the guide](guide.md) (`daedala guide`); for one op or module in full, ask
+`daedala describe <op>` or `daedala catalog <name>`.
+
+- [What it has](#what-it-has)
+- [Commands](#commands)
+- [Projects](#projects)
+- [Environment variables](#environment-variables)
+- [Catalog and guide](#catalog-and-guide)
+- [In a page](#in-a-page)
+- [Plugins](#plugins)
+- [Tested physics](#tested-physics)
+
+## What it has
+
+| | ops |
+|---|---|
+| make | grid, box, sphere, line, points, heightfield, load (glTF files), icicles (tapered, rippled icicles from drip points as closed meshes: longest at a modest drip, none where nothing drips, shorter where the water runs too fast to freeze), creature (swimming bodies from presets or a few numbers: fish, sharks, mantas, turtles, jellyfish, morays, comb jellies, sea stars (a Linckia's arms, a cushion star; creeping), big fish such as a giant grouper, a giant trevally, a bumphead parrotfish, each point knowing where it lies on the body (on a fin, how near its margin and which of its rays: a clownfish's black edges, its rays; on the body, the way round from the back, for scales; fins rounded where asked); made at three levels of detail, a school's cheap and a hero's fine: a rounded head, an upturned mouth with lips, eyeballs in sockets, a gill cover, fins as grids of rays; a swim node moves them, an eel's whole body in waves, a mouth that opens, fins that flutter and pectorals that row), stone (natural garden stones from a kind and a seed: chipped and weathered, then split slabs and shoulders, bedding ledges and chips that stay sharp, straight sides where they are set in the ground; each point knows how sharp an edge it sits on, each stone the way its layers face) |
+| change | transform, noise, normal, merge, blast, smooth, subdivide, resample, extrude, fracture (Voronoi pieces), reduce (fewer triangles, the same shape: flat stretches thinned first, sharp edges kept) |
+| hard surface | remesh (even triangles over the same surface: isotropic, after Botsch and Kobbelt, splitting, collapsing and flipping toward an edge length and valence 6 and relaxing along the surface, sharp edges and corners kept exactly; or voxel, through a signed-distance volume and marching tetrahedra, which closes, merges overlapping pieces and grows or shrinks; edge lengths, valence, triangle quality and the two-way distance to the original in the detail), bevel (chosen edges, by angle or by an expression, rounded or chamfered: `width` into both faces, `segments`, a profile from concave cove through chamfer and round to square; clean corners where three meet (a rounded box's sphere-octant corners), ends that slide out along the neighbouring edges; works on the triangles booleans leave; clamped point by point where a short edge or another feature closer than twice the width would make faces overlap, each side stopping short of the middle and easing back to full width along its strip; smooth corner normals across the bevel), boolean (union, difference and intersection of closed meshes, exact and robust through Manifold (`manifold-3d`, Apache-2.0): coplanar faces, shared edges and solids that only touch still give a closed, manifold result; uv, normals and other attributes carried onto the new faces, materials copied, each face knowing which input it came from; with `polygons: true` flat faces come back whole as convex polygons instead of fans of slivers, which bevel and unwrap more cleanly), uv (unwrap into texture coordinates: seams where edges turn sharply, where the surface curves too much to lie flat and wherever you mark them, never through a flat face: a booleaned, bevelled part's flat faces stay whole, holes and all, each laid flat exactly as its own chart, with the bevels' strips, corners and the walls of holes charted round them: a bevel's rows and the wall between them as bands laid out row by row, long ones cut to fit, small leftovers joined to a neighbour, all within the stretch the curvature budget allows; each chart flattened conformally (least-squares conformal maps, solved directly), packed into the unit square by its own outline with padding, turned to fit, small charts dropped into the holes of big ones, at one texel density; angle and area distortion, overlaps and how full the square is in the detail) |
+| build | facade (buildings from footprints: storeys, bays, set-back windows, shopfronts, roofs; uv, materials, interior-mapping coordinates), weather (years of rain on them: dirt streaks under sills and ledges, rust under units, wet and moss low down, soot where smoke touched; an atlas) |
+| place | scatter, copytopoints, sweep (tubes round curves; more sides on thick wood), settle (things set on a substrate without passing through each other: corals, sponges, clams and fans on a reef, rocks on a slope; each a template's volume as fitted spheres, its foot neither floating nor buried, tilted to a slope; crowded ones made smaller, moved or left out; overlaps, floating and buried feet counted), camera paths for tours (daedala/solvers/path: a curve through keyed eye points kept clear of the scene, even in speed, holds where keys repeat, its gaze eased by a spring; checked for acceleration) |
+| your own code | wrangle (JavaScript over attributes), fieldwrangle (over height-field layers), generate (new geometry, with a modelling kit: meshes with materials, parts and corner uvs built from rounded boxes, lathes, tubes along paths, lofted rounded polygons, rough stones, bamboo culms, cord lashings and knots), kernel (three.js TSL on the GPU) |
+| fields | sample, fieldnoise, occlusion (how much of the sky each point or ground cell sees, by rays against the scene: ambient occlusion for creases, the ground under stones and trees, what is open to snow), pattern (Turing patterns by reaction and diffusion on a repeating texture or over a mesh: a brain coral's grooves, spots, stripes, a clam's mantle), erode (hydraulic and thermal), medium (what a kind of water does to light, by wavelength: the reds lost first, visibility, the water's own colour at a depth, Snell's window; for pages as TSL nodes and lookups: tinting by depth and distance, the surface seen from below, light shafts), sdf (signed distance from closed meshes and height fields: how far every point of a box is from the rock, negative inside; what boids, strands, particles and flowing water keep out of), streambed (the bed under a solved stream: sorted by the largest grain its water moves (Manning against Shields), scoured round stones with tails of sand in their lee, ripples, a step where still water laps the shore; small gravel scattered by grain and lying as the water leaves it) |
+| grow | moss (hair-cap, cushion and feather moss modelled shoot by shoot, leaf by leaf: clumps for the cards a page stands up near the camera, and patches meant to repeat for a ground's moss tile; capsules on red stalks, dried shoots folded up to straw), leaf (one leaf, flower, needle pair, branchlet or fern frond as geometry, by preset: palmate maple with 3 to 7 serrate lobes, ovate serrate cherry, cherry blossom with notched petals and stamens, lanceolate bamboo with parallel veins, elliptic azalea and its funnel flower, pine needles in pairs, cedar branchlets, fern fronds with the plan of every pinna; veins as relief and thickness), twig (a whole spray as it fills a cell of a foliage atlas: maple, cherry in blossom and leaf, pine tufts, bamboo, azalea, cedar, fern, bare winter twigs, single leaves and petals; coverage steered into a range), blades (grass, sedge and iris leaves from root points: rising, arching over, turning about their length, folded into a V along the keel; sword, grass and strap profiles; dead leaves lying on the ground; points in record order for pages), colonize (trees by space colonisation; held in a plane, flattening above a height, creeping over a surface), conifer (pines and firs that grow from the top: a leader, whorls of limbs, flattened sprays; presets douglas, ponderosa, subalpine, lodgepole, sapling, snag), treeskeleton (pipe-model radii, branch curves), needles (flat sprays along a fir's shoots, layered round them, tufts at a pine's tips as crosses or stars, as cards; each card's depth in the crown and the crown's own normal there, to shade the crown as one dark mass lit at its edges), fuel (what wood and needles would burn as: size class, surface-area-to-volume ratio, dry mass, moisture), lsystem (a string rewritten by rules and drawn by a turtle), coral (colonies by form: staghorn branching, bushy, tables, fans across the current (their branches fused into a net where they come close, the net denser in patches), whips, crusts over rock), polyps (a gorgonian's or a soft coral's polyps along its branches: a fan's on its two faces, a whip's all round, a soft coral's at its twigs' tips; shuffled, for drawing the first n near a camera), shortestpath (rivers, veins, cracks over a mesh) |
+| simulate | wind (a steady 3D wind over terrain on the GPU: faster over crests, along valleys and through cols, turning over in the lee of steep crests; live in pages), snowcover and drift (snow building up by flake paths through the wind, shedding past repose, settling, moved by the wind: scour, lee loading, crust and slab, mass kept), cornice (overhanging cornices grown on lee crests, with strata and a fracture crack), snowbridge (bridges over crevasses, thin and sagging mid-span, some holed), rime (ice feathers grown into the wind), fill + mpm (water, sand, snow, mud, rubble, lava as particles), shallow (water on terrain: springs, rain, drains, held lakes, an open sea with tides and waves, foam where it breaks, where it spills over an edge: the brink of a fall as points with the flow over it), smoke (smoke, steam, moving air, wind tunnels; in water, a current through a reef: faster where squeezed past a corner, eddies behind heads, slower over the ground), combustion (fire: fuel gas from burning things burns where it is hot and meets air; soot glows while hot and then is smoke; flames that lick, rise and cool; a fine grid that follows the flames inside a coarse one for the smoke column), rigid (rigid bodies, via Rapier), cables (ropes and cables, XPBD), particles (spray, splashes, drips, sparks on the GPU; emitters decided on the GPU, such as spray where water hits rock; kept out of solid rock (a signed-distance field) past a skin, bursting into spray or clinging and running down it; landing in water, counted where they land, splashing back up; bubbles rising by their size, swelling, wobbling, merging and popping at the surface; specks carried by a flow, settling: marine snow), cloth (awnings, tarps, banners: wind, ties that break, rain that pools and spills), ocean (wind waves from a JONSWAP spectrum and swell, Gerstner, on a periodic tile), caustics (the bright net a moving surface throws on the floor, by the density of refracted rays, at any depth; live in a page as a TSL node), strands (seaweed, kelp, seagrass meadows, soft corals, streamers: float up and stream with the current and the surge under water, spring back, kept out of rock, part round things moving through them, lie limp in the air; ribbons to draw thousands, round tubes with rounded tips to draw them close), boids (flocks and schools on the GPU: tens of thousands of fish or birds keeping apart, lining up and closing ranks; lists of those near the camera each frame, for drawing them finer (levels of detail); a goal, a vortex to mill round (a jack tornado: one tall column, wider at the top, bent by the current, ragged at its edges, fish drifting out of it and back), predators to flee, solid shapes steered round, carried by the current), firespread (wildland fire over terrain: Rothermel's surface fire on the standard fuel models, spreading with wind and slope, torching and crowning, embers that start spot fires; retardant from an air tanker holding the line where it lands thick enough for the fuel), urbanfire (fire in a town, building to building: each house burning in stages by how it is built, heat reaching its neighbours by each wall's view factor and by flames leaning with the wind across the street, through party walls and as brands onto thatch; running downwind, held by masonry, wide streets and firebreaks, brought under control by water in time, kept in its room by sprinklers), lightning (a cloud-to-ground bolt whose path the electric field chooses: a stepped leader that branches, tall snags and trees struck from the striking distance; a pull that keeps the leader under the cloud's charge, so the tallest thing under the cell takes it; brightness and timing along the channels), succession (life returning to burned ground over years: fireweed on the ash, grasses resprouting, lupine and snowbrush from the seed bank, morels the first spring, aspen suckers, lodgepole from serotinous cones, pines and firs seeding in and shading the rest out; snags falling), liquid (water in 3D on the GPU: particles on a grid, FLIP or APIC, a pressure solve that converges, a surface between cells, the volume kept; fills, jets, obstacles, floating bodies pushed by the water's own pressure; a box of it set into shallow water, handing water back and forth across its sides, or into the sea, its sides moving with the waves; spray, foam and bubbles where it churns and breaks) |
+| routes and ropes | route (a climbing route over a height field the way a guidebook line goes: hiking sections, glacier crossings on sound snowbridges, the icefall between seracs, the bergschrund, pitches up a headwall along cracks and ledges, a ridge kept off its cornice; each section graded, anchors placed by rule: belays at most 55 m apart, protection before hard or exposed moves, fixed lines tied every 15 to 30 m), rope (fixed lines on the cables solver: kernmantle stretch and weight, catenary sag, wind drag, snow caught on top, rime growing into the wind, burial under drifts); `daedala/gear` models the hardware (bolts, pitons, ice screws, pickets, deadmen, wands, quickdraws, slings) |
+| touch (page modules) | collide (named sets of triangles in a bounding-volume tree, built in a worker: rays, what you would stand on, an upright body or a ball pushed out of what it meets), walk (a first-person walker: steps, slides, glides, tours), pick (a click answered by the nearest of the triangles, a height field, a pond, leaf sprays, anything) |
+| live in pages | wet (`daedala/solvers/wet`: where water has touched, over a box or the ground, on the GPU: touched from any compute pass, creeping into the neighbouring cells, drying with a time constant, held wet under water levels, freezing into rime in the cold; `wetAt(p)` for materials), ripples (`daedala/solvers/ripples`: rings on a pond or a pool, a damped wave equation on the GPU poked by hands, fish and leaves, dented by drops landing (counted from any compute pass) and rain, the volume kept and shores reflecting; foam made where things land, carried by the current and fading; height, normal and foam lookups for a water material) |
+| check | assert |
+| bake for real time | vat (an animation of a fixed mesh as a vertex animation texture a page plays on the GPU instead of simulating: soft (each point's offset and normal per frame, 16-bit, half or 8-bit) or rigid (each piece's pivot and rotation per frame, fitted to its points: debris keeps its shape exactly, a texel pair a piece); its error against the source reported), impostor (an object as octahedral impostor atlases, on the GPU: albedo and coverage, normal, depth, roughness and translucency from every direction; drawn by daedala/nodes/impostor as one quad each, marched through their depth so silhouettes hold, lit by the scene, dithered into the mesh) |
+| export | export (binary glTF, custom attributes interleaved into one vertex buffer past WebGPU's eight: meshes, curves, points, height fields with their layers; per-corner attributes such as a bevel's sharp and smooth normals or a vertex uv written exactly, points split only where their corners differ; or a scene of named parts in a hierarchy with pivots and rest poses, materials by name, empties from named points, extras, skins on a skeleton of named bones and morph targets), cache (a run as streamed frames for pages: points whose count may change, or a volume), bake (geometry rasterised into texture layers on the CPU, supersampled: colour, coverage, normals as seen, height, thickness through every layer, sky visibility, any attribute; leaf atlases cell by cell, seamless tiles, any view from above or in front; `writeImage` packs layers into PNG channels) |
+
+`daedala find <words>` lists them; `daedala describe <op>` gives an op's settings, inputs, example and pitfalls. Code ops can
+query their other inputs: the nearest point on a curve, inside an outline, ray hits, field samples.
+
+## Commands
+
+`find`, `describe`, `graph`, `cook`, `inspect`, `render`, `test`, `doctor`, `init`, `demo`, `skill`, `plugin`, `mcp`, `console`,
+`catalog`, `guide`, `view`, `build-page`, and for projects `project`, `bake`, `log`, `cache`, `history`, `outputs`, `params`, `profile`. Every command takes `--json` and then prints one JSON object
+(`{ "ok": true, ... }` or `{ "ok": false, "error": { ... } }`); `daedala --help` lists them with their options.
+
+`render --checker 16` draws a checker texture through the uv attribute, to judge an unwrap by eye. The hard-surface ops'
+benchmarks (`node test/bench/heavy/hardsurface.bench.js`) run on their own, outside `npm test`.
+
+## Projects
+
+A project is a folder with a `daedala.json` manifest (`daedala init` writes one; `daedala init --manifest <dir>` writes one
+for an existing folder from its package.json). The schema is `schema/daedala.schema.json`:
+
+```json
+{
+  "name": "rain-street",
+  "title": "Rain Street",
+  "scenes": ["scenes/**/*.ts"],
+  "bakes": [{ "name": "bake", "run": "node bake.mjs", "outputs": ["web/public/data/**"] }],
+  "outputs": ["web/public/data/**"],
+  "params": "daedala.params.json",
+  "page": { "build": "npx vite build web", "dist": "web/dist", "entry": "index.html", "dev": "http://127.0.0.1:4398/", "run": "npm run dev", "shot": "npm run shot" },
+  "daedala": "^0.1.0",
+  "plugins": [],
+  "thumbnail": { "src": "thumbnail.jpg", "alt": "The street at night in the rain" },
+  "cache": { "maxSize": "10G" }
+}
+```
+
+`thumbnail` is the project's picture for the console and listings: a JPEG, PNG or WebP inside the project, 1280 x 720
+(16:9) is the size to aim for, with alt text saying what it shows (a plain path works too). `project show` and `doctor`
+warn when it is missing, not a picture or the wrong size. With the project's page running, `daedala project thumbnail
+--from-page` takes one from the page and sets the field.
+
+`cli` is for a project whose scenes need a loader of their own to find Daedala (an import map, a custom resolver): the
+command that runs Daedala's command line there, such as `"cli": "node --import ./tools/register.mjs tools/daedala-cli.mjs"`.
+The console and other tools run the project's scene commands through it.
+
+Everything a project's cooks leave behind is in its `.daedala/` folder, which the console reads and the commands report:
+
+| | what | command |
+|---|---|---|
+| `cache/` | each node's result, by the hash of its op, settings, inputs and Daedala's code; shared by the project's scenes and bake scripts; kept under a cap (5 GB by default) | `daedala cache --prune --stale \| --unused \| --max-size 2G \| --older-than 7d` |
+| `index.json` | what each cache file is: graph, node, op, bytes, made, last used, cook time, the engine that made it | `daedala cache` |
+| `log.jsonl` | the run log: every cook, node, assert, bake and output, tagged with its source (`cli`, `mcp`, `script`, `console`; `DAEDALA_SOURCE` overrides) and, for MCP, the client that drove it; rotated by size | `daedala log [--since 2h] [--type cook] [--follow]` |
+| `graphs/` | a snapshot of each graph whenever its keys change, with what changed and why (settings, inputs, version, engine) | `daedala history [graph] [--key <key>]` |
+| `outputs.json` | which nodes and keys made each file the bakes write, with its hash | `daedala outputs [file] [--verify]` |
+
+- **Registry:** `daedala project add|remove|list|show` keeps the projects you work on in `~/.daedala/registry.json`
+  (`$DAEDALA_HOME`, or `$XDG_DATA_HOME/daedala`). A cook or bake in a project registers it (`DAEDALA_NO_REGISTER=1` turns
+  that off). `daedala project discover [roots...] [--add]` finds projects under `~/Projects` and `~/github` (or the roots
+  given): a `daedala.json`, a package.json that depends on daedala, or a scenes folder whose files export `graph(...)`.
+- **Bakes:** `daedala bake [name]` runs one of the manifest's bakes in the project folder; its cooks join the bake's run in
+  the log. A bake script records what it writes with `recordOutput(file, from)` (a node, nodes, a graph's outputs or keys);
+  the export, cache and liquid ops record their own files.
+- **Params:** `g.param('wind', { type: 'number', default: 4, min: 0, max: 30, step: 0.5, doc: 'm/s' })` returns the value
+  from `--set wind=8`, the project's params file, or the default, checked against its type and range. It reaches the cache
+  keys through the settings it feeds (a value a code op's function captures is not in its key: pass it through the op's
+  `params`). `daedala params` lists the scenes' params; `daedala params set wind=8` writes the file.
+- **Cost:** logging is buffered and written once per cook (and every quarter second during long ones), about 2 µs a node
+  (`test/bench/log.bench.js`); an unchanged graph costs one hash; nothing here can fail a cook. `DAEDALA_NO_LOG=1` turns the
+  log off.
+- **Cache size:** the cache has a cap, 5 GB unless you say otherwise. After a cook that writes to it, the least recently
+  used entries go until it fits; nothing used in the last half hour goes (another process may be cooking with it), so a
+  single bigger working set can stay over the cap for a while. `DAEDALA_CACHE_MAX` (a size such as `20G` or `500M`, or
+  `off`) wins over the project's `"cache": { "maxSize": "10G" }` in daedala.json; `daedala cache` shows the cap and how
+  full it is. Every change to Daedala's own code makes new keys, so old entries can never be hit again: after the first
+  good cook in a project, a process also removes the entries an older engine made (`DAEDALA_AUTO_PRUNE=0` turns that
+  off). `daedala cache --prune` does the rest by hand.
+- **Profiling:** `daedala profile` ranks the log's cooked nodes and ops by time (`--by peak`: memory); run with
+  `DAEDALA_PROFILE=1` to sample each node's true peak memory.
+- **Threads:** big occlusion and weather jobs run on worker threads with the same results as one thread; `DAEDALA_THREADS`
+  sets how many (1: none).
+
+## Environment variables
+
+| variable | what it does |
+|---|---|
+| `DAEDALA_HOME` | where Daedala keeps its own state (the registry, the console's token, plugin trust); default `~/.daedala`, or `$XDG_DATA_HOME/daedala` |
+| `DAEDALA_CACHE_MAX` | the cache's cap: a size (`20G`, `500M`) or `off`; wins over daedala.json's `cache.maxSize`; default 5G |
+| `DAEDALA_AUTO_PRUNE=0` | keep the entries an older Daedala made (they are removed after a project's first good cook otherwise) |
+| `DAEDALA_NO_GPU=1` | behave as on a machine without a GPU: GPU ops fail with `gpu_unavailable`, `daedala test` skips the scenes that need it |
+| `DAEDALA_REQUIRE_GPU=1` | make `daedala test` fail a scene that needs the GPU when there is none, instead of skipping it |
+| `DAEDALA_NO_LOG=1` | write no run log |
+| `DAEDALA_NO_REGISTER=1` | cooks and bakes do not register their project |
+| `DAEDALA_SOURCE` | the source a run is logged under (`cli`, `mcp`, `script`, `console`) |
+| `DAEDALA_AGENT` | the agent a run is logged under, when the MCP client does not say |
+| `DAEDALA_LOG_MAX` | the run log's size before it is rotated (bytes; default 8 MB) |
+| `DAEDALA_PROFILE=1` | sample each node's peak memory while it cooks |
+| `DAEDALA_THREADS` | how many worker threads big occlusion and weather jobs use (1: none) |
+| `DAEDALA_BENCH_SLACK` | a multiplier on the benchmarks' time budgets, for slower machines |
+
+## Catalog and guide
+
+`daedala catalog [words]` lists everything Daedala can do: ops, the solvers and nodes pages import, page modules,
+commands, plugins and presets. Each comes with what it does and how to use it from a scene, a page, the command line and
+MCP (`--kind`, `--category`; `daedala catalog <name>` for one in full). `daedala guide` prints the guide
+([guide.md](guide.md)), for people and agents alike.
+
+## In a page
+
+`g.export(name, node, { file: 'out/scene.glb' })` writes any result as binary glTF, which three.js's GLTFLoader, Blender and
+game engines read: attributes such as foam travel along as custom attributes (`_FOAM`). The solvers are browser-safe subpaths: `daedala/solvers/swe` (shallow water), `daedala/solvers/smoke`, `daedala/solvers/cables`
+and `daedala/solvers/mpm`; `daedala/solvers/sdf` reads a baked signed-distance volume (distance and normal, on the CPU and in TSL); `daedala/solvers/body` makes a skinned animal's body from shapes hung on its bones (one smooth closed skin, weighted to the bones), for `daedala/solvers/gait` to walk; `daedala/solvers/burnstate` burns a tree piece by piece (needles catch in seconds, twigs, then limbs; the bole chars its skin; char glows away; limbs break off where they have burned through, to hand to the rigid solver) and `daedala/nodes/char` draws it (black alligator char whose cracks glow while the wood is hot, thin wood burning through, greying over the years) and `daedala/solvers/embers` flies the embers a fire throws (lifted by its updraft, carried by its wind, glowing and cooling, the hot landings counted for spot fires); `daedala/sound` makes the sounds from the simulation (thunder from the bolt's own channel, late by its distance and duller further off; crackle, wood breaking, bird song, noise; falling water and a stream's babble from their bubbles (Minnaert's frequency) by flow and drop, rain at the Marshall-Palmer rate on leaves, a roof or water, wind in leaves with the twigs' Aeolian tone, a wind bell's partials, the deer scarer's knock as a closed pipe, footsteps on gravel, stone, wood or moss, crickets at Dolbear's rate for the temperature, garden birds' songs; a clock's tick and tock (an anchor escapement's release, drop and lock, ringing the pallet arm, the escape wheel, the plates and the case's panels and air) and its bell (a hemispherical shell's modes after Rayleigh, struck by a hammer, the hour as blows at the strike train's interval); and a soundscape that plays them in a page, louder and duller by distance, panned by direction) and turns the solvers' events into what to play (crowns taking fire, limbs breaking, the roar from the heat the flames release); `daedala/solvers/combustion` runs fire live (its lights() say where the flames are for lighting the scene round them) and `daedala/nodes/fire` draws it (soot glowing at its temperature by Planck's law, black smoke lit by the flames); `daedala/solvers/lightning` grows a lightning bolt in plain JavaScript in tens of milliseconds, with the leader's and the strokes' timing and thunder's delay; `daedala/solvers/succession` runs the ecology after a fire in yearly steps and reads back any year's plants without re-running; `daedala/solvers/urbanfire` runs a town's fire in plain JavaScript (light a building, advance it, pull houses down for a firebreak, put water on a fire or wet the walls next to it; each building's times: caught, fully involved, roof open, fallen in, out); `daedala/sound` also has the alarm by era (a tuned church bell's partials, a hand bell, an engine's gong, a steam whistle, mechanical and electronic sirens) and a building falling in; `daedala/solvers/firespread` runs a fire live in plain JavaScript (light it, advance it each frame and get the cells that caught, torched or burnt out; change the wind or moisture, dig a break, throw embers, lay retardant: where it lands as thick as the fuel needs it holds, and on the flames it puts them out); `daedala/solvers/gait` walks legged animals (quadrupeds and birds): gaits as cycles of the legs (a four-beat lateral walk, a trot, a bound) whose stride grows with speed and advances by distance, feet planted where they land and fixed until they lift, swinging in an arc to under the hip half a stride ahead (or, wading, lifted out, carried over the water and set straight down on a foothold a rule allows), stopping without a foot left in the air, two- and three-bone leg IK onto the ground and a bird's leg (the thigh following the fold, the ankle bending back), the body's rise and fall, pitch and head bob; `daedala/nodes/fish` shades fish from the creature's attributes (rows of overlapping scales, fin rays, eyes whose pupils turn toward the camera with a catchlight, the gill cover's edge or a shark's slits, each fading out where it would be finer than a pixel or two); `daedala/nodes/vat` plays the vat op's textures (`loadVat`, then `vatNodes` in a material or `createVatInstances` for many copies in one draw, each at its own time); `daedala/nodes/impostor` draws far things as impostors (`bakeImpostors` in the page from the meshes' own materials, or the `impostor` op's files with `loadImpostorAtlas`; `createImpostors` draws thousands in one call, each a quad facing the camera that finds the surface along its line of sight through the nearest view's depth and blends the views that see it, turned about y or, with `rotate: true` and a whole-sphere bake, by any rotation (corals tilted to the rock, fallen logs); `ditherKeep` hands off to the mesh pixel by pixel); `daedala/nodes/wood` draws wood grain board by board (each its own log: rings, cathedral figure, knots, tone), so no two boards repeat; `daedala/nodes/trees` moves trees in the wind in layers (the trunk leans and sways with the gusts, limbs bob, needles flutter). A tree's levels of detail come from the same grown skeleton: fewer, larger sprays (needles' every and size) and wood without its twigs (blast by radius, fewer sides) for the middle distance. `daedala/solvers/liquid` runs
+water in 3D live (a box of a few metres at 60 fps), with jets, fills, and bodies from a rigid solver that the water pushes
+(`daedala/solvers/liquid-rigid`); `daedala/solvers/liquid-swe` sets it into shallow water and `daedala/solvers/liquid-ocean`
+into the sea (its open sides, and its floor in deep water, take the waves in and let them out in height and velocity, its
+level held to the sea's; fed from the open sea even in a sheltered cove, its waves shoaled to the depth there; the liquid
+op's `sea` setting measures it and bakes a stretch of big sets into a streamed cache for a page to play);
+`daedala/solvers/liquid-whitewater` makes its spray, foam and bubbles in a particles pool.
+`daedala/solvers/liquid-surface` draws it as a smooth surface made in screen space from the particles (a real surface in the
+scene: lit, refracting what is behind it, tinted by its depth, white with foam, seen by reflections in screen space and
+temporal anti-aliasing), and its whitewater; `daedala/solvers/liquid-mesh` meshes it on the GPU for close-ups.
+Touching a scene: `daedala/collide` sorts named sets of triangles (flags: solid to bodies, can be stepped onto, rays only)
+into a bounding-volume tree, inline or in a Web Worker (a million triangles in about half a second), and answers `raycast`
+(about a microsecond a ray), `down` (what you would stand on), `capsule` (an upright body pushed out of walls but not out of a
+step) and `sphere` (a thrown pebble); `daedala/walk` is a first-person walker on it (WASD, mouse look, stairs up to its step,
+sliding round the rest, glides, and `pose`/`release` for a tour); `daedala/pick` answers a click with the nearest of many
+sources (the collider's triangles, a height field, a plane inside an outline, balls in a grid such as leaf sprays, your own).
+Big runs are baked and streamed: the liquid op's `cache` setting (or the `cache` op for any result with frames) writes compact
+gzipped chunks of frames; `daedala/cache`'s `createCachePlayer` fetches them ahead as a page plays and moves each point on
+by its velocity between stored frames; a player draws like a live liquid. With Vite, set `resolve.dedupe: ['three']` so they share the page's three.js.
+
+## Plugins
+
+Everything Daedala can do comes in through a plugin. Its own ops, solvers and nodes are the core plugin; a project adds more
+from its `plugins/` folder, from npm or from GitHub, and they work exactly like the core's: in scenes, in `daedala find` and
+`describe` (which say where each op comes from), in pages and in the cache.
+
+### Writing a plugin
+
+`daedala plugin new <name>` makes one (inside a project, in `plugins/<name>`): an op, a TSL node, a check scene, a unit test
+and a README. [examples/plugins/contours](../examples/plugins/contours) is one: an op that steps heights into terraces, and a
+node that draws contour lines.
+
+```js
+// index.js: the plugin is the module's default export (a sketch: the example has the op, the node, a preset and checks)
+import { definePlugin } from 'daedala';
+import terrace from './ops/terrace.js';       // an op: a plain object, like the ones in src/ops
+
+export default definePlugin({
+  name: 'contours', version: '0.1.0', description: 'Terraces and contour lines',
+  requires: { daedala: '>=0.1.0' },           // a semver range; a plugin made for another Daedala is refused
+  ops: [terrace],
+  nodes: { contour: './nodes/contour.js' },   // page modules, by path: solvers the same way
+  commands: { stats: { summary: 'Count the terraces in a scene', run: async (args, ctx) => ({ text: '...' }) } },
+  presets: { paddies: { op: 'terrace', settings: { step: 0.25, sharpness: 0.08 } } },
+  checks: ['./checks'],                       // scenes whose asserts check it: `daedala plugin test contours`
+});
+```
+
+- **Ops** are the same objects as Daedala's own (name, version, category, summary, inputs, settings, example, `cook`), and
+  are checked when the plugin loads: names, versions, every setting's type, range and default. A plain object with these
+  fields works too, so a plugin need not import Daedala at all; when it does, `daedala` and `three` are always the copies of
+  the project using it.
+- **Names:** an op `terrace` is also `contours:terrace`. A bare name the core or another plugin already has is an error
+  (core names win); an op declared as `contours:terrace` stays in the plugin's namespace and never collides. Scenes call a
+  namespaced op with `g.op('contours:terrace', 'steps', ground, { step: 0.5 })`.
+- **Solvers and nodes** are browser-safe modules. A page imports them as `daedala:<plugin>/solvers/<name>` or
+  `daedala:<plugin>/nodes/<name>` through the Vite plugin (below); an npm plugin may also export them itself.
+- **Commands** run as `daedala <command>` (or `daedala contours:stats`); `run(args, ctx)` gets `{ _, flags, argv }` and
+  `{ root, json, log }` and returns an object (printed as JSON with `--json`, or its `text`).
+- **Presets** are named settings for an op: `g.preset('paddies', 'paddies', ground, { step: 0.3 })` makes a node from them,
+  the overrides merged over them.
+- **Caching:** the key of a node a plugin's op cooks holds the plugin's name, version and a hash of its code, so updating a
+  plugin re-cooks its nodes and what reads them, and nothing else. Bump an op's `version` when its output changes on purpose.
+
+### Using plugins
+
+- **A project's `plugins/` folder:** each folder (or `.js`/`.ts` file) in it is a plugin, loaded with the project's scenes.
+  It is the project's own code, like its scenes, so it needs no trust step.
+- **From elsewhere:** `daedala plugin add <source>`, where the source is `github:owner/repo[#ref]`,
+  `https://github.com/owner/repo` (or a `/tree/<ref>/<folder>` link), any git URL (`git+https://...`, `file:///...`), an npm
+  package name, or a path. It pins the plugin (a commit SHA, an exact version, a path), hashes every file, and shows what the
+  plugin contributes, looked at in a separate Node process that may not read your files, write, start programs or see your
+  environment (Node's permission model: a seatbelt, not a sandbox, and the network stays open). `--trust` (or answering yes) writes it to `daedala.plugins.json`, which goes into version control with the
+  project, and trusts its files on this machine. `--namespaced` takes in a plugin whose op names collide: its ops are then
+  only `<plugin>:<op>`.
+- **Trust:** a plugin runs with full access to your files, so adding one is always explicit and nothing installs from a
+  scene. A plugin loads only if its files hash to what `daedala.plugins.json` pins and that hash is trusted on this machine
+  (`~/.daedala/plugins.trust.json`); one whose files changed since, by an update, a pull or a hand, is refused until
+  `daedala plugin trust <name>`, which first says which files changed. On another machine, `daedala plugin install` fetches
+  the pinned files and checks them, and `--trust` trusts them. `daedala doctor` checks every plugin.
+- **npm packages** that are plugins (named `daedala-plugin-*`, or with `"daedala": { "plugin": true }`) are found but not
+  loaded until added: `daedala plugin add daedala-plugin-<name>` reviews one.
+- `daedala plugin list` shows the project's plugins and their state, `plugin show <name>` everything about one,
+  `plugin remove <name>` takes one out. A project's `daedala.json` lists its plugins by name.
+
+**Pages:** with Vite, `daedala/vite` resolves the `daedala:` imports, lets the dev server read the plugins' folders and keeps
+one copy of three:
+
+```js
+// vite.config.js
+import { defineConfig } from 'vite';
+import { daedala } from 'daedala/vite';
+export default defineConfig({ plugins: [daedala()] });
+```
+
+**Scripts** that build graphs themselves (bake scripts) get the plugins of the project holding the working folder; to choose,
+`await usePlugins(dir)` first, after which `await import('daedala:contours/nodes/contour')` works in Node too.
+
+## Tested physics
+
+`npm test` runs the unit tests, the benchmarks in `test/bench/` (each with a time budget a regression would break) and `test/physics/`, where each solver is checked against an answer known beforehand: free fall,
+Ritter's dam break, a lake at rest, Manning's normal depth, sheet flow from rain (kinematic wave), the catenary, a pendulum's
+period, Coulomb friction on a slope, a Taylor-Green vortex, mass kept in a closed box, vortex shedding behind a cylinder
+(Strouhal number), erosion keeping mass and stopping at the talus angle, a fractured block falling as one and settling, water's visibilities and the reds lost first with depth, caustics keeping the light's total and focusing like a lens at the ripples' focal depth, a current squeezed to half the width running twice as fast, slowing and eddying behind a coral head,
+bubbles rising at Stokes', the plateau's and the spherical caps' speeds, swelling by Boyle's law, all popping at the surface
+and keeping their gas when they merge, seagrass swaying at the surge's period and kept out of rock,
+a school of fish falling into line,
+keeping its spacing, going round a rock, milling in a vortex and as one tall column, splitting round a predator and carried by the current, flame heights within 20 % of Heskestad's correlation over a 25-fold range of heat release, fuel catching after Rothermel's heat of preignition (wet fuel later in proportion), embers falling at their terminal speed and cooling with the time constant of their size, thunder arriving at the speed of sound and lasting as long as the channel's spread of distances, the dielectric breakdown model's fractal dimension, lightning striking the tallest point and weak strokes getting past it, a fire's
+head and backing rates against BehavePlus, the wind's ellipse (Anderson's length per width) with its area growing as t^2, twice
+the rate up the slope where Rothermel's slope factor is 1, a road stopping a grass fire, retardant holding at the coverage its fuel needs and not at a tenth of it, crowns torching only above Van Wagner's
+threshold. Where there is no closed-form answer,
+it checks tested behaviour: after a fire, fireweed peaks within five years and is shaded out by twenty, morels fruit only in the first two springs on burned
+ground, aspen suckers only within root reach, and half the snags are down by their published half-fall time. Liquid in 3D: still water staying still with its pressure hydrostatic at every depth, a dam break keeping every particle
+and its volume within 1 %, its front between a still-water wave's speed and Ritter's, a jet falling on its parabola, slabs
+floating at Archimedes' draft from the water's own pressure, shallow water through a liquid region keeping its volume
+exactly, a region at sea following the waves. Failures that are understood but not yet
+fixed are marked `known` with the reason, and reported as such.

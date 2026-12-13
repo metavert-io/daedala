@@ -1,0 +1,85 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    name: ${{ matrix.os }}, Node LTS
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+    env:
+      # Hosted runners have no GPU to rely on: the GPU tests and scenes skip themselves, everything else runs.
+      # The GPU paths are tested on Apple Silicon (see CONTRIBUTING.md).
+      DAEDALA_NO_GPU: '1'
+    steps:
+      - uses: actions/checkout@v5
+
+      - uses: actions/setup-node@v5
+        with:
+          node-version: lts/*
+          cache: npm
+          cache-dependency-path: |
+            package-lock.json
+            console/package-lock.json
+
+      - name: Install
+        run: npm ci
+
+      - name: Install the console's dependencies
+        working-directory: console
+        run: npm ci
+
+      - name: What Daedala sees here (information only)
+        run: |
+          node bin/daedala.js --version
+          env -u DAEDALA_NO_GPU node bin/daedala.js doctor || true
+
+      - name: Unit tests
+        run: npm run test:unit
+
+      - name: Benchmarks
+        # their time budgets are set on an Apple Silicon Mac; shared runners are slower and noisier
+        env:
+          DAEDALA_BENCH_SLACK: '3'
+        run: npm run test:bench
+
+      - name: Physics checks
+        run: npm run test:physics
+
+      - name: Generated types are up to date
+        run: node scripts/gen-types.mjs --check
+
+      - name: Console typecheck
+        working-directory: console
+        run: npm run typecheck
+
+      - name: Console tests
+        working-directory: console
+        run: npm test
+
+      - name: Console build
+        working-directory: console
+        run: npm run build
+
+      - name: dist/console is up to date
+        run: |
+          git add -N dist/console
+          if ! git diff --quiet --exit-code -- dist/console; then
+            git status --short -- dist/console
+            echo "::error::dist/console is out of date: run 'npm run build' in console/ and commit dist/console"
+            exit 1
+          fi

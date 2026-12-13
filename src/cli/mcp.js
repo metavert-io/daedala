@@ -1,0 +1,217 @@
+// daedala mcp: a Model Context Protocol server over stdio (newline-delimited JSON-RPC), so agents can drive Daedala as tools.
+// Three tools, the same as the command line (and run through it, so the answers are identical):
+//   daedala_find      list ops, or those matching some words
+//   daedala_describe  one op: settings, inputs, example, pitfalls
+//   daedala_run       graph | cook | inspect | render | test on a scene file (render also returns the picture), and the
+//                     project commands: project, bake, log, cache, history, outputs, params, profile, plugin and catalog;
+//                     `args` carries the rest of the command line, `set` the params for the run
+// Runs are logged with source 'mcp' and the client's name and version (from initialize) as the agent.
+//
+// An agent is not the person: what it can reach is fenced in. The server has a root (--root <dir>, else the project
+// holding the working folder, else the working folder) and every path a call names (a scene, a project, --out, --dir,
+// --daedala, a folder to search, a plugin's path) must stay inside it, links followed. Only the actions above run, and
+// of `project` and `plugin` only what reads, cooks or reviews: nothing through MCP trusts a plugin or a project (no
+// plugin trust, no --trust or --yes, no project add, which trusts what it adds), starts the console or another MCP
+// server, or makes a project. Trusting stays a person's act, in their terminal or the console.
+import { existsSync, readFileSync, realpathSync, statSync } from 'node:fs';
+import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
+import { createInterface } from 'node:readline';
+import { capture } from './main.js';
+import { commandOf } from './argv.js';
+import { findProjectRoot } from '../project/manifest.js';
+import { resolveProjectDir } from '../project/registry.js';
+import { findRoot } from '../plugins/load.js';
+import { parseSource } from '../plugins/sources.js';
+import { DaedalaError } from '../errors.js';
+
+export const ACTIONS = ['graph', 'cook', 'inspect', 'render', 'test', 'project', 'bake', 'log', 'cache', 'history', 'outputs', 'params', 'profile', 'plugin', 'catalog'];
+// of the actions with sub-commands, those an agent may use (the first is what no sub-command means)
+// (no plugin add or install: fetching and looking at a plugin from elsewhere runs its code, with the network open, and
+// changes the project's package.json: the user's to do)
+export const SUBS = { project: ['list', 'show', 'discover'], plugin: ['list', 'show', 'test', 'run'] };
+// options that trust, or that confirm on the person's behalf, or that stream: never through MCP
+const FORBIDDEN = ['--trust', '--yes', '--no-trust', '--follow', '--allow-loose'];
+// options whose value is a path
+const PATH_OPTS = ['out', 'dir', 'daedala', 'project'];
+const SCENE_ACTIONS = ['graph', 'cook', 'inspect', 'render', 'test'];
+// actions that work on a project (the `project` field, else the one holding the working folder)
+const PROJECT_ACTIONS = ['bake', 'log', 'cache', 'history', 'outputs', 'params', 'profile'];
+
+const tools = root => [
+  { name: 'daedala_find', description: 'List Daedala ops (procedural geometry, fields, simulation, code), or those matching some words.', inputSchema: { type: 'object', properties: { words: { type: 'string', description: "e.g. 'water' or 'curve resample'" } } } },
+  { name: 'daedala_describe', description: "One op's settings (types, defaults, ranges), inputs, an example call and its pitfalls. Read this before using an op.", inputSchema: { type: 'object', properties: { op: { type: 'string' } }, required: ['op'] } },
+  {
+    name: 'daedala_run',
+    description: `Run a scene file (.ts/.js whose default export is graph(...)): 'graph' shows its nodes; 'cook' computes it; 'inspect' gives one node's counts, bounds, attribute ranges, mesh defects, fields and frames; 'render' draws one node to a PNG (returned as an image); 'test' runs its asserts (a file or a folder). Project actions (the same as the CLI's commands; args holds the rest of the command line): 'project' (args: list | show [dir] | discover [roots] [--add]: discovery registers projects without trusting them), 'bake' (args: [name]: run a bake from daedala.json), 'log' (args: --since 1h, --limit n, --run id, --type cook|node|assert|bake|output), 'cache' (sizes; args: --prune --older-than 7d | --unused | --all, --dry-run), 'history' (graph snapshots; args: [graph] [--at hash] | --key <cache key>: which graph version made it), 'outputs' (the files written and the nodes that made them; args: [file] [--verify]), 'params' (the scenes' params and values; args: [scene] | set name=value | unset name), 'profile' (time and memory by node and op from the log; args: --since, --run, --by ms|peak). \`set\` gives params for this run. 'plugin' runs \`daedala plugin\` with args: ['list'], ['show', name], ['test'], ['run', command, ...] (adding or installing a plugin is the user's to do). 'catalog' lists everything Daedala can do (ops, solvers, nodes, page modules, commands, plugins, presets) with how to use each; args: words to search, or a name for one entry in full, and ['--kind', 'op'|'solver'|'node'|'module'|'command'|'plugin'|'preset']. Every path (scene, project, --out, --dir, a folder to search, a plugin's path) must be inside ${root}. Trusting a plugin or a project (plugin trust, --trust, --yes, project add, project trust) is the user's to do in their terminal or the console, never through this tool; so are init, console and demo. Errors come back as { code, message, node, op, hint }.`,
+    inputSchema: {
+      type: 'object', required: ['action'],
+      properties: {
+        action: { type: 'string', enum: ACTIONS },
+        set: { type: 'object', description: "Params for this run, as --set name=value: e.g. { wind: 8 } (scenes read them with g.param).", additionalProperties: true },
+        scene: { type: 'string', description: `Path to the scene file (or, for test, a folder), inside ${root}. Needed by graph, cook, inspect, render and test.` },
+        project: { type: 'string', description: `For project actions: the project folder or registered name, inside ${root} (default: the project holding the working folder).` },
+        args: { type: 'array', items: { type: 'string' }, description: "The rest of the command line, as the CLI takes it, e.g. ['discover'] for project or ['--since', '2h'] for log. --project is not taken here: use the project field." },
+        node: { type: 'string', description: 'The node, for inspect and render (cook: optional, cooks just that node).' },
+        view: { type: 'string', enum: ['persp', 'top', 'front', 'side', 'sheet'] },
+        color: { type: 'string', description: 'Colour a render by this attribute or layer.' },
+        size: { type: 'string', description: "e.g. '960x640'" },
+        checker: { type: 'number', description: 'Render with a checker texture through the uv attribute, this many squares across (judges an unwrap).' },
+        force: { type: 'boolean', description: 'Ignore the cache.' },
+      },
+    },
+  },
+];
+
+// ------------------------------------------------------------------ the root, and paths inside it
+// The server's root: --root (an existing folder), else the project holding the working folder, else the working folder;
+// always a real path.
+export function mcpRoot(given, cwd = process.cwd()) {
+  if (given !== undefined && given !== null && given !== '') {
+    const abs = resolve(cwd, String(given));
+    let st = null;
+    try { st = statSync(abs); } catch { /* below */ }
+    if (!st?.isDirectory()) throw Object.assign(new DaedalaError('usage', `--root ${abs} is not a folder.`, { hint: 'Give the folder the MCP server may work in: daedala mcp --root <dir>.' }), { exitCode: 2 });
+    return realpathSync(abs);
+  }
+  const p = findProjectRoot(cwd) ?? cwd;
+  try { return realpathSync(p); } catch { return resolve(p); }
+}
+
+// a path with links followed as far as it exists (a file not written yet: its nearest folder's real path, then the rest)
+function realish(p) {
+  try { return realpathSync(p); } catch { const up = dirname(p); return up === p ? p : join(realish(up), basename(p)); }
+}
+const inside = (root, p) => { const r = relative(root, p); return r === '' || (r !== '..' && !r.startsWith(`..${sep}`) && !isAbsolute(r)); };
+
+const refuse = (code, message, hint) => ({ code: 2, result: { ok: false, error: { code, message, ...(hint ? { hint } : {}) } } });
+const outside = (what, p, root) => refuse('outside_root', `${what} ${p} is outside this MCP server's root (${root}).`, `Paths through MCP stay inside ${root}. To work elsewhere, the user starts \`daedala mcp --root <dir>\` there.`);
+
+// What a daedala_run call may not do, as the refusal to send back, or null when it may run. argv is the command line
+// built from the call; cwd is where it runs.
+function check(a, argv, root, cwd) {
+  const forbidden = argv.find(x => FORBIDDEN.some(f => x === f || x.startsWith(`${f}=`)));
+  if (forbidden) return refuse('not_allowed', `${forbidden.replace(/=.*$/, '')} is not taken through MCP.`, 'Trusting a plugin or a project, and answering yes on the user\'s behalf, is the user\'s act: in their terminal (`daedala plugin trust`, `daedala project trust`) or in the console. --follow streams, which a tool call cannot.');
+  if (Array.isArray(a.args) && a.args.map(String).includes('--project')) return refuse('not_allowed', '--project is not taken in args.', 'Give the project in the project field.');
+  let c;
+  try { c = commandOf(argv); } catch (e) { return refuse(e.code ?? 'usage', e.message, e.hint); }
+  if (SUBS[c.cmd]) {
+    const sub = c.sub ?? SUBS[c.cmd][0];
+    if (!SUBS[c.cmd].includes(sub)) {
+      const why = c.cmd === 'project' && sub === 'add' ? ' (adding a project by hand trusts it)' : sub === 'trust' ? ' (trusting is the user\'s act)' : '';
+      return refuse('not_allowed', `\`${c.cmd} ${sub}\` is not available through MCP${why}.`, `Through MCP: ${c.cmd} ${SUBS[c.cmd].join(', ')}. The user can run \`daedala ${c.cmd} ${sub}\` in their terminal or the console.`);
+    }
+  }
+  const here = p => realish(resolve(cwd, String(p)));
+  // a project, by folder or registered name: where the command will work
+  const projectAt = ref => { const d = existsSync(resolve(cwd, ref)) && statSync(resolve(cwd, ref)).isDirectory() ? resolve(cwd, ref) : ref; return realish(resolveProjectDir(d, cwd)); };
+  try {
+    // the scene (and, for test, every file or folder it names)
+    if (SCENE_ACTIONS.includes(c.cmd)) {
+      const paths = c.cmd === 'test' ? c.words.slice(1) : c.words.slice(1, 2);
+      for (const p of paths) if (!inside(root, here(p))) return outside(c.cmd === 'test' ? 'The scene or folder' : 'The scene', here(p), root);
+    }
+    // options whose value is a path (the core's and plugin's, as the parser read them)
+    for (const k of PATH_OPTS) {
+      const v = c.opts?.[k];
+      if (typeof v !== 'string') continue;
+      const p = k === 'project' ? projectAt(v) : here(v);
+      if (!inside(root, p)) return outside(k === 'project' ? 'The project' : `--${k}`, p, root);
+    }
+    // a plugin command's own options with a path (plugin run passes them on untouched)
+    if (c.cmd === 'plugin' && c.sub === 'run') {
+      for (let i = 0; i < argv.length; i++) {
+        const m = /^--(out|dir|daedala)(?:=(.*))?$/s.exec(argv[i]);
+        if (!m) continue;
+        const v = m[2] ?? argv[i + 1];
+        if (v !== undefined && !v.startsWith('--') && !inside(root, here(v))) return outside(`--${m[1]}`, here(v), root);
+      }
+    }
+    // positional paths
+    if (c.cmd === 'project' && c.sub === 'show' && c.words[2] && !inside(root, projectAt(c.words[2]))) return outside('The project', projectAt(c.words[2]), root);
+    // project show with no folder: the working folder's project (the root, when the server started outside it)
+    if (c.cmd === 'project' && c.sub === 'show' && !c.words[2] && typeof c.opts?.project !== 'string') { const p = realish(findProjectRoot(cwd) ?? cwd); if (!inside(root, p)) return outside('The working folder\'s project', p, root); }
+    if (c.cmd === 'project' && c.sub === 'discover') for (const r of c.words.slice(2)) if (!inside(root, here(r))) return outside('The folder to search', here(r), root);
+    if (c.cmd === 'params' && !['set', 'unset'].includes(c.sub)) for (const s of c.words.slice(1)) if (!inside(root, here(s))) return outside('The scene', here(s), root);
+    if (c.cmd === 'plugin' && c.sub === 'add' && c.words[2]) {
+      const s = parseSource(c.words[2], { cwd });
+      if (s.type === 'path' && !inside(root, realish(s.path))) return outside('The plugin', realish(s.path), root);
+    }
+    // the project a command works on when it names none: the one holding the working folder
+    if (typeof c.opts?.project !== 'string') {
+      if (PROJECT_ACTIONS.includes(c.cmd)) { const p = realish(findProjectRoot(cwd) ?? cwd); if (!inside(root, p)) return outside('The working folder\'s project', p, root); }
+      if (c.cmd === 'plugin' || c.cmd === 'catalog') { const p = findRoot(cwd); if (p && !inside(root, realish(p))) return outside('The working folder\'s project', realish(p), root); }
+    }
+  } catch (e) {
+    // a project name that is not registered, a source that is not one: the command's own error
+    return { code: 1, result: { ok: false, error: typeof e?.toJSON === 'function' ? e.toJSON() : { code: e?.code ?? 'usage', message: String(e?.message ?? e) } } };
+  }
+  return null;
+}
+
+// One tool call. ctx: { root, cwd }.
+export async function call(name, a = {}, who = { source: 'mcp' }, ctx = {}) {
+  const root = ctx.root ?? mcpRoot(), cwd = ctx.cwd ?? process.cwd();
+  if (a === null || typeof a !== 'object' || Array.isArray(a)) a = {};
+  // words that are options are not search words (they would be read as the command's options)
+  if (name === 'daedala_find') return capture(['find', ...(typeof a.words === 'string' ? a.words.split(/\s+/).filter(w => w && !w.startsWith('-')) : [])], { ...who, box: root });
+  if (name === 'daedala_describe') { const op = typeof a.op === 'string' ? a.op : ''; if (op.startsWith('-')) return refuse('usage', `'${op.slice(0, 40)}' is not an op name.`); return capture(['describe', op], { ...who, box: root }); }
+  if (name === 'daedala_run') {
+    if (!ACTIONS.includes(a.action)) return refuse('not_allowed', `'${String(a.action ?? '').slice(0, 40)}' is not an action of daedala_run.`, `Actions: ${ACTIONS.join(', ')}. init, console, mcp, demo, build-page and view are the user's to run in their terminal.`);
+    for (const k of ['scene', 'project', 'node', 'view', 'color', 'size']) if (a[k] !== undefined && typeof a[k] !== 'string') return refuse('usage', `${k} must be a string.`);
+    const scene = SCENE_ACTIONS.includes(a.action);
+    if (scene && !a.scene) return refuse('usage', `${a.action} needs a scene file.`, 'Pass scene: the path to a .ts/.js scene (or a folder, for test).');
+    const argv = [a.action, ...(scene ? [a.scene, ...(a.node ? [a.node] : [])] : []), ...(Array.isArray(a.args) ? a.args.map(String) : [])];
+    if (a.action === 'render') { if (a.view) argv.push('--view', a.view); if (a.color) argv.push('--color', a.color); if (a.size) argv.push('--size', a.size); if (a.checker) argv.push('--checker', String(a.checker)); }
+    if (a.force) argv.push('--force');
+    if (a.project) argv.push('--project', a.project);
+    if (a.set && typeof a.set === 'object') for (const [k, v] of Object.entries(a.set)) argv.push('--set', `${k}=${typeof v === 'string' ? v : JSON.stringify(v)}`);
+    // discovery with no folder named searches the root (never ~/Projects and ~/github, outside it)
+    if (a.action === 'project') { try { const c = commandOf(argv); if (c.sub === 'discover' && c.words.length === 2) argv.push(root); } catch { /* check() reports it */ } }
+    const refused = check(a, argv, root, cwd);
+    if (refused) return refused;
+    // the call runs boxed in the root: nothing outside it (links followed) is imported or run (project/trust.js)
+    const r = await capture(argv, { ...who, box: root });
+    // the registered projects an agent sees are those inside the root
+    if (a.action === 'project' && Array.isArray(r.result?.projects)) {
+      r.result.projects = r.result.projects.filter(p => typeof p.dir === 'string' && inside(root, realish(p.dir)));
+      for (const p of r.result.projects) if (Array.isArray(p.worktrees)) p.worktrees = p.worktrees.filter(w => inside(root, realish(w.dir)));
+    }
+    return r;
+  }
+  return refuse('unknown_tool', `There is no tool '${name}'.`);
+}
+
+export async function serve({ root: given } = {}) {
+  const pkg = JSON.parse(readFileSync(new URL('../../package.json', import.meta.url), 'utf8'));
+  const root = mcpRoot(given);
+  // a server started outside its root works from the root: what a call names by default (the working folder's project,
+  // its plugins for find and describe) is the root's, never the folder outside it
+  if (!inside(root, realish(process.cwd()))) process.chdir(root);
+  const cwd = process.cwd();
+  const send = m => process.stdout.write(JSON.stringify(m) + '\n');
+  const rl = createInterface({ input: process.stdin });
+  const who = { source: 'mcp' };
+  for await (const line of rl) {
+    if (!line.trim()) continue;
+    let msg;
+    try { msg = JSON.parse(line); } catch { send({ jsonrpc: '2.0', id: null, error: { code: -32700, message: 'Parse error' } }); continue; }
+    const { id, method, params } = msg;
+    if (id === undefined) continue;   // notifications (initialized, cancelled) need no answer
+    try {
+      if (method === 'initialize') {
+        const ci = params?.clientInfo;
+        if (ci?.name) who.agent = `${ci.name}${ci.version ? `/${ci.version}` : ''}`.slice(0, 80);
+      }
+      if (method === 'initialize') send({ jsonrpc: '2.0', id, result: { protocolVersion: params?.protocolVersion ?? '2025-06-18', capabilities: { tools: {} }, serverInfo: { name: 'daedala', version: pkg.version }, instructions: `Daedala's tools. Every path stays inside ${root}; trusting plugins and projects is the user's to do, not a tool's.` } });
+      else if (method === 'ping') send({ jsonrpc: '2.0', id, result: {} });
+      else if (method === 'tools/list') send({ jsonrpc: '2.0', id, result: { tools: tools(root) } });
+      else if (method === 'tools/call') {
+        const { code, result } = await call(params?.name, params?.arguments, who, { root, cwd });
+        const content = [{ type: 'text', text: JSON.stringify(result, null, 1) }];
+        // the picture only from inside the root (the --out check keeps it there; this makes sure)
+        if (params?.name === 'daedala_run' && params?.arguments?.action === 'render' && result.ok && typeof result.file === 'string' && existsSync(result.file) && inside(root, realish(result.file))) content.push({ type: 'image', data: readFileSync(result.file).toString('base64'), mimeType: 'image/png' });
+        send({ jsonrpc: '2.0', id, result: { content, isError: code !== 0 } });
+      } else send({ jsonrpc: '2.0', id, error: { code: -32601, message: `Method not found: ${method}` } });
+    } catch (e) { send({ jsonrpc: '2.0', id, error: { code: -32603, message: String(e?.message ?? e) } }); }
+  }
+}

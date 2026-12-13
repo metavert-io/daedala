@@ -1,0 +1,13 @@
+{
+  "$schema": "../../schema/daedala.schema.json",
+  "name": "liquid-lab",
+  "title": "Liquid Lab: water in 3D",
+  "description": "Daedala's 3D liquid solved live in the page: a dam break, jets and floating crates in a glass tank, a notch in a sea cliff and a pier's pile in open swell, drawn as a surface, a mesh or particles. Each scene's checks hold the solver to known physics.",
+  "scenes": ["scenes/*.ts"],
+  "bakes": [{ "name": "bake", "run": "node bake.mjs", "outputs": ["web/public/data/**"], "scenes": ["scenes/*.ts"], "doc": "The models (tank, cliff, boulders, pier) as glTF, the solver's obstacles as signed-distance volumes, and baked runs of the dam break, the notch and the pier for the page's baked playback: 39 MB. About two minutes from an empty cache; seconds after." }],
+  "outputs": ["web/public/data/**"],
+  "params": "daedala.params.json",
+  "page": { "build": "npx vite build web", "dist": "web/dist", "entry": "index.html", "run": "npx vite web", "dev": "http://127.0.0.1:4447/" },
+  "thumbnail": { "src": "thumbnail.jpg", "alt": "A dam-break surge in a glass test tank: the released water slams into a concrete block and shoots up the far glass wall in a sheet of spray." },
+  "daedala": ">=0.1.0"
+}

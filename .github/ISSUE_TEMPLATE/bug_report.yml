@@ -1,0 +1,44 @@
+name: Bug report
+description: Something in Daedala does not work as it should.
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for reporting. Security problems go through private vulnerability reporting instead (see SECURITY.md).
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened
+      description: What you ran, what you expected, and what happened instead.
+    validations:
+      required: true
+  - type: textarea
+    id: reproduce
+    attributes:
+      label: How to reproduce it
+      description: The smallest scene or the commands that show it. A scene file you can paste here is ideal.
+      render: ts
+    validations:
+      required: true
+  - type: textarea
+    id: error
+    attributes:
+      label: The error
+      description: The command's output with `--json` added (its error has a code, a message and a hint).
+      render: json
+  - type: textarea
+    id: doctor
+    attributes:
+      label: Output of `daedala doctor --json`
+      description: Node, the platform, the GPU and the plugins as Daedala sees them. Remove anything you consider private.
+      render: json
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Daedala version
+      description: "`daedala --version`, and the commit if you installed from a checkout."
+    validations:
+      required: true

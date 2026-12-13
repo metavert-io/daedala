@@ -1,0 +1,234 @@
+// shallow: water flowing over a height field, on the GPU (src/solvers/swe.js).
+import { pickField } from './fields.js';
+import { fail } from '../errors.js';
+import { settle, trapGpuErrors } from '../host/gpu.js';
+
+const G = 9.81, VMAX = 22;   // the solver's gravity and speed cap
+
+const shallow = {
+  name: 'shallow', version: 8, category: 'simulate',
+  summary: "Simulate water flowing over a height field with the shallow-water equations on the GPU: springs, rain, drains, held lakes. Reads the field's height (ground) and water (depth; dry if missing) layers and writes water, u, v (velocity along X and Z) and speed (and with record, wetTime and runLength).",
+  inputs: { min: 1, max: 1, doc: 'Geometry with a height field that has height and water layers (u and v are optional starting velocities).' },
+  settings: {
+    field: { type: 'string', default: '', doc: 'Which field (default: the only one).' },
+    seconds: { type: 'number', default: 2, min: 0 },
+    fps: { type: 'int', default: 60, min: 1, max: 1000, doc: 'Steps per second (each split into substeps).' },
+    substeps: { type: 'int', default: 0, min: 0, max: 100000, doc: '0 picks enough for stability (from the deepest water and the largest drop in the ground). With order 1 it must be even.' },
+    record: { type: 'bool', default: false, doc: "Record, per cell, how long it was wet (layer 'wetTime', s) and how far water ran over it while wet ('runLength', m: speed x time): where water stands, where it runs, where it only passes. For stains, silt and grime." },
+    sources: {
+      type: 'array', default: [], doc: 'Water flowing in, spread evenly over a disc: [{ at: [x, z], radius, flow }] with flow in m^3/s (a spring, a pipe, rain over an area).',
+      check: (v, key, op, node) => v.map(e => {
+        const ok = e && Array.isArray(e.at) && e.at.length === 2 && e.at.every(Number.isFinite) && Number.isFinite(e.radius) && e.radius > 0 && Number.isFinite(e.flow);
+        if (!ok) fail('setting_type', `each source must be { at: [x, z], radius > 0, flow }, got ${JSON.stringify(e)}.`, { node, op: op.name });
+        return { at: e.at.slice(), radius: e.radius, flow: e.flow };
+      }),
+    },
+    rain: { type: 'number', default: 0, min: 0, doc: 'Rain falling on the whole field, in mm per hour (a heavy downpour is 50, a monsoon cloudburst 100 or more).' },
+    rainLayer: { type: 'string', default: '', doc: "Optional layer multiplying the rain per cell (0: sheltered, 1: open sky, 3: under a roof's downspout)." },
+    drain: {
+      type: 'object', default: {}, doc: "Cells that take away all the water reaching them, as gutter grates and storm drains: { layer: 'drains' } uses the cells where that layer is above 0.5.",
+      check: (v, key, op, node) => {
+        if (!Object.keys(v).length) return {};
+        if (typeof v.layer !== 'string') fail('setting_type', `drain must be { layer: 'name' }, got ${JSON.stringify(v)}.`, { node, op: op.name });
+        return { layer: v.layer };
+      },
+    },
+    sea: {
+      type: 'object', default: {}, doc: "An open sea: in the cells a layer weights (0..1, a band along the open edges) the water is drawn toward the sea's level (and with waves, its flow) at rate per second: { layer: 'sea', level: 0, tide: [range m, period s], phase: s, rate: 2, waves: { wind, heading (degrees), fetch, swell: [height, period, heading], seed } }. Tides rise and fall; waves run in, break and run up; pools fill and keep what the falling tide leaves.",
+      check: (v, key, op, node) => {
+        if (!Object.keys(v).length) return {};
+        const bad = m => fail('setting_type', `sea ${m} (node '${node}').`, { node, op: op.name });
+        if (typeof v.layer !== 'string') bad("needs layer: the name of the layer weighting the sea's band");
+        for (const k of Object.keys(v)) if (!['layer', 'level', 'tide', 'phase', 'rate', 'waves'].includes(k)) bad(`has no '${k}'`);
+        if (v.tide !== undefined && !(Array.isArray(v.tide) && v.tide.length === 2 && v.tide.every(Number.isFinite) && v.tide[1] > 0)) bad('tide must be [range (m), period (s)]');
+        return { layer: v.layer, level: v.level ?? 0, tide: v.tide ?? null, phase: v.phase ?? 0, rate: v.rate ?? 2, waves: v.waves ?? null };
+      },
+    },
+    foam: {
+      type: 'object', default: {}, doc: "Foam where the water breaks, carried with the flow and fading, written as layer 'foam' (0..1, the share of the surface white): { make: 1, life: 6, froude: [0.7, 1.4], slope: [0.25, 0.6] }. Each second a cell turns up to make of its surface white, by how far its Froude number is through froude (fast shallow sheets, swash, hydraulic jumps) and its surface slope through slope (bores, breaking fronts); foam fades by e every life seconds. {} is off.",
+      check: (v, key, op, node) => {
+        if (!Object.keys(v).length) return {};
+        const bad = m => fail('setting_type', `foam ${m} (node '${node}').`, { node, op: op.name });
+        for (const k of Object.keys(v)) if (!['make', 'life', 'froude', 'slope'].includes(k)) bad(`has no '${k}'`);
+        if (v.make !== undefined && !(Number.isFinite(v.make) && v.make >= 0)) bad('make must be >= 0 (per second)');
+        if (v.life !== undefined && !(Number.isFinite(v.life) && v.life > 0)) bad('life must be > 0 seconds');
+        for (const k of ['froude', 'slope']) if (v[k] !== undefined && !(Array.isArray(v[k]) && v[k].length === 2 && v[k].every(Number.isFinite) && v[k][1] > v[k][0])) bad(`${k} must be [from, to] with to > from`);
+        return { make: v.make ?? 1, life: v.life ?? 6, froude: v.froude ?? [0.7, 1.4], slope: v.slope ?? [0.25, 0.6] };
+      },
+    },
+    hold: {
+      type: 'object', default: {}, doc: "Cells held as still water at a level, as a lake or the sea the water runs into: { layer: 'pond', level: 0 } holds the cells where that layer is above 0.5. Water reaching them leaves the simulation.",
+      check: (v, key, op, node) => {
+        if (!Object.keys(v).length) return {};
+        if (typeof v.layer !== 'string' || !Number.isFinite(v.level)) fail('setting_type', `hold must be { layer: 'name', level: number }, got ${JSON.stringify(v)}.`, { node, op: op.name });
+        return { layer: v.layer, level: v.level };
+      },
+    },
+    obstacles: { type: 'string', default: '', doc: "A layer of obstacles' heights above the ground (buildings, walls, embankments; 0 open): added to the bed, so water flows round them and piles against them; detail.shallow.obstacleWet counts obstacle cells the water overtops." },
+    spill: {
+      type: 'object', default: {}, doc: "Where the water leaves over an edge (the brink of a fall or a weir), as points added to the result: { drop: 0.05, depth: 0.001, brink: 'solver' | 'critical' }. A wet cell (deeper than depth) whose bed falls by more than drop to the next cell its water flows into, and which is not itself on the face of a drop, gives a point at the middle of the edge it pours over, on the water's surface, with attributes dir (the flow's direction, x 0 z), out (the way over the edge), speed (m/s), depth (m), q (the flow over the edge per metre, m^2/s: q * dx summed over the points is the flow, m^3/s), drop (how far the bed falls, m) and cell. brink 'critical': speed and depth are the free overfall's (the flow passes critical depth just upstream and leaves the edge at 0.715 of it, Rouse 1936) rather than the brink cell's as solved, which over-speeds the sheet where the lip is worn round. detail.shallow.spill = { points, flow }. {} is off.",
+      check: (v, key, op, node) => {
+        if (!Object.keys(v).length) return {};
+        const bad = m => fail('setting_type', `spill ${m} (node '${node}').`, { node, op: op.name });
+        for (const k of Object.keys(v)) if (!['drop', 'depth', 'brink'].includes(k)) bad(`has no '${k}'`);
+        if (v.brink !== undefined && !['solver', 'critical'].includes(v.brink)) bad("brink must be 'solver' or 'critical'");
+        if (v.drop !== undefined && !(Number.isFinite(v.drop) && v.drop > 0)) bad('drop must be > 0 metres');
+        if (v.depth !== undefined && !(Number.isFinite(v.depth) && v.depth >= 0)) bad('depth must be >= 0 metres');
+        return { drop: v.drop ?? 0.05, depth: v.depth ?? 1e-3, brink: v.brink ?? 'solver' };
+      },
+    },
+    order: { type: 'enum', values: [1, 2], default: 2, doc: '2: second-order reconstruction and time steps (sharper waves and fronts, 5 GPU passes a substep). 1: the original first-order scheme (1 pass, smears waves).' },
+    manning: { type: 'number', default: 0.03, min: 0, max: 1, doc: "Manning's roughness n in s/m^(1/3): 0 is frictionless, 0.03 a natural channel, 0.1 dense brush." },
+    dry: { type: 'number', default: 1e-4, min: 1e-7, max: 0.1, doc: 'Depth in metres below which a cell holds no momentum. Larger stops thin sheets sooner and holds fronts back (2 mm, the original demo value, costs a dam-break front about 10%).' },
+  },
+  reads: ['field: height, water, u?, v?'], writes: ['field: water, u, v, speed, foam?', 'points (with spill): P, dir, out, speed, depth, q, drop, cell', 'detail.shallow'],
+  example: "g.shallow('flood', lake, { seconds: 5, manning: 0.03 })",
+  pitfalls: [
+    'The edges of the field are walls: water piles up against them.',
+    'Thin fronts run behind the exact ones, more so with coarse cells: a dam break 1 m deep with dx 0.05 puts its 1 cm front at 5.08 m after 1 s instead of 5.32 m (order 1: 4.3 m). Use 10 or more cells across the depth scale you care about.',
+    'Water thinner than dry (0.1 mm) carries no momentum, so very thin sheets stop.',
+    'Speeds are capped at 22 m/s.',
+    'detail.shallow.volume and volume0 (m^3) show the water kept: the scheme conserves it exactly apart from rounding, plus detail.shallow.inflow from sources, minus detail.shallow.drained (what held cells took out, m^3); drainRate is what they took in the last second (m^3/s: the outflow once the flow is steady).',
+    'To reach a steady flow, run long enough for the water to travel the whole way and settle (minutes of simulated time for a garden stream).',
+    "spill finds every brink, a cascade's every step included: pick the one you want by its attributes (drop > 0.3, or a region). Choose drop above the bed's fall from one cell to the next anywhere the water only runs down a slope (dx times the slope). A brink across the grid at an angle is a staircase of cells; their q * dx still add up to the flow.",
+  ],
+  cook: async (ctx, [src], s) => {
+    const g = src.clone();
+    const [, f] = pickField(ctx, g, s.field);
+    if (!f.layers.has('height')) ctx.fail('missing_layer', "shallow needs the field's 'height' layer (the ground).", { hint: `Layers here: ${[...f.layers.keys()].join(', ')}. Add it in g.heightfield(..., { layers: { height: ... } }).` });
+    if (!f.layers.has('water')) f.addLayer('water');   // no water layer: the ground starts dry
+    const [nx, nz] = f.dims, n = nx * nz, dx = f.dx, h0 = f.layer('water');
+    // obstacles (buildings, walls, embankments): their height above the ground is added to the bed, so the water goes round
+    // them and piles against them (a cell's obstacle should be the most that stands on it: a thin wall still blocks)
+    let bed = f.layer('height');
+    if (s.obstacles) {
+      if (!f.layers.has(s.obstacles)) ctx.fail('missing_layer', `obstacles names the layer '${s.obstacles}', which the field does not have.`, { hint: `Layers here: ${[...f.layers.keys()].join(', ')}.` });
+      const ob = f.layer(s.obstacles); bed = Float32Array.from(bed, (b, i) => b + Math.max(0, ob[i]));
+      for (let i = 0; i < n; i++) if (ob[i] > 0 && h0[i] > 0) ctx.fail('water_in_obstacle', `Cell ${i} has water (${h0[i]} m) inside an obstacle.`, { hint: 'Start the water outside the obstacles.' });
+    }
+    const u0 = f.layers.get('u'), v0 = f.layers.get('v');
+    let hmax = 0, vol0 = 0, bmin = Infinity, bmax = -Infinity, umax = 0;
+    // the sea's highest level (tide and waves) sets how deep the water can get, for the time step
+    const seaTop = s.sea.layer ? s.sea.level + (s.sea.tide ? s.sea.tide[0] / 2 : 0) + (s.sea.waves ? 0.12 * (s.sea.waves.wind ?? 8) ** 2 / G + (s.sea.waves.swell?.[0] ?? 0) : 0) : -Infinity;
+    for (let i = 0; i < n; i++) {
+      if (h0[i] < 0) ctx.fail('setting_range', `The water layer is negative (${h0[i]}) at cell ${i}.`, { hint: "Clamp it: water: 'max(level - height, 0)'." });
+      hmax = Math.max(hmax, h0[i]); vol0 += h0[i]; bmin = Math.min(bmin, bed[i]); bmax = Math.max(bmax, bed[i]);
+      if (u0 || v0) umax = Math.max(umax, Math.hypot(u0?.[i] ?? 0, v0?.[i] ?? 0));
+    }
+    vol0 *= dx * dx;
+    if (s.sea.layer) hmax = Math.max(hmax, seaTop - bmin);
+    // fastest signal: a dam-break front moves at 2 sqrt(g h); falling down the ground adds sqrt(2 g drop); the solver caps speed
+    const c = Math.max(Math.min(2 * Math.sqrt(G * hmax) + Math.sqrt(2 * G * (bmax - bmin)) + umax, VMAX + Math.sqrt(G * (hmax + bmax - bmin))), 1e-6);
+    // per axis: the four faces together keep depths positive (first order: sum under 1; second order: sum under 1/2)
+    const limit = s.order === 2 ? 0.25 : 0.4;
+    let sub = s.substeps;
+    const even = s.order === 1;
+    if (sub === 0) { sub = Math.max(even ? 2 : 1, Math.ceil(c / (limit * dx * s.fps))); if (even) sub += sub % 2; }
+    else if (even && sub % 2) ctx.fail('setting_range', `with order 1, substeps must be even (the solver alternates two buffers), got ${sub}.`, { hint: `Use ${sub + 1}, or 0 to choose automatically.` });
+    const courant = c / (s.fps * sub * dx);
+    if (courant > limit + 1e-9) {
+      const need = Math.ceil(c / (limit * dx * s.fps));
+      const needed = even ? need + (need % 2) : need;
+      ctx.fail('unstable_settings', `The time step is too long for dx = ${dx}: water could move ${courant.toFixed(2)} of a cell per substep (limit ${limit} at order ${s.order}).`, { hint: `Use substeps >= ${needed} at fps ${s.fps}, or 0 to choose automatically.`, details: { courant: +courant.toFixed(3), waveSpeed: +c.toFixed(2), substepsNeeded: needed } });
+    }
+
+    // sources: each one's flow spread evenly over the cells whose centres lie in its disc
+    const cx = i => f.origin[0] + ((i % nx) + 0.5) * dx, cz = i => f.origin[2] + (Math.floor(i / nx) + 0.5) * dx;
+    let source = null;
+    for (const e of s.sources) {
+      const cells = [];
+      for (let i = 0; i < n; i++) if (Math.hypot(cx(i) - e.at[0], cz(i) - e.at[1]) <= e.radius) cells.push(i);
+      if (!cells.length) ctx.fail('setting_range', `The source at (${e.at.join(', ')}) with radius ${e.radius} covers no cell centre of the field.`, { hint: `Cells are ${dx} m; use a radius of at least ${(dx * 0.75).toFixed(3)} and a centre inside the field.` });
+      source ??= new Float32Array(n);
+      for (const i of cells) source[i] += e.flow / (cells.length * dx * dx);
+    }
+    // rain: mm per hour over every cell, times the rain layer if there is one
+    let rainTotal = 0;
+    if (s.rain > 0) {
+      const rate = s.rain / 1000 / 3600, mult = s.rainLayer ? (f.layers.has(s.rainLayer) ? f.layer(s.rainLayer) : ctx.fail('missing_layer', `rainLayer names '${s.rainLayer}', which the field does not have.`, { hint: `Layers here: ${[...f.layers.keys()].join(', ')}.` })) : null;
+      source ??= new Float32Array(n);
+      for (let i = 0; i < n; i++) { const r = rate * (mult ? Math.max(mult[i], 0) : 1); source[i] += r; rainTotal += r * dx * dx; }
+    }
+    // held cells: their depth is kept at level - ground; drains are held empty
+    let hold = null, heldCells = 0;
+    const layerOf = (what, name) => f.layers.has(name) ? f.layer(name) : ctx.fail('missing_layer', `${what} names the layer '${name}', which the field does not have.`, { hint: `Layers here: ${[...f.layers.keys()].join(', ')}.` });
+    if (s.hold.layer) {
+      const m = layerOf('hold', s.hold.layer);
+      hold = new Float32Array(n).fill(-1);
+      for (let i = 0; i < n; i++) if (m[i] > 0.5) { hold[i] = Math.max(s.hold.level - bed[i], 0); heldCells++; }
+    }
+    if (s.drain.layer) {
+      const m = layerOf('drain', s.drain.layer);
+      hold ??= new Float32Array(n).fill(-1);
+      for (let i = 0; i < n; i++) if (m[i] > 0.5) { if (hold[i] < 0) heldCells++; hold[i] = 0; }
+    }
+    // the sea: its band, its level over time (the tide), and its waves (an ocean, sampled in the solver on the GPU)
+    let sea = null, seaLevelAt = null, seaCells = 0;
+    if (s.sea.layer) {
+      const wgt = layerOf('sea', s.sea.layer), weight = new Float32Array(n);
+      for (let i = 0; i < n; i++) { weight[i] = Math.min(1, Math.max(0, wgt[i])); if (weight[i] > 0) seaCells++; }
+      if (!seaCells) ctx.fail('setting_range', `The sea layer '${s.sea.layer}' weights no cell.`, { hint: 'Give the band along the open edges a weight of 1, fading inward.' });
+      seaLevelAt = t => s.sea.level + (s.sea.tide ? s.sea.tide[0] / 2 * Math.sin(2 * Math.PI * (t + s.sea.phase) / s.sea.tide[1]) : 0);
+      sea = { weight, mean: seaLevelAt(0), rate: s.sea.rate };
+      if (s.sea.waves) {
+        const { createOcean } = await import('../solvers/ocean.js'), { vec2: v2, sqrt: sq, max: mx } = await import('three/tsl'), W = s.sea.waves, deg = Math.PI / 180;
+        const ocean = createOcean({ wind: W.wind ?? 8, heading: (W.heading ?? 0) * deg, fetch: W.fetch ?? 20000, swell: W.swell ? { height: W.swell[0], period: W.swell[1], heading: W.swell[2] * deg } : undefined, seed: W.seed ?? 1, choppiness: 0 });
+        const dir = [Math.cos((W.heading ?? 0) * deg), Math.sin((W.heading ?? 0) * deg)];
+        sea.level = (xz, t) => ocean.tsl.height(xz, t);
+        // a wave coming in: shallow-water theory's flow under its crest, u = eta sqrt(g / h), along its heading
+        sea.velocity = (xz, t, hT) => { const e = ocean.tsl.height(xz, t), u = e.mul(sq(mx(hT, 0.05).reciprocal().mul(G))); return v2(u.mul(dir[0]), u.mul(dir[1])); };
+        sea.stats = ocean.stats;
+      }
+    }
+    const steps = Math.round(s.seconds * s.fps);
+    let h = h0, hu = null, hv = null, foam = null, drained = 0, drainedBefore = null, recorded = null;
+    const foamOn = Object.keys(s.foam).length > 0;
+    if (steps > 0) {
+      const gpu = await ctx.gpu();
+      const { createSWE } = await import('../solvers/swe.js');
+      const q = k => (u0 || v0) ? Float32Array.from({ length: n }, (_, i) => (k === 0 ? u0?.[i] ?? 0 : v0?.[i] ?? 0) * h0[i]) : null;
+      const sim = createSWE(gpu.renderer, { nx, nz, dx, bed, water: h0, hu: q(0), hv: q(1), manning: s.manning, dry: s.dry, order: s.order, source, hold, record: s.record, sea, origin: [f.origin[0], f.origin[2]], foam: foamOn ? s.foam : null });
+      await trapGpuErrors(gpu, 'the shallow-water solver', async () => {
+        for (let k = 0; k < steps; k++) {
+          if (hold && k === steps - s.fps) drainedBefore = await sim.drainedTotal();   // one second before the end
+          if (sea) sim.U.seaLevel.value = seaLevelAt(k / s.fps);
+          sim.step(1 / s.fps, sub);
+          if (k % 30 === 29) await settle(gpu);
+        }
+        ({ h, hu, hv, foam = null } = await sim.readback());
+        if (hold) drained = await sim.drainedTotal();
+        if (s.record) recorded = await sim.readRecord();
+      });
+    }
+    const u = new Float32Array(n), v = new Float32Array(n), speed = new Float32Array(n);
+    let vol = 0;
+    for (let i = 0; i < n; i++) {
+      vol += h[i];
+      if (hu && h[i] > s.dry) { u[i] = hu[i] / h[i]; v[i] = hv[i] / h[i]; }
+      else if (!hu) { u[i] = u0?.[i] ?? 0; v[i] = v0?.[i] ?? 0; }
+      speed[i] = Math.hypot(u[i], v[i]);
+      if (!Number.isFinite(h[i]) || !Number.isFinite(speed[i])) ctx.fail('sim_diverged', `The water became ${h[i]} at cell ${i}.`, { hint: 'Use more substeps (or 0 for automatic).' });
+    }
+    f.setLayer('water', Float32Array.from(h));
+    f.setLayer('u', u); f.setLayer('v', v); f.setLayer('speed', speed);
+    if (foamOn) f.setLayer('foam', foam ?? new Float32Array(n));
+    if (s.record) { f.setLayer('wetTime', recorded?.wet ?? new Float32Array(n)); f.setLayer('runLength', recorded?.run ?? new Float32Array(n)); }
+    let spilled = null;
+    if (s.spill.drop) {
+      if (g.pointCount > 0) ctx.fail('setting_range', 'spill adds points to the result, but the input already has points.', { hint: 'Blast the points first (or sample the field), or take the spill from a field without points.' });
+      const { spillPoints } = await import('../solvers/swe.js');
+      spilled = spillPoints({ nx, nz, dx, origin: [f.origin[0], f.origin[2]], bed, h, u, v, drop: s.spill.drop, depth: s.spill.depth, brink: s.spill.brink });
+      const m = spilled.points.length, P = new Float32Array(m * 3), dir = new Float32Array(m * 3), out = new Float32Array(m * 3), attr = k => Float32Array.from(spilled.points, q => q[k]);
+      spilled.points.forEach((q, k) => { P.set([q.x, q.y, q.z], k * 3); dir.set([q.dir[0], 0, q.dir[1]], k * 3); out.set([q.out[0], 0, q.out[1]], k * 3); });
+      g.points.count = m; g.points.set('P', 'f32', 3, P); g.points.set('dir', 'f32', 3, dir); g.points.set('out', 'f32', 3, out);
+      for (const k of ['speed', 'depth', 'q', 'drop', 'cell']) g.points.set(k, 'f32', 1, attr(k));
+    }
+    g.detail.shallow = { seconds: steps / s.fps, fps: s.fps, order: s.order, substeps: sub, inflow: (s.sources.reduce((t, e) => t + e.flow, 0) + rainTotal) * steps / s.fps, rainInflow: rainTotal, held: hold ? heldCells : 0, courant: +courant.toFixed(4), waveSpeedBound: +c.toFixed(3), manning: s.manning, volume0: vol0, volume: vol * dx * dx, ...(hold ? { drained, drainRate: drainedBefore === null ? null : drained - drainedBefore } : {}) };
+    if (s.obstacles) { const ob = f.layer(s.obstacles); let wetOb = 0, cells = 0; for (let i = 0; i < n; i++) if (ob[i] > 0) { cells++; if (h[i] > 1e-3) wetOb++; } g.detail.shallow.obstacleCells = cells; g.detail.shallow.obstacleWet = wetOb; }
+    if (spilled) g.detail.shallow.spill = { points: spilled.points.length, flow: spilled.flow };
+    if (sea) g.detail.shallow.sea = { cells: seaCells, levelEnd: seaLevelAt(steps / s.fps), ...(sea.stats ? { Hs: sea.stats.Hs, Tp: sea.stats.Tp } : {}) };
+    return g;
+  },
+};
+
+export default [shallow];

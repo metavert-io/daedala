@@ -1,0 +1,179 @@
+# Security
+
+## Reporting a vulnerability
+
+Please report security problems privately, through GitHub's private vulnerability reporting: open the repository's
+**Security** tab and choose **Report a vulnerability**
+([direct link](https://github.com/metavert-io/daedala/security/advisories/new)). Do not open a public issue for them.
+
+Say what you found, which version or commit, how to reproduce it and what an attacker could do with it. The maintainers
+will acknowledge the report on the advisory, keep you informed while it is fixed, and credit you in the advisory unless
+you ask not to be named.
+
+Daedala is at version 0.x: fixes go into the latest release only.
+
+## What Daedala trusts
+
+Daedala runs on your machine with your permissions. Its security model, in plain words:
+
+- **Projects are trusted one by one.** A project's scenes, its own plugins (its `plugins/` folder, or the folder itself
+  when its `package.json` says it is a plugin) and the commands in its `daedala.json` (`cli`, the bakes' `run`,
+  `page.build`, `page.shot`, `page.run`, `page.dev`) run only in a project you trust on this machine. A folder is a
+  project whether or not it has a `daedala.json`: the project a file belongs to is the deepest folder holding it that has
+  a `daedala.json`, a `package.json` or a `daedala.plugins.json`, is in your registry, or that you trusted by hand.
+  - A project nested in another (its own `daedala.json`, `package.json` or lockfile, or registered on its own) and a
+    package installed under one (anything in `node_modules/<name>`) are projects of their own: the enclosing project's
+    trust never covers them, since what they run was never in what you trusted. A folder in a trusted project's
+    `plugins/` is that project's own plugin, covered by its trust, unless it has a `daedala.json` of its own.
+  - One check decides, wherever the code comes from (a command, the console, an agent): before Daedala imports a scene
+    or a project's own plugin, or runs a bake, a page build or a page shot, it looks at where that file really is
+    (links followed) and requires the project there to be trusted.
+  - A file in no project at all never runs through the console or an agent. On the command line it runs only when you
+    say so, with `--allow-loose` (or when you trust the folder that holds it: `daedala project trust <dir>`).
+  - A program that imports Daedala itself (a bake script, your own script) is yours: what it loads is up to it.
+  - A project you make with `daedala init` (or `init --manifest`), or add by hand with `daedala project add <dir>`, is
+    trusted as you make or add it.
+  - A project found by `daedala project discover` (with or without `--add`), or cloned or copied from elsewhere, is not.
+    You can list it and read its manifest and README, but nothing of it is imported or run: not by `find`, `describe`,
+    `catalog` or `doctor`, not by a cook, a bake or a page build, not by the console or an agent. `daedala project trust
+    <dir>` first shows exactly what will run, then trusts it; the console asks in a dialog that lists the same.
+  - Trust is recorded in `~/.daedala/projects.trust.json` by the project's real path, with a fingerprint of what it
+    runs: those commands as they are written, its scene globs and the list of its own plugins. When that changes (a
+    pull adds a bake, a plugin folder appears), the project runs nothing until you trust it again. Editing a scene or a
+    plugin's code does not change the fingerprint: they are the project's code, and the fingerprint is what runs, not
+    what that code does in turn (package.json scripts, a bundler's config).
+  - Daedala's own examples (the built-in projects it registers the first time it lists your projects) and its test
+    scenes are trusted as part of the install: Daedala's folder, its `examples/` and its `test/`, nothing else put in
+    it. A git worktree of a trusted project is trusted while it runs the same things; a worktree counts only when git
+    made it (its `.git` file and the repository's `worktrees/` entry point at each other), never because a `.git` file
+    says so.
+- **Scenes are code.** A scene is a JavaScript or TypeScript module; cooking it runs it, and the code ops (`wrangle`,
+  `fieldwrangle`, `generate`, `kernel`) run the functions it contains. Trust only projects whose scenes you would run as
+  programs.
+- **A project's commands are its own.** A trusted project's bakes and page commands run as shell commands, as written.
+  What Daedala adds to them (a bake's extra arguments, `page.shot`'s URL and file, the command line the console passes
+  to a project's `cli`) reaches them as arguments or environment variables, never as shell text; on Windows, where
+  cmd.exe cannot be given them safely, a command that needs them is refused.
+- **Plugins are code with full access.** A plugin's ops run in the same process as everything else. Daedala never
+  installs a plugin from a scene: `daedala plugin add` pins it (a commit, an exact version or a path), hashes every file,
+  and shows what it contributes, looked at in a separate Node process that may read only the plugin's own files, may not
+  write, start programs or see your environment (Node's permission model: a seatbelt, not a sandbox; the network stays
+  open, and the review says so). Trusting it is a separate, explicit step, recorded per machine. A plugin whose files
+  change afterwards (an update, a pull, an edit) is refused until you trust it again, and `daedala plugin trust` first
+  says which files changed. A pinned plugin may hold no symbolic link that leads out of its files (nor be one, nor sit
+  in a linked folder of a repository), its entry, page modules and checks must be files its hash covers, and its code may
+  import only its own hashed files, Daedala, and npm dependencies by name; its npm dependencies are outside its hash, as
+  they are outside npm's own lockfile review. Reviewing an npm plugin installs a copy in a private temporary folder: the
+  project's `package.json` and `node_modules` change only when you trust it. Describing a project's own plugins runs them,
+  so it waits until the project is trusted.
+  `daedala plugin install` checks every lockfile entry before fetching anything, and does not fetch repositories on
+  this machine (`file://`) that a lockfile names. A project's own `plugins/` folder is the project's code: it loads when
+  the project is trusted.
+- **The MCP server** (`daedala mcp`) speaks over stdio to the agent that started it. It works inside a root (`--root
+  <dir>`, else the project holding the working folder, else the working folder): every path a call names must stay
+  inside it, and nothing outside it (links followed) is imported or run, whatever path led there; a project above the
+  root lends it no plugins; and it works from the root even when started elsewhere. What Daedala reads and writes for a
+  call stays inside the root too, links followed: the project's params file, its plugin lockfile and the plugins it names
+  by a path or finds in a `node_modules` folder (one outside the root is not looked at, hashed or loaded), and everything
+  in its `.daedala` folder (the cache, the log, graph snapshots, outputs.json). It runs only its actions (scenes,
+  project reading inside the root, bakes, logs, cache, params, catalog, listing and testing plugins), and nothing through
+  it adds, installs or trusts a plugin (adding one runs its code to describe it), trusts or adds a project, answers yes
+  for you, starts the console or makes a project. Trusting stays your act, in your terminal or the console.
+
+## The console
+
+`daedala console` serves a web app for your projects. Anyone who can use it can cook scenes and run bakes, which is the
+same as running commands as you, so it is locked down by default:
+
+- **This machine only, by default.** It listens on 127.0.0.1 (port 4430) unless you pass `--listen`.
+- **Pairing, no passwords.** A browser signs in by typing a pairing code that `daedala console pair` (or Enter in the
+  console's terminal) prints: 8 letters and digits, good once, for 10 minutes. `daedala console url` prints a one-time
+  sign-in link instead, its code in the link's `#fragment` (which browsers never send to a server, a proxy or a log),
+  also good once, for 10 minutes. The console prints a live code at start only on a terminal: run as a service, whose
+  output goes to a log, it says to run `daedala console pair`. Wrong codes are limited per client (behind a proxy, the
+  address the proxy added: the last in `X-Forwarded-For`), and in total (200 in 10 minutes); the machine the console runs
+  on is never locked out by wrong codes sent through the proxy or from elsewhere.
+- **Sessions: a cookie and a key.** Each browser gets a session cookie (HttpOnly, SameSite=Strict) and a key that the
+  console's own pages keep in their storage and send with every request. A cookie belongs to a host name, not a port, so
+  every other server on `localhost` (a project's dev server, another user's) receives the console's cookie; on its own
+  it opens nothing but project thumbnails. `daedala console devices` lists the signed-in browsers and `revoke` signs one
+  out.
+- **The token.** The console's token lives in `~/.daedala/console.json` (or `$DAEDALA_HOME`), readable only by you
+  (mode 0600, in a 0700 folder). Scripts send it as `Authorization: Bearer`. It is never put in a URL or on a command
+  line (`daedala console --open` opens a one-time link through a private file), and it is masked everywhere it is shown.
+  `daedala console rotate` makes a new token and signs every browser out.
+- **Every request is checked.** Its Host must be one of the console's own names or one you allowed (against DNS
+  rebinding). An API call's Origin must be the very origin the request was addressed to, or the public URL's, exactly;
+  calls from another site or another origin of this host are refused (when the request's scheme is known, the Origin's
+  must match it), and so is a request that changes something without an Origin header (against cross-site request
+  forgery). Behind a reverse proxy, `X-Forwarded-For` and
+  `X-Forwarded-Proto` are believed only from a proxy on this machine, and only when one is configured.
+- **Nothing of an untrusted project runs.** The console lists it and shows its manifest, and asks you to trust it (a
+  styled dialog with what it runs) before it cooks, bakes, builds or serves anything of it.
+- **Project pages on another origin.** Projects' built pages are served on a separate port, so a page's scripts can
+  never use the console's session or call its API. A page opens from the console (View): the console builds it first
+  when it is out of date (opening a page's address never builds or bakes anything), only when you pressed View in the
+  console (a link from another site to the console's `/open/<project>` shows where the page stands and waits for its
+  button), and hands that browser a one-time
+  ticket for that page alone, in the link's `#fragment`, which the page address's own page posts back; the page's
+  session cookie is SameSite=Strict, so a link from another site, or a page on another port of this host, does not carry
+  it. Only trusted projects' pages are served; no page may be framed; the page address lists no
+  projects and says nothing of their builds; a page's files are served only from its built folder (and data a bake wrote
+  in its public folder), checked on their real paths (no dot files, no links out). Pages of trusted projects share that
+  one origin, so a page could read another trusted project's page that the same browser has opened; projects you have
+  not trusted never get there.
+- **Server mode is opt-in.** `--listen 0.0.0.0` (or one of the machine's addresses) lets other machines reach it. Over
+  plain HTTP the console warns that sessions can be read on the network: put an HTTPS reverse proxy in front (Caddy,
+  nginx, a tunnel, a private network's own HTTPS) and give its address with `--public-url` (and `--public-view-url` for
+  the pages), or pass `--tls-cert` and `--tls-key`. Do not expose the console to the open internet.
+
+## Daedala's own files
+
+`~/.daedala` (or `$DAEDALA_HOME`, or `$XDG_DATA_HOME/daedala`) is private to you: the folder 0700, and the console's
+token and sessions, the registry and both trust stores 0600. A home an older version left readable by others is made
+private again the next time Daedala writes to it. Cache files, glTF models, streamed caches and lockfiles from a project
+are read with bounds checked before anything is allocated, and without reading anything outside the project. A glTF
+accessor is bounded by the bytes behind it (one with no data at all, which stands for zeros, by a small fixed cap), and
+a model makes at most 16.7 million triangles.
+
+What Daedala keeps for a project, and the files it reads from one on its own account, go through one check that looks at
+where each really is (links followed) before it is opened: the params file (a plain file inside the project, never a
+link), the plugin lockfile, and the project's `.daedala` folder with its cache, cache index, run log, graph snapshots and
+outputs record. A link that leads out of the project is not followed, so a project from elsewhere cannot make Daedala
+read, write or delete a file outside it (another project's log, your token) by shipping a link. One exception, for your
+own layout: a project you trust may keep its `.daedala` folder (or its cache) on another disk through a link you made;
+Daedala follows it on the command line and in the console, and through MCP only when it stays inside the server's root.
+A cache file that is itself a link is never read.
+
+## Upgrading from an earlier build
+
+- **Your projects stay trusted.** The first time this version runs, every project already in your registry (and the git
+  worktrees listed under them) is recorded as trusted, as it is then: you added those before project trust existed.
+  Projects registered after that by discovery are not.
+- **Browsers sign in once more.** Sessions from an older console have no key: sign each browser in again with
+  `daedala console pair` (or `daedala console url`'s one-time link). Links with the token in them (`/login?token=`) no
+  longer sign anyone in.
+- **A project whose own commands changed since** (a bake added, say) asks to be trusted again before it runs.
+- **A folder with its own `package.json` inside a project is its own project.** Scenes kept in such a folder (a `web/`
+  page's folder, say, or a `scenes/` folder with a `package.json` of its own) need that folder trusted too: `daedala
+  project trust <folder>`. Files under `node_modules` never run as a project's scenes.
+- **Links out of a project's files.** A params file that is a link, a lockfile or `.daedala` contents that lead out of
+  an untrusted project, and anything outside an MCP server's root, are refused with an error saying which file and
+  where it leads. A trusted project's `.daedala` (or `.daedala/cache`) linked to another disk keeps working outside MCP.
+
+## Supply chain
+
+Daedala's runtime dependencies are pinned to exact versions in `package.json` and `package-lock.json`. Daedala is not
+published to the npm registry: install it from this GitHub repository. A package called `daedala` on the npm registry
+is not this project unless this README says so.
+
+- **Install scripts.** Three dependencies run install scripts: `webgpu` (Dawn, for the GPU solvers in Node) fetches the
+  prebuilt native library for your platform, and `esbuild` and `fsevents` (macOS only), which come with `vite` for
+  building pages, install their native binaries. `npm install --ignore-scripts` skips them; the GPU solvers then have no
+  adapter (`daedala doctor` says so) and pages cannot be built, and everything else works. Their own dependencies are
+  pinned in `package-lock.json` for an install from this repository.
+- **New projects.** `daedala init` in an installed copy writes a dependency on this repository pinned to the release's
+  tag (`github:metavert-io/daedala#v<version>`), never the moving default branch.
+- **The console's built files.** `dist/console` is built from `console/` and committed. To check it matches the source:
+  `cd console && npm ci && npm run build`, then `git diff --exit-code ../dist/console`.
+- **Plugins from npm** are installed with `--ignore-scripts`, so fetching one runs none of its code.

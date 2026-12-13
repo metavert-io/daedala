@@ -1,0 +1,185 @@
+// The liquid with the other water: shallow water handing volume back and forth across a region's sides (kept exactly), and a
+// region at sea following the waves (the sea's orbital velocity and level at its sides).
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { getGpu } from '../../src/index.js';
+
+let gpuReason = null;
+try { await getGpu(); } catch (e) { gpuReason = `no WebGPU here: ${e.message}`; }
+
+async function channel(still) {
+  const { createLiquid } = await import('../../src/solvers/liquid.js');
+  const { createSWE } = await import('../../src/solvers/swe.js');
+  const { coupleShallow } = await import('../../src/solvers/liquid-swe.js');
+  const gpu = await getGpu();
+  // a channel 6 m x 1.2 m (cells 0.1 m), water 0.3 m deep behind a dam at x = 1.5 (or everywhere, still); the region from
+  // x = 2.5 to 3.5, z = -0.5 to 0.5
+  const dxs = 0.1, SNX = 60, SNZ = 12, origin = [0, -0.6];
+  const bed = new Float32Array(SNX * SNZ), water = new Float32Array(SNX * SNZ);
+  for (let k = 0; k < SNZ; k++) for (let i = 0; i < SNX; i++) water[k * SNX + i] = (i + 0.5) * dxs < 1.5 || still ? 0.3 : 0;
+  const swe = createSWE(gpu.renderer, { nx: SNX, nz: SNZ, dx: dxs, bed, water, manning: 0, order: 2, dry: 1e-4, origin });
+  const liquid = createLiquid(gpu.renderer, { nx: 20, ny: 16, nz: 20, dx: 0.05, origin: [2.5, 0, -0.5], particles: 300000, iterations: 10 });
+  const cp = coupleShallow(gpu.renderer, liquid, swe, { origin, bed });
+  return { gpu, swe, liquid, cp, SNX, SNZ, dxs };
+}
+
+test('shallow water through a liquid region: the volume is kept, water passes, and the footprint goes back', { skip: gpuReason ?? false }, async () => {
+  const { swe, liquid, cp, SNX, SNZ, dxs } = await channel(false);
+  cp.claim();
+  const v0 = await cp.volumes();
+  let worst = 0;
+  for (let f = 0; f < 150; f++) {
+    liquid.step(1 / 60, 'auto'); cp.exchange(1 / 60); swe.step(1 / 60, 8);
+    if (f % 30 === 29) { const v = await cp.volumes(); worst = Math.max(worst, Math.abs(v.total - v0.total) / v0.total); }
+  }
+  const mid = await cp.volumes();
+  assert.ok(mid.liquid > 0.05, `the region holds water: ${mid.liquid}`);
+  const w = await swe.readback(); let beyond = 0; for (let k = 0; k < SNZ; k++) for (let i = 36; i < SNX; i++) beyond += w.h[k * SNX + i] * dxs * dxs;
+  assert.ok(beyond > 0.05, `water came out the far side: ${beyond} m^3`);
+  assert.ok(worst < 1e-5, `volume kept to ${worst}`);
+  cp.retire();
+  const v1 = await cp.volumes();
+  assert.equal(v1.liquid, 0);
+  assert.ok(Math.abs(v1.total - v0.total) / v0.total < 1e-5, `after retiring: ${v1.total} vs ${v0.total}`);
+});
+
+test('still shallow water stays still round a liquid region', { skip: gpuReason ?? false }, async () => {
+  const { swe, liquid, cp, SNX, SNZ } = await channel(true);
+  cp.claim();
+  for (let f = 0; f < 90; f++) { liquid.step(1 / 60, 'auto'); cp.exchange(1 / 60); swe.step(1 / 60, 8); }
+  const w = await swe.readback(), st = await liquid.stats();
+  let um = 0; for (let c = 0; c < SNX * SNZ; c++) if (w.h[c] > 1e-3 && w.h[c] < 100) um = Math.max(um, Math.hypot(w.hu[c], w.hv[c]) / w.h[c]);
+  assert.ok(um < 0.05, `shallow water still: ${um} m/s`);
+  // (which particles the hand-off takes away is decided by a race on the GPU, so a single one may twitch: judge the many)
+  const { pos, vel } = await liquid.readback(), sp = [];
+  for (let i = 0; i < liquid.NP; i++) if (pos[i * 4 + 3] > 0.5) sp.push(Math.hypot(vel[i * 4], vel[i * 4 + 1], vel[i * 4 + 2]));
+  sp.sort((a, b) => a - b);
+  assert.ok(sp[Math.floor(sp.length * 0.99)] < 0.03 && st.maxSpeed < 0.2, `liquid still: 99 % under ${sp[Math.floor(sp.length * 0.99)]} m/s, fastest ${st.maxSpeed}`);
+});
+
+test('a liquid region at sea follows the waves: its level and its velocity', { skip: gpuReason ?? false }, async () => {
+  const { createLiquid } = await import('../../src/solvers/liquid.js');
+  const { createOcean } = await import('../../src/solvers/ocean.js');
+  const { coupleOcean } = await import('../../src/solvers/liquid-ocean.js');
+  const gpu = await getGpu();
+  // a swell 0.3 m high, period 3 s, in water 1 m deep (wavelength 8.7 m); a box 2 m across in it
+  const ocean = createOcean({ wind: 0.5, fetch: 1000, depth: 1, swell: { height: 0.3, period: 3, heading: 0 }, seed: 1 });
+  const dx = 0.0625, N = 32, NY = 24, origin = [-1, 0, -1];
+  const liquid = createLiquid(gpu.renderer, { nx: N, ny: NY, nz: N, dx, origin, particles: 200000, iterations: 10, sides: { x0: 'flow', x1: 'flow', z0: 'flow', z1: 'flow' } });
+  const sea = coupleOcean(gpu.renderer, liquid, ocean, { level: 1 });
+  sea.fillToSea();
+  const surf = (g, i, k) => { let top = -1; for (let j = NY - 1; j >= 0; j--) if (g.info[(i + N * (j + NY * k)) * 4 + 1] === 1) { top = j; break; } const a = g.info[(i + N * (top + NY * k)) * 4], b = g.info[(i + N * (top + 1 + NY * k)) * 4]; return (top + 0.5 + Math.min(1, Math.max(0, (a - 0.5) / Math.max(a - b, 1e-6)))) * dx; };
+  let e2 = 0, s2 = 0, ve = 0, vs = 0;
+  const { FD, FO } = liquid.faceLayout, ci = 16, cj = 9, ck = 16;   // near the centre, 0.4 m under the mean level
+  for (let f = 0; f < 300; f++) {
+    liquid.step(1 / 60, 'auto');
+    if (f % 6 === 5 && f > 120) {
+      const t = (f + 1) / 60, g = await liquid.readGrid(), x = origin[0] + (ci + 0.5) * dx, z = origin[2] + (ck + 0.5) * dx;
+      e2 += (surf(g, ci, ck) - 1 - ocean.heightAt(x, z, t)) ** 2; s2 += ocean.heightAt(x, z, t) ** 2;
+      const u = (g.faces[(FO[0] + ci + FD[0][0] * (cj + FD[0][1] * ck)) * 4] + g.faces[(FO[0] + ci + 1 + FD[0][0] * (cj + FD[0][1] * ck)) * 4]) / 2, uo = ocean.velocityAt(x, (cj + 0.5) * dx - 1, z, t)[0];
+      ve += (u - uo) ** 2; vs += uo ** 2;
+    }
+  }
+  const surfErr = Math.sqrt(e2 / s2), velErr = Math.sqrt(ve / vs);
+  assert.ok(surfErr < 0.45, `surface off the sea's by ${surfErr.toFixed(3)} of the wave's size`);
+  assert.ok(velErr < 0.3, `velocity off the sea's by ${velErr.toFixed(3)} of its size`);
+});
+
+test('the sea at a finite depth moves the whole water column: cosh along, sinh up (CPU and TSL agree)', { skip: gpuReason ?? false }, async () => {
+  const { createOcean } = await import('../../src/solvers/ocean.js');
+  const { Fn, instancedArray, instanceIndex, vec4, float } = await import('three/tsl');
+  const gpu = await getGpu();
+  const ocean = createOcean({ wind: 0.5, fetch: 1000, depth: 2, swell: { height: 0.4, period: 5, heading: 0.3 }, seed: 4 });
+  const pts = [[0.3, -0.2, 1.1], [2.5, -1.5, -0.7], [-1.2, -1.95, 3.3]], t = 1.7;
+  const at = instancedArray(Float32Array.from(pts.flatMap(p => [...p, 0])), 'vec4').toReadOnly(), out = instancedArray(pts.length, 'vec4');
+  gpu.renderer.compute(Fn(() => { out.element(instanceIndex).assign(vec4(ocean.tsl.velocity(at.element(instanceIndex).xyz, float(t)), 0)); })().compute(pts.length));
+  const got = new Float32Array(await gpu.renderer.getArrayBufferAsync(out.value));
+  pts.forEach((p, q) => { const v = ocean.velocityAt(...p, t); for (let c = 0; c < 3; c++) assert.ok(Math.abs(v[c] - got[q * 4 + c]) < 2e-3, `point ${q} component ${c}: CPU ${v[c]} GPU ${got[q * 4 + c]}`); });
+  // near the bed the flow along is still most of the surface's (shallow-ish water), not the deep-water fall-off
+  const top = Math.hypot(...ocean.velocityAt(0, -0.05, 0, 0.2).filter((_, c) => c !== 1)), bed = Math.hypot(...ocean.velocityAt(0, -1.98, 0, 0.2).filter((_, c) => c !== 1));
+  assert.ok(bed > 0.5 * top, `along at the bed ${bed}, near the surface ${top}`);
+});
+
+test('a region at sea can be moved: the band follows the box', { skip: gpuReason ?? false }, async () => {
+  const { createLiquid } = await import('../../src/solvers/liquid.js');
+  const { createOcean } = await import('../../src/solvers/ocean.js');
+  const { coupleOcean } = await import('../../src/solvers/liquid-ocean.js');
+  const gpu = await getGpu();
+  const ocean = createOcean({ wind: 0.5, fetch: 1000, depth: 1, swell: { height: 0.3, period: 3, heading: 0 }, seed: 1 });
+  const liquid = createLiquid(gpu.renderer, { nx: 16, ny: 20, nz: 16, dx: 0.0625, origin: [-0.5, 0, -0.5], particles: 80000, iterations: 6, sides: { x0: 'flow', x1: 'flow', z0: 'flow', z1: 'flow' } });
+  const sea = coupleOcean(gpu.renderer, liquid, ocean, { level: 0.8 });
+  sea.fillToSea();
+  for (let f = 0; f < 20; f++) liquid.step(1 / 60, 'auto');
+  liquid.relocate([3.5, 0, 2.5]);
+  for (let f = 0; f < 90; f++) liquid.step(1 / 60, 'auto');   // the band tops the empty box up to the sea where it now is
+  const { pos } = await liquid.readback(); let n = 0, out = 0;
+  for (let i = 0; i < liquid.NP; i++) if (pos[i * 4 + 3] > 0.5) { n++; if (pos[i * 4] < 3.5 || pos[i * 4] > 4.5 || pos[i * 4 + 2] < 2.5 || pos[i * 4 + 2] > 3.5) out++; }
+  assert.ok(n > 2000 && out === 0, `${n} particles where the box now is, ${out} outside it`);
+});
+
+test('wave sources: one wave and the open sea brought to a depth (shoaled, its phase kept at the anchor); CPU and TSL agree', { skip: gpuReason ?? false }, async () => {
+  const { regularWaves, openSea, biggestSets } = await import('../../src/solvers/liquid-ocean.js');
+  const { createOcean } = await import('../../src/solvers/ocean.js');
+  const { Fn, instancedArray, instanceIndex, vec4, float } = await import('three/tsl');
+  const gpu = await getGpu();
+  // one wave, 1 m high, 6 s, in 3 m of water: its wavelength from the dispersion relation (w^2 = g k tanh k d: 30.7 m), crest
+  // a half-height
+  const w = regularWaves({ height: 1, period: 6, depth: 3 });
+  assert.ok(Math.abs(w.w ** 2 - 9.81 * w.k * Math.tanh(w.k * 3)) < 1e-9 && Math.abs(w.wavelength - 30.72) < 0.02, `wavelength ${w.wavelength}`);
+  assert.ok(Math.abs(w.heightAt(0, 0, 0) - 0.5) < 1e-9);
+  // shoaling: a swell (about 8 s) from deep water into 3 m (kh about 0.45): H / H0 = sqrt(cg0 / cg), cg0 = g / 2w, cg = (w / k)
+  // (1 + 2kh / sinh 2kh) / 2 (linear theory: 0.98 to 1.2 for the swell's periods there); its phase at the anchor is the open sea's
+  const ocean = createOcean({ wind: 0.5, fetch: 1000, swell: { height: 1, period: 8, heading: 0 }, seed: 2 });
+  const sea = openSea(ocean, { depth: 3, anchor: [10, -4], breaking: 10 });
+  for (const c of sea.components.filter(c => c.a > 0.01)) {
+    const k = Math.hypot(c.kx, c.kz), cg = (c.w / k) * 0.5 * (1 + 2 * k * 3 / Math.sinh(2 * k * 3)), ks = Math.sqrt(9.81 / (2 * c.w) / cg);
+    assert.ok(Math.abs(c.w ** 2 - 9.81 * k * Math.tanh(k * 3)) < 1e-9 && Math.abs(c.ks - ks) < 1e-9 && c.ks > 0.9 && c.ks < 1.25, `shoaling coefficient ${c.ks} (${ks})`);
+  }
+  const sea0 = openSea(ocean, { depth: 3, anchor: [10, -4], breaking: 10 }), t = 3.3;
+  // (at the anchor, the same sum as the open sea's linear part, each wave scaled by its coefficient)
+  let open = 0; for (const v of ocean.waves) open += v.a * Math.cos(v.kx * 10 + v.kz * -4 - v.w * t + v.phase) * (sea0.components[ocean.waves.indexOf(v)].ks);
+  assert.ok(Math.abs(sea0.heightAt(10, -4, t) - open) < 1e-9);
+  // depth-limited: a gale's sea in 1 m is held to Hs 0.6 m
+  const gale = openSea(createOcean({ wind: 20, fetch: 50000, seed: 3 }), { depth: 1 });
+  assert.ok(Math.abs(gale.Hs - 0.6) < 1e-6, `Hs ${gale.Hs}`);
+  // CPU and TSL agree (height and velocity), for both
+  const pts = [[0.3, -0.4, 1.1, 0.7], [5.5, -2.2, -3.0, 4.1]];
+  for (const src of [w, sea]) {
+    const at = instancedArray(Float32Array.from(pts.flat()), 'vec4').toReadOnly(), out = instancedArray(pts.length * 2, 'vec4');
+    gpu.renderer.compute(Fn(() => { const p = at.element(instanceIndex); out.element(instanceIndex.mul(2)).assign(vec4(src.tsl.velocity(p.xyz, p.w), src.tsl.height(p.xz, p.w))); })().compute(pts.length));
+    const got = new Float32Array(await gpu.renderer.getArrayBufferAsync(out.value));
+    pts.forEach(([x, y, z, tt], q) => {
+      const v = src.velocityAt(x, y, z, tt), h = src.heightAt(x, z, tt);
+      for (let c = 0; c < 3; c++) assert.ok(Math.abs(v[c] - got[q * 8 + c]) < 2e-3, `velocity ${c}: CPU ${v[c]} GPU ${got[q * 8 + c]}`);
+      assert.ok(Math.abs(h - got[q * 8 + 3]) < 2e-3, `height: CPU ${h} GPU ${got[q * 8 + 3]}`);
+    });
+  }
+  // the biggest sets: the start of the highest-running stretch
+  const t0 = biggestSets(sea, 10, -4, { span: 120, window: 10 });
+  assert.ok(t0 >= 0 && t0 <= 120);
+});
+
+test('a region at sea bakes a stretch of big sets into a streamed cache, the sea\'s clock and level kept with it', { skip: gpuReason ?? false }, async () => {
+  const { graph, cook } = await import('../../src/index.js');
+  const { tempDir } = await import('./helpers.js');
+  const { createCachePlayer } = await import('../../src/cache/player.js');
+  const { readFileSync } = await import('node:fs');
+  const { join } = await import('node:path');
+  const dir = join(tempDir(), 'sets');
+  const { values } = await cook(graph('t', g => {
+    g.liquid('pier', [], { min: [-1, -1, -1], max: [1, 0.8, 1], dx: 0.125, seconds: 1, fps: 30, pressure: 'multigrid', cycles: 2,
+      sea: { ocean: { wind: 12, fetch: 20000, swell: { height: 1.2, period: 9 }, seed: 4 }, depth: 4, sides: ['x0', 'x1', 'z0', 'z1', 'y0'], time: 'biggest', search: 120 },
+      cache: { dir, fps: 15 } });
+  }), { cacheDir: tempDir() });
+  const d = values.get('pier').detail.liquid;
+  assert.equal(d.cache.frames, 16);
+  const M = JSON.parse(readFileSync(join(dir, 'cache.json'), 'utf8'));
+  assert.equal(M.meta.sea.time0, d.sea.time0);
+  assert.equal(M.meta.sea.depth, 4);
+  assert.ok(d.sea.time0 > 0, 'it starts where the sets run highest, not at 0');
+  const gpu = await getGpu(), player = createCachePlayer(gpu.renderer, { load: async f => readFileSync(join(dir, f)), loop: false });
+  await player.ready; await player.settle(0.5);
+  const pos = new Float32Array(await gpu.renderer.getArrayBufferAsync(player.buffers.base.value));
+  let n = 0; for (let i = 0; i < player.NP; i++) if (pos[i * 4 + 3] > 0.5) n++;
+  assert.ok(n > 5000, `${n} particles in the frame at 0.5 s`);
+});

@@ -1,0 +1,13 @@
+{
+  "$schema": "../../schema/daedala.schema.json",
+  "name": "sand",
+  "title": "Sand figure",
+  "description": "A seated figure made of sand lets go grain by grain as a front sweeps through it, a gust carries the sand downwind into a pile, and the figure builds itself again. Daedala's MPM sand solver, replayed as a million lit grains you can brush loose.",
+  "scenes": ["scenes/*.ts"],
+  "bakes": [{ "name": "bake", "run": "node bake.mjs", "outputs": ["web/public/data/**"], "scenes": ["scenes/*.ts"], "doc": "Builds the figure, fills it with sand, runs the MPM collapse and writes the grains' tracks, rest normals and release order (about two minutes from a cold cache)." }],
+  "outputs": ["web/public/data/**"],
+  "params": "daedala.params.json",
+  "page": { "build": "npx vite build web", "dist": "web/dist", "entry": "index.html", "run": "npx vite web", "dev": "http://127.0.0.1:4444/" },
+  "thumbnail": { "src": "thumbnail.jpg", "alt": "A figure of sand sitting with its knees drawn up on rippled dunes, its back streaming away downwind in a lit plume of grains under low warm light." },
+  "daedala": ">=0.1.0"
+}

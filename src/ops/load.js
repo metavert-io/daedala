@@ -1,0 +1,275 @@
+// load: bring a mesh in from a glTF file (.glb, or .gltf with its buffers beside it or embedded). Triangles of every mesh in
+// the default scene, placed by their nodes' transforms; normals and the first uv set when the file has them; each mesh node
+// a part (prim attribute part, its name in detail.load.parts). The cache key includes a hash of the file's bytes (and of the
+// .gltf's external buffers), so an edited file is read again.
+import { readFileSync, existsSync, realpathSync } from 'node:fs';
+import { createHash } from 'node:crypto';
+import { dirname, resolve, isAbsolute, sep } from 'node:path';
+import { Geometry } from '../geo/geometry.js';
+
+const COMPONENTS = { 5120: Int8Array, 5121: Uint8Array, 5122: Int16Array, 5123: Uint16Array, 5125: Uint32Array, 5126: Float32Array };
+const WIDTH = { SCALAR: 1, VEC2: 2, VEC3: 3, VEC4: 4, MAT4: 16 };
+const NORM = { 5120: 127, 5121: 255, 5122: 32767, 5123: 65535 };
+// the most numbers one accessor may hold (64 M): far beyond a mesh worth loading, and a bound on what a file can make us allocate
+const MAX_VALUES = 1 << 26;
+// the most a whole file may make: numbers read from accessors (all of them together), mesh nodes placed, node depth,
+// triangles; and the numbers an accessor with no buffer view (all zeros, which no bytes of the file back) may stand for. A
+// small file can name the same mesh from many nodes, or a node from itself, or a huge accessor of zeros: bounded, so it
+// fails with a message rather than taking the machine's memory. Every other accessor is bounded by the bytes behind it.
+export const GLTF_LIMITS = Object.freeze({ values: 1 << 26, nodes: 1 << 16, depth: 256, customAttributes: 32, triangles: 1 << 24, zeros: 1 << 16 });
+const INDEX_TYPES = new Set([5121, 5123, 5125]);
+
+const resolvePath = (file, graph) => (isAbsolute(file) ? file : resolve(graph?.file ? dirname(graph.file) : process.cwd(), file));
+
+// An external buffer's file: a relative path that stays in the .gltf's folder once links are followed. A URI with a scheme
+// (other than data:, read where it is), an absolute path or .. is refused: a model from elsewhere must not read other files.
+function bufferFile(path, uri, i, fail) {
+  let rel = null;
+  try { rel = decodeURIComponent(uri); } catch { /* below */ }
+  if (rel === null || /^[A-Za-z][A-Za-z0-9+.-]*:/.test(rel) || isAbsolute(rel) || rel.includes('\0') || rel.split(/[\\/]/).includes('..')) {
+    fail('bad_file', `Buffer ${i} of ${path} is '${String(uri).slice(0, 120)}': only data: URIs and files in the model's own folder are read.`, { hint: 'Export a .glb, or keep the .bin beside the .gltf.' });
+  }
+  const dir = realpathSync(dirname(path)), p = resolve(dir, rel);
+  if (!existsSync(p)) fail('file_not_found', `Buffer ${i} of ${path} is ${p}, which does not exist.`);
+  const real = realpathSync(p);
+  if (!real.startsWith(dir + sep)) fail('bad_file', `Buffer ${i} of ${path} leads outside its folder (${real}).`, { hint: 'Keep the .bin beside the .gltf, not behind a link.' });
+  return real;
+}
+
+// the file's JSON and binary buffers
+function readGltf(path, fail) {
+  if (!existsSync(path)) fail('file_not_found', `No such file: ${path}`, { hint: 'Paths are relative to the scene file\'s folder.' });
+  const bytes = readFileSync(path);
+  let json, bin = null;
+  if (bytes.length >= 12 && bytes.readUInt32LE(0) === 0x46546c67) {   // 'glTF': binary
+    let off = 12;
+    while (off + 8 <= bytes.length) {
+      const len = bytes.readUInt32LE(off), type = bytes.readUInt32LE(off + 4), chunk = bytes.subarray(off + 8, off + 8 + len);
+      if (type === 0x4e4f534a) json = JSON.parse(chunk.toString('utf8')); else if (type === 0x004e4942) bin = chunk;
+      off += 8 + len;
+    }
+    if (!json) fail('bad_file', `${path} has no JSON chunk.`);
+  } else {
+    try { json = JSON.parse(bytes.toString('utf8')); } catch { fail('bad_file', `${path} is neither a .glb nor glTF JSON.`); }
+  }
+  for (const ext of json.extensionsRequired ?? []) fail('unsupported_file', `${path} needs the glTF extension ${ext}, which load does not read.`, { hint: 'Export without mesh compression (Draco, meshopt).' });
+  const buffers = (json.buffers ?? []).map((b, i) => {
+    if (b.uri === undefined) { if (!bin) fail('bad_file', `Buffer ${i} has no data.`); return bin; }
+    if (b.uri.startsWith('data:')) return Buffer.from(b.uri.slice(b.uri.indexOf(',') + 1), 'base64');
+    return readFileSync(bufferFile(path, b.uri, i, fail));
+  });
+  return { json, buffers };
+}
+
+// One accessor's numbers, checked against the bytes behind it before anything is allocated: { data, w }. index: the
+// accessor is a primitive's indices (unsigned integers, read as a Uint32Array); otherwise numbers (a Float64Array).
+function accessor(gl, buffers, k, fail, { index = false } = {}) {
+  const a = gl.json.accessors?.[k];
+  if (!a || typeof a !== 'object') fail('bad_file', `Accessor ${k} is missing.`);
+  if (a.sparse) fail('unsupported_file', 'Sparse accessors are not read.');
+  const C = COMPONENTS[a.componentType], w = WIDTH[a.type];
+  if (!C || !w) fail('bad_file', `Accessor ${k} has component type ${a.componentType} / ${a.type}.`);
+  if (index && (w !== 1 || !INDEX_TYPES.has(a.componentType))) fail('bad_file', `Accessor ${k} holds indices, so it must be SCALAR unsigned bytes, shorts or ints, not ${a.type} of component type ${a.componentType}.`);
+  if (!Number.isSafeInteger(a.count) || a.count < 0 || a.count * w > MAX_VALUES) fail('bad_file', `Accessor ${k} has ${a.count} elements (at most ${MAX_VALUES / w}).`);
+  const Out = index ? Uint32Array : Float64Array;
+  // no buffer view: all zeros, as the spec says, which nothing in the file backs: a small, explicit cap
+  if (a.bufferView === undefined) {
+    if (a.count * w > GLTF_LIMITS.zeros) fail('bad_file', `Accessor ${k} has no buffer view (all zeros) and ${a.count} elements: at most ${Math.floor(GLTF_LIMITS.zeros / w)} are read that way.`, { hint: 'Export the model with its data (a buffer view for every accessor).' });
+    return { data: new Out(a.count * w), w };
+  }
+  const v = gl.json.bufferViews?.[a.bufferView], buf = v ? buffers[v.buffer] : undefined;
+  if (!v || !buf) fail('bad_file', `Accessor ${k} names buffer view ${a.bufferView}, which is missing.`);
+  const nat = n => n === undefined || (Number.isSafeInteger(n) && n >= 0);
+  if (!nat(v.byteOffset) || !nat(a.byteOffset) || !nat(v.byteStride) || !nat(v.byteLength)) fail('bad_file', `Accessor ${k} has a bad offset, stride or length.`);
+  const base = (v.byteOffset ?? 0) + (a.byteOffset ?? 0), elem = C.BYTES_PER_ELEMENT * w, stride = v.byteStride || elem;
+  // elements may not overlap (a stride shorter than an element would let a few bytes stand for any count)
+  if (stride < elem || stride > 252 + elem) fail('bad_file', `Accessor ${k} has a stride of ${stride} bytes for elements of ${elem}.`);
+  const end = Math.min(buf.byteLength, v.byteLength !== undefined ? (v.byteOffset ?? 0) + v.byteLength : Infinity);
+  if (a.count && base + (a.count - 1) * stride + elem > end) fail('bad_file', `Accessor ${k} (${a.count} x ${a.type}) runs past the end of its buffer.`);
+  const out = new Out(a.count * w), dv = new DataView(buf.buffer, buf.byteOffset, buf.byteLength);
+  const get = { 5120: 'getInt8', 5121: 'getUint8', 5122: 'getInt16', 5123: 'getUint16', 5125: 'getUint32', 5126: 'getFloat32' }[a.componentType];
+  const scale = a.normalized && !index ? NORM[a.componentType] : 0;
+  for (let i = 0; i < a.count; i++) for (let c = 0; c < w; c++) {
+    let x = dv[get](base + i * stride + c * C.BYTES_PER_ELEMENT, true);
+    if (scale) x = Math.max(x / scale, -1);
+    out[i * w + c] = x;
+  }
+  return { data: out, w };
+}
+
+// typed chunks joined into one array of `length`
+function join1(Ctor, chunks, length) {
+  const out = new Ctor(length);
+  let at = 0;
+  for (const c of chunks) { out.set(c, at); at += c.length; }
+  return out;
+}
+
+// 4x4 column-major helpers
+const mul = (a, b) => { const o = new Array(16).fill(0); for (let c = 0; c < 4; c++) for (let r = 0; r < 4; r++) for (let k = 0; k < 4; k++) o[c * 4 + r] += a[k * 4 + r] * b[c * 4 + k]; return o; };
+const trs = n => {
+  if (n.matrix) return n.matrix.slice();
+  const [x, y, z, w] = n.rotation ?? [0, 0, 0, 1], [sx, sy, sz] = n.scale ?? [1, 1, 1], [tx, ty, tz] = n.translation ?? [0, 0, 0];
+  return [(1 - 2 * (y * y + z * z)) * sx, 2 * (x * y + z * w) * sx, 2 * (x * z - y * w) * sx, 0,
+    2 * (x * y - z * w) * sy, (1 - 2 * (x * x + z * z)) * sy, 2 * (y * z + x * w) * sy, 0,
+    2 * (x * z + y * w) * sz, 2 * (y * z - x * w) * sz, (1 - 2 * (x * x + y * y)) * sz, 0, tx, ty, tz, 1];
+};
+// the inverse transpose of the upper 3x3, for normals
+const normalMatrix = m => {
+  const a = [m[0], m[1], m[2]], b = [m[4], m[5], m[6]], c = [m[8], m[9], m[10]];
+  const cr = (u, v) => [u[1] * v[2] - u[2] * v[1], u[2] * v[0] - u[0] * v[2], u[0] * v[1] - u[1] * v[0]];
+  const r0 = cr(b, c), r1 = cr(c, a), r2 = cr(a, b), det = a[0] * r0[0] + a[1] * r0[1] + a[2] * r0[2] || 1;
+  return [r0.map(x => x / det), r1.map(x => x / det), r2.map(x => x / det)];   // n' = r0 * n.x + r1 * n.y + r2 * n.z
+};
+
+const load = {
+  name: 'load', version: 1, category: 'make',
+  summary: 'A mesh from a glTF file (.glb or .gltf): every mesh in its scene, placed by the node transforms, with normals and uvs if it has them, and custom attributes (_FOAM in the file: foam). Each mesh node is a part (prim attribute part; names in detail.load.parts).',
+  inputs: { min: 0, max: 0 },
+  settings: {
+    file: { type: 'string', required: true, doc: "Path to the .glb or .gltf, relative to the scene file's folder." },
+    scale: { type: 'number', default: 1, doc: 'Uniform scale applied after the file\'s own transforms (glTF is in metres).' },
+    parts: { type: 'string', default: '', doc: 'Only mesh nodes whose name contains this text (case ignored); empty: all.' },
+    weld: { type: 'bool', default: false, doc: 'Merge points at the same position within each part (closes meshes the file splits at uv or normal seams; uvs and normals then come from one of the merged corners).' },
+  },
+  reads: [], writes: ['P', 'N?', 'uv? (f32x2)', 'prim part (i32)', 'detail.load'],
+  example: "g.load('statue', { file: 'models/statue.glb', weld: true })",
+  pitfalls: ['Compressed meshes (Draco, meshopt) are not read: export without compression.', 'Only triangles are read (points and lines in the file are skipped and counted in detail.load.skipped).'],
+  // the bytes of the file (and its external buffers) are part of the cache key
+  keyExtra(s, graph) {
+    const path = resolvePath(s.file, graph), h = createHash('sha256');
+    if (!existsSync(path)) return 'missing';
+    const bytes = readFileSync(path); h.update(bytes);
+    if (!path.endsWith('.glb')) { try { for (const b of JSON.parse(bytes.toString('utf8')).buffers ?? []) if (b.uri && !b.uri.startsWith('data:')) { const p = bufferFile(path, b.uri, 0, (code, m) => { throw new Error(m); }); h.update(readFileSync(p)); } } catch { /* reported when cooked */ } }
+    return h.digest('hex');
+  },
+  cook(ctx, _inputs, s) {
+    const path = resolvePath(s.file, ctx.graph), gl = readGltf(path, ctx.fail), J = gl.json;
+    // what the file makes, in typed chunks (one per mesh primitive placed), joined at the end: positions, normals and uvs
+    // (as doubles, as they are computed), triangles (point indices), each triangle's part, and custom attributes (_NAME
+    // in the file: name -> { size, chunks: [{ at (first point), data }] })
+    const Pc = [], Nc = [], UVc = [], Tc = [], runs = [], parts = [], custom = new Map();
+    let points = 0, triangles = 0, hasN = true, hasUV = true, skipped = 0;
+    const want = s.parts.toLowerCase();
+    // every accessor read counts against the file's budget (a node graph can read the same one many times over)
+    let values = 0, visits = 0;
+    const countOf = k => { const a0 = J.accessors?.[k]; return Number.isSafeInteger(a0?.count) && a0.count >= 0 ? a0.count : 0; };
+    const read = (k, opts) => {
+      const a0 = J.accessors?.[k], need = countOf(k) * (WIDTH[a0?.type] ?? 1);
+      if ((values += need) > GLTF_LIMITS.values) ctx.fail('bad_file', `${path} makes more than ${GLTF_LIMITS.values} numbers from its accessors.`, { hint: 'A file whose nodes repeat a mesh this many times is not one to load whole: export the part you need.' });
+      return accessor(gl, gl.buffers, k, ctx.fail, opts);
+    };
+    const onPath = new Set();
+    const visit = (k, parent, depth = 0) => {
+      const node = J.nodes?.[k];
+      if (!node || typeof node !== 'object') ctx.fail('bad_file', `${path} names node ${k}, which is missing.`);
+      if (onPath.has(k)) ctx.fail('bad_file', `${path}: node ${k} is its own ancestor (a cycle in the node tree).`);
+      if (depth > GLTF_LIMITS.depth || ++visits > GLTF_LIMITS.nodes) ctx.fail('bad_file', `${path}: its node tree is deeper than ${GLTF_LIMITS.depth} or places more than ${GLTF_LIMITS.nodes} nodes.`);
+      onPath.add(k);
+      const M = mul(parent, trs(node));
+      if (node.mesh !== undefined && (!want || (node.name ?? '').toLowerCase().includes(want))) {
+        const mesh = J.meshes?.[node.mesh];
+        if (!mesh || !Array.isArray(mesh.primitives)) ctx.fail('bad_file', `${path}: node ${k} names mesh ${node.mesh}, which is missing.`);
+        const id = parts.length, Nm = normalMatrix(M), start = points;
+        let count = 0;
+        for (const pr of mesh.primitives) {
+          if ((pr?.mode ?? 4) !== 4) { skipped++; continue; }
+          if (!pr.attributes || typeof pr.attributes !== 'object') ctx.fail('bad_file', `Mesh '${mesh.name ?? node.mesh}' has a primitive with no attributes.`);
+          if (pr.extensions && Object.keys(pr.extensions).some(e => /draco|meshopt/i.test(e))) ctx.fail('unsupported_file', `Mesh '${mesh.name ?? node.mesh}' is compressed (${Object.keys(pr.extensions).join(', ')}).`, { hint: 'Export without mesh compression.' });
+          // what this file makes in all, per point (position, normal, uv and every custom attribute), within the budget:
+          // checked from the accessors' counts before any of them is read
+          const base = points, n0 = countOf(pr.attributes.POSITION);
+          const customs = Object.keys(pr.attributes).filter(an => an.startsWith('_')), fresh = customs.filter(an => !custom.has(an.slice(1).toLowerCase())).length;
+          const perPoint = 8 + [...custom.values()].reduce((a, c) => a + c.size, 0) + fresh * 16;
+          if (custom.size + fresh > GLTF_LIMITS.customAttributes) ctx.fail('bad_file', `${path} has more than ${GLTF_LIMITS.customAttributes} custom attributes.`);
+          if ((base + n0) * perPoint > GLTF_LIMITS.values) ctx.fail('bad_file', `${path} makes more than ${GLTF_LIMITS.values} numbers for its points (${base + n0} points, ${perPoint} numbers each).`, { hint: 'A file whose nodes repeat a mesh this many times is not one to load whole: export the part you need.' });
+          // and its triangles, from the indices' count (or the points'), before they are read
+          const nt = Math.floor((pr.indices !== undefined ? countOf(pr.indices) : n0) / 3);
+          if (triangles + nt > GLTF_LIMITS.triangles) ctx.fail('bad_file', `${path} makes more than ${GLTF_LIMITS.triangles} triangles.`, { hint: 'A mesh this large is not one to load whole: export the part you need, or decimate it.' });
+          const pos = read(pr.attributes.POSITION), n = pos.data.length / 3;
+          if (pos.w !== 3) ctx.fail('bad_file', `Mesh '${mesh.name ?? node.mesh}': POSITION is ${pos.w} numbers a point, not 3.`);
+          const nrmA = pr.attributes.NORMAL !== undefined ? read(pr.attributes.NORMAL) : null, uvA = pr.attributes.TEXCOORD_0 !== undefined ? read(pr.attributes.TEXCOORD_0) : null;
+          if ((nrmA && (nrmA.w !== 3 || nrmA.data.length !== n * 3)) || (uvA && (uvA.w !== 2 || uvA.data.length !== n * 2))) ctx.fail('bad_file', `Mesh '${mesh.name ?? node.mesh}': its NORMAL or TEXCOORD_0 does not match its points.`);
+          const nrm = nrmA?.data ?? null, uv = uvA?.data ?? null;
+          if (!nrm) hasN = false; if (!uv) hasUV = false;
+          for (const [an, ak] of Object.entries(pr.attributes)) {
+            if (!an.startsWith('_')) continue;
+            const acc = read(ak), name = an.slice(1).toLowerCase();
+            if (acc.data.length !== n * acc.w) ctx.fail('bad_file', `Custom attribute ${an} has ${acc.data.length / acc.w} values for ${n} points.`);
+            let c = custom.get(name); if (!c) { c = { size: acc.w, chunks: [] }; custom.set(name, c); }
+            if (c.size !== acc.w) ctx.fail('bad_file', `Custom attribute ${an} has ${acc.w} components in one mesh and ${c.size} in another.`);
+            c.chunks.push({ at: base, data: acc.data });
+          }
+          const P = new Float64Array(n * 3), N = new Float64Array(n * 3), UV = new Float64Array(n * 2);
+          for (let i = 0; i < n; i++) {
+            const x = pos.data[i * 3], y = pos.data[i * 3 + 1], z = pos.data[i * 3 + 2];
+            P[i * 3] = (M[0] * x + M[4] * y + M[8] * z + M[12]) * s.scale; P[i * 3 + 1] = (M[1] * x + M[5] * y + M[9] * z + M[13]) * s.scale; P[i * 3 + 2] = (M[2] * x + M[6] * y + M[10] * z + M[14]) * s.scale;
+            if (nrm) { const a = nrm[i * 3], b = nrm[i * 3 + 1], c = nrm[i * 3 + 2], v = [0, 1, 2].map(q => Nm[0][q] * a + Nm[1][q] * b + Nm[2][q] * c), l = Math.hypot(...v) || 1; N[i * 3] = v[0] / l; N[i * 3 + 1] = v[1] / l; N[i * 3 + 2] = v[2] / l; }
+            if (uv) { UV[i * 2] = uv[i * 2]; UV[i * 2 + 1] = uv[i * 2 + 1]; }
+          }
+          Pc.push(P); Nc.push(N); UVc.push(UV); points += n;
+          const idx = pr.indices !== undefined ? read(pr.indices, { index: true }).data : null, ni = idx ? idx.length : n, m = Math.floor(ni / 3);
+          if (idx) for (let q = 0; q < m * 3; q++) if (idx[q] >= n) ctx.fail('bad_file', `Mesh '${mesh.name ?? node.mesh}': index ${q} is ${idx[q]}, but the primitive has ${n} points.`);
+          const flip = (M[0] * (M[5] * M[10] - M[6] * M[9]) - M[4] * (M[1] * M[10] - M[2] * M[9]) + M[8] * (M[1] * M[6] - M[2] * M[5])) < 0;   // a mirrored node turns its triangles inside out
+          const T = new Uint32Array(m * 3);
+          for (let t = 0; t < m; t++) {
+            const a = idx ? idx[t * 3] : t * 3, b = idx ? idx[t * 3 + 1] : t * 3 + 1, c = idx ? idx[t * 3 + 2] : t * 3 + 2;
+            T[t * 3] = base + a; T[t * 3 + 1] = base + (flip ? c : b); T[t * 3 + 2] = base + (flip ? b : c);
+          }
+          Tc.push(T); runs.push([id, m]); triangles += m; count += m;
+        }
+        parts.push({ name: node.name ?? mesh.name ?? `mesh ${node.mesh}`, triangles: count, points: points - start });
+      }
+      for (const c of node.children ?? []) visit(c, M, depth + 1);
+      onPath.delete(k);
+    };
+    const scene = J.scenes?.[J.scene ?? 0];
+    const roots = scene ? scene.nodes : (J.nodes ?? []).map((_, i) => i).filter(i => !(J.nodes ?? []).some(n => (n.children ?? []).includes(i)));
+    const I = [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1];
+    for (const r of roots ?? []) visit(r, I);
+    if (!triangles) ctx.fail('empty_file', `${path} has no triangles${want ? ` in mesh nodes named like '${s.parts}'` : ''}.`, { hint: want ? `Parts in the file: ${(J.nodes ?? []).filter(n => n.mesh !== undefined).map(n => n.name).join(', ')}` : undefined });
+
+    const P = join1(Float64Array, Pc, points * 3), N = join1(Float64Array, Nc, points * 3), UV = join1(Float64Array, UVc, points * 2);
+    const tris = join1(Uint32Array, Tc, triangles * 3), part = new Int32Array(triangles);
+    { let at = 0; for (const [id, m] of runs) { part.fill(id, at, at + m); at += m; } }
+    // weld: one point per position within a part
+    let Pf = new Float32Array(P), Nf = new Float32Array(N), UVf = new Float32Array(UV), T = tris, Tpart = part, keep = null;
+    if (s.weld) {
+      const ptPart = new Int32Array(points).fill(-1);
+      for (let k = 0; k < triangles; k++) for (let j = 0; j < 3; j++) ptPart[tris[k * 3 + j]] = part[k];
+      const map = new Map(), remap = new Int32Array(points), kept = [];
+      for (let i = 0; i < points; i++) {
+        const key = `${ptPart[i]}|${Math.round(P[i * 3] * 1e5)}|${Math.round(P[i * 3 + 1] * 1e5)}|${Math.round(P[i * 3 + 2] * 1e5)}`;
+        let j = map.get(key); if (j === undefined) { j = kept.length; map.set(key, j); kept.push(i); } remap[i] = j;
+      }
+      keep = kept;
+      const pick = (src, w) => { const o = new Float32Array(keep.length * w); keep.forEach((i, j) => { for (let c = 0; c < w; c++) o[j * w + c] = src[i * w + c]; }); return o; };
+      Pf = pick(P, 3); Nf = pick(N, 3); UVf = pick(UV, 2);
+      const T2 = new Uint32Array(triangles * 3), part2 = new Int32Array(triangles);
+      let kt = 0;
+      for (let k = 0; k < triangles; k++) {
+        const u0 = remap[tris[k * 3]], u1 = remap[tris[k * 3 + 1]], u2 = remap[tris[k * 3 + 2]];
+        if (u0 !== u1 && u1 !== u2 && u0 !== u2) { T2[kt * 3] = u0; T2[kt * 3 + 1] = u1; T2[kt * 3 + 2] = u2; part2[kt++] = part[k]; }
+      }
+      T = T2.slice(0, kt * 3); Tpart = part2.slice(0, kt);
+    }
+    const g = Geometry.fromPositions(Pf);
+    // custom attributes (_NAME in the file: name here), zeros where a mesh did not have them; welded as positions are
+    for (const [name, c] of custom) {
+      let d = new Float32Array(points * c.size);
+      for (const ch of c.chunks) d.set(ch.data, ch.at * c.size);
+      if (s.weld) { const w = new Float32Array(keep.length * c.size); keep.forEach((i, j) => { for (let q = 0; q < c.size; q++) w[j * c.size + q] = d[i * c.size + q]; }); d = w; }
+      g.points.set(name, 'f32', c.size, d);
+    }
+    if (hasN) g.points.set('N', 'f32', 3, Nf);
+    if (hasUV) g.points.set('uv', 'f32', 2, UVf);
+    const nt = Tpart.length, start = new Uint32Array(nt + 1);
+    for (let i = 0; i <= nt; i++) start[i] = i * 3;
+    g.setTopology(start, T, new Uint8Array(nt).fill(1));
+    g.prims.add('part', 'i32', 1).data.set(Tpart);
+    g.detail.load = { file: s.file, parts, skipped };
+    return g;
+  },
+};
+
+export default [load];

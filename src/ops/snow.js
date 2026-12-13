@@ -1,0 +1,197 @@
+// snowcover and drift: snow on terrain and on meshes (src/solvers/snowpack.js on the GPU for height fields, flake paths by
+// rays for meshes), with the wind from src/solvers/wind.js.
+import { pickField } from './code.js';
+import { trapGpuErrors } from '../host/gpu.js';
+import { heightSampler } from '../solvers/wind.js';
+import { newSnowDensity, reposeAngle } from '../solvers/snowpack.js';
+import { meshTree, fieldTriangles, triGeo } from './occlusion.js';
+import { rayBVH } from '../geo/bvh.js';
+import { pointNormals } from './modify.js';
+import { occlusionHash } from '../geo/occlude.js';
+
+const common = {
+  field: { type: 'string', default: '', doc: 'Which field (default: the only one).' },
+  hours: { type: 'number', default: 12, min: 0, doc: 'How long it runs, hours.' },
+  dt: { type: 'number', default: 60, min: 0.01, doc: 'Time step, s (long steps are fine: the moving snow goes at most a cell a step).' },
+  snowfall: { type: 'number', default: 2, min: 0, doc: 'Snowfall rate on open level ground, mm of water an hour (1 is light snow, 3 to 5 heavy).' },
+  temperature: { type: 'number', default: -8, doc: 'Air temperature at height refY, C (sets new snow density, bonding, the angle of repose, settling).' },
+  refY: { type: 'number', default: 0, doc: 'The height (m) at which temperature is given.' },
+  lapse: { type: 'number', default: 6.5, min: 0, doc: 'Cooling with height, C per km.' },
+  toward: { type: 'number', default: 0, doc: 'Direction the wind blows toward, degrees (0 = +x, 90 = +z).' },
+  windSpeed: { type: 'number', default: 8, min: 0, doc: 'The free wind, m/s (0: calm, flakes fall straight down).' },
+  stability: { type: 'number', default: 1.5, min: 0.1, max: 20, doc: "The wind's stability (see the wind op)." },
+  windDx: { type: 'number', default: 0, min: 0, doc: "The wind solver's cell size, m (0: about 96 cells across, at least 4 snow cells)." },
+  initial: { type: 'number', default: 0, min: 0, doc: "Snow already lying, m of water everywhere (or the input's 'swe' layer, if it has one)." },
+  density: { type: 'number', default: 250, min: 50, max: 600, doc: 'Density of the snow already lying, kg/m^3.' },
+  age: { type: 'number', default: 720, min: 0, doc: 'Age of the snow already lying, hours (older snow is bonded and harder to lift).' },
+  repose: { type: 'number', default: 0, min: 0, max: 89, doc: 'Angle of repose, deg (0: by temperature and packing, 40 wet to 50 cold to 55 wind-packed).' },
+  plaster: { type: 'number', default: 0.03, min: 0, doc: 'Snow left plastered on slopes steeper than repose, m deep.' },
+  fallSpeed: { type: 'number', default: 1, min: 0.1, max: 10, doc: 'Flakes\' fall speed, m/s (dendrites 0.5 to 1, rimed 1 to 2, graupel 2 to 3).' },
+  rays: { type: 'int', default: 8, min: 1, max: 64, doc: 'Flake paths traced back from each cell or point.' },
+  turbulence: { type: 'number', default: 0.25, min: 0, max: 1, doc: 'Spread of the flake paths (turbulent wobble), radians, roughly.' },
+  edges: { type: 'enum', values: ['open', 'periodic'], default: 'open', doc: "'open': snow drifts in over the upwind edges as the edge cells would send it and out over the downwind ones; 'periodic': what leaves one side enters the other (exact mass checks)." },
+  fetch: { type: 'number', default: 40, min: 0.1, doc: 'Distance over which moving snow picks up toward its load, m.' },
+  settle: { type: 'number', default: 12, min: 0.1, doc: 'Distance over which moving snow drops out when the wind slackens, m.' },
+  crustTime: { type: 'number', default: 12, min: 0.01, doc: 'Hours of wind above the threshold to form a full wind crust.' },
+};
+
+// the height-field run: the wind (if any), then the snowpack for `hours`
+async function runField(ctx, src, s, drift) {
+  const g = src.clone();
+  const [, f] = pickField(ctx, g, s.field);
+  if (f.kind !== 'height' || !f.layers.has('height')) ctx.fail('missing_layer', "Snow needs a height field with a 'height' layer.");
+  const [nx, nz] = f.dims, dx = f.dx, ox = f.origin[0], oz = f.origin[2], h = f.layer('height'), N = nx * nz;
+  const gpu = await ctx.gpu();
+  const { createWind } = await import('../solvers/wind.js');
+  const { createSnowpack } = await import('../solvers/snowpack.js');
+  let wind = null;
+  const W = nx * dx, D = nz * dx;
+  if (s.windSpeed > 0) {
+    const wdx = s.windDx > 0 ? s.windDx : Math.max(4 * dx, Math.max(W, D) / 96), wdy = wdx / 2;
+    const even8 = v => Math.max(8, Math.ceil(v / 8) * 8), WX = even8(W / wdx), WZ = even8(D / wdx);
+    let lo = Infinity, hi = -Infinity; for (const v of h) { lo = Math.min(lo, v); hi = Math.max(hi, v); }
+    const bottom = lo - wdy, WY = even8((hi + Math.max(300, 0.6 * (hi - lo)) - bottom) / wdy);
+    const org = [ox + W / 2 - WX * wdx / 2, bottom, oz + D / 2 - WZ * wdx / 2];
+    const at = heightSampler(h, nx, nz, dx, ox, oz), ground = new Float32Array(WX * WZ);
+    for (let k = 0; k < WZ; k++) for (let i = 0; i < WX; i++) ground[k * WX + i] = at(org[0] + (i + 0.5) * wdx, org[2] + (k + 0.5) * wdx);
+    wind = createWind(gpu.renderer, { nx: WX, ny: WY, nz: WZ, dx: wdx, dy: wdy, origin: org, ground, stability: s.stability, speed: s.windSpeed, profile: { z0: 0.001, depth: 100 }, sides: s.edges === 'periodic' ? 'closed-z' : 'open' });
+  }
+  const initial = f.layers.has('swe') ? Float32Array.from(f.layer('swe')) : new Float32Array(N).fill(s.initial);
+  const pack = createSnowpack(gpu.renderer, {
+    nx, nz, dx, origin: [ox, oz], ground: h, wind, swe: initial, density: s.density, age: s.age * 3600, edges: s.edges, temperature: s.temperature,
+    refY: s.refY, lapse: s.lapse, fallSpeed: s.fallSpeed, rays: s.rays, turbulence: s.turbulence, fetch: s.fetch, settle: s.settle, plaster: s.plaster,
+    repose: s.repose, crustTime: s.crustTime * 3600,
+  });
+  pack.U.snowfall.value = s.snowfall / 1000 / 3600;
+  pack.U.windSpeed.value = s.windSpeed;
+  pack.U.drift.value = drift ? 1 : 0;
+  pack.U.gustOn.value = 0;
+  const steps = Math.round(s.hours * 3600 / s.dt);
+  let start, end, r;
+  const t0 = performance.now();
+  await trapGpuErrors(gpu, 'the snowpack', async () => {
+    if (wind) wind.solve({ toward: s.toward });
+    pack.prepare();
+    start = await pack.totals();
+    for (let k = 0; k < steps; k++) { pack.step(s.dt); if (k % 200 === 199) await gpu.device.queue.onSubmittedWorkDone(); }
+    r = await pack.readback();
+    end = await pack.totals();
+  });
+  const ms = performance.now() - t0;
+  // what fell: the rate times each cell's exposure times the time (mass in, kg)
+  let fallen = 0; for (let c = 0; c < N; c++) fallen += r.exposure[c];
+  fallen *= s.snowfall / 1000 / 3600 * steps * s.dt * 1000 * dx * dx;
+  // the snow still moving at the end settles where it is
+  const swe = new Float32Array(N), depth = new Float32Array(N), change = new Float32Array(N);
+  let maxD = 0, meanD = 0;
+  for (let c = 0; c < N; c++) {
+    swe[c] = r.swe[c] + r.mobile[c];
+    depth[c] = swe[c] * 1000 / Math.max(r.density[c], 50);
+    change[c] = swe[c] - initial[c] - r.exposure[c] * s.snowfall / 1000 / 3600 * steps * s.dt;
+    if (!Number.isFinite(depth[c])) ctx.fail('sim_diverged', `The snow became ${depth[c]} at cell ${c}.`);
+    maxD = Math.max(maxD, depth[c]); meanD += depth[c] / N;
+  }
+  f.setLayer('snow', depth); f.setLayer('swe', swe); f.setLayer('density', Float32Array.from(r.density)); f.setLayer('age', Float32Array.from(r.age, v => v / 3600));
+  f.setLayer('crust', Float32Array.from(r.crust)); f.setLayer('slab', Float32Array.from(r.slab)); f.setLayer('exposure', Float32Array.from(r.exposure));
+  f.setLayer('change', change);
+  f.setLayer('scour', Float32Array.from(change, v => Math.max(0, -v))); f.setLayer('deposit', Float32Array.from(change, v => Math.max(0, v)));
+  if (wind) { f.setLayer('windX', Float32Array.from(r.windX, v => v * s.windSpeed)); f.setLayer('windZ', Float32Array.from(r.windZ, v => v * s.windSpeed)); f.setLayer('sep', Float32Array.from(r.sep)); }
+  const startMass = start.bed + start.mobile, endMass = end.bed + end.mobile;
+  g.detail.snow = {
+    hours: s.hours, steps, drift, wind: wind ? { toward: s.toward, speed: s.windSpeed, dims: wind.dims, dx: wind.dx } : null,
+    mass: { start: startMass, fallen, end: endMass, mobile: end.mobile, error: endMass - startMass - fallen, relError: (endMass - startMass - fallen) / Math.max(startMass + fallen, 1e-9) },
+    depth: { mean: meanD, max: maxD }, ms: Math.round(ms),
+  };
+  return g;
+}
+
+// the mesh run: per point, flake paths back up through a uniform wind against the scene's triangles
+function runMesh(ctx, inputs, s) {
+  const [target, ...rest] = inputs;
+  const g = target.clone(), n = g.pointCount, P = g.P;
+  let N; if (g.points.has('N')) N = g.points.data('N'); else { N = pointNormals(g); g.points.set('N', 'f32', 3, N); }
+  let box = [Infinity, Infinity, Infinity, -Infinity, -Infinity, -Infinity];
+  for (let i = 0; i < n * 3; i += 3) for (let c = 0; c < 3; c++) { box[c] = Math.min(box[c], P[i + c]); box[3 + c] = Math.max(box[3 + c], P[i + c]); }
+  const m = s.distance, grown = [box[0] - m, box[1] - m, box[2] - m, box[3] + m, box[4] + m, box[5] + m];
+  const occ = [];
+  const addGeo = geo => {
+    if (geo.primCount) { const q = meshTree(geo); if (q.triangles) occ.push(q); }
+    for (const [, f] of geo.fields) if (f.kind === 'height' && f.layers.has('height')) { const { P: FP, tris } = fieldTriangles(f, 1, grown); if (tris.length) occ.push(meshTree(triGeo(FP, tris))); }
+  };
+  addGeo(g); rest.forEach(addGeo);
+  const a = s.toward * Math.PI / 180, wv = [Math.cos(a) * s.windSpeed * 0.8, -s.fallSpeed, Math.sin(a) * s.windSpeed * 0.8];
+  const wl = Math.hypot(...wv), d0 = wv.map(v => v / wl);   // the flakes' direction of travel
+  const hit = { t: 0, k: -1, u: 0, v: 0 };
+  const secs = s.hours * 3600, rate = s.snowfall / 1000 / 3600;
+  const attr = k => g.points.add(k, 'f32', 1).data;
+  const snow = attr('snow'), swe = attr('swe'), dens = attr('density'), expo = attr('exposure');
+  let lit = 0;
+  for (let i = 0; i < n; i++) {
+    const px = P[i * 3], py = P[i * 3 + 1], pz = P[i * 3 + 2];
+    let nx = N[i * 3], ny = N[i * 3 + 1], nz = N[i * 3 + 2]; const nl = Math.hypot(nx, ny, nz) || 1; nx /= nl; ny /= nl; nz /= nl;
+    let e = 0;
+    for (let r = 0; r < s.rays; r++) {
+      const j = [0, 1, 2].map(q => (occlusionHash(i * 31 + r, q + 7) - 0.5) * 2 * s.turbulence);
+      let dx = d0[0] + j[0], dy = d0[1] + j[1], dz = d0[2] + j[2]; const l = Math.hypot(dx, dy, dz); dx /= l; dy /= l; dz /= l;
+      const facing = -(dx * nx + dy * ny + dz * nz);   // the flakes meet the surface (per square metre of it)
+      if (facing <= 0) continue;
+      let open = true;
+      const ox = px + nx * 0.02, oy = py + ny * 0.02, oz = pz + nz * 0.02;
+      for (const q of occ) if (rayBVH(q.bvh, ox, oy, oz, -dx * m, -dy * m, -dz * m, 0, 1, null, 0, hit) >= 0) { open = false; break; }
+      if (open) e += Math.min(3, facing / Math.max(-dy, 0.05));
+    }
+    e /= s.rays;
+    // shedding: steeper than repose keeps only a plaster (on the windward side, where the wind presses it on)
+    const T = Math.min(s.temperature - (py - s.refY) * s.lapse / 1000, 0), rep = s.repose > 0 ? s.repose : reposeAngle(T, s.windSpeed > 10 ? 0.5 : 0);
+    const slope = Math.acos(Math.max(-1, Math.min(1, ny))) * 180 / Math.PI;
+    const stays = slope < rep - 4 ? 1 : slope > rep + 4 ? 0 : (rep + 4 - slope) / 8;
+    // density: new snow's, settled over the hours (the snowpack's law, by Euler steps of ten minutes)
+    let rho = newSnowDensity(T, s.windSpeed), w = rate * secs * e * stays;
+    const plasterSwe = e > 0 && slope >= rep - 4 ? s.plaster * rho / 1000 * Math.min(1, e) : 0;
+    w = Math.max(w, Math.min(plasterSwe, rate * secs * e));
+    for (let t = 0; t < secs; t += 600) {
+      const comp = w * 0.5 * 0.0013 * rho * Math.exp(0.08 * T) * Math.exp(-0.021 * rho), meta = rho * 2.8e-6 * Math.exp(0.04 * T) * (rho < 150 ? 1 : Math.exp(-0.046 * (rho - 150)));
+      rho = Math.min(550, rho + 600 * (comp + meta));
+    }
+    swe[i] = w; dens[i] = rho; expo[i] = e; snow[i] = w * 1000 / rho;
+    if (snow[i] > 0.005) lit++;
+  }
+  g.detail.snow = { mesh: true, points: n, covered: lit / Math.max(n, 1), hours: s.hours, direction: d0 };
+  return g;
+}
+
+const snowcover = {
+  name: 'snowcover', version: 1, category: 'simulate',
+  summary: "Snowfall building up on terrain or meshes: each surface gets the share of falling flakes that reach it through the wind (flake paths traced back to the open sky: Fearing's fallen snow), times the flux its tilt meets; snow sheds off slopes steeper than the angle of repose (40 deg wet, 50 cold, 55 wind-packed) and piles at their feet; it settles and densifies with time and its own weight. Height fields run on the GPU (daedala/solvers/snowpack, the same live in pages) with the wind solved over them; meshes (rock faces, ledges, seracs, anchors) by rays. Layers or point attributes: snow (depth m), swe, density, exposure (and age, crust, slab, change on fields). drift does the same with the wind moving the snow.",
+  inputs: { min: 1, max: 16, doc: "A height field with a 'height' layer, or a mesh (its points, with normals N or from its polygons) and then occluders (meshes, height fields)." },
+  settings: { ...common, drift: { type: 'bool', default: false, doc: 'Let the wind move the snow (the drift op is this with true).' }, distance: { type: 'number', default: 200, min: 1, doc: 'Meshes: how far a flake path is followed back, m.' } },
+  reads: ['field: height, swe?', 'points: P, N?'], writes: ['field: snow, swe, density, age, crust, slab, exposure, change, scour, deposit, windX?, windZ?, sep?', 'points: snow, swe, density, exposure', 'detail.snow'],
+  example: "g.snowcover('snowed', mountain, { hours: 24, snowfall: 2, windSpeed: 6, toward: 0, temperature: -6, refY: 3000 })",
+  pitfalls: [
+    'A mesh is measured point by point: give it points where snow should differ (ledges, edges); a coarse face gets one value per corner.',
+    'Meshes see a uniform wind (the flakes travel straight); height fields see the solved wind, lee eddies included.',
+    'Cells steeper than repose keep only the plaster: a height field\'s cliffs look bare. Draw real faces as meshes.',
+  ],
+  cook: async (ctx, inputs, s) => {
+    const first = inputs[0];
+    const hasField = [...first.fields.values()].some(f => f.kind === 'height');
+    if (!hasField && first.pointCount) return runMesh(ctx, inputs, s);
+    return runField(ctx, first, s, s.drift);
+  },
+};
+
+const drift = {
+  name: 'drift', version: 1, category: 'simulate',
+  summary: "Wind moving snow over terrain, on the GPU (daedala/solvers/snowpack): snow lifts where the 10 m wind passes its threshold (about 4.5 m/s for new snow, to 8 to 10 for bonded old snow, more on crust: Li and Pomeroy), moves as saltation and suspension (Pomeroy and Gray), scours windward slopes and crests to wind crust and then the bed, and is laid down where the wind slackens: in the lee of crests (the separation bubble's back-flow carries it to the crest's foot), in hollows, as pillows and wind slabs. Mass is conserved exactly (periodic edges) or to what crosses the edges. Snowfall, shedding and settling run as in snowcover. Layers: snow, swe, density, crust, slab, scour, deposit, change, exposure, windX, windZ, sep.",
+  inputs: { min: 1, max: 1, doc: "A height field with a 'height' layer (and optionally 'swe', the snow lying)." },
+  settings: { ...common, hours: { ...common.hours, default: 6 }, snowfall: { ...common.snowfall, default: 0 }, windSpeed: { ...common.windSpeed, default: 15 }, initial: { ...common.initial, default: 0.1 }, age: { ...common.age, default: 0 }, density: { ...common.density, default: 120 } },
+  reads: ['field: height, swe?'], writes: ['field: snow, swe, density, age, crust, slab, exposure, change, scour, deposit, windX, windZ, sep', 'detail.snow'],
+  example: "g.drift('blown', ridge, { hours: 6, windSpeed: 18, toward: 0, initial: 0.1, temperature: -10 })",
+  pitfalls: [
+    'Fresh snow (age 0) drifts in a moderate wind; month-old bonded snow needs a gale. Set age for the snow you mean.',
+    'Open edges let the snow beyond the edge drift in as the edge itself would send it: an edge across a ridge leaks. Leave flat margins, or use periodic edges for checks.',
+  ],
+  cook: async (ctx, [src], s) => runField(ctx, src, s, true),
+};
+
+export default [snowcover, drift];

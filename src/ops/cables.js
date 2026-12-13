@@ -1,0 +1,85 @@
+// cables: hanging cables, ropes and chains (src/solvers/cables.js).
+import { Geometry } from '../geo/geometry.js';
+import { perlin3 } from '../rand.js';
+import { createCables } from '../solvers/cables.js';
+
+const cables = {
+  name: 'cables', version: 1, category: 'simulate',
+  summary: "Hanging cables, ropes and chains (XPBD): each polyline becomes a chain of point masses, pinned at its ends (or where pin > 0.5), and longer than drawn by `slack`, so it sags. Gravity, wind with gusts, and damping; outputs the cables where they hang or swing, with frames if asked.",
+  inputs: { min: 1, max: 1, doc: 'Polylines, one per cable, drawn between their anchors.' },
+  settings: {
+    segments: { type: 'int', default: 0, min: 0, max: 100000, doc: 'Cut every cable into this many even segments (0: keep the drawn points, and any pin and mass attributes on them).' },
+    slack: { type: 'number', default: 0, min: -0.5, doc: 'Extra length as a share of the drawn length: 0.05 makes a cable 5% longer than the line between its points.' },
+    pinEnds: { type: 'enum', values: ['both', 'first', 'last', 'none'], default: 'both', doc: 'Which ends are fixed (as well as points with pin > 0.5 when the drawn points are kept).' },
+    massPerMeter: { type: 'number', default: 0.5, min: 1e-9, doc: 'kg per metre of cable; a point attribute mass (kg) adds to its nodes (a sign, a lamp).' },
+    compliance: { type: 'number', default: 0, min: 0, doc: 'Stretch per newton of tension per metre (0: inextensible).' },
+    damping: { type: 'number', default: 0.5, min: 0, doc: 'Share of speed lost per second (settles the swinging).' },
+    drag: { type: 'number', default: 0, min: 0, doc: 'How fast the air brings a node to its own speed (1/s); 0 for no air.' },
+    wind: { type: 'vec3', default: [0, 0, 0], doc: 'Wind velocity (m/s); needs drag.' },
+    gust: { type: 'number', default: 0, min: 0, doc: 'Gusts: the wind varies by this share in space and time.' },
+    gustFreq: { type: 'number', default: 0.3, min: 0, doc: 'How fast gusts come and go (per second).' },
+    gravity: { type: 'number', default: 9.81 },
+    seconds: { type: 'number', default: 3, min: 0 },
+    fps: { type: 'int', default: 60, min: 1, max: 100000 },
+    substeps: { type: 'int', default: 20, min: 1, max: 1000 },
+    iterations: { type: 'int', default: 2, min: 1, max: 100, doc: 'Constraint passes per substep: long inextensible chains stretch less with more (or with more substeps).' },
+    bakeFps: { type: 'int', default: 0, min: 0, doc: 'Frames recorded per second (0 = only the final state). Must divide fps.' },
+    seed: { type: 'int', default: 0, doc: 'Seed for the gusts.' },
+  },
+  reads: ['P', 'pin?', 'mass?'], writes: ['P', 'v', 'frames: P', 'detail.cables'],
+  example: "g.cables('wires', anchors, { segments: 30, slack: 0.04, wind: [3, 0, 1], drag: 0.8, gust: 0.5, seconds: 6 })",
+  pitfalls: ['Cables pass through each other and through everything else: there are no collisions.', 'A cable drawn shorter than the distance between its pinned ends is stretched tight (compliance 0 holds it at its rest length as far as it can).'],
+  cook(ctx, [src], s) {
+    if (s.bakeFps && s.fps % s.bakeFps) ctx.fail('setting_range', `bakeFps (${s.bakeFps}) must divide fps (${s.fps}).`);
+    const SP = src.P, pinA = !s.segments && src.points.has('pin') ? src.points.data('pin') : null, massA = !s.segments && src.points.has('mass') ? src.points.data('mass') : null;
+    const P = [], pinned = [], extra = [], links = [], rest = [], polys = [];
+    let count = 0;
+    for (let p = 0; p < src.primCount; p++) {
+      const a = src.primStart[p], b = src.primStart[p + 1];
+      if (b - a < 2) continue;
+      const ids = Array.from(src.vertPoint.subarray(a, b)), at = i => [SP[i * 3], SP[i * 3 + 1], SP[i * 3 + 2]];
+      // the cable's nodes: the drawn points, or even segments along the drawn line
+      let nodes = ids.map(at), src2 = ids;
+      if (s.segments) {
+        const cum = [0]; for (let k = 1; k < ids.length; k++) cum.push(cum[k - 1] + Math.hypot(...at(ids[k]).map((v, c) => v - at(ids[k - 1])[c])));
+        const L = cum[cum.length - 1]; nodes = []; src2 = null;
+        for (let i = 0, k = 1; i <= s.segments; i++) {
+          const d = L * i / s.segments; while (k < ids.length - 1 && cum[k] < d) k++;
+          const t = cum[k] > cum[k - 1] ? (d - cum[k - 1]) / (cum[k] - cum[k - 1]) : 0, A = at(ids[k - 1]), B = at(ids[k]);
+          nodes.push(A.map((v, c) => v + (B[c] - v) * t));
+        }
+      }
+      const base = count, m = nodes.length, poly = [];
+      for (let i = 0; i < m; i++) {
+        P.push(...nodes[i]); poly.push(base + i);
+        const end = (i === 0 && (s.pinEnds === 'both' || s.pinEnds === 'first')) || (i === m - 1 && (s.pinEnds === 'both' || s.pinEnds === 'last'));
+        pinned.push(end || (pinA && src2 && pinA[src2[i]] > 0.5) ? 1 : 0);
+        extra.push(massA && src2 ? Math.max(massA[src2[i]], 0) : 0);
+        if (i > 0) { links.push(base + i - 1, base + i); rest.push(Math.hypot(...nodes[i].map((v, c) => v - nodes[i - 1][c])) * (1 + s.slack)); }
+      }
+      polys.push(poly); count += m;
+    }
+    if (!count) ctx.fail('missing_geometry', 'cables needs polylines (two or more points each); the input has none.', { hint: "Draw them with g.line(...) or g.generate(...) returning polys with closed: false." });
+    // node masses: half of each neighbouring segment's cable, plus any mass attribute
+    const mass = new Float64Array(count);
+    for (let k = 0; k < rest.length; k++) { const h = rest[k] * s.massPerMeter / 2; mass[links[k * 2]] += h; mass[links[k * 2 + 1]] += h; }
+    const invMass = Float32Array.from({ length: count }, (_, i) => pinned[i] ? 0 : 1 / (mass[i] + extra[i]));
+    const sim = createCables({ P: Float32Array.from(P), invMass, links: Int32Array.from(links), rest: Float32Array.from(rest), compliance: s.compliance, damping: s.damping, drag: s.drag, gravity: s.gravity, iterations: s.iterations });
+    const wind = s.drag > 0 ? (s.gust > 0 ? (x, y, z, t) => { const k = 1 + s.gust * perlin3(x * 0.15 + t * s.gustFreq, y * 0.15, z * 0.15, s.seed); return s.wind.map(v => v * k); } : s.wind) : null;
+    const steps = Math.round(s.seconds * s.fps), every = s.bakeFps ? s.fps / s.bakeFps : 0, frames = every ? [Float32Array.from(sim.P)] : [], times = every ? [0] : [];
+    for (let k = 1; k <= steps; k++) {
+      sim.step(1 / s.fps, s.substeps, wind, (k - 1) / s.fps);
+      if (every && k % every === 0) { frames.push(Float32Array.from(sim.P)); times.push(k / s.fps); }
+    }
+    const g = Geometry.fromPositions(Float32Array.from(sim.P));
+    g.points.set('v', 'f32', 3, Float32Array.from(sim.V));
+    g.points.set('pin', 'f32', 1, Float32Array.from(pinned));
+    g.setPolys(polys, false);
+    if (every) { const data = new Float32Array(frames.length * count * 3); frames.forEach((f, i) => data.set(f, i * count * 3)); g.frames = { fps: s.bakeFps, times: Float32Array.from(times), attribs: new Map([['P', { size: 3, data }]]) }; }
+    let maxSpeed = 0; for (let i = 0; i < count; i++) maxSpeed = Math.max(maxSpeed, Math.hypot(sim.V[i * 3], sim.V[i * 3 + 1], sim.V[i * 3 + 2]));
+    g.detail.cables = { cables: polys.length, nodes: count, seconds: steps / s.fps, maxSpeed: +maxSpeed.toPrecision(4), maxStretch: +sim.maxStretch().toPrecision(4) };
+    return g;
+  },
+};
+
+export default [cables];

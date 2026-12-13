@@ -1,0 +1,83 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "daedala.schema.json",
+  "title": "Daedala project manifest (daedala.json)",
+  "description": "What a Daedala project is: its scenes, its bakes and the files they write, its params file and its page. Paths and globs are relative to the folder holding daedala.json.",
+  "type": "object",
+  "required": ["name"],
+  "additionalProperties": false,
+  "properties": {
+    "$schema": { "type": "string" },
+    "name": { "type": "string", "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,79}$", "description": "Short name: letters, digits, '.', '_' and '-'." },
+    "title": { "type": "string", "description": "A title for people." },
+    "description": { "type": "string" },
+    "scenes": {
+      "description": "Globs of the scene files (modules whose default export is graph(...)). Default: scenes/**/*.ts.",
+      "oneOf": [{ "type": "string" }, { "type": "array", "items": { "type": "string" } }],
+      "default": ["scenes/**/*.ts"]
+    },
+    "bakes": {
+      "type": "array",
+      "description": "Scripts that cook scenes and write files for a page.",
+      "items": {
+        "type": "object",
+        "required": ["name", "run"],
+        "additionalProperties": false,
+        "properties": {
+          "name": { "type": "string", "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]*$" },
+          "run": { "type": "string", "description": "The command, run in the project folder by `daedala bake <name>`." },
+          "outputs": { "type": "array", "items": { "type": "string" }, "description": "Globs of the files it writes." },
+          "scenes": { "type": "array", "items": { "type": "string" }, "description": "Globs of the scenes it cooks (for people and the console)." },
+          "doc": { "type": "string" }
+        }
+      },
+      "default": []
+    },
+    "outputs": { "type": "array", "items": { "type": "string" }, "description": "Globs of every file the project produces for its page.", "default": [] },
+    "params": { "type": "string", "description": "The params file g.param reads, relative to the project.", "default": "daedala.params.json" },
+    "cli": { "type": "string", "description": "The command that runs Daedala's command line in this project, when its scenes find Daedala through a loader of their own (for example node --import ./tools/register.mjs tools/daedala-cli.mjs). Tools run the project's scene commands through it, from its folder." },
+    "page": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "Where the project's page runs.",
+      "properties": {
+        "dev": { "type": "string", "description": "The dev server's URL." },
+        "preview": { "type": "string", "description": "A fixed build's URL." },
+        "url": { "type": "string", "description": "Where people see it." },
+        "run": { "type": "string", "description": "The command that starts the dev server." },
+        "shot": { "type": "string", "description": "A command that takes a headless screenshot." },
+        "build": { "type": "string", "description": "The command that builds the page into static files, run in the project folder (for example \"npx vite build web\")." },
+        "dist": { "type": "string", "pattern": "^(?!/)(?!.*(^|/)\\.\\.(/|$)).*$", "description": "The folder the build writes, relative to the project (for example \"web/dist\"): served as static files." },
+        "entry": { "type": "string", "pattern": "^(?!/)(?!.*(^|/)\\.\\.(/|$)).*$", "description": "The page inside dist (default index.html)." }
+      }
+    },
+    "daedala": { "type": "string", "description": "The Daedala versions it works with, as a semver range." },
+    "plugins": {
+      "type": "array",
+      "description": "Plugins the project uses, read by `daedala plugin`: a name (or spec), or an object with a name and the plugin registry's own fields.",
+      "items": { "oneOf": [{ "type": "string", "minLength": 1 }, { "type": "object", "required": ["name"], "properties": { "name": { "type": "string", "minLength": 1 } } }] },
+      "default": []
+    },
+    "cache": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "The project's cache in .daedala/cache.",
+      "properties": {
+        "maxSize": {
+          "description": "The cap on the cache: after a cook that writes to it, the least recently used entries go until it fits (nothing used in the last half hour). A size such as \"5G\" or \"500M\" (powers of 1000), or \"off\". DAEDALA_CACHE_MAX overrides it.",
+          "oneOf": [{ "type": "string", "pattern": "^\\s*(0|[Oo][Ff][Ff]|[Nn][Oo][Nn][Ee]|[Nn][Oo]|\\d+(\\.\\d+)?\\s*[kmgtKMGT]?[bB]?)\\s*$" }, { "const": 0 }],
+          "default": "5G"
+        }
+      }
+    },
+    "thumbnail": {
+      "description": "The project's picture for the console and listings: a path inside the project (JPEG, PNG or WebP; 1280 x 720, 16:9, is the size to aim for), or { src, alt }.",
+      "oneOf": [
+        { "type": "string", "pattern": "^(?!/)(?!.*(^|/)\\.\\.(/|$)).*\\.(jpe?g|png|webp|JPE?G|PNG|WEBP)$" },
+        { "type": "object", "additionalProperties": false, "required": ["src"], "properties": {
+          "src": { "type": "string", "pattern": "^(?!/)(?!.*(^|/)\\.\\.(/|$)).*\\.(jpe?g|png|webp|JPE?G|PNG|WEBP)$", "description": "The picture's path, relative to the project's root." },
+          "alt": { "type": "string", "description": "What the picture shows, for people who cannot see it." } } }
+      ]
+    }
+  }
+}

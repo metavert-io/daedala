@@ -1,0 +1,166 @@
+// This example's own op, as a project plugin (Daedala loads a project's plugins/ folder with its scenes): windslices.
+//
+// Daedala's smoke op gives the air as it is at the end of a run. The page plays a loop of the air in motion, so this op runs
+// the same solver (daedala/solvers/smoke as a wind tunnel: air in at x-min at the inflow speed, out at x-max, an open top, the
+// floor and sides closed) and records the velocity at intervals once the wake has formed, each time resampled onto a grid for
+// the page, with the vorticity (the length of the curl). It also measures what the checks need: the flow in and out of the
+// box, the divergence left after the pressure solve, statistics of the wake, and the velocity at probe points over the run
+// (its dominant frequency: how often the wake sheds eddies).
+import { definePlugin, Geometry, Field } from 'daedala';
+import { createSmoke } from 'daedala/solvers/smoke';
+import { createSdf } from 'daedala/solvers/sdf';
+
+const vec3 = (doc, def) => ({ type: 'vec3', ...(def ? { default: def } : { required: true }), doc });
+
+const windslices = {
+  name: 'windslices', version: 1, category: 'simulate',
+  summary: 'A wind tunnel on the GPU (the smoke solver with inflow) round the solids of a signed-distance volume, its velocity recorded every `every` seconds after `spinup`, resampled onto a grid (field wind: layers vx_k, vy_k, vz_k and curl_k for each slice k).',
+  inputs: { min: 1, max: 1, doc: 'A volume field from sdf: the tunnel cells whose centres it puts inside (distance below 0) are solid.' },
+  settings: {
+    min: vec3('Lower corner of the tunnel (m).'),
+    max: vec3('Upper corner of the tunnel (m).'),
+    dx: { type: 'number', default: 0.05, min: 1e-3, doc: 'The tunnel\'s cell size (m).' },
+    inflow: { type: 'number', default: 2, min: 0.01, doc: 'Speed of the air coming in through the x-min face (m/s).' },
+    fps: { type: 'int', default: 30, min: 1, max: 1000, doc: 'Solver steps per second (each split into substeps).' },
+    substeps: { type: 'int', default: 2, min: 1, max: 100 },
+    iterations: { type: 'int', default: 150, min: 2, max: 10000, doc: 'Pressure (Jacobi) iterations per substep.' },
+    spinup: { type: 'number', default: 10, min: 0, doc: 'Seconds run before the first slice, for the wake to form.' },
+    slices: { type: 'int', default: 24, min: 1, max: 200, doc: 'How many slices to record.' },
+    every: { type: 'number', default: 1 / 6, min: 1e-3, doc: 'Seconds between slices (a whole number of steps).' },
+    gridMin: vec3('Lower corner of the grid the slices are resampled onto (m).'),
+    gridMax: vec3('Upper corner of that grid (m).'),
+    gridDx: { type: 'number', default: 0.08, min: 1e-3, doc: 'That grid\'s cell size (m).' },
+    wake: { type: 'array', default: [[0.8, 0.3, -0.7], [3, 2.5, 0.7]], doc: 'A box [[x0, y0, z0], [x1, y1, z1]] behind the obstacle where the wake\'s statistics are taken.' },
+    probes: { type: 'array', default: [], doc: 'Points [x, y, z] where the velocity is recorded every step: mean, spread and dominant frequency after the spin-up.' },
+    base: { type: 'number', default: 0, doc: 'Solid cells below this height are left out of the obstacle\'s measured size (detail.windslices.obstacle): a plinth.' },
+  },
+  reads: ['volume field with an sdf layer'],
+  writes: ["field 'wind': vx_k, vy_k, vz_k, curl_k per slice k (m/s, 1/s), solid", 'detail.windslices'],
+  example: "g.windslices('tunnel', obstacleSdf, { min: [-2.5, 0, -2.5], max: [7, 5, 2.5], dx: 0.05, inflow: 2, gridMin: [-1.6, 0, -1.8], gridMax: [5.2, 3.6, 1.8] })",
+  pitfalls: ['A box symmetric about the obstacle never sheds: offset the box by a fraction of a cell across the stream.', 'every * fps must be a whole number of steps.'],
+  async cook(ctx, [obst], s) {
+    const dims = s.max.map((v, c) => Math.round((v - s.min[c]) / s.dx)), [NX, NY, NZ] = dims, NC = NX * NY * NZ, dx = s.dx, o = s.min;
+    if (dims.some(d => d < 4)) ctx.fail('setting_range', 'The tunnel must be at least four cells along each axis.');
+    if (NC > 16e6) ctx.fail('too_big', `The tunnel would have ${(NC / 1e6).toFixed(1)} million cells.`, { hint: 'Use a larger dx or a smaller box.' });
+    const per = s.every * s.fps;
+    if (Math.abs(per - Math.round(per)) > 1e-6) ctx.fail('setting_range', `every (${s.every} s) is not a whole number of steps at ${s.fps} fps.`, { hint: `Use every = k / ${s.fps}.` });
+    const vf = [...obst.fields.values()].find(f => f.kind === 'volume' && f.layers.has('sdf'));
+    if (!vf) ctx.fail('missing_field', 'windslices needs a volume field with an sdf layer (the sdf op\'s output).');
+    const sd = createSdf({ data: vf.layer('sdf'), dims: vf.dims, origin: vf.origin, dx: vf.dx });
+
+    // solid cells: where the distance field is negative at the cell centre
+    const solid = new Float32Array(NC); let nSolid = 0;
+    for (let k = 0; k < NZ; k++) for (let j = 0; j < NY; j++) for (let i = 0; i < NX; i++) {
+      if (sd.distanceAt(o[0] + (i + 0.5) * dx, o[1] + (j + 0.5) * dx, o[2] + (k + 0.5) * dx) < 0) { solid[i + NX * (j + NY * k)] = 1; nSolid++; }
+    }
+    if (!nSolid) ctx.fail('setting_range', 'No tunnel cell is inside the obstacle.', { hint: 'Check the sdf box and the tunnel box overlap, and that dx is fine enough for the shape.' });
+    // the obstacle as the wind meets it (above `base`): its width across the stream, its height and its frontal area
+    const front = new Uint8Array(NY * NZ); let k0 = Infinity, k1 = -Infinity, j0 = Infinity, j1 = -Infinity;
+    for (let k = 0; k < NZ; k++) for (let j = 0; j < NY; j++) {
+      if (o[1] + (j + 0.5) * dx < s.base) continue;
+      for (let i = 0; i < NX; i++) if (solid[i + NX * (j + NY * k)]) { front[j + NY * k] = 1; k0 = Math.min(k0, k); k1 = Math.max(k1, k); j0 = Math.min(j0, j); j1 = Math.max(j1, j); break; }
+    }
+    const obstacle = { width: +((k1 - k0 + 1) * dx).toFixed(4), height: +((j1 - j0 + 1) * dx).toFixed(4), top: +(o[1] + (j1 + 1) * dx).toFixed(4), frontalArea: +(front.reduce((a, b) => a + b, 0) * dx * dx).toFixed(4) };
+
+    const per0 = Math.round(per), first = Math.round(s.spinup * s.fps), steps = first + per0 * (s.slices - 1) + 1;
+    const probes = s.probes.map(p => p.map((v, c) => (v - o[c]) / dx));
+    for (const p of s.probes) if (!Array.isArray(p) || p.length !== 3 || p.some((v, c) => !(v > s.min[c] && v < s.max[c]))) ctx.fail('setting_range', `Probe ${JSON.stringify(p)} is not inside the tunnel.`);
+    const gpu = await ctx.gpu();
+    const sim = createSmoke(gpu.renderer, {
+      nx: NX, ny: NY, nz: NZ, dx, origin: o, solid, inflow: s.inflow, u: new Float32Array((NX + 1) * NY * NZ).fill(s.inflow),
+      buoyancy: 0, weight: 0, openTop: true, iterations: s.iterations, probes, probeFrames: probes.length ? steps : 0,
+    });
+
+    // the grid the page reads: cell centres
+    const gd = s.gridMax.map((v, c) => Math.round((v - s.gridMin[c]) / s.gridDx)), [GX, GY, GZ] = gd, GC = GX * GY * GZ, h = s.gridDx;
+    const field = new Field({ kind: 'volume', dims: gd, origin: s.gridMin, dx: h });
+    const gsolid = new Float32Array(GC);
+    for (let k = 0; k < GZ; k++) for (let j = 0; j < GY; j++) for (let i = 0; i < GX; i++) gsolid[i + GX * (j + GY * k)] = sd.distanceAt(s.gridMin[0] + (i + 0.5) * h, s.gridMin[1] + (j + 0.5) * h, s.gridMin[2] + (k + 0.5) * h) < 0 ? 1 : 0;
+    field.setLayer('solid', gsolid);
+    const W = s.wake, U = s.inflow, stats = [], times = [];
+    let last = null;
+    const t0 = performance.now();
+    for (let f = 0; f < steps; f++) {
+      sim.step(1 / s.fps, s.substeps);
+      sim.recordProbe(f);
+      if (f % 10 === 9) await gpu.device.queue.onSubmittedWorkDone();
+      const k = f - first;
+      if (k < 0 || k % per0) continue;
+      const slice = k / per0, snap = await sim.readVelocity();
+      last = snap; times.push(+((f + 1) / s.fps).toFixed(6));
+      const vx = new Float32Array(GC), vy = new Float32Array(GC), vz = new Float32Array(GC), curl = new Float32Array(GC);
+      for (let kk = 0; kk < GZ; kk++) for (let j = 0; j < GY; j++) for (let i = 0; i < GX; i++) {
+        const c = i + GX * (j + GY * kk);
+        if (gsolid[c]) continue;
+        const v = sim.velocityAt(snap, s.gridMin[0] + (i + 0.5) * h, s.gridMin[1] + (j + 0.5) * h, s.gridMin[2] + (kk + 0.5) * h);
+        if (!v.every(Number.isFinite)) ctx.fail('sim_diverged', `The air's velocity became ${v} in slice ${slice}.`, { hint: 'Use more substeps or a larger dx.' });
+        vx[c] = v[0]; vy[c] = v[1]; vz[c] = v[2];
+      }
+      // the vorticity: the length of the curl, central differences between the grid's cells (one-sided at its faces)
+      const at = (a, i, j, k2) => a[Math.min(GX - 1, Math.max(0, i)) + GX * (Math.min(GY - 1, Math.max(0, j)) + GY * Math.min(GZ - 1, Math.max(0, k2)))];
+      const d = (a, i, j, k2, ax) => { const n = gd[ax], q = [i, j, k2][ax], lo = Math.max(0, q - 1), hi = Math.min(n - 1, q + 1); const A = [i, j, k2], B = [i, j, k2]; A[ax] = hi; B[ax] = lo; return (at(a, ...A) - at(a, ...B)) / ((hi - lo) * h || 1); };
+      let rev = 0, nf = 0, wn = 0, deficit = 0, wsq = 0, vsq = 0, maxDev = 0; const cs = [];
+      for (let kk = 0; kk < GZ; kk++) for (let j = 0; j < GY; j++) for (let i = 0; i < GX; i++) {
+        const c = i + GX * (j + GY * kk);
+        if (gsolid[c]) continue;
+        curl[c] = Math.hypot(d(vz, i, j, kk, 1) - d(vy, i, j, kk, 2), d(vx, i, j, kk, 2) - d(vz, i, j, kk, 0), d(vy, i, j, kk, 0) - d(vx, i, j, kk, 1));
+        const x = s.gridMin[0] + (i + 0.5) * h, y = s.gridMin[1] + (j + 0.5) * h, z = s.gridMin[2] + (kk + 0.5) * h;
+        nf++; if (vx[c] < 0) rev++; maxDev = Math.max(maxDev, Math.hypot(vx[c] - U, vy[c], vz[c])); cs.push(curl[c]);
+        if (x >= W[0][0] && x <= W[1][0] && y >= W[0][1] && y <= W[1][1] && z >= W[0][2] && z <= W[1][2]) { wn++; deficit += U - vx[c]; wsq += vz[c] ** 2; vsq += vy[c] ** 2; }
+      }
+      cs.sort((a, b) => a - b);
+      const tag = String(slice).padStart(2, '0');
+      field.setLayer(`vx_${tag}`, vx); field.setLayer(`vy_${tag}`, vy); field.setLayer(`vz_${tag}`, vz); field.setLayer(`curl_${tag}`, curl);
+      const r = x => +x.toPrecision(5);
+      stats.push({ wakeDeficit: r(deficit / Math.max(wn, 1) / U), wakeSideways: r(Math.sqrt(wsq / Math.max(wn, 1)) / U), wakeVertical: r(Math.sqrt(vsq / Math.max(wn, 1)) / U), reversed: r(rev / nf), maxDeviation: r(maxDev / U), curlP99: r(cs[Math.floor(cs.length * 0.99)]), curlMax: r(cs[cs.length - 1]) });
+    }
+    const seconds = (performance.now() - t0) / 1000;
+
+    // what goes in and out of the box (last slice): in at x-min, out at x-max and through the open top
+    const iu = (i, j, k) => i + (NX + 1) * (j + NY * k), iv = (i, j, k) => i + NX * (j + (NY + 1) * k), iw = (i, j, k) => i + NX * (j + NY * k);
+    let qin = 0, qout = 0, qtop = 0, maxDiv = 0, sumDiv = 0, nFluid = 0;
+    for (let k = 0; k < NZ; k++) for (let j = 0; j < NY; j++) { qin += last.u[iu(0, j, k)]; qout += last.u[iu(NX, j, k)]; }
+    for (let k = 0; k < NZ; k++) for (let i = 0; i < NX; i++) qtop += last.v[iv(i, NY, k)];
+    for (let k = 0; k < NZ; k++) for (let j = 0; j < NY; j++) for (let i = 0; i < NX; i++) {
+      if (solid[i + NX * (j + NY * k)]) continue;
+      const dv = Math.abs(last.u[iu(i + 1, j, k)] - last.u[iu(i, j, k)] + last.v[iv(i, j + 1, k)] - last.v[iv(i, j, k)] + last.w[iw(i, j, k + 1)] - last.w[iw(i, j, k)]) / dx;
+      maxDiv = Math.max(maxDiv, dv); sumDiv += dv; nFluid++;
+    }
+    const A = dx * dx;
+    // probes: over the run after the spin-up, each component's mean and spread, and the dominant frequency of the component
+    // that varies most (the peak of a direct Fourier sum, from two cycles over the window up to a quarter of the step rate)
+    let probeOut = [];
+    if (probes.length) {
+      const rec = await sim.readProbes(), NPR = probes.length, h0 = Math.floor(first * 0.6), dur = (steps - h0) / s.fps;
+      probeOut = s.probes.map((at, q) => {
+        const series = [0, 1, 2].map(c => Array.from({ length: steps - h0 }, (_, t) => rec[((t + h0) * NPR + q) * 4 + c]));
+        const mean = series.map(a => a.reduce((x, y) => x + y, 0) / a.length), std = series.map((a, c) => Math.sqrt(a.reduce((x, y) => x + (y - mean[c]) ** 2, 0) / a.length)), c = std.indexOf(Math.max(...std));
+        let best = 0, peak = 0;
+        for (let fq = 2 / dur; fq <= s.fps / 4; fq += 1 / (8 * dur)) {
+          let re = 0, im = 0; series[c].forEach((v, t) => { const ph = 2 * Math.PI * fq * t / s.fps; re += (v - mean[c]) * Math.cos(ph); im += (v - mean[c]) * Math.sin(ph); });
+          const amp = Math.hypot(re, im); if (amp > peak) { peak = amp; best = fq; }
+        }
+        return { at, mean: mean.map(v => +v.toFixed(4)), std: std.map(v => +v.toFixed(4)), component: 'xyz'[c], frequency: +best.toFixed(4) };
+      });
+    }
+    const avg = k => +(stats.reduce((a, x) => a + x[k], 0) / stats.length).toPrecision(5);
+    const g = new Geometry();
+    g.fields.set('wind', field);
+    g.detail.windslices = {
+      dims, dx, cells: NC, solid: nSolid, obstacle, grid: { dims: gd, origin: s.gridMin, dx: h }, inflow: U, slices: s.slices, every: s.every, times,
+      seconds: steps / s.fps, solveSeconds: +seconds.toFixed(2),
+      flux: { in: +(qin * A).toPrecision(6), out: +(qout * A).toPrecision(6), top: +(qtop * A).toPrecision(6), balance: +((qout + qtop) / qin).toPrecision(6) },
+      divergence: { max: +maxDiv.toPrecision(4), mean: +(sumDiv / nFluid).toPrecision(4), meanCells: +(sumDiv / nFluid * dx / U).toPrecision(4) },
+      wake: { deficit: avg('wakeDeficit'), sideways: avg('wakeSideways'), vertical: avg('wakeVertical'), reversed: avg('reversed'), curlP99: avg('curlP99') },
+      stats, probes: probeOut,
+    };
+    return g;
+  },
+};
+
+export default definePlugin({
+  name: 'windtunnel', version: '0.1.0',
+  description: 'The wind example\'s own op: a wind tunnel whose velocity is recorded in time slices for a page to play in a loop',
+  requires: { daedala: '>=0.1.0-0' },
+  ops: [windslices],
+});

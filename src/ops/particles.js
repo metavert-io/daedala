@@ -1,0 +1,97 @@
+// particles: spray, splashes, drips, sparks and debris on the GPU (src/solvers/particles.js): emitters that add particles at
+// a rate or in bursts, gravity, drag toward the wind, and a ground (a height field input) where they die, bounce or slide.
+import { Geometry } from '../geo/geometry.js';
+import { fail } from '../errors.js';
+import { trapGpuErrors } from '../host/gpu.js';
+
+const vec = (v, n) => Array.isArray(v) && v.length === n && v.every(Number.isFinite);
+const checkEmitters = (v, key, op, node) => v.map((e, k) => {
+  const bad = m => fail('setting_type', `${op.name} emitter ${k} (node '${node}'): ${m}`, { node, op: op.name });
+  if (!e || typeof e !== 'object') bad('each emitter is an object.');
+  for (const name of Object.keys(e)) if (!['at', 'spread', 'velocity', 'velocitySpread', 'life', 'rate', 'burst', 'time', 'kind', 'onGround', 'until', 'size'].includes(name)) bad(`unknown key '${name}'.`);
+  if (e.size !== undefined && !(vec(e.size, 2) && e.size[0] > 0 && e.size[1] >= e.size[0])) bad('size must be [min, max] radius (m), min > 0.');
+  if (!vec(e.at, 3)) bad('at must be [x, y, z].');
+  for (const name of ['spread', 'velocity', 'velocitySpread']) if (e[name] !== undefined && !vec(e[name], 3)) bad(`${name} must be [x, y, z].`);
+  if (e.life !== undefined && !(vec(e.life, 2) && e.life[0] > 0 && e.life[1] >= e.life[0])) bad('life must be [min, max] seconds, min > 0.');
+  if ((e.rate === undefined) === (e.burst === undefined)) bad('give a rate (per second) or a burst (a count), one of them.');
+  return { at: e.at, spread: e.spread ?? [0, 0, 0], velocity: e.velocity ?? [0, 0, 0], velocitySpread: e.velocitySpread ?? [0, 0, 0], life: e.life ?? [2, 2], rate: e.rate ?? 0, burst: e.burst ?? 0, time: e.time ?? 0, until: e.until ?? Infinity, kind: e.kind ?? 0, onGround: !!e.onGround, size: e.size ?? [0.001, 0.001] };
+});
+
+const particles = {
+  name: 'particles', version: 3, category: 'simulate',
+  summary: 'Spray, splashes, drips, sparks and debris on the GPU: emitters add particles at a rate or in bursts; gravity and drag toward the wind move them; a height field input is the ground, where they die, bounce or slide; a signed-distance volume input (the sdf op) is solid rock they never enter past a skin, where they burst into spray, cling and run down, or slide. Outputs the living particles (v, age, life, kind, struck).',
+  inputs: { min: 0, max: 2, doc: 'Optional: a height field (its height layer) is the ground; a volume with an sdf layer (the sdf op) is solid.' },
+  settings: {
+    count: { type: 'int', default: 65536, min: 1, doc: 'The pool: the most particles alive at once (the oldest slots are reused).' },
+    seconds: { type: 'number', default: 2, min: 0 },
+    fps: { type: 'int', default: 60, min: 1, max: 10000 },
+    substeps: { type: 'int', default: 2, min: 1, max: 100 },
+    gravity: { type: 'number', default: 9.81 },
+    drag: { type: 'number', default: 0, min: 0, doc: 'Pull toward the wind (per second): terminal speed in still air is gravity / drag.' },
+    wind: { type: 'vec3', default: [0, 0, 0] },
+    onGround: { type: 'enum', values: ['die', 'bounce', 'slide'], default: 'die' },
+    bounce: { type: 'number', default: 0.3, min: 0, max: 1, doc: 'Share of the downward speed kept when bouncing.' },
+    friction: { type: 'number', default: 0.6, min: 0, max: 1, doc: 'Share of the sliding speed kept at each touch of the ground.' },
+    mode: { type: 'enum', values: ['ballistic', 'bubble', 'tracer'], default: 'ballistic', doc: "'bubble': gas rising through water by its size, swelling as it rises, wobbling, merging, popping at level; 'tracer': specks carried by the flow, sinking (marine snow)." },
+    flow: { type: 'vec3', default: [0, 0, 0], doc: "The water's flow (m/s) that carries bubbles and tracers." },
+    level: { type: 'number', default: 0, doc: "Bubbles: the water's surface (y) where they pop." },
+    sink: { type: 'number', default: 0, min: 0, doc: 'Tracers: how fast they settle (m/s).' },
+    jitter: { type: 'number', default: 0, min: 0, doc: 'Tracers: random drift (m/s).' },
+    merge: { type: 'bool', default: false, doc: 'Bubbles: two that touch become one (their gas added).' },
+    skin: { type: 'number', default: 0.008, min: 0, doc: 'With an sdf input: how far off the solid particles are kept (m).' },
+    burst: { type: 'object', default: {}, doc: "With an sdf input: strikes faster than speed (m/s into the surface) burst into spray at chance: { speed: 0.9, chance: 0.4, kind: 1, keep: 0.55 (sliding speed kept), throw: [0.06, 0.34] (share of the strike thrown back out), scatter: 0.3 }. {} never." },
+    cling: { type: 'object', default: {}, doc: "With an sdf input: strikes faster than speed that do not burst cling and run on along the surface: { speed: 0.4, kind: 2, loss: 0.22 (speed lost per m/s of strike), adhesion: 0 (m/s^2 toward the surface), drag: 0 (per second) }. {}: they only slide." },
+    emitters: { type: 'array', required: true, check: checkEmitters, doc: '[{ at: [x, y, z], spread: [x, y, z] (half sizes), velocity, velocitySpread, life: [min, max], rate (per s) or burst (a count, at time), until (s), kind, onGround (start on the ground) }]' },
+  },
+  reads: ['height fields (ground)', 'volume fields: sdf (solid)'], writes: ['points: P, v, age, life, kind, struck (with an sdf)', 'detail.particles'],
+  example: "g.particles('spray', { seconds: 1, emitters: [{ at: [0, 1, 0], velocity: [0, 4, 0], velocitySpread: [1, 1, 1], burst: 500 }] })",
+  pitfalls: ['Emitters with a rate add their particles once per frame (rate / fps each frame, the remainder carried).', 'Dead particles are not in the output; detail.particles.emitted counts all of them.',
+    'Solids: the sdf volume must reach a few cells beyond every surface the particles meet; outside its box the distance is only to the box. Particles faster than a skin per substep can tunnel through thin walls: add substeps.'],
+  cook: async (ctx, inputs, s) => {
+    const fieldsOf = g => g ? [...g.fields.values()] : [];
+    const hf = inputs.flatMap(fieldsOf).find(f => f.kind === 'height' && f.layers.has('height')) ?? null;
+    const vol = inputs.flatMap(fieldsOf).find(f => f.kind === 'volume' && f.layers.has('sdf')) ?? null;
+    if (inputs.length && !hf && !vol) fail('missing_layer', 'The inputs have no height field with a height layer (ground) and no volume with an sdf layer (solid).');
+    const gpu = await ctx.gpu();
+    const { createParticles } = await import('../solvers/particles.js');
+    const T = await import('three/tsl');
+    const solid = vol ? (await import('../solvers/sdf.js')).fromField(vol) : null;
+    const withKeys = (v, keys) => Object.keys(v).length ? Object.fromEntries(Object.entries(v).filter(([k]) => keys.includes(k))) : null;
+    const sim = createParticles(gpu.renderer, { count: s.count, gravity: s.gravity, drag: s.drag, wind: s.wind, onGround: s.onGround, bounce: s.bounce, friction: s.friction,
+      ...(solid ? { sdf: solid.tsl, skin: s.skin, burst: withKeys(s.burst, ['speed', 'chance', 'kind', 'keep', 'throw', 'scatter']), cling: withKeys(s.cling, ['speed', 'kind', 'loss', 'adhesion', 'drag']) } : {}),
+      mode: s.mode, flowNode: () => T.vec3(...s.flow), level: () => T.float(s.level), sink: s.sink, jitter: s.jitter, merge: s.merge,
+      ground: hf ? { height: hf.layer('height'), nx: hf.dims[0], nz: hf.dims[1], dx: hf.dx, origin: hf.origin } : null });
+    const steps = Math.round(s.seconds * s.fps), dt = 1 / s.fps, carry = s.emitters.map(() => 0), fired = s.emitters.map(() => false);
+    let emitted = 0, state, pops = { count: 0 }, gasEmitted = 0;
+    await trapGpuErrors(gpu, 'the particle solver', async () => {
+      for (let k = 0; k < steps; k++) {
+        const t = k * dt;
+        s.emitters.forEach((e, q) => {
+          let n = 0;
+          if (e.burst > 0 && !fired[q] && t >= e.time) { n = e.burst; fired[q] = true; }
+          if (e.rate > 0 && t >= e.time && t < e.until) { carry[q] += e.rate * dt; n = Math.floor(carry[q]); carry[q] -= n; }
+          if (n > 0) { sim.emit({ ...e, n, seed: q }); emitted += n; for (let k = 0; k < n; k++) gasEmitted += 4 / 3 * Math.PI * ((e.size[0] + e.size[1]) / 2) ** 3; }
+        });
+        for (let sub = 0; sub < s.substeps; sub++) sim.step(dt / s.substeps);
+        if (k % 30 === 29) await gpu.device.queue.onSubmittedWorkDone();
+      }
+      state = await sim.readback(); pops = await sim.readPops(); state.stats = await sim.readStats();
+    });
+    const P = [], v = [], age = [], life = [], kind = [], size = [], rad = [], hit = [];
+    for (let i = 0; i < s.count; i++) {
+      if (!(state.vel[i * 4 + 3] > 0)) continue;
+      P.push(state.pos[i * 4], state.pos[i * 4 + 1], state.pos[i * 4 + 2]); v.push(state.vel[i * 4], state.vel[i * 4 + 1], state.vel[i * 4 + 2]);
+      age.push(state.pos[i * 4 + 3]); life.push(state.vel[i * 4 + 3]); kind.push(state.kind[i]); size.push(state.size[i]); if (state.struck) hit.push(state.struck[i]);
+      rad.push(s.mode === 'bubble' ? state.size[i] * Math.cbrt(101325 / (101325 + 1025 * 9.81 * Math.max(0, s.level - state.pos[i * 4 + 1]))) : state.size[i]);
+    }
+    const g = Geometry.fromPositions(Float32Array.from(P));
+    g.points.set('v', 'f32', 3, Float32Array.from(v)); g.points.set('age', 'f32', 1, Float32Array.from(age)); g.points.set('life', 'f32', 1, Float32Array.from(life)); g.points.set('kind', 'f32', 1, Float32Array.from(kind)); g.points.set('size', 'f32', 1, Float32Array.from(size)); g.points.set('radius', 'f32', 1, Float32Array.from(rad));
+    if (state.struck) g.points.set('struck', 'f32', 1, Float32Array.from(hit));
+    let gasAlive = 0; for (const r of size) gasAlive += 4 / 3 * Math.PI * r ** 3;
+    g.detail.particles = { emitted, alive: P.length / 3, seconds: steps / s.fps, overflow: emitted > s.count, popped: pops.count, ...(s.mode === 'bubble' ? { gasAlive, gasEmitted } : {}),
+      ...(solid ? { burst: state.stats.burst, struck: state.stats.struck } : {}) };
+    return g;
+  },
+};
+
+export default [particles];

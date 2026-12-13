@@ -1,0 +1,3 @@
+# What bakes and page builds make is never committed: `daedala bake` writes web/public/data/, `npx vite build web` web/dist/.
+*/web/dist/
+*/web/public/data/

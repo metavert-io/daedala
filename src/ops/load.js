@@ -2,10 +2,12 @@
 // the default scene, placed by their nodes' transforms; normals and the first uv set when the file has them; each mesh node
 // a part (prim attribute part, its name in detail.load.parts). The cache key includes a hash of the file's bytes (and of the
 // .gltf's external buffers), so an edited file is read again.
-import { readFileSync, existsSync, realpathSync } from 'node:fs';
+import { closeSync, existsSync, readSync, realpathSync } from 'node:fs';
 import { createHash } from 'node:crypto';
 import { dirname, resolve, isAbsolute, sep } from 'node:path';
 import { Geometry } from '../geo/geometry.js';
+import { DaedalaError } from '../errors.js';
+import { openPlainFile } from '../project/confine.js';
 
 const COMPONENTS = { 5120: Int8Array, 5121: Uint8Array, 5122: Int16Array, 5123: Uint16Array, 5125: Uint32Array, 5126: Float32Array };
 const WIDTH = { SCALAR: 1, VEC2: 2, VEC3: 3, VEC4: 4, MAT4: 16 };
@@ -13,10 +15,46 @@ const NORM = { 5120: 127, 5121: 255, 5122: 32767, 5123: 65535 };
 // the most numbers one accessor may hold (64 M): far beyond a mesh worth loading, and a bound on what a file can make us allocate
 const MAX_VALUES = 1 << 26;
 // the most a whole file may make: numbers read from accessors (all of them together), mesh nodes placed, node depth,
-// triangles; and the numbers an accessor with no buffer view (all zeros, which no bytes of the file back) may stand for. A
+// triangles, primitives placed (empty ones too: a mesh of thousands of empty primitives under a node placed tens of
+// thousands of times makes nothing but costs as much); and the numbers an accessor with no buffer view (all zeros, which no
+// bytes of the file back) may stand for; and the bytes of the file and each buffer file it names, read as plain files. A
 // small file can name the same mesh from many nodes, or a node from itself, or a huge accessor of zeros: bounded, so it
 // fails with a message rather than taking the machine's memory. Every other accessor is bounded by the bytes behind it.
-export const GLTF_LIMITS = Object.freeze({ values: 1 << 26, nodes: 1 << 16, depth: 256, customAttributes: 32, triangles: 1 << 24, zeros: 1 << 16 });
+// The bytes are one budget for the whole model: the file, each buffer file it names (read once however many buffers
+// name it) and its data: URIs, decoded, together; and a model names at most GLTF_LIMITS.buffers buffers.
+export const GLTF_LIMITS = Object.freeze({ values: 1 << 26, nodes: 1 << 16, depth: 256, customAttributes: 32, triangles: 1 << 24, zeros: 1 << 16, primitives: 1 << 18, bytes: 1 << 30, buffers: 256 });
+// What a model may still read, in bytes: one per model, shared by its file, its buffer files and its data: URIs.
+const modelBudget = () => ({ left: GLTF_LIMITS.bytes });
+const spend = (budget, n, what, fail) => {
+  if (n > budget.left) fail('bad_file', `${what} would take the model past the ${GLTF_LIMITS.bytes} bytes a model and its buffers may be in all.`, { hint: 'A model this large is not one to load whole: export the part you need.' });
+  budget.left -= n;
+};
+// A model file or one of its buffer files: where it really is (a scene may name a link to it), a plain file, its size
+// counted against the model's budget before a byte of it is read. Streamed into a hash (h) and/or kept (keep).
+function readModelFile(p, what, budget, fail, { h = null, keep = true } = {}) {
+  const { fd, size } = openPlainFile(realpathSync(p), { code: 'bad_file', what });
+  try {
+    spend(budget, size, `${what} (${size} bytes)`, fail);
+    const kept = keep ? Buffer.allocUnsafe(size) : null, buf = kept ?? Buffer.allocUnsafe(Math.min(size, 1 << 20) || 1);
+    for (let at = 0, n; at < size; at += n) {
+      n = readSync(fd, kept ?? buf, kept ? at : 0, kept ? size - at : Math.min(buf.length, size - at), at);
+      if (!n) break;
+      if (h) h.update((kept ?? buf).subarray(kept ? at : 0, (kept ? at : 0) + n));
+    }
+    return kept;
+  } finally { closeSync(fd); }
+}
+// A model's buffers as its JSON names them, checked before any is read: an array of at most GLTF_LIMITS.buffers, each an
+// object with no uri (the .glb's own chunk) or a string one.
+function bufferList(json, path, fail) {
+  const list = json.buffers ?? [];
+  if (!Array.isArray(list)) fail('bad_file', `${path}: "buffers" is not a list.`);
+  if (list.length > GLTF_LIMITS.buffers) fail('bad_file', `${path} names ${list.length} buffers: at most ${GLTF_LIMITS.buffers} are read.`, { hint: 'Export the model with its data in fewer buffers (a .glb has one).' });
+  list.forEach((b, i) => { if (!b || typeof b !== 'object' || (b.uri !== undefined && typeof b.uri !== 'string')) fail('bad_file', `${path}: buffer ${i} is not { uri }.`); });
+  return list;
+}
+// a data: URI's bytes, its decoded size counted first
+const dataUri = (uri, i, budget, fail) => { const b64 = uri.slice(uri.indexOf(',') + 1); spend(budget, Math.ceil(b64.length * 3 / 4), `Buffer ${i} (a data: URI)`, fail); return Buffer.from(b64, 'base64'); };
 const INDEX_TYPES = new Set([5121, 5123, 5125]);
 
 const resolvePath = (file, graph) => (isAbsolute(file) ? file : resolve(graph?.file ? dirname(graph.file) : process.cwd(), file));
@@ -39,7 +77,7 @@ function bufferFile(path, uri, i, fail) {
 // the file's JSON and binary buffers
 function readGltf(path, fail) {
   if (!existsSync(path)) fail('file_not_found', `No such file: ${path}`, { hint: 'Paths are relative to the scene file\'s folder.' });
-  const bytes = readFileSync(path);
+  const budget = modelBudget(), bytes = readModelFile(path, 'The model file', budget, fail);
   let json, bin = null;
   if (bytes.length >= 12 && bytes.readUInt32LE(0) === 0x46546c67) {   // 'glTF': binary
     let off = 12;
@@ -53,10 +91,14 @@ function readGltf(path, fail) {
     try { json = JSON.parse(bytes.toString('utf8')); } catch { fail('bad_file', `${path} is neither a .glb nor glTF JSON.`); }
   }
   for (const ext of json.extensionsRequired ?? []) fail('unsupported_file', `${path} needs the glTF extension ${ext}, which load does not read.`, { hint: 'Export without mesh compression (Draco, meshopt).' });
-  const buffers = (json.buffers ?? []).map((b, i) => {
+  // each buffer file read once, by where it really is, however many buffers name it
+  const files = new Map();
+  const buffers = bufferList(json, path, fail).map((b, i) => {
     if (b.uri === undefined) { if (!bin) fail('bad_file', `Buffer ${i} has no data.`); return bin; }
-    if (b.uri.startsWith('data:')) return Buffer.from(b.uri.slice(b.uri.indexOf(',') + 1), 'base64');
-    return readFileSync(bufferFile(path, b.uri, i, fail));
+    if (b.uri.startsWith('data:')) return dataUri(b.uri, i, budget, fail);
+    const real = bufferFile(path, b.uri, i, fail);
+    if (!files.has(real)) files.set(real, readModelFile(real, `Buffer ${i} of the model`, budget, fail));
+    return files.get(real);
   });
   return { json, buffers };
 }
@@ -139,8 +181,22 @@ const load = {
   keyExtra(s, graph) {
     const path = resolvePath(s.file, graph), h = createHash('sha256');
     if (!existsSync(path)) return 'missing';
-    const bytes = readFileSync(path); h.update(bytes);
-    if (!path.endsWith('.glb')) { try { for (const b of JSON.parse(bytes.toString('utf8')).buffers ?? []) if (b.uri && !b.uri.startsWith('data:')) { const p = bufferFile(path, b.uri, 0, (code, m) => { throw new Error(m); }); h.update(readFileSync(p)); } } catch { /* reported when cooked */ } }
+    // the bytes, streamed into the hash as plain files within the model's budget, each buffer file once (a file that is not
+    // one, or a model past its limits, is refused when cooked: the key just says so)
+    const budget = modelBudget(), fail = (code, m) => { throw new DaedalaError(code, m); };
+    try {
+      const bytes = readModelFile(path, 'The model file', budget, fail, { h, keep: !path.endsWith('.glb') });
+      if (bytes) {
+        let json = null;
+        try { json = JSON.parse(bytes.toString('utf8')); } catch { /* not JSON: reported when cooked */ }
+        const seen = new Set();
+        if (json && typeof json === 'object') bufferList(json, path, fail).forEach((b, i) => {
+          if (typeof b.uri !== 'string' || b.uri.startsWith('data:')) return;
+          const p = bufferFile(path, b.uri, i, fail);
+          if (!seen.has(p)) { seen.add(p); readModelFile(p, `Buffer ${i} of the model`, budget, fail, { h, keep: false }); }
+        });
+      }
+    } catch (e) { if (e instanceof DaedalaError) return `refused:${e.message}`; throw e; }
     return h.digest('hex');
   },
   cook(ctx, _inputs, s) {
@@ -152,7 +208,7 @@ const load = {
     let points = 0, triangles = 0, hasN = true, hasUV = true, skipped = 0;
     const want = s.parts.toLowerCase();
     // every accessor read counts against the file's budget (a node graph can read the same one many times over)
-    let values = 0, visits = 0;
+    let values = 0, visits = 0, prims = 0;
     const countOf = k => { const a0 = J.accessors?.[k]; return Number.isSafeInteger(a0?.count) && a0.count >= 0 ? a0.count : 0; };
     const read = (k, opts) => {
       const a0 = J.accessors?.[k], need = countOf(k) * (WIDTH[a0?.type] ?? 1);
@@ -173,6 +229,8 @@ const load = {
         const id = parts.length, Nm = normalMatrix(M), start = points;
         let count = 0;
         for (const pr of mesh.primitives) {
+          // every primitive placed counts, before anything else is done with it (an empty or skipped one too)
+          if (++prims > GLTF_LIMITS.primitives) ctx.fail('bad_file', `${path} places more than ${GLTF_LIMITS.primitives} mesh primitives.`, { hint: 'A file whose nodes repeat a mesh this many times is not one to load whole: export the part you need.' });
           if ((pr?.mode ?? 4) !== 4) { skipped++; continue; }
           if (!pr.attributes || typeof pr.attributes !== 'object') ctx.fail('bad_file', `Mesh '${mesh.name ?? node.mesh}' has a primitive with no attributes.`);
           if (pr.extensions && Object.keys(pr.extensions).some(e => /draco|meshopt/i.test(e))) ctx.fail('unsupported_file', `Mesh '${mesh.name ?? node.mesh}' is compressed (${Object.keys(pr.extensions).join(', ')}).`, { hint: 'Export without mesh compression.' });
@@ -188,6 +246,7 @@ const load = {
           if (triangles + nt > GLTF_LIMITS.triangles) ctx.fail('bad_file', `${path} makes more than ${GLTF_LIMITS.triangles} triangles.`, { hint: 'A mesh this large is not one to load whole: export the part you need, or decimate it.' });
           const pos = read(pr.attributes.POSITION), n = pos.data.length / 3;
           if (pos.w !== 3) ctx.fail('bad_file', `Mesh '${mesh.name ?? node.mesh}': POSITION is ${pos.w} numbers a point, not 3.`);
+          if (n === 0) continue;   // no points: nothing to place (and nothing kept for it)
           const nrmA = pr.attributes.NORMAL !== undefined ? read(pr.attributes.NORMAL) : null, uvA = pr.attributes.TEXCOORD_0 !== undefined ? read(pr.attributes.TEXCOORD_0) : null;
           if ((nrmA && (nrmA.w !== 3 || nrmA.data.length !== n * 3)) || (uvA && (uvA.w !== 2 || uvA.data.length !== n * 2))) ctx.fail('bad_file', `Mesh '${mesh.name ?? node.mesh}': its NORMAL or TEXCOORD_0 does not match its points.`);
           const nrm = nrmA?.data ?? null, uv = uvA?.data ?? null;

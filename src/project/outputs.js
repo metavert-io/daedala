@@ -5,34 +5,41 @@
 // record theirs on their own. `daedala outputs` lists them and says which are missing or changed since; with a cache key
 // in hand, `daedala history --key` gives the settings that made it.
 import { createHash } from 'node:crypto';
-import { existsSync, mkdirSync, readFileSync, realpathSync, renameSync, statSync, writeFileSync, openSync, readSync, closeSync } from 'node:fs';
+import { closeSync, existsSync, mkdirSync, readSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { findProjectRoot } from './manifest.js';
 import { runContext } from './context.js';
 import { logEvent } from './log.js';
 import { expandGlobs } from './glob.js';
-import { statePath } from './confine.js';
+import { openPlainFile, readPlainFile, statePath, stateRootOf } from './confine.js';
 
 const FILE = 'outputs.json';
 export const outputsFile = state => join(state, FILE);
 // outputs.json, read and written only where it stays in its project (confine.js: a DaedalaError otherwise)
+// (a plain file only, at most 64 MB: one that is not reads as empty)
 export function readOutputs(state) {
-  const f = statePath(outputsFile(state), 'The outputs record');
-  try { const j = JSON.parse(readFileSync(f, 'utf8')); return j && typeof j.files === 'object' ? j : { version: 1, files: {} }; } catch { return { version: 1, files: {} }; }
+  const f = statePath(outputsFile(state), 'The outputs record', { root: stateRootOf(state) });
+  try { const j = JSON.parse(readPlainFile(f, { max: 64 * 1024 * 1024, code: 'bad_outputs', what: 'The outputs record' })); return j && typeof j.files === 'object' ? j : { version: 1, files: {} }; } catch { return { version: 1, files: {} }; }
 }
 function writeOutputs(state, changes) {
-  const o = readOutputs(state);
+  const o = readOutputs(state), root = stateRootOf(state);
   Object.assign(o.files, changes);
-  mkdirSync(statePath(state, "The project's .daedala folder"), { recursive: true });
-  const f = statePath(outputsFile(state), 'The outputs record'), tmp = `${f}.${process.pid}.tmp`;
-  writeFileSync(tmp, JSON.stringify(o, null, 1));
+  mkdirSync(statePath(state, "The project's .daedala folder", { root }), { recursive: true });
+  const f = statePath(outputsFile(state), 'The outputs record', { root }), tmp = `${f}.${process.pid}.tmp`;
+  rmSync(tmp, { force: true });
+  writeFileSync(tmp, JSON.stringify(o, null, 1), { flag: 'wx' });
   renameSync(tmp, f);
 }
 
+// The sha256 of a file the caller found inside its project: where it really is (links followed once), a plain file only,
+// opened without waiting (a pipe or a device is refused, never read forever).
 export function sha256File(file) {
-  const h = createHash('sha256'), fd = openSync(file, 'r'), buf = Buffer.allocUnsafe(1 << 22);
-  try { let n; while ((n = readSync(fd, buf, 0, buf.length, null)) > 0) h.update(buf.subarray(0, n)); } finally { closeSync(fd); }
-  return h.digest('hex');
+  const { fd } = openPlainFile(realpathSync(file), { code: 'bad_output', what: 'An output file' });
+  try {
+    const h = createHash('sha256'), buf = Buffer.allocUnsafe(1 << 22);
+    let n; while ((n = readSync(fd, buf, 0, buf.length, null)) > 0) h.update(buf.subarray(0, n));
+    return h.digest('hex');
+  } finally { closeSync(fd); }
 }
 
 // what `from` names: [{ graph, node, key }]

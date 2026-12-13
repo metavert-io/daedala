@@ -17,20 +17,23 @@
 // log.1.jsonl (then .2, .3; older ones are dropped). A logging failure never breaks a cook: the writer goes quiet instead.
 // DAEDALA_NO_LOG=1 turns logging off. The log is read and written only where it stays in its project (a link that leads out
 // of an untrusted project, or out of an MCP server's root, is never followed: confine.js); a writer refused there goes
-// quiet.
-import { appendFileSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, statSync, openSync, readSync, closeSync } from 'node:fs';
+// quiet. Log files are read as plain files (never a link at the last step, never waiting on a pipe), size-bounded.
+import { existsSync, mkdirSync, renameSync, rmSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 import { runBox, runContext } from './context.js';
-import { statePath, statePathOrNull } from './confine.js';
+import { appendPlainFile, readPlainFile, readPlainRange, statePath, statePathOrNull, stateRootOf } from './confine.js';
 
 export const LOG = 'log.jsonl';
 const KEEP = 3;
 const maxBytes = () => Number(process.env.DAEDALA_LOG_MAX) || 8 * 1024 * 1024;
+// the most of one log file a reader takes in (a file is rotated at maxBytes; one far bigger is not a log Daedala wrote)
+const readMax = () => Math.max(4 * maxBytes(), 64 * 1024 * 1024);
+const LOGFILE = 'The run log';
 export const loggingOff = () => process.env.DAEDALA_NO_LOG === '1';
 
 class Writer {
   // box: the MCP server's root when the writer was made in one of its calls (a flush may come later, from a timer or at exit)
-  constructor(dir, box) { this.dir = dir; this.box = box; this.file = join(dir, LOG); this.buf = []; this.last = performance.now(); this.broken = false; this.timer = null; }
+  constructor(dir, box) { this.dir = dir; this.box = box; this.root = stateRootOf(dir); this.file = join(dir, LOG); this.buf = []; this.last = performance.now(); this.broken = false; this.timer = null; }
   push(line) {
     if (this.broken) return;
     this.buf.push(line);
@@ -46,15 +49,18 @@ class Writer {
     // where the folder and the file really are, checked every write (a link can appear between two); refused, the events
     // are dropped (the log is a record, never part of a cook)
     let dir, file;
-    try { dir = statePath(this.dir, 'The run log\'s folder', { box: this.box }); mkdirSync(dir, { recursive: true }); file = statePath(this.file, 'The run log', { box: this.box }); } catch (e) {
+    const opts = { box: this.box, root: this.root };
+    try { dir = statePath(this.dir, 'The run log\'s folder', opts); mkdirSync(dir, { recursive: true }); file = statePath(this.file, LOGFILE, opts); } catch (e) {
       if (process.env.DAEDALA_LOG_DEBUG) process.stderr.write(`daedala: run log not written for ${this.dir}: ${e.message}\n`);
       return;
     }
     try {
       let size = 0;
       try { size = statSync(file).size; } catch { /* new */ }
-      if (size && size + text.length > maxBytes()) { rotate(dir); file = statePath(this.file, 'The run log', { box: this.box }); }
-      appendFileSync(file, text);
+      if (size && size + text.length > maxBytes()) { rotate(dir); file = statePath(this.file, LOGFILE, opts); }
+      // where statePath put it (a link there, dangling or not, was followed and checked), and never through a link or into a
+      // pipe swapped in since: appendPlainFile
+      appendPlainFile(file, text, { code: 'bad_log', what: LOGFILE });
     } catch (e) {
       this.broken = true;
       if (process.env.DAEDALA_LOG_DEBUG) process.stderr.write(`daedala: run log off for ${this.dir}: ${e.message}\n`);
@@ -110,16 +116,17 @@ const parseLines = text => {
 // cook.start and cook.end), graph. limit keeps the newest that many.
 // The folder and each file are read only where they stay in the project (confine.js): a DaedalaError otherwise.
 export function readLog(dir, { since = null, run, source, type, graph, limit } = {}) {
-  statePath(dir, 'The run log\'s folder');
+  const root = stateRootOf(dir);
+  statePath(dir, 'The run log\'s folder', { root });
   const files = [];
   for (let k = KEEP; k >= 1; k--) files.push(join(dir, `log.${k}.jsonl`));
   files.push(join(dir, LOG));
   let events = [];
   for (const f0 of files) {
     if (!existsSync(f0)) continue;
-    const f = statePath(f0, 'The run log');
+    const f = statePath(f0, LOGFILE, { root });
     if (since !== null) { try { if (statSync(f).mtimeMs < since) continue; } catch { continue; } }
-    events.push(...parseLines(readFileSync(f, 'utf8')));
+    events.push(...parseLines(readPlainFile(f, { max: readMax(), code: 'bad_log', what: LOGFILE })));
   }
   events = events.filter(e => (since === null || Date.parse(e.ts) >= since) && (!run || e.run === run) && (!source || e.source === source)
     && (!type || e.type === type || e.type?.startsWith(type + '.')) && (!graph || e.graph === graph));
@@ -128,36 +135,35 @@ export function readLog(dir, { since = null, run, source, type, graph, limit } =
 
 // The last events of the current log file only (its last `bytes`): cheap enough for a project summary.
 export function tailLog(dir, { bytes = 262144 } = {}) {
-  const file = statePathOrNull(join(dir, LOG), 'The run log');
+  const file = statePathOrNull(join(dir, LOG), LOGFILE, { root: stateRootOf(dir) });
   if (!file) return [];
-  let fd;
   try {
-    const size = statSync(file).size, start = Math.max(0, size - bytes), buf = Buffer.alloc(size - start);
-    fd = openSync(file, 'r'); readSync(fd, buf, 0, buf.length, start);
-    const text = buf.toString('utf8');
+    const { buf, start } = readPlainRange(file, { bytes, start: 'tail', code: 'bad_log', what: LOGFILE }), text = buf.toString('utf8');
     return parseLines(start ? text.slice(text.indexOf('\n') + 1) : text);
-  } catch { return []; } finally { if (fd !== undefined) closeSync(fd); }
+  } catch { return []; }
 }
 
 // New events as they are appended (polling; survives rotation). Calls onEvent for each; returns a stop function.
 export function followLog(dir, onEvent, { every = 250, filter = () => true } = {}) {
-  const file = join(dir, LOG);
+  const file = join(dir, LOG), root = stateRootOf(dir);
   let pos = 0, rest = '';
-  try { const at = statePathOrNull(file, 'The run log'); if (at) pos = statSync(at).size; } catch { /* not yet */ }
+  try { const at = statePathOrNull(file, LOGFILE, { root }); if (at) pos = statSync(at).size; } catch { /* not yet */ }
   const tick = () => {
     let size;
     // only a log that stays in its project (confine.js), checked every time
-    const at = statePathOrNull(file, 'The run log');
+    const at = statePathOrNull(file, LOGFILE, { root });
     if (!at) return;
     try { size = statSync(at).size; } catch { return; }
     if (size < pos) pos = 0;   // rotated: the new file starts over
     if (size === pos) return;
-    const buf = Buffer.alloc(size - pos);
-    // the file may be rotated between the stat and the open: try again next tick (a follower never throws)
-    try { const fd = openSync(at, 'r'); try { readSync(fd, buf, 0, buf.length, pos); } finally { closeSync(fd); } } catch { return; }
-    pos = size;
+    // the file may be rotated between the stat and the open: try again next tick (a follower never throws); a plain file
+    // only, and at most what a log file may be in one step
+    let buf;
+    try { ({ buf } = readPlainRange(at, { bytes: Math.min(size - pos, readMax()), start: pos, code: 'bad_log', what: LOGFILE })); } catch { return; }
+    pos += buf.length;
     const text = rest + buf.toString('utf8'), cut = text.lastIndexOf('\n');
     rest = text.slice(cut + 1);
+    if (rest.length > 1 << 20) rest = '';   // a line no event is that long
     for (const e of parseLines(text.slice(0, cut + 1))) if (filter(e)) onEvent(e);
   };
   const t = setInterval(tick, every);

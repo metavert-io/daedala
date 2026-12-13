@@ -14,7 +14,7 @@
 // plugin trust, no --trust or --yes, no project add, which trusts what it adds), starts the console or another MCP
 // server, or makes a project. Trusting stays a person's act, in their terminal or the console.
 import { existsSync, readFileSync, realpathSync, statSync } from 'node:fs';
-import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
+import { isAbsolute, relative, resolve, sep } from 'node:path';
 import { createInterface } from 'node:readline';
 import { capture } from './main.js';
 import { commandOf } from './argv.js';
@@ -23,6 +23,7 @@ import { resolveProjectDir } from '../project/registry.js';
 import { findRoot } from '../plugins/load.js';
 import { parseSource } from '../plugins/sources.js';
 import { DaedalaError } from '../errors.js';
+import { readPlainFile, realish } from '../project/confine.js';
 
 export const ACTIONS = ['graph', 'cook', 'inspect', 'render', 'test', 'project', 'bake', 'log', 'cache', 'history', 'outputs', 'params', 'profile', 'plugin', 'catalog'];
 // of the actions with sub-commands, those an agent may use (the first is what no sub-command means)
@@ -77,18 +78,38 @@ export function mcpRoot(given, cwd = process.cwd()) {
   try { return realpathSync(p); } catch { return resolve(p); }
 }
 
-// a path with links followed as far as it exists (a file not written yet: its nearest folder's real path, then the rest)
-function realish(p) {
-  try { return realpathSync(p); } catch { const up = dirname(p); return up === p ? p : join(realish(up), basename(p)); }
-}
+// a path with links followed as far as it exists, a dangling link to where it leads (confine.js realish, the one copy)
 const inside = (root, p) => { const r = relative(root, p); return r === '' || (r !== '..' && !r.startsWith(`..${sep}`) && !isAbsolute(r)); };
+// inside, for a path whose links may not resolve at all (a loop): never inside
+const insideReal = (root, p) => { try { return inside(root, realish(p)); } catch { return false; } };
 
 const refuse = (code, message, hint) => ({ code: 2, result: { ok: false, error: { code, message, ...(hint ? { hint } : {}) } } });
 const outside = (what, p, root) => refuse('outside_root', `${what} ${p} is outside this MCP server's root (${root}).`, `Paths through MCP stay inside ${root}. To work elsewhere, the user starts \`daedala mcp --root <dir>\` there.`);
 
-// What a daedala_run call may not do, as the refusal to send back, or null when it may run. argv is the command line
-// built from the call; cwd is where it runs.
+// What a daedala_run call may not do: { refused } (the refusal to send back), or { argv } when it may run: the command line
+// with every path it checked replaced by where that path really is (confine.js realish, the kernel's way: links followed
+// left to right, `..` from where the walk really is), so the command uses exactly what was checked, never the text again.
+// argv is the command line built from the call; cwd is where it runs.
 function check(a, argv, root, cwd) {
+  const out = [...argv], word = new Map(), opt = new Map();   // positional word -> its real path; --option value -> real path
+  const refused = checkPaths(a, argv, root, cwd, word, opt);
+  if (refused) return { refused };
+  // the checked paths, in place: an option's value (--k v or --k=v), and each positional word (its first place after the
+  // command, in order)
+  for (let i = 1; i < out.length; i++) {
+    const m = /^--(out|dir|daedala|project)(?:=(.*))?$/s.exec(out[i]);
+    if (!m) continue;
+    if (m[2] !== undefined) { if (opt.has(m[2])) out[i] = `--${m[1]}=${opt.get(m[2])}`; }
+    else if (i + 1 < out.length && opt.has(out[i + 1])) { out[i + 1] = opt.get(out[i + 1]); i++; }
+  }
+  let from = 1;
+  for (const [w, real] of word) {
+    const j = out.findIndex((x, k) => k >= from && x === w);
+    if (j > 0) { out[j] = real; from = j + 1; }
+  }
+  return { argv: out };
+}
+function checkPaths(a, argv, root, cwd, word, opt) {
   const forbidden = argv.find(x => FORBIDDEN.some(f => x === f || x.startsWith(`${f}=`)));
   if (forbidden) return refuse('not_allowed', `${forbidden.replace(/=.*$/, '')} is not taken through MCP.`, 'Trusting a plugin or a project, and answering yes on the user\'s behalf, is the user\'s act: in their terminal (`daedala plugin trust`, `daedala project trust`) or in the console. --follow streams, which a tool call cannot.');
   if (Array.isArray(a.args) && a.args.map(String).includes('--project')) return refuse('not_allowed', '--project is not taken in args.', 'Give the project in the project field.');
@@ -101,20 +122,23 @@ function check(a, argv, root, cwd) {
       return refuse('not_allowed', `\`${c.cmd} ${sub}\` is not available through MCP${why}.`, `Through MCP: ${c.cmd} ${SUBS[c.cmd].join(', ')}. The user can run \`daedala ${c.cmd} ${sub}\` in their terminal or the console.`);
     }
   }
-  const here = p => realish(resolve(cwd, String(p)));
+  // (the path as given, from the working folder, its `..` taken where the walk really is: never cut out of the text first)
+  const here = p => { const s = String(p); return realish(isAbsolute(s) ? s : `${cwd}${sep}${s}`); };
+  const pos = (w, real) => { if (!word.has(w)) word.set(w, real); return real; };
+  const val = (v, real) => { opt.set(v, real); return real; };
   // a project, by folder or registered name: where the command will work
-  const projectAt = ref => { const d = existsSync(resolve(cwd, ref)) && statSync(resolve(cwd, ref)).isDirectory() ? resolve(cwd, ref) : ref; return realish(resolveProjectDir(d, cwd)); };
+  const projectAt = ref => { const d = here(ref); let dir = false; try { dir = statSync(d).isDirectory(); } catch { /* a registered name */ } return realish(resolveProjectDir(dir ? d : ref, cwd)); };
   try {
     // the scene (and, for test, every file or folder it names)
     if (SCENE_ACTIONS.includes(c.cmd)) {
       const paths = c.cmd === 'test' ? c.words.slice(1) : c.words.slice(1, 2);
-      for (const p of paths) if (!inside(root, here(p))) return outside(c.cmd === 'test' ? 'The scene or folder' : 'The scene', here(p), root);
+      for (const p of paths) { const r = pos(p, here(p)); if (!inside(root, r)) return outside(c.cmd === 'test' ? 'The scene or folder' : 'The scene', r, root); }
     }
     // options whose value is a path (the core's and plugin's, as the parser read them)
     for (const k of PATH_OPTS) {
       const v = c.opts?.[k];
       if (typeof v !== 'string') continue;
-      const p = k === 'project' ? projectAt(v) : here(v);
+      const p = val(v, k === 'project' ? projectAt(v) : here(v));
       if (!inside(root, p)) return outside(k === 'project' ? 'The project' : `--${k}`, p, root);
     }
     // a plugin command's own options with a path (plugin run passes them on untouched)
@@ -123,15 +147,15 @@ function check(a, argv, root, cwd) {
         const m = /^--(out|dir|daedala)(?:=(.*))?$/s.exec(argv[i]);
         if (!m) continue;
         const v = m[2] ?? argv[i + 1];
-        if (v !== undefined && !v.startsWith('--') && !inside(root, here(v))) return outside(`--${m[1]}`, here(v), root);
+        if (v !== undefined && !v.startsWith('--')) { const r = val(v, here(v)); if (!inside(root, r)) return outside(`--${m[1]}`, r, root); }
       }
     }
     // positional paths
-    if (c.cmd === 'project' && c.sub === 'show' && c.words[2] && !inside(root, projectAt(c.words[2]))) return outside('The project', projectAt(c.words[2]), root);
+    if (c.cmd === 'project' && c.sub === 'show' && c.words[2]) { const r = pos(c.words[2], projectAt(c.words[2])); if (!inside(root, r)) return outside('The project', r, root); }
     // project show with no folder: the working folder's project (the root, when the server started outside it)
     if (c.cmd === 'project' && c.sub === 'show' && !c.words[2] && typeof c.opts?.project !== 'string') { const p = realish(findProjectRoot(cwd) ?? cwd); if (!inside(root, p)) return outside('The working folder\'s project', p, root); }
-    if (c.cmd === 'project' && c.sub === 'discover') for (const r of c.words.slice(2)) if (!inside(root, here(r))) return outside('The folder to search', here(r), root);
-    if (c.cmd === 'params' && !['set', 'unset'].includes(c.sub)) for (const s of c.words.slice(1)) if (!inside(root, here(s))) return outside('The scene', here(s), root);
+    if (c.cmd === 'project' && c.sub === 'discover') for (const w of c.words.slice(2)) { const r = pos(w, here(w)); if (!inside(root, r)) return outside('The folder to search', r, root); }
+    if (c.cmd === 'params' && !['set', 'unset'].includes(c.sub)) for (const w of c.words.slice(1)) { const r = pos(w, here(w)); if (!inside(root, r)) return outside('The scene', r, root); }
     if (c.cmd === 'plugin' && c.sub === 'add' && c.words[2]) {
       const s = parseSource(c.words[2], { cwd });
       if (s.type === 'path' && !inside(root, realish(s.path))) return outside('The plugin', realish(s.path), root);
@@ -140,6 +164,11 @@ function check(a, argv, root, cwd) {
     if (typeof c.opts?.project !== 'string') {
       if (PROJECT_ACTIONS.includes(c.cmd)) { const p = realish(findProjectRoot(cwd) ?? cwd); if (!inside(root, p)) return outside('The working folder\'s project', p, root); }
       if (c.cmd === 'plugin' || c.cmd === 'catalog') { const p = findRoot(cwd); if (p && !inside(root, realish(p))) return outside('The working folder\'s project', realish(p), root); }
+    } else if (c.cmd === 'plugin' || c.cmd === 'catalog') {
+      // the folder the plugin loader works from is the nearest with a lockfile, daedala.json or package.json at or above the
+      // project named: that one must be inside the root too (a folder with none of them would lend it the one above)
+      const p = findRoot(projectAt(c.opts.project));
+      if (p && !inside(root, realish(p))) return outside('The plugins\' project', realish(p), root);
     }
   } catch (e) {
     // a project name that is not registered, a source that is not one: the command's own error
@@ -167,14 +196,15 @@ export async function call(name, a = {}, who = { source: 'mcp' }, ctx = {}) {
     if (a.set && typeof a.set === 'object') for (const [k, v] of Object.entries(a.set)) argv.push('--set', `${k}=${typeof v === 'string' ? v : JSON.stringify(v)}`);
     // discovery with no folder named searches the root (never ~/Projects and ~/github, outside it)
     if (a.action === 'project') { try { const c = commandOf(argv); if (c.sub === 'discover' && c.words.length === 2) argv.push(root); } catch { /* check() reports it */ } }
-    const refused = check(a, argv, root, cwd);
-    if (refused) return refused;
-    // the call runs boxed in the root: nothing outside it (links followed) is imported or run (project/trust.js)
-    const r = await capture(argv, { ...who, box: root });
+    const checked = check(a, argv, root, cwd);
+    if (checked.refused) return checked.refused;
+    // the call runs boxed in the root, on the paths as checked: nothing outside it (links followed) is imported or run
+    // (project/trust.js), and no path is read again from the call's text
+    const r = await capture(checked.argv, { ...who, box: root });
     // the registered projects an agent sees are those inside the root
     if (a.action === 'project' && Array.isArray(r.result?.projects)) {
-      r.result.projects = r.result.projects.filter(p => typeof p.dir === 'string' && inside(root, realish(p.dir)));
-      for (const p of r.result.projects) if (Array.isArray(p.worktrees)) p.worktrees = p.worktrees.filter(w => inside(root, realish(w.dir)));
+      r.result.projects = r.result.projects.filter(p => typeof p.dir === 'string' && insideReal(root, p.dir));
+      for (const p of r.result.projects) if (Array.isArray(p.worktrees)) p.worktrees = p.worktrees.filter(w => insideReal(root, w.dir));
     }
     return r;
   }
@@ -186,7 +216,7 @@ export async function serve({ root: given } = {}) {
   const root = mcpRoot(given);
   // a server started outside its root works from the root: what a call names by default (the working folder's project,
   // its plugins for find and describe) is the root's, never the folder outside it
-  if (!inside(root, realish(process.cwd()))) process.chdir(root);
+  if (!insideReal(root, process.cwd())) process.chdir(root);
   const cwd = process.cwd();
   const send = m => process.stdout.write(JSON.stringify(m) + '\n');
   const rl = createInterface({ input: process.stdin });
@@ -209,7 +239,10 @@ export async function serve({ root: given } = {}) {
         const { code, result } = await call(params?.name, params?.arguments, who, { root, cwd });
         const content = [{ type: 'text', text: JSON.stringify(result, null, 1) }];
         // the picture only from inside the root (the --out check keeps it there; this makes sure)
-        if (params?.name === 'daedala_run' && params?.arguments?.action === 'render' && result.ok && typeof result.file === 'string' && existsSync(result.file) && inside(root, realish(result.file))) content.push({ type: 'image', data: readFileSync(result.file).toString('base64'), mimeType: 'image/png' });
+        if (params?.name === 'daedala_run' && params?.arguments?.action === 'render' && result.ok && typeof result.file === 'string' && existsSync(result.file) && insideReal(root, result.file)) {
+          // the picture where it really is (checked inside the root just now), a plain file of at most 64 MB
+          try { content.push({ type: 'image', data: readPlainFile(realish(result.file), { max: 64 * 1024 * 1024, what: 'The picture', encoding: null }).toString('base64'), mimeType: 'image/png' }); } catch { /* not a picture to send */ }
+        }
         send({ jsonrpc: '2.0', id, result: { content, isError: code !== 0 } });
       } else send({ jsonrpc: '2.0', id, error: { code: -32601, message: `Method not found: ${method}` } });
     } catch (e) { send({ jsonrpc: '2.0', id, error: { code: -32603, message: String(e?.message ?? e) } }); }

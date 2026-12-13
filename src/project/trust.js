@@ -23,23 +23,32 @@
 // trust file deleted later is never refilled from projects that were found, not trusted.
 import { createHash } from 'node:crypto';
 import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, renameSync, statSync, writeFileSync } from 'node:fs';
-import { basename, dirname, extname, join, resolve, sep } from 'node:path';
+import { basename, dirname, extname, join, relative, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { DaedalaError } from '../errors.js';
 import { daedalaHome, ensureHome } from './home.js';
 import { MANIFEST, findProjectRoot } from './manifest.js';
 import { gitInfo, loadRegistry, registryFile, worktreesOf } from './registry.js';
 import { declaredSource, looseAllowed, runBox } from './context.js';
+import { confine, forgetLinkedState, isInside, readFileIn, readJsonInOrNull, realish } from './confine.js';
 
 export const TRUST_FILE = 'projects.trust.json';
 export const projectTrustFile = () => join(daedalaHome(), TRUST_FILE);
 // Daedala's own folder: what ships with it (examples, test scenes) is trusted as part of the install
 const OWN = (() => { const p = fileURLToPath(new URL('../..', import.meta.url)).replace(/[\\/]$/, ''); try { return realpathSync(p); } catch { return p; } })();
-const real = p => { const abs = resolve(p); try { return realpathSync(abs); } catch { return abs; } };
+// where a path really is, the kernel's way, a path not there yet and a dangling link included (confine.js realish); a loop
+// of links is a DaedalaError 'bad_link', which refuses whatever asked
+const real = p => realish(p);
 // What ships with Daedala: its own folder, and what is in its examples/ and test/ folders. A folder someone puts
-// anywhere else inside a Daedala checkout is a project like any other.
+// anywhere else inside a Daedala checkout is a project like any other, and so is a package installed under one of them
+// (examples/<x>/node_modules/<pkg>, after an `npm install` in an example): what npm put there never shipped with Daedala.
 const SHIPPED = ['examples', 'test'].map(d => join(OWN, d));
-export const isBuiltin = dir => { const r = real(dir); return r === OWN || SHIPPED.some(d => r === d || r.startsWith(d + sep)); };
+export const isBuiltin = dir => {
+  let r;
+  try { r = real(dir); } catch { return false; }
+  if (r === OWN) return true;
+  return SHIPPED.some(d => (r === d || r.startsWith(d + sep)) && !relative(OWN, r).split(sep).includes('node_modules'));
+};
 
 // The folder whose trust decides whether code at `start` (a file or a folder) may run: the deepest of
 //   - the nearest folder above it with a daedala.json,
@@ -53,6 +62,7 @@ export const isBuiltin = dir => { const r = real(dir); return r === OWN || SHIPP
 const OTHER_MARKERS = ['daedala.plugins.json', 'package.json'];
 export function trustRootOf(start) {
   if (!start) return null;
+  // (where it really is, a file not there yet too: every folder above is then a real one, and so is every candidate)
   let dir = real(start);
   try { if (!statSync(dir).isDirectory()) dir = dirname(dir); } catch { dir = dirname(dir); }
   const manifest = findProjectRoot(dir);
@@ -66,7 +76,7 @@ export function trustRootOf(start) {
   try { for (const p of loadRegistry().projects) { const r = real(p.dir); if (holds(r) && (!registered || r.length > registered.length)) registered = r; } } catch { /* no registry */ }
   try { for (const r of Object.keys(readProjectTrust().projects)) if (holds(r) && (!vouched || r.length > vouched.length)) vouched = r; } catch { /* no trust store */ }
   // every candidate is a folder holding `dir` (real paths): the longest is the deepest
-  return [manifest ? real(manifest) : null, marker, registered, vouched, packageFloor(dir)].filter(Boolean).sort((a, b) => b.length - a.length)[0] ?? null;
+  return [manifest, marker, registered, vouched, packageFloor(dir)].filter(Boolean).map(real).sort((a, b) => b.length - a.length)[0] ?? null;
 }
 
 // The installed package a folder is in: the deepest node_modules/<name> (or node_modules/@scope/<name>) holding it, or the
@@ -90,18 +100,41 @@ export function packageFloor(dir) {
 // null) is its author's, and is not checked here. Returns the trust state, or null when nothing was checked.
 export function assertRunnable(path, { via = declaredSource(), what = 'its code', box = runBox() } = {}) {
   if (!via) return null;
-  const at = real(path);
-  if (box && !(at === real(box) || at.startsWith(real(box) + sep))) throw new DaedalaError('outside_root', `${at} is outside this MCP server's root (${box}), so it does not run.`, { hint: 'Paths through MCP, links followed, stay inside the root the user started `daedala mcp --root <dir>` with.' });
+  // where it really is (a file not there yet, under a link to somewhere else, is there), and the root the same way
+  const at = real(path), b = box ? real(box) : null;
+  if (b && !isInside(b, at)) throw new DaedalaError('outside_root', `${at} is outside this MCP server's root (${box}), so it does not run.`, { hint: 'Paths through MCP, links followed, stay inside the root the user started `daedala mcp --root <dir>` with.' });
   const root = trustRootOf(at);
+  // through MCP, the project that decides must be inside the root too: a project above the root neither vouches for what
+  // is in it nor has its own files read to say why not (its fingerprint and review are never computed here)
+  if (b && root && !isInside(b, root)) throw new DaedalaError('outside_root', `${at} belongs to the project ${root}, which is outside this MCP server's root (${box}), so it does not run.`, { hint: 'Start `daedala mcp --root <dir>` at the project (the folder with its daedala.json or package.json), or run it from the command line.' });
   if (root) return requireTrusted(root, { what });
   if (via === 'cli' && looseAllowed()) return null;
   throw new DaedalaError('loose_file', `${at} is in no project, so ${what} does not run${via === 'cli' ? ' unless you say so' : ''}.`, { hint: via === 'cli' ? 'Run it anyway with --allow-loose, or trust the folder that holds it: `daedala project trust <dir>`.' : 'A file in no project never runs through MCP or the console: trust its folder in a terminal (`daedala project trust <dir>`) first.' });
 }
 
+// assertRunnable's answer without throwing, for a caller that marks what would be refused before anything is imported
+// (the plugin loader's plan: a project's own plugins): null when it may run, else the DaedalaError. Unlike assertRunnable
+// it always checks: a caller with no front end (a program that imports Daedala) is held to the command line's rules.
+export function runnableProblem(path, opts = {}) {
+  try { assertRunnable(path, { ...opts, via: opts.via ?? declaredSource() ?? 'cli' }); return null; } catch (e) { if (e instanceof DaedalaError) return e; throw e; }
+}
+
 // ------------------------------------------------------------------ the fingerprint: what a project runs
 const PAGE_COMMANDS = ['build', 'shot', 'run', 'dev'];
 const PLUGIN_EXT = ['.js', '.mjs', '.ts'];
-const readJson = f => { try { return JSON.parse(readFileSync(f, 'utf8')); } catch { return undefined; } };
+// Daedala's own files in its home (the registry, for the migration)
+const readHomeJson = f => { try { return JSON.parse(readFileSync(f, 'utf8')); } catch { return undefined; } };
+// A project's own file, for its fingerprint and review: where it really is, inside the project's real folder (links
+// followed), a plain file of at most 4 MB (confine.js). Not boxed by an MCP root: what a project runs, and so whether it is
+// trusted, never depends on who asks. A file that leads out of the project is never read: its fingerprint says so instead.
+const MAX_OWN = 4 * 1024 * 1024;
+function ownBytes(root, name) {
+  try { return { bytes: readFileIn(root, name, { what: name, code: 'unreadable', max: MAX_OWN, box: null, encoding: null }) }; } catch (e) {
+    const why = e?.details?.why === 'outside' ? 'a link out of the project' : e?.details?.why ?? 'unreadable';
+    return { bytes: null, why };
+  }
+}
+const ownJson = (root, name) => readJsonInOrNull(root, name, { what: name, max: MAX_OWN, box: null }) ?? undefined;
 
 // What runs in a project: [{ kind: 'cli' | 'bake' | 'page' | 'scenes' | 'plugin' | 'manifest', label, value }], in a
 // fixed order, and its hash. Read straight from the files (a manifest that does not pass its checks still has a
@@ -110,11 +143,12 @@ export function fingerprint(dir) {
   const root = real(dir), items = [];
   const mf = join(root, MANIFEST);
   if (existsSync(mf)) {
-    const m = readJson(mf);
+    const { bytes, why } = ownBytes(root, MANIFEST);
+    let m;
+    try { m = bytes === null ? undefined : JSON.parse(bytes.toString('utf8')); } catch { m = undefined; }
     if (!m || typeof m !== 'object' || Array.isArray(m)) {
-      let bytes = '';
-      try { bytes = readFileSync(mf); } catch { /* unreadable */ }
-      items.push({ kind: 'manifest', label: MANIFEST, value: `unreadable (${createHash('sha256').update(bytes).digest('hex').slice(0, 12)})` });
+      // its own bytes when it is the project's own file; otherwise only why it was not read (never a file elsewhere)
+      items.push({ kind: 'manifest', label: MANIFEST, value: bytes === null ? `unreadable (${why})` : `unreadable (${createHash('sha256').update(bytes).digest('hex').slice(0, 12)})` });
     } else {
       if (m.cli !== undefined) items.push({ kind: 'cli', label: 'cli', value: String(m.cli) });
       if (Array.isArray(m.bakes)) for (const b of m.bakes) items.push({ kind: 'bake', label: `bake ${String(b?.name ?? '?')}`, value: String(b?.run ?? '') });
@@ -124,10 +158,17 @@ export function fingerprint(dir) {
     }
   }
   // the project's own plugins, as the plugin loader finds them (plugins/load.js planFor)
-  const pkg = readJson(join(root, 'package.json'));
+  const pkg = ownJson(root, 'package.json');
   if (pkg && typeof pkg === 'object' && pkg.name !== 'daedala' && (/^(@[^/]+\/)?daedala-plugin-/.test(String(pkg.name ?? '')) || pkg.daedala?.plugin)) items.push({ kind: 'plugin', label: 'plugin (this folder)', value: `package.json: ${typeof pkg.daedala?.plugin === 'string' ? pkg.daedala.plugin : pkg.name}` });
+  // (a plugins/ folder that leads out of the project is not listed: the plugin loader loads nothing from it)
   let names = [];
-  try { if (statSync(join(root, 'plugins')).isDirectory()) names = readdirSync(join(root, 'plugins'), { withFileTypes: true }); } catch { /* none */ }
+  try {
+    if (statSync(join(root, 'plugins')).isDirectory()) {
+      let pdir = null;
+      try { pdir = confine(root, 'plugins', { box: null }); } catch { items.push({ kind: 'plugin', label: 'plugins/', value: 'a link out of the project (nothing in it loads)' }); }
+      if (pdir) names = readdirSync(pdir, { withFileTypes: true });
+    }
+  } catch { /* none */ }
   for (const e of names.sort((a, b) => (a.name < b.name ? -1 : 1))) {
     if (e.name.startsWith('.') || e.name.startsWith('_')) continue;
     if (e.isFile() && !PLUGIN_EXT.includes(extname(e.name))) continue;
@@ -180,7 +221,7 @@ export function ensureTrustMigrated() {
   const file = projectTrustFile();
   if (existsSync(file)) return false;
   const projects = Object.create(null), at = new Date().toISOString();
-  const reg = readJson(registryFile());
+  const reg = readHomeJson(registryFile());
   if (reg && Array.isArray(reg.projects) && reg.trust === undefined) {
     const record = dir => { try { if (!existsSync(dir)) return; const f = fingerprint(dir); projects[f.root] = { hash: f.hash, items: f.items, at, via: 'migration' }; } catch { /* unreadable: left untrusted */ } };
     for (const p of reg.projects) {
@@ -188,7 +229,7 @@ export function ensureTrustMigrated() {
       record(p.dir);
       // the worktrees the console lists under it: other checkouts of its repository that hold the project
       const g = existsSync(p.dir) ? gitInfo(p.dir) : null;
-      if (g && !g.worktree) for (const w of worktreesOf(g.commonDir)) { const d = join(w.top, g.rel); if (existsSync(join(d, MANIFEST))) record(d); }
+      if (g && !g.worktree && g.checkout) for (const w of worktreesOf(g.commonDir)) { const d = join(w.top, g.rel); if (existsSync(join(d, MANIFEST))) record(d); }
     }
   }
   try { writePrivate(file, { version: 1, migrated: at, projects }); } catch { return false; }
@@ -200,6 +241,7 @@ export function trustProject(dir, { via = 'trust' } = {}) {
   const f = fingerprint(dir), t = readProjectTrust();
   t.projects[f.root] = { hash: f.hash, items: f.items, at: new Date().toISOString(), via };
   writePrivate(projectTrustFile(), { version: 1, migrated: t.migrated, projects: t.projects });
+  forgetLinkedState();   // what confine.js remembered of this project's links answers again from the new trust
   return projectTrust(f.root, { store: t });
 }
 
@@ -234,7 +276,7 @@ export function projectTrust(dir, { store } = {}) {
 // The review a person reads before trusting (the CLI prints it, the console's dialog lists it).
 export function trustReview(dir, state = projectTrust(dir)) {
   let name = state.root.split(/[\\/]/).pop();
-  const m = readJson(join(state.root, MANIFEST));
+  const m = ownJson(state.root, MANIFEST);
   if (m && typeof m.name === 'string') name = m.name;
   return { dir: state.root, name, state: state.state, trusted: state.trusted, items: state.items, ...(state.at ? { at: state.at } : {}), ...(state.via ? { via: state.via } : {}), ...(state.changes ? { changes: state.changes } : {}) };
 }

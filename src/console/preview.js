@@ -5,26 +5,37 @@
 //   header: { points, tris, lines, bounds: [min xyz, max xyz], frame?, fields: [...], notes: [...],
 //             blocks: { positions: { offset, length }, colors?, tris?, lines? } }   (offsets from the first block)
 //   positions f32 x3, colors f32 x3 (0..1), tris u32 x3 and lines u32 x2 (indices into positions)
-import { readdirSync, readFileSync, statSync } from 'node:fs';
+//
+// The cache folder and the file are the project's state (confine.js): the folder where it really is, only inside its project
+// (or, for a trusted project, where its person linked it) and through no link out of an untrusted one; the file a plain file
+// in it (never a link, a pipe or a device), at most PREVIEW_MAX bytes. A project need not be trusted to be previewed: what
+// is read is its own cache, bounded and decoded with checks (geometry.js decode).
+import { readdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { decode, triangulate } from '../geo/geometry.js';
+import { readPlainFile, statePath } from '../project/confine.js';
 
 const FULL = { tris: 3e6, points: 4e6, lines: 2e6, grid: 512 }, LIGHT = { tris: 24000, points: 20000, lines: 20000, grid: 64 };
 
-// The cache file of a key (16 hex or more), or null.
+export const PREVIEW_MAX = 512 * 1024 * 1024;
+
+// The cache file of a key (16 hex or more), or null: a plain file in the cache folder where it really is (cacheDir is the
+// project's <project>/.daedala/cache as named; statePath throws when it leads out). Links in it are passed over.
 export function cacheFileFor(cacheDir, key) {
   if (!/^[0-9a-f]{16,64}$/.test(key)) return null;
+  const at = statePath(cacheDir, "The project's cache");
   let names = [];
-  try { names = readdirSync(cacheDir); } catch { return null; }
+  try { names = readdirSync(at, { withFileTypes: true }).filter(e => e.isFile()).map(e => e.name); } catch { return null; }
   const f = names.find(n => n.startsWith(key) && n.endsWith('.dgeo'));
-  return f ? join(cacheDir, f) : null;
+  return f ? join(at, f) : null;
 }
 
 // light: a small pack for a node's thumbnail in the graph (cached by file, since a cache file's content never changes)
+// file: what cacheFileFor found; read as a plain file of at most PREVIEW_MAX bytes
 const lightCache = new Map();
 export function previewFromFile(file, { light = false } = {}) {
   if (light && lightCache.has(file)) { const c = lightCache.get(file); lightCache.delete(file); lightCache.set(file, c); return c; }
-  const buf = readFileSync(file), r = { pack: previewPack(decode(buf), light ? LIGHT : FULL), bytes: statSync(file).size };
+  const buf = readPlainFile(file, { max: PREVIEW_MAX, code: 'bad_cache_file', what: 'A cache file', encoding: null }), r = { pack: previewPack(decode(buf), light ? LIGHT : FULL), bytes: buf.length };
   if (light) { lightCache.set(file, r); let total = 0; for (const v of lightCache.values()) total += v.pack.length; while (total > 64e6 && lightCache.size > 1) { const [k, v] = lightCache.entries().next().value; lightCache.delete(k); total -= v.pack.length; } }
   return r;
 }

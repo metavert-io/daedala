@@ -1,7 +1,7 @@
 // The daedala command. Every command takes --json and then prints exactly one JSON object:
 //   { "ok": true, ... }   or   { "ok": false, "error": { "code", "message", "node"?, "op"?, "hint"?, "details"? } }
 // Exit status: 0 success, 1 failure (error or failed check), 2 bad command line.
-import { mkdirSync, writeFileSync, readdirSync, statSync, readFileSync, existsSync, realpathSync, renameSync } from 'node:fs';
+import { mkdirSync, writeFileSync, readdirSync, statSync, lstatSync, readFileSync, existsSync, realpathSync, renameSync } from 'node:fs';
 import { basename, dirname, join, resolve, relative, extname, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { pluginMain } from '../plugins/cli.js';
@@ -16,7 +16,7 @@ import { thumbnailInfo } from '../project/thumbnail.js';
 import { addProject, removeProject, listProjects, discoverProjects, resolveProjectDir, tidyRegistry } from '../project/registry.js';
 import { showProject } from '../project/show.js';
 import { declaredSource, runBox, withAllowLoose, withRunContext } from '../project/context.js';
-import { isInside, realish } from '../project/confine.js';
+import { confine, isInside, readJsonInOrNull, readPlainRange, realish } from '../project/confine.js';
 import { readLog, followLog, formatEvent, parseSince, flushLogs } from '../project/log.js';
 import { runBake } from '../project/bake.js';
 import { cacheReport, pruneCache, indexFileFor, parseSize, cacheCap, formatSize } from '../project/cacheindex.js';
@@ -166,8 +166,7 @@ async function command(args) {
 
     case 'graph': {
       need(1, 'a scene file');
-      sceneTrusted(rest[0]);
-      const g = await loadGraph(rest[0]), j = g.toJSON();
+      const g = await loadGraph(sceneTrusted(rest[0])), j = g.toJSON();
       out(args, { ok: true, ...j }, `${j.graph}: ${j.nodes.length} nodes, outputs ${j.outputs.join(', ')}\n` + j.nodes.map(n => `  ${n.name.padEnd(20)} ${n.op.padEnd(12)} <- ${n.inputs.join(', ') || '-'}  ${n.key}`).join('\n')
         + (j.params ? `\nparams: ${j.params.map(p => `${p.name} = ${JSON.stringify(p.value)} (${p.from})`).join(', ')}` : ''));
       return 0;
@@ -175,8 +174,7 @@ async function command(args) {
 
     case 'cook': {
       need(1, 'a scene file');
-      sceneTrusted(rest[0]);
-      const g = await loadGraph(rest[0]), t0 = performance.now();
+      const g = await loadGraph(sceneTrusted(rest[0])), t0 = performance.now();
       const r = await cook(g, { targets: rest.slice(1), force: args.force });
       const ms = +(performance.now() - t0).toFixed(1);
       const cooked = r.nodes.filter(n => !n.cached).length;
@@ -187,8 +185,7 @@ async function command(args) {
 
     case 'inspect': {
       need(2, 'a scene file and a node name');
-      sceneTrusted(rest[0]);
-      const g = await loadGraph(rest[0]);
+      const g = await loadGraph(sceneTrusted(rest[0]));
       const r = await cook(g, { targets: [rest[1]] });
       const s = stats(r.values.get(rest[1]));
       out(args, { ok: true, node: rest[1], stats: s }, JSON.stringify(s, null, 2));
@@ -197,8 +194,7 @@ async function command(args) {
 
     case 'render': {
       need(2, 'a scene file and a node name');
-      sceneTrusted(rest[0]);
-      const g = await loadGraph(rest[0]);
+      const g = await loadGraph(sceneTrusted(rest[0]));
       const [w, h] = (args.size ?? '960x640').split('x').map(Number);
       if (!(w > 0 && h > 0)) throw usage('--size must look like 960x640');
       const view = args.view ?? 'persp';
@@ -208,12 +204,20 @@ async function command(args) {
       // the default picture: out/ beside the scene, its name made only of safe characters, and out/ (once links are
       // followed) still beside the scene
       const part = x => String(x).replace(/[^A-Za-z0-9._-]+/g, '_').replace(/^\.+/, '_');
-      const outDir = join(dirname(g.file), 'out');
-      const file = resolve(args.out ?? join(outDir, `${part(rest[1])}-${view}${args.color ? `-${part(args.color)}` : ''}${args.checker ? '-checker' : ''}${args.frame !== undefined ? `-f${Number(args.frame)}` : ''}.png`));
+      const outDir = join(dirname(g.file), 'out'), name = `${part(rest[1])}-${view}${args.color ? `-${part(args.color)}` : ''}${args.checker ? '-checker' : ''}${args.frame !== undefined ? `-f${Number(args.frame)}` : ''}.png`;
+      // where the picture goes, resolved once (links followed the kernel's way: confine.js realish) and used as resolved
+      const real = p => { try { return realish(p); } catch { return null; } };
+      let file;
       if (args.out === undefined) {
-        const real = p => { try { return realpathSync(p); } catch { return null; } };
+        // (out/ a link that leads nowhere yet is where it leads, a loop nowhere at all)
         const sceneDir = real(dirname(g.file)), outReal = real(outDir);
-        if (outReal && sceneDir && !outReal.startsWith(sceneDir + sep)) throw new DaedalaError('bad_out', `${outDir} is a link that leads out of the scene's folder; the picture is not written there.`, { hint: 'Give --out <file.png>, or make out/ a plain folder.' });
+        if (!outReal || (sceneDir && !outReal.startsWith(sceneDir + sep))) throw new DaedalaError('bad_out', `${outDir} is a link that leads out of the scene's folder; the picture is not written there.`, { hint: 'Give --out <file.png>, or make out/ a plain folder.' });
+        file = join(outReal, name);
+      } else {
+        // the folder it goes in, resolved; the name itself is replaced (renamed over), never written through
+        const at = real(dirname(String(args.out)));
+        if (!at) throw new DaedalaError('bad_out', `--out ${args.out} goes through a loop of links.`);
+        file = join(at, basename(String(args.out)));
       }
       // the arguments and where the picture goes are checked first, before anything cooks or renders: bad input fails
       // the same way with a GPU or without one
@@ -232,9 +236,10 @@ async function command(args) {
       need(1, 'a scene file or folder');
       // files named on the command line must be scenes; in a folder, modules that export no graph are helpers and are skipped
       const scanned = new Set();
-      for (const p of rest) sceneTrusted(p);
+      // each file or folder named, where it really is (checked there, and only that path is listed or loaded)
+      const named = rest.map(p => sceneTrusted(p));
       // a folder's scene files (never links in it: a link could lead anywhere), each checked again where it really is
-      const files = rest.flatMap(p => statSync(p).isDirectory() ? readdirSync(p, { withFileTypes: true }).filter(e => e.isFile() && ['.ts', '.js', '.mjs'].includes(extname(e.name))).map(e => e.name).sort().map(f => { scanned.add(join(p, f)); return join(p, f); }) : [p]);
+      const files = named.flatMap(p => statSync(p).isDirectory() ? readdirSync(p, { withFileTypes: true }).filter(e => e.isFile() && ['.ts', '.js', '.mjs'].includes(extname(e.name))).map(e => e.name).sort().map(f => { scanned.add(join(p, f)); return join(p, f); }) : [p]);
       for (const f of files) sceneTrusted(f);
       const results = [];
       let failed = 0, known = 0, passed = 0, fixed = 0, noGpu = 0;
@@ -534,15 +539,31 @@ async function command(args) {
         if (before === null && !args.unused && !args.all && !args.stale && maxBytes === null) throw usage('cache --prune needs --stale, --unused, --older-than <time>, --max-size <size> or --all');
         let stale = null, engine = null;
         if (args.stale) {
-          const root = dirname(state), nm = join(root, 'node_modules', 'daedala');
-          const src = args.daedala ? join(resolve(args.daedala), 'src') : existsSync(nm) ? join(realpathSync(nm), 'src') : fileURLToPath(new URL('..', import.meta.url));
-          if (!existsSync(src)) throw new DaedalaError('not_found', `No Daedala src folder at ${src}.`, { hint: '--daedala <dir> names the Daedala checkout that cooks in this project.' });
-          // a copy of Daedala (its package.json says so), and through MCP one inside the server's root: its files are read
-          let named = null; try { named = JSON.parse(readFileSync(join(src, '..', 'package.json'), 'utf8')).name; } catch { /* below */ }
-          if (named !== 'daedala') throw new DaedalaError('not_found', `${dirname(src)} is not a copy of Daedala (no package.json named daedala).`, { hint: '--daedala <dir> names the Daedala checkout that cooks in this project.' });
-          const box = runBox();
-          if (box && !isInside(realish(box), realish(src))) throw new DaedalaError('outside_root', `The Daedala that cooks here (${realish(src)}) is outside this MCP server's root (${box}), so its files are not read.`, { hint: 'Run `daedala cache --prune --stale` on the command line, or give --daedala <dir> inside the root.' });
-          stale = engineOf(src); engine = { src, hash: stale.hash, birth: new Date(stale.birth).toISOString() };
+          // The Daedala that cooks here: --daedala <dir> (the person's), else the project's node_modules/daedala where it
+          // really is (inside the project, or, for a project trusted here, where its person linked it: confine.js), else this
+          // one. Through MCP it must be inside the server's root, checked before anything of it is looked at; then it must
+          // be a copy of Daedala (its package.json says so); then its .js files are read as plain files, bounded (engineOf).
+          const root = dirname(state), nm = join(root, 'node_modules', 'daedala'), box = runBox();
+          let lexists = false;
+          try { lstatSync(nm); lexists = true; } catch { /* none */ }
+          const linkHint = 'A project\'s node_modules/daedala (or its src) that links out of it is read only when the project is trusted here: trust it, or give --daedala <dir>.';
+          const base = args.daedala ? resolve(args.daedala) : lexists ? confine(root, nm, { what: "The project's copy of Daedala (node_modules/daedala)", linked: true, hint: linkHint }) : fileURLToPath(new URL('../..', import.meta.url));
+          const src = join(base, 'src');
+          let srcAt;
+          try { srcAt = realish(src); } catch (e) { throw new DaedalaError('not_found', `No Daedala src folder at ${src} (${e.message}).`); }
+          // the project's own copy: its src (and the folder holding it, whose package.json is read) confined to the project
+          // as the copy itself is, every link in it followed (one out of the project only for a project trusted here)
+          if (!args.daedala && lexists) {
+            srcAt = confine(root, src, { what: "The project's copy of Daedala's src folder", linked: true, hint: linkHint });
+            confine(root, dirname(srcAt), { what: "The folder holding the project's copy of Daedala's src", linked: true, hint: linkHint });
+          }
+          if (box && !isInside(realish(box), srcAt)) throw new DaedalaError('outside_root', `The Daedala that cooks here (${srcAt}) is outside this MCP server's root (${box}), so its files are not read.`, { hint: 'Run `daedala cache --prune --stale` on the command line, or give --daedala <dir> inside the root.' });
+          let isDir = false;
+          try { isDir = statSync(srcAt).isDirectory(); } catch { /* not there */ }
+          if (!isDir) throw new DaedalaError('not_found', `No Daedala src folder at ${src}.`, { hint: '--daedala <dir> names the Daedala checkout that cooks in this project.' });
+          const named = readJsonInOrNull(dirname(srcAt), 'package.json', { what: 'package.json' })?.name ?? null;
+          if (named !== 'daedala') throw new DaedalaError('not_found', `${dirname(srcAt)} is not a copy of Daedala (no package.json named daedala).`, { hint: '--daedala <dir> names the Daedala checkout that cooks in this project.' });
+          stale = engineOf(srcAt); engine = { src, hash: stale.hash, birth: new Date(stale.birth).toISOString() };
         }
         const r = pruneCache(dir, index, { before, unused: args.unused, stale, maxBytes, all: args.all, dryRun: args['dry-run'], keep: currentKeys(state), keepRecent: -recentAgo });
         out(args, { ok: true, dir, ...(engine ? { engine } : {}), ...r }, `${r.dryRun ? 'would remove' : 'removed'} ${r.removed} entries (${mb(r.bytes)}: ${Object.entries(r.byReason).map(([k, v]) => `${k} ${mb(v)}`).join(', ') || 'nothing'})${r.tmp ? ` and ${r.tmp} stale temporary files` : ''}; ${r.kept} kept (${mb(r.keptBytes)})${engine ? `\nengine ${engine.hash} from ${engine.src}, last changed ${engine.birth}` : ''}`);
@@ -600,8 +621,7 @@ async function command(args) {
       // the declared params: from the scenes named, else every scene in the manifest (importing them: the project must be
       // trusted)
       assertRunnable(root, { what: 'its scenes' });
-      for (const f of rest) sceneTrusted(f);
-      let scenes = rest;
+      let scenes = rest.map(f => sceneTrusted(f));
       if (!scenes.length) { let globs = ['scenes/**/*.ts']; try { globs = readProjectManifest(root).manifest.scenes; } catch { /* defaults */ } scenes = expandGlobs(root, globs).files.map(f => join(root, f)); }
       const params = new Map(), problems = [];
       for (const f of scenes) {
@@ -690,8 +710,12 @@ const githubSpec = p => { const m = String(p.repository?.url ?? p.repository ?? 
 // A scene runs only when the project really holding it (links followed) is trusted here, with a daedala.json or without
 // one; a file in no project only with --allow-loose (project/trust.js assertRunnable, which loadGraph calls too: this is
 // the early, clear refusal).
+// Returns where the scene (or folder) really is (confine.js realish: links followed left to right, `..` where the walk
+// really is), which is what the command then uses: the path is resolved once, checked, and never read as text again.
 function sceneTrusted(file) {
-  assertRunnable(resolve(String(file)), { what: 'its scenes' });
+  const at = realish(String(file));
+  assertRunnable(at, { what: 'its scenes' });
+  return at;
 }
 const withTrust = p => { if (p.missing) return p; try { const t = projectTrust(p.dir); return { ...p, trust: t.state }; } catch { return p; } };
 async function askYes(question) {
@@ -702,7 +726,8 @@ async function askYes(question) {
   rl.close();
   return /^y(es)?$/i.test(answer.trim());
 }
-const hasDefaultExport = f => { try { return /export\s+default\b/.test(readFileSync(f, 'utf8')); } catch { return true; } };
+// (a file checked by assertRunnable first: looked into where it really is, as a plain file, its first 4 MB)
+const hasDefaultExport = f => { try { return /export\s+default\b/.test(readPlainRange(realpathSync(f), { bytes: 4 * 1024 * 1024, what: 'A scene file' }).buf.toString('utf8')); } catch { return true; } };
 
 // who: { source, agent, run? } for the run log (the CLI is 'cli'; the MCP server passes 'mcp' and its client's name; the
 // console 'console' and, so it can find the command's events in the log, the run id it chose)

@@ -1,14 +1,19 @@
 // The project manifest: daedala.json at a project's root says what the project is, where its scenes are, which bakes it
 // runs and what they write, its params file and its page. The rules are schema/daedala.schema.json's, checked here by hand
 // (no dependency); a broken manifest is a DaedalaError 'bad_manifest' listing every problem with its path.
-import { existsSync, readFileSync, writeFileSync, renameSync, statSync } from 'node:fs';
+// daedala.json (and package.json, for inferManifest) is read where it really is: inside the project's real folder, links
+// followed, and through MCP inside the server's root, a plain file of at most 4 MB (confine.js readFileIn). One that is a
+// link out of the project is 'bad_manifest', and nothing of the file it leads to is read.
+import { existsSync, rmSync, writeFileSync, renameSync, statSync } from 'node:fs';
 import { dirname, join, resolve, parse as parsePath } from 'node:path';
 import { DaedalaError } from '../errors.js';
+import { readFileIn, readJsonInOrNull } from './confine.js';
 import { parseRange, satisfies } from './semver.js';
 import { expandGlobs, globProblem } from './glob.js';
 import { thumbnailShapeProblems } from './thumbnail.js';
 
 export const MANIFEST = 'daedala.json';
+export const MANIFEST_MAX = 4 * 1024 * 1024;
 export const DEFAULTS = Object.freeze({ scenes: ['scenes/**/*.ts'], bakes: [], outputs: [], params: 'daedala.params.json' });
 const NAME = /^[A-Za-z0-9][A-Za-z0-9._-]{0,79}$/;
 const TOP = ['$schema', 'name', 'title', 'description', 'scenes', 'bakes', 'outputs', 'params', 'page', 'daedala', 'plugins', 'thumbnail', 'cache'];
@@ -113,8 +118,14 @@ export function withDefaults(m) {
 export function readManifest(dir) {
   const root = resolve(dir), file = join(root, MANIFEST);
   if (!existsSync(file)) throw new DaedalaError('no_manifest', `${root} has no ${MANIFEST}.`, { hint: 'Write one with `daedala init --manifest <dir>`.' });
+  let text;
+  try { text = readFileIn(root, MANIFEST, { what: `The project's ${MANIFEST}`, code: 'bad_manifest', max: MANIFEST_MAX, hint: `${MANIFEST} is a plain file in the project, not a link to a file elsewhere.` }); } catch (e) {
+    if (e instanceof DaedalaError) { e.details = { ...(e.details ?? {}), file }; throw e; }
+    throw new DaedalaError('bad_manifest', `${file} could not be read (${e.code ?? e.message}).`, { details: { file } });
+  }
+  if (text === null) throw new DaedalaError('no_manifest', `${root} has no ${MANIFEST}.`, { hint: 'Write one with `daedala init --manifest <dir>`.' });
   let raw;
-  try { raw = JSON.parse(readFileSync(file, 'utf8')); } catch (e) {
+  try { raw = JSON.parse(text); } catch (e) {
     throw new DaedalaError('bad_manifest', `${file} is not valid JSON: ${e.message}`, { hint: 'Fix the JSON; schema/daedala.schema.json in the daedala package describes the fields.', details: { file } });
   }
   const problems = validateManifest(raw);
@@ -131,8 +142,11 @@ export function versionCheck(manifest, have) {
 export function writeManifest(dir, m) {
   const problems = validateManifest(m);
   if (problems.length) throw new DaedalaError('bad_manifest', `The manifest is not valid: ${problems.map(p => p.message).join('; ')}`, { details: { problems } });
+  // a temporary file made afresh ('wx': never written through a link left at its name), renamed over the manifest (a link
+  // there is replaced, never written through)
   const file = join(resolve(dir), MANIFEST), tmp = `${file}.${process.pid}.tmp`;
-  writeFileSync(tmp, JSON.stringify(m, null, 2) + '\n');
+  rmSync(tmp, { force: true });
+  writeFileSync(tmp, JSON.stringify(m, null, 2) + '\n', { flag: 'wx' });
   renameSync(tmp, file);
   return file;
 }
@@ -141,8 +155,8 @@ export function writeManifest(dir, m) {
 // preview), and the scenes folder.
 export function inferManifest(dir, { daedalaVersion } = {}) {
   const root = resolve(dir);
-  let pkg = {};
-  try { pkg = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8')); } catch { /* none */ }
+  let pkg = readJsonInOrNull(root, 'package.json', { what: 'package.json' });
+  if (!pkg || typeof pkg !== 'object' || Array.isArray(pkg)) pkg = {};
   const name = String(pkg.name ?? root.split(/[\\/]/).pop()).toLowerCase().replace(/^@[^/]+\//, '').replace(/[^a-z0-9._-]+/g, '-').replace(/^[^a-z0-9]+/, '') || 'project';
   const m = { name };
   if (pkg.description) m.description = pkg.description;

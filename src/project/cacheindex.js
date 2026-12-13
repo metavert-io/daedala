@@ -10,11 +10,13 @@
 // the cache under its cap (cacheCap, below; src/project/track.js).
 // The cache folder and the index are used only where they stay in their project (confine.js): a cache folder or index that
 // leads out of it, through a link, is neither listed, written nor pruned (a DaedalaError).
-import { existsSync, readFileSync, readdirSync, renameSync, rmSync, statSync, writeFileSync, mkdirSync } from 'node:fs';
+import { existsSync, lstatSync, readdirSync, renameSync, rmSync, statSync, writeFileSync, mkdirSync } from 'node:fs';
 import { join, dirname } from 'node:path';
-import { statePath, statePathOrNull } from './confine.js';
+import { readPlainFile, statePath, statePathOrNull, stateRootOf } from './confine.js';
 
 const TOUCH_EVERY = 10 * 60 * 1000;
+// a cache entry's size and times, never through a link (the listing keeps plain files only; this is that file)
+const lstatOf = f => { const s = lstatSync(f); if (!s.isFile()) throw new Error('not a plain file'); return s; };
 
 // Sizes as people write them: 500M, 2G, 5GB, 1.5t, 800000 (bytes; k, m, g and t are powers of 1000). null if it is not one.
 export const parseSize = t => { const m = String(t).trim().match(/^(\d+(?:\.\d+)?)\s*([kmgt]?)b?$/i); return m ? Math.round(Number(m[1]) * { '': 1, k: 1e3, m: 1e6, g: 1e9, t: 1e12 }[m[2].toLowerCase()]) : null; };
@@ -34,17 +36,22 @@ export function cacheCap({ env = process.env, manifest = null } = {}) {
   return read(env.DAEDALA_CACHE_MAX, 'env') ?? read(manifest?.cache?.maxSize, 'manifest') ?? { bytes: parseSize(DEFAULT_CACHE_MAX), from: 'default', setting: DEFAULT_CACHE_MAX };
 }
 export const indexFileFor = (state, cacheDir) => (cacheDir.replace(/[\\/]+$/, '') === join(state, 'cache') ? join(state, 'index.json') : join(cacheDir, 'index.json'));
+// the folder an index (or a cache folder) stays in, from the path as named: <project>/.daedala/..., or the cache folder a
+// script named itself (its index.json is inside it)
+const rootOfIndex = file => stateRootOf(dirname(file));
 
-// (an index that leads out of its project reads as empty)
+// (an index that leads out of its project reads as empty; so does one that is not a plain file, or is over 256 MB)
 export function readIndex(file) {
-  const at = statePathOrNull(file, 'The cache index');
+  const at = statePathOrNull(file, 'The cache index', { root: rootOfIndex(file) });
   if (!at) return { version: 1, entries: {} };
-  try { const j = JSON.parse(readFileSync(at, 'utf8')); return j && typeof j.entries === 'object' ? j : { version: 1, entries: {} }; } catch { return { version: 1, entries: {} }; }
+  try { const j = JSON.parse(readPlainFile(at, { max: 256 * 1024 * 1024, code: 'bad_cache_index', what: 'The cache index' })); return j && typeof j.entries === 'object' ? j : { version: 1, entries: {} }; } catch { return { version: 1, entries: {} }; }
 }
 function writeIndex(file, idx) {
-  mkdirSync(statePath(dirname(file), 'The cache index\'s folder'), { recursive: true });
-  const at = statePath(file, 'The cache index'), tmp = `${at}.${process.pid}.tmp`;
-  writeFileSync(tmp, JSON.stringify(idx));
+  const root = rootOfIndex(file);
+  mkdirSync(statePath(dirname(file), 'The cache index\'s folder', { root }), { recursive: true });
+  const at = statePath(file, 'The cache index', { root }), tmp = `${at}.${process.pid}.tmp`;
+  rmSync(tmp, { force: true });
+  writeFileSync(tmp, JSON.stringify(idx), { flag: 'wx' });
   renameSync(tmp, at);
 }
 
@@ -71,7 +78,7 @@ export class IndexUpdate {
 // Every cache file, with what the index knows of it.
 // cacheDir is given where the project names it; the files listed are in the folder it really is (checked: confine.js).
 export function cacheEntries(cacheDir0, indexFile) {
-  const cacheDir = statePath(cacheDir0, "The project's cache"), idx = readIndex(indexFile), out = [];
+  const cacheDir = statePath(cacheDir0, "The project's cache", { root: stateRootOf(cacheDir0) }), idx = readIndex(indexFile), out = [];
   let files = [];
   try { files = readdirSync(cacheDir, { withFileTypes: true }).filter(e => e.isFile()); } catch { return { entries: out, tmp: [] }; }
   const tmp = [];
@@ -79,7 +86,7 @@ export function cacheEntries(cacheDir0, indexFile) {
     if (f.name.endsWith('.tmp')) { tmp.push(f.name); continue; }
     if (!f.name.endsWith('.dgeo')) continue;
     const key = f.name.slice(0, -5);
-    let s; try { s = statSync(join(cacheDir, f.name)); } catch { continue; }
+    let s; try { s = lstatOf(join(cacheDir, f.name)); } catch { continue; }
     const e = idx.entries[key];
     out.push({ key, bytes: s.size, graph: e?.graph ?? null, node: e?.node ?? null, op: e?.op ?? null, made: e?.made ?? null, lastUsed: e?.lastUsed ?? null, ms: e?.ms ?? null, ...(e?.engine ? { engine: e.engine } : {}), mtime: new Date(s.mtimeMs).toISOString(), indexed: !!e });
   }
@@ -127,8 +134,8 @@ export function cacheReport(cacheDir, indexFile, { top = 20 } = {}) {
 // files older than an hour always go. Returns what went.
 export function pruneCache(cacheDir0, indexFile, { before = null, unused = false, stale = null, maxBytes = null, all = false, keep = null, keepRecent = 30 * 60e3, dryRun = false } = {}) {
   // the folder it really is, checked (confine.js), before anything in it is deleted
-  const cacheDir = statePath(cacheDir0, "The project's cache");
-  statePath(indexFile, 'The cache index');
+  const cacheDir = statePath(cacheDir0, "The project's cache", { root: stateRootOf(cacheDir0) });
+  statePath(indexFile, 'The cache index', { root: rootOfIndex(indexFile) });
   const { entries, tmp } = cacheEntries(cacheDir0, indexFile), old = unused ? superseded(entries) : new Set(), now = Date.now();
   const recent = e => !all && keepRecent > 0 && Math.max(Date.parse(e.mtime), e.lastUsed ? Date.parse(e.lastUsed) : 0) >= now - keepRecent;
   const isStale = e => stale && (e.engine ? e.engine !== stale.hash : Date.parse(e.mtime) < stale.birth);

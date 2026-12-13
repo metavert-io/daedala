@@ -17,6 +17,68 @@ may change the stable interface described in the README, and a patch version (0.
 - `daedala/perf`: `createResolution`, dynamic resolution with a frame-time target.
 - `daedala/solvers/medium`: a `river` water type (olive green and brown, a metre or so of visibility).
 
+### Security
+
+A fifth audit found ways around the fourth's file layer; the pattern is closed, not only the instances:
+
+- **One read path.** Every file Daedala reads because a project (or a caller) chose it goes through `confine.js`: where it
+  really is, inside its project and an MCP root, opened as a plain file (never a link at the last step, a pipe or a
+  device) up to a size cap. A test fails when code in `src/` reads, writes, lists or runs anything outside these checks
+  (or `assertRunnable`) without saying why.
+- **Graph snapshots** resolve each path once, from the `.daedala` folder they were named from: a path already resolved
+  is never checked again as if a project had named it, so `history`, `project show`, `cache --prune --unused` and a
+  cook's snapshot no longer reach a file outside an untrusted project through two links (the console's token among
+  them). A state path with no `.daedala` in it has no boundary of its own and is refused.
+- **`daedala.json` and `package.json`** are read only where they stay in their folder: one that is a link out of its
+  project is a broken manifest, and nothing of the file it leads to (its fields, its first bytes in a parse error, a
+  hash in the trust fingerprint) comes back; a pipe or a device there is refused at once instead of hanging the CLI, MCP
+  or the console.
+- **`plugin show`** works from the project the plugin loader uses (through MCP, never one above the root) and treats a
+  project's own plugin as the loader does, where it really is: a folder in `plugins/` that is a link elsewhere is not
+  hashed or looked at unless that place is trusted (and inside the root); looking at one runs only past
+  `assertRunnable`. A `plugins/` folder that leads out of the project lends it nothing.
+- **Git plugins.** A lock entry's `subdir` must be a real folder of the checkout in the store, through no link, every
+  time it is used; `plugin add` removes a checkout it fetched when the person does not trust it.
+- **The console's geometry preview** reads only the project's own cache (a cache folder linked out of an untrusted
+  project is refused, links and pipes in it passed over), at most 512 MB a file.
+- **Built in** no longer covers a package installed under Daedala's `examples/` or `test/`: it is its own project.
+
+A sixth audit found six more, now closed:
+
+- **Dangling links.** A link whose target is not there yet counts as where it leads, so it can no longer pass for a file
+  inside the project: a project's `.daedala/log.jsonl` pointing at a file that did not exist used to have the run log
+  create that file (through MCP, and when the console cancelled a job of a project not trusted). The log is added to with
+  O_NOFOLLOW, as a plain file only.
+- **Through MCP, the project decides only inside the root.** A scene runs only when its project (the folder with its
+  `daedala.json` or `package.json`) is inside the server's root: a project above the root neither vouches for it nor has
+  its manifest read. A `plugins/<name>` link that leads out of the root is not looked into, and a `.git` file pointing
+  out of it is not followed to show a branch.
+- **`cache --prune --stale`** reads a project's copy of Daedala only inside the project (or, for a project trusted here,
+  where its person linked it), through MCP only inside the root and checked before anything is read, and only its plain
+  `.js` files, within fixed limits.
+- **Plugin hashing** counts each file against the size limit before reading it (a one-file plugin too) and streams it;
+  `plugin show` reports a pinned plugin whose folder is a link without hashing what it leads to.
+- **glTF:** at most 262,144 mesh primitives placed (empty ones count, and keep nothing); model files and buffers are read
+  as plain files of at most 1 GB.
+- **Worktrees** are listed (and opened by the console) only when git made them: the worktree's `.git` file and the
+  repository's entry point at each other.
+
+A seventh audit found five more, now closed:
+
+- **Paths are followed the way the operating system follows them.** One name at a time from the left: a link's target
+  from the folder really reached, and a `..` after the link before it, never by cutting the text (`sym/..` is the parent
+  of where `sym` leads). A path that used to pass a check on its text while the system took it elsewhere (a plugin
+  command's `--out` through MCP, `daedala test` on `link/../..`) is now checked where it really goes.
+- **Commands use what was checked.** Through MCP, every path a call names is replaced by where it really is before the
+  command runs; `daedala test`, `graph`, `cook`, `inspect`, `render` and `params` use the scene or folder as resolved and
+  checked, and list only that folder; render and page shots write to the folder as resolved.
+- **Through MCP, a file not there yet** under a link to a project outside the root belongs to that project: refused,
+  and nothing of that project read. Every candidate for the project that decides is resolved the same way.
+- **glTF:** at most 256 buffers; each buffer file read once; the model, its buffer files and its data: URIs share one
+  budget of 1 GB, counted before each is read.
+- **`cache --prune --stale`:** a project's copy of Daedala's `src` (and the folder holding it) is confined to the project
+  as the copy is, and must be a folder.
+
 ## [0.1.0] - 2026-12-13
 
 The first public release.

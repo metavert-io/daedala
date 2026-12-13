@@ -8,7 +8,7 @@ JSON schema that agents read before they write (`daedala describe --json`), and 
 with a hint. The GPU solvers (shallow water, smoke, fire, sand and snow, 3D liquid, cloth, flocks, erosion and more) are
 three.js TSL that runs headless in Node through Dawn to bake, and live in the browser from the same module.
 
-https://github.com/user-attachments/assets/1b19af01-6f1b-4624-abc4-b2ac541b86d4
+https://github.com/user-attachments/assets/56002f28-2b3e-474c-b8bc-3460c3e98803
 
 ## Quick start
 
@@ -52,11 +52,6 @@ the first view bakes the data and builds the page. Each folder's README says how
 | [<img src="examples/destruction/thumbnail.jpg" width="320" alt="A Doric porch collapsing as a boulder hits its front row">](examples/destruction) | **[Destruction](examples/destruction)** | A Doric porch built stone by stone, cut into Voronoi pieces and knocked down by a boulder with the rigid solver; scrub the collapse forwards and back. |
 | [<img src="examples/sand/thumbnail.jpg" width="320" alt="A seated figure of sand on rippled dunes, its back streaming away downwind">](examples/sand) | **[Sand](examples/sand)** | A seated figure of about 68,000 simulated sand grains blown apart by a gust and built again, on a loop; drag through it to knock grains loose. |
 | [<img src="examples/erosion/thumbnail.jpg" width="320" alt="A mountain island at golden hour with snow, forested valleys, rivers and a lake">](examples/erosion) | **[Erosion](examples/erosion)** | An 8 km island raised by colliding plates and cut by rivers over three million years, with lakes, snow, forests and rain running down it on the GPU. |
-
-And two more:
-
-| | Example | What it shows |
-|---|---|---|
 | [<img src="examples/hello/thumbnail.jpg" width="320" alt="Green hills round a rippling pond, boulders and a vine">](examples/hello) | **[Hello](examples/hello)** | The starter: four small scenes (hills with a pond and a GPU ripple, a city block, impostors, baked animation), each shown live next to its code and its checks. |
 | [<img src="examples/liquid-lab/thumbnail.jpg" width="320" alt="A dam-break surge in a glass test tank">](examples/liquid-lab) | **[Liquid Lab](examples/liquid-lab)** | Water in 3D, solved live on the GPU: a dam break, jets, floating crates, a notch in a sea cliff and a pier in swell. |
 

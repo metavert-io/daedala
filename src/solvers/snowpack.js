@@ -31,9 +31,12 @@
 // createSnowpack(renderer, {
 //   nx, nz, dx, origin: [x, z] (corner of the grid), ground: Float32Array(nx * nz) (the bed's world height per cell),
 //   wind: a createWind() result (its 3D field), or windVector: [x, y, z] (m/s, uniform) when there is none,
-//   swe: optional Float32Array (initial SWE, m), density: 250, age: 30 days (s), crust: 0, crustTime: 12 h (s), edges: 'open' | 'periodic',
+//   swe: optional Float32Array (initial SWE, m), density: 250, age: 30 days (s), crust: 0 (each a number or one per cell),
+//   crustTime: 12 h (s), ddf: 5 mm a degree-day (as m/C/s), sunMelt: 4 mm a day on a slope square to `sun` (as m/s), snowT: 1 C
+//   (snow falls as rain above it), edges: 'open' | 'periodic',
 //   refY: altitude of U.temperature (m), lapse: 6.5 (C/km), fallSpeed: 1 (m/s), rays: 8, traceSteps: 48, probe: 10 (m),
-//   fetch: 40 (m), settle: 12 (m), plaster: 0.03 (m of snow left on steep rock), subgrid: 0.5, subgridScale: (wind dx)
+//   fetch: 40 (m), settle: 12 (m), plaster: 0.03 (m of snow left on steep rock), slideRate: 0.5 (share of the excess over
+//   repose that slides a step), subgrid: 0.5, subgridScale: (wind dx)
 // })
 // -> { step(dt), prepare() (exposure and surface wind: after the wind or its speed changes), U: { snowfall (m w.e./s),
 //      temperature (C at refY), windSpeed (m/s, the free wind: scales the wind solver's unit field), drift (0/1), ... },
@@ -81,7 +84,10 @@ export function createSnowpack(renderer, o) {
     dt: uniform(1 / 60), snowfall: uniform(0), temperature: uniform(o.temperature ?? -8), refY: uniform(o.refY ?? 0), lapse: uniform((o.lapse ?? 6.5) / 1000),
     windSpeed: uniform(W ? W.U.speed.value : 0), windVec: uniform(new THREE.Vector3(...(o.windVector ?? [0, 0, 0]))), drift: uniform(1), fall: uniform(1),
     fallSpeed: uniform(o.fallSpeed ?? 1), turbulence: uniform(o.turbulence ?? 0.25), z0: uniform(o.z0 ?? 1e-3), rhoAir: uniform(o.rhoAir ?? 0.9),
-    fetch: uniform(o.fetch ?? 40), settleLen: uniform(o.settle ?? 12), plaster: uniform(o.plaster ?? 0.03), slideRate: uniform(0.5),
+    fetch: uniform(o.fetch ?? 40), settleLen: uniform(o.settle ?? 12), plaster: uniform(o.plaster ?? 0.03), slideRate: uniform(o.slideRate ?? 0.5),
+    // melt: a degree-day factor (m of water a degree C a second) and sunshine on the slopes that face it (m a second at
+    // full face; U.sun the sun's mean direction), above freezing only; snow falls as rain where the air is warmer than snowT
+    ddf: uniform(o.ddf ?? 5e-3 / 86400), sunMelt: uniform(o.sunMelt ?? 4e-3 / 86400), sun: uniform(new THREE.Vector3(...(o.sun ?? [0, 0.8, 0.6]))), snowT: uniform(o.snowT ?? 1), melted: uniform(0),
     densify: uniform(1), crustTime: uniform(o.crustTime ?? 12 * 3600), repose: uniform(o.repose ?? 0), time: uniform(0), gustOn: uniform(1),
   };
   const PROBE = o.probe ?? 10, RAYS = o.rays ?? 8, STEPS = o.traceSteps ?? 48;
@@ -94,7 +100,8 @@ export function createSnowpack(renderer, o) {
   const ground = instancedArray(Float32Array.from(o.ground), 'float').toReadOnly();
   const init = new Float32Array(N * 4), rho0 = o.density ?? 250;
   const age0 = o.age ?? 30 * 86400;
-  for (let i = 0; i < N; i++) { init[i * 4] = o.swe ? o.swe[i] : 0; init[i * 4 + 1] = rho0; init[i * 4 + 2] = age0; init[i * 4 + 3] = o.crust ?? 0; }
+  const at0 = (v, i) => (v && v.length ? v[i] : v);
+  for (let i = 0; i < N; i++) { init[i * 4] = o.swe ? o.swe[i] : 0; init[i * 4 + 1] = at0(rho0, i); init[i * 4 + 2] = at0(age0, i); init[i * 4 + 3] = at0(o.crust ?? 0, i); }
   const S = instancedArray(init, 'vec4'), Sn = instancedArray(N, 'vec4');          // swe, density, age, crust
   const X = instancedArray(N, 'vec4'), Xn = instancedArray(N, 'vec4');               // slab, scour, deposit, -
   const M = instancedArray(N, 'float'), Mn = instancedArray(N, 'float');             // snow in transport, m w.e.
@@ -171,7 +178,7 @@ export function createSnowpack(renderer, o) {
   const fallBody = S => {
     const c = int(instanceIndex), s = S.element(c), x = X.element(c), pr = prep.element(c), g0 = ground.element(c);
     const T = tempAt(g0), U10 = vec2(pr.x, pr.y).length().mul(U.windSpeed);
-    const add = U.snowfall.mul(U.dt).mul(pr.w).mul(U.fall);
+    const add = U.snowfall.mul(U.dt).mul(pr.w).mul(U.fall).mul(smoothstep(U.snowT.add(1), U.snowT.sub(1), T));
     If(add.greaterThan(0), () => {
       const rhoNew = min(select(T.greaterThan(0), float(150), float(67.92).add(exp(T.div(2.59)).mul(51.25))).add(select(U10.greaterThan(4), pow(max(U10.sub(4), 0), 0.8).mul(22), float(0))), 300);
       const dOld = depthOf(s), dNew = add.mul(RHO_W).div(rhoNew), swe = s.x.add(add);
@@ -179,6 +186,13 @@ export function createSnowpack(renderer, o) {
       s.assign(vec4(swe, select(s.x.greaterThan(1e-7), rho, rhoNew), s.z.mul(s.x.div(max(swe, 1e-12))), s.w.mul(exp(dNew.div(-0.02)))));
       x.x.mulAssign(exp(dNew.div(-0.1)));
     });
+    // melt above freezing: degree-days, more on slopes facing the sun, less in the shade; the water runs off (not kept)
+    const [i2, k2] = ij();
+    const gx = ground.element(cell(i2.add(1), k2)).sub(ground.element(cell(i2.sub(1), k2))).div(2 * dx);
+    const gz = ground.element(cell(i2, k2.add(1))).sub(ground.element(cell(i2, k2.sub(1)))).div(2 * dx);
+    const nrm = normalize(vec3(gx.negate(), 1, gz.negate())), facing = clamp(dot(nrm, normalize(U.sun)), 0, 1);
+    const warm = max(T, 0), melt = min(s.x, U.dt.mul(U.ddf.mul(warm).add(U.sunMelt.mul(facing).mul(smoothstep(-2, 1, T)))));
+    s.x.subAssign(melt);
   };
 
   // ---- 2. drift: the moving layer trades with the bed toward its equilibrium load
@@ -335,8 +349,9 @@ export function createSnowpack(renderer, o) {
   return {
     step, nodes, U, texture: tex, surfaceAt, depthAt, groundAt, surfaceHeightAt: xz => groundAt(xz).add(depthAt(xz)), readback, readDepth, totals, dims: [NX, NZ], dx, origin: org,
     prepare() { renderer.compute(prepares[cur]); prepared = true; },
+    /** Lay new snow over the grid: swe per cell (m of water), and density, age (s), crust as numbers or per cell. */
     setSnow(swe, density = 250, age = 30 * 86400, crust = 0) {
-      const B = curS(), a = B.value.array; for (let c = 0; c < N; c++) { a[c * 4] = swe[c]; a[c * 4 + 1] = density; a[c * 4 + 2] = age; a[c * 4 + 3] = crust; }
+      const B = curS(), a = B.value.array; for (let c = 0; c < N; c++) { a[c * 4] = swe[c]; a[c * 4 + 1] = at0(density, c); a[c * 4 + 2] = at0(age, c); a[c * 4 + 3] = at0(crust, c); }
       B.value.needsUpdate = true;
     },
     get buffers() { return { S: curS(), X, M: curM(), prep, ground }; },

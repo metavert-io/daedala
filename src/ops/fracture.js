@@ -98,7 +98,8 @@ const fracture = {
       for (let p = 0; p < np; p++) { const a = find(g.vertPoint[g.primStart[p]]); for (let k = g.primStart[p] + 1; k < g.primStart[p + 1]; k++) { const b = find(g.vertPoint[k]); if (a !== b) par[b] = a; } }
       const ids = new Map(); for (let p = 0; p < np; p++) { const r = find(g.vertPoint[g.primStart[p]]); if (!ids.has(r)) ids.set(r, ids.size); partOf[p] = ids.get(r); }
     }
-    const nparts = Math.max(...partOf) + 1, Pin = g.P, { randf } = codeHelpers(s.seed);
+    const nparts = partOf.reduce((m, v) => (v > m ? v : m), -1) + 1,   // (not Math.max(...): a big mesh overflows the stack)
+     Pin = g.P, { randf } = codeHelpers(s.seed);
     const outP = [], outT = [], piece = [], inside = [], part = [], centres = [];
     let volIn = 0, volOut = 0, pieces = 0, empty = 0;
     for (let pi = 0; pi < nparts; pi++) {

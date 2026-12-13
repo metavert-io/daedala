@@ -4,7 +4,7 @@ import { makeGround, planRoute, climbKeys, packRoute, DEFAULTS, SECTIONS, ANCHOR
 import { ROPE_MODELS } from '../solvers/rope.js';
 
 const ROLES = ['belay', 'protection', 'fixed', 'handline', 'marker'];
-const LAYERS = ['surface', 'glacier', 'crevasse', 'bridge', 'schrund', 'serac', 'cornice', 'blocked', 'snowDepth', 'ledge', 'weakness'];
+const LAYERS = ['surface', 'glacier', 'icefall', 'crevasse', 'bridge', 'schrund', 'serac', 'cornice', 'blocked', 'snowDepth', 'ledge', 'weakness'];
 const num = (doc, min = 0) => ({ type: 'number', min, doc });
 const withDefaults = settings => { for (const [k, v] of Object.entries(settings)) if (v.type === 'number' && v.default === undefined && typeof DEFAULTS[k] === 'number') v.default = DEFAULTS[k]; return settings; };
 

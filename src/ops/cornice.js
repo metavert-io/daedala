@@ -182,6 +182,7 @@ const cornice = {
     crackWidth: { type: 'vec2', default: [0.04, 0.16], doc: "The crack's width at the surface, m (min, max)." },
     crackDepth: { type: 'number', default: 0.7, min: 0.1, max: 1, doc: 'Share of the snow\'s thickness the crack goes down.' },
     layers: { type: 'int', default: 14, min: 1, max: 200, doc: 'Strata: storms that built it (for the material: strata * layers).' },
+    minShare: { type: 'number', default: 0.3, min: 0, max: 1, doc: 'The least growth a section gets, as a share of the strongest (the drift\'s supply sets the rest): a whole crest catches some snow.' },
     seed: { type: 'int', default: 1 },
   },
   reads: ['field: height, deposit?', 'curves (optional)'], writes: ['polygons with points: strata, crack, grow, root, N', 'detail.cornice'],
@@ -242,7 +243,7 @@ const cornice = {
     for (const cr of crests) {
       cr.stations.forEach((st, q) => {
         const prof = u => at(st.at[0] + st.L[0] * u, st.at[2] + st.L[2] * u) - st.at[1];
-        const share = Math.pow(st.supply / Math.max(maxSupply, 1e-12), 0.7);
+        const share = s.minShare + (1 - s.minShare) * Math.pow(st.supply / Math.max(maxSupply, 1e-12), 0.6);
         const g2 = growSection(prof, { ...sec, ...perStorm(grainsMax * share), seed: s.seed * 7919 + cr.stations.length });
         st.sdf = sectionSdf(g2, s.cell); st.occ = g2.occ; st.NU = g2.NU; st.NV = g2.NV;
         st.overhang = overhangOf(g2); maxOver = Math.max(maxOver, st.overhang);

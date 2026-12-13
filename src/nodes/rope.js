@@ -7,7 +7,8 @@
 // Nothing is uploaded while the ropes are still: update() sends only the lines that moved, or whose rime and snow changed.
 //
 // createRopeView(rope, { sides (7), rings (4 per segment), feather (0..1: rime's roughness) }) -> { mesh, update(force),
-//   U: { rimeColor, snowColor }, segments, bytes (last upload) }
+//   setLines([on per line]) (only those drawn: far lines cost nothing; the list is sent only when it changes), U: { rimeColor,
+//   snowColor }, segments, drawn, bytes (last upload) }
 import * as THREE from 'three/webgpu';
 import { Fn, float, int, vec3, vec4, attribute, instancedArray, instanceIndex, uniform, uniformArray, normalize, cross, dot, mix, max, min, abs, clamp, select, smoothstep, sin, cos, fract, floor, pow, varying, transformNormalToView, mx_noise_float } from 'three/tsl';
 import { ROPE_MODELS } from '../solvers/rope.js';
@@ -24,6 +25,10 @@ export function createRopeView(rope, { sides = 7, rings = 4, feather = 0.6 } = {
   for (const L of rope.lines) for (let k = 0; k + 1 < L.count; k++) segs.push(L.first + k, L.first, L.first + L.count - 1, MODEL_KEYS.indexOf(L.model));
   const seg = instancedArray(Float32Array.from(segs), 'vec4').toReadOnly();
   const S = segs.length / 4;
+  // the draw list: which segments are drawn (by line: setLines), so far lines cost nothing; sent only when it changes
+  const lineSegs = []; { let k = 0; for (const L of rope.lines) { lineSegs.push([k, L.count - 1]); k += L.count - 1; } }
+  const listA = new Float32Array(S), list = instancedArray(listA, 'float').toReadOnly();
+  for (let k = 0; k < S; k++) listA[k] = k;
   // per model: radius, the braid's carriers and pitch (m per turn of one carrier), its two colours and the accent pattern
   const models = MODEL_KEYS.map(k => ROPE_MODELS[k]);
   const radius = uniformArray(models.map(m => m.diameter / 2), 'float');
@@ -46,7 +51,7 @@ export function createRopeView(rope, { sides = 7, rings = 4, feather = 0.6 } = {
   geometry.setAttribute('ropeA', new THREE.Float32BufferAttribute(ta, 1));
   geometry.setIndex(idx);
 
-  const sg = seg.element(instanceIndex), k = int(sg.x), first = int(sg.y), last = int(sg.z), model = int(sg.w);
+  const sg = seg.element(int(list.element(instanceIndex))), k = int(sg.x), first = int(sg.y), last = int(sg.z), model = int(sg.w);
   const node = j => pos.element(j.clamp(first, last));
   const t = attribute('ropeU', 'float'), A = attribute('ropeA', 'float');
   const q0 = node(k.sub(1)), q1 = node(k), q2 = node(k.add(1)), q3 = node(k.add(2));
@@ -142,5 +147,17 @@ export function createRopeView(rope, { sides = 7, rings = 4, feather = 0.6 } = {
     return bytes;
   }
   update(true);
-  return { mesh, update, U, segments: S, get bytes() { return bytes; } };
+  // which lines are drawn (an array of booleans, one per line): rebuilds the draw list when it changes
+  let shown = '';
+  function setLines(on) {
+    const key = on.map(v => (v ? 1 : 0)).join('');
+    if (key === shown) return false;
+    shown = key; let n = 0;
+    rope.lines.forEach((L, i) => { if (!on[i]) return; const [a, c] = lineSegs[i]; for (let j = 0; j < c; j++) listA[n++] = a + j; });
+    mesh.count = n; mesh.visible = n > 0;
+    list.value.clearUpdateRanges(); list.value.addUpdateRange(0, Math.max(1, n)); list.value.needsUpdate = true;
+    bytes += n * 4;
+    return true;
+  }
+  return { mesh, update, setLines, U, segments: S, get drawn() { return mesh.count; }, get bytes() { return bytes; } };
 }

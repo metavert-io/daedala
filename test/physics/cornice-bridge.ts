@@ -5,6 +5,8 @@
 // 2. Its fracture line runs behind the lip's edge (back over the crest, toward the windward side), and it is layered.
 // 3. Snow bridges: thinner mid-span than at the lips, their tops sagging mid-span, wide crevasses bridged less than narrow
 //    ones, and some holed where part has fallen in.
+// 4. Real crevasses taper to nothing at their tips and some are short (12 m): no bridge where the gap is narrower than
+//    minWidth, nothing not finite, and the far version (strip) is a light ribbon over the same stretches.
 import { graph } from 'daedala';
 
 export default graph('cornice-bridge', g => {
@@ -61,4 +63,29 @@ export default graph('cornice-bridge', g => {
     code: ({ detail }) => { detail.share = detail.snowbridge.crevasses.map(c => c.bridged.reduce((t, [a, b]) => t + b - a, 0) / c.length); },
   });
   g.assert('wide_gaps_bridged_less_and_holed', share, { expect: ['detail.share[0] > detail.share[2]', 'detail.share[0] > 0.4', 'detail.snowbridge.holes > 0'], values: ['detail.share', 'detail.snowbridge.holes'] });
+
+  // 4: tapered (width and depth 0 at both tips) and short crevasses, as a glacier's are
+  const tapered = g.generate('tapered_crevasses', {
+    code: () => {
+      const P: number[] = [], width: number[] = [], depth: number[] = [], polys: number[][] = [];
+      [[60, 3.0], [12, 1.5], [30, 0.6], [40, 4.0]].forEach(([len, wmax], k) => {
+        const n = Math.max(3, Math.round(len / 2)), s0 = P.length / 3, ids: number[] = [];
+        for (let i = 0; i <= n; i++) { const t = i / n, x = -len / 2 + len * t; P.push(x, 0, -40 + k * 25); const taper = Math.sin(Math.PI * t); width.push(wmax * taper); depth.push(25 * taper); ids.push(s0 + i); }
+        polys.push(ids);
+      });
+      return { P, polys, closed: false, attribs: { width: { type: 'f32', data: width }, depth: { type: 'f32', data: depth } } };
+    },
+  });
+  const tb = g.snowbridge('tapered_bridges', [tapered, level], { cover: 1, span: 6, holes: 1, seed: 2 });
+  const ts = g.snowbridge('tapered_strips', [tapered, level], { cover: 1, span: 6, mode: 'strip' });
+  const tips = g.wrangle('tapered_tips', tb, {
+    reads: ['P'], writes: {},
+    code: ({ n, P, detail }) => {
+      // no bridge within the tips where the gap is under minWidth (sin(pi t) * wmax < 0.2: the last few metres)
+      let atTip = 0; for (let i = 0; i < n; i++) { const x = P[i * 3], z = P[i * 3 + 2], k = Math.round((z + 40) / 25), len = [60, 12, 30, 40][k] ?? 0; if (Math.abs(x) > len / 2 - 0.5) atTip++; }
+      detail.tips = { atTip, points: n, bridged: detail.snowbridge.crevasses.map(c => c.bridged.length) };
+    },
+  });
+  g.assert('tapered_and_short_crevasses', tips, { expect: ['point.P.nan == 0', 'detail.tips.atTip == 0', 'detail.tips.points > 100'], values: ['detail.tips'] });
+  g.assert('far_bridges_are_light_ribbons', ts, { expect: ['prims > 10', 'prims < 2000', 'point.P.nan == 0'], values: ['prims'] });
 });

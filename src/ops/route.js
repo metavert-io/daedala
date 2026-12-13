@@ -24,8 +24,10 @@ const route = {
     wandEvery: num('Metres between wands on the glacier.', 2), cairnEvery: num('Metres between cairns on the moraine path.', 2),
     crevasseMargin: num('Berth from open crevasses (m).'), seracMargin: num('Berth from serac walls (m).'), icefallReach: num('Glacier this near seracs is the icefall (m).'),
     exposedDrop: num('A move above this drop is exposed (m).'), bridgeMin: num('Snowbridges this strong (0..1) can be crossed.'), bridgeCost: num('Cost factor on a snowbridge.', 1),
+    descentCost: num('Extra cost on climbing down steep ground: a move down ground steeper than 45 deg costs up to 1 + descentCost times as much (at 70 deg): the line traverses below a hump rather than over it and down its far side. 0: off.'),
     margin: num('How far the line may stray from the box round its waypoints (m).', 1), smooth: { type: 'int', default: DEFAULTS.smooth, min: 0, max: 100 }, step: num('Metres between samples.', 0.1),
-    eyeHeight: num('Eye height for the guided climb (m).'), climbSeconds: { type: 'number', default: 240, min: 10, doc: 'Length of the guided climb (s).' },
+    eyeHeight: num('Eye height for the guided climb (m).'), climbSeconds: { type: 'number', default: 240, min: 10, doc: 'Length of the guided climb (s), its holds included.' },
+    climb: { type: 'object', default: {}, doc: "Moments in the guided climb to take in (see climbKeys): { bridge: { at: [x, z], pace, look, down, card } (a snowbridge crossed slowly, a pause in its middle to look along the crevasse and down into it both ways), views: [{ look: [x, y, z], along: [x, z], away: [x, z], dist: [near, far], hold, title, caption, rows, note }] (a hold on the approach framed on a feature, with a card), panorama: { seconds, down, out, at: [x, z] (where to stand for it), floor (the height stood on there), toward: [x, z], radius, marks: [{ at: [x, y, z], title, text }], card } (a slow full turn at the top, a caption at each mark) }." },
   }),
   reads: ['the height field\'s layers'], writes: ['route: P, s, N, slope, exposure, surface; prim section, grade, ground', 'anchors: P, N, kind, role, s, pitch, station, fixed', 'lines: P, pin; prim kind, model, length', 'detail.route'],
   example: "g.route('line', mountain, { start: [0, -600], via: [[40, -200], [60, 120]], summit: [10, 480], output: 'route' })",
@@ -41,7 +43,7 @@ const route = {
     const plan = planRoute(G, o);
     if (!plan.ok) ctx.fail('no_route', `No way from waypoint ${plan.failedLeg} (${plan.from.join(', ')}) to the next (${plan.to.join(', ')}): open crevasses, seracs or the cornice close it off.`, { hint: 'Move the waypoint, give the crevasse a snowbridge (bridge layer), or widen margin.' });
     plan.step = o.step ?? DEFAULTS.step;
-    const climb = climbKeys(plan, { eyeHeight: s.eyeHeight ?? DEFAULTS.eyeHeight, duration: s.climbSeconds ?? 240 });
+    const climb = climbKeys(plan, { ...s.climb, eyeHeight: s.eyeHeight ?? DEFAULTS.eyeHeight, duration: s.climbSeconds ?? 240, ground: G });
     const detail = packRoute(plan, climb);
     let g;
     if (s.output === 'route') {

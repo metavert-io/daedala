@@ -63,6 +63,7 @@
     "./solvers/settle": "./src/solvers/settle.js",
     "./solvers/path": "./src/solvers/path.js",
     "./solvers/route": "./src/solvers/route.js",
+    "./solvers/crag": "./src/solvers/crag.js",
     "./solvers/wet": "./src/solvers/wet.js",
     "./solvers/ripples": "./src/solvers/ripples.js",
     "./solvers/boids": "./src/solvers/boids.js",

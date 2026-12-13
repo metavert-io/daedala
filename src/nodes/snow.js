@@ -1,10 +1,12 @@
 // Snow for pages, as three.js TSL: the look of lying snow, falling snow, blowing snow and soft cloud puffs (spindrift
 // plumes, a banner cloud). All on the GPU; nothing is uploaded per frame but a few uniforms.
 //
-// snowShading({ position, normal, color, roughness, cover, depth, crust, slab, fresh, wind, glint, skyLight }) ->
+// snowShading({ position, normal, color, roughness, cover, depth, crust, slab, fresh, suncups, dirt, wind, glint, skyLight }) ->
 //   { color, roughness, normal, emissive }: lying snow over whatever was there (cover 0..1 blends it in):
-//   - fresh powder: bright, matte, soft; wind crust: a touch greyer and glossier, with sastrugi (wind-carved ridges along
-//     the wind) and a polish; wind slab: smooth and chalky, with ripples across the wind;
+//   - fresh powder: bright, matte, soft lumps; wind crust: a touch greyer and glossier, with sastrugi (sharp wind-carved
+//     ridges along the wind) and a polish; wind slab: smooth and chalky, with ripples across the wind and soft dunes;
+//   - summer's old snow and firn (suncups 0..1): a honeycomb of cups half a metre across, greyer and yellower, dust (dirt
+//     0..1) gathered on the cups' rims and in streaks; every relief faded where a pixel covers it (no aliasing);
 //   - glints: tiny facets of ice, each a hashed cell of the surface (finer near the camera, none past a few hundred
 //     metres, where they would alias) given its own polished facet normal, so the scene's own lighting flashes it where it
 //     mirrors the sun into the eye, shadows included (crust glints more than powder);
@@ -24,7 +26,7 @@ import * as THREE from 'three/webgpu';
 import {
   Fn, If, float, int, vec2, vec3, vec4, uniform, instancedArray, instanceIndex, attribute, uv, hash, floor, fract, abs, max, min,
   clamp, mix, smoothstep, normalize, length, dot, cross, reflect, pow, exp, sin, cos, sqrt, cameraPosition, positionWorld,
-  mx_noise_float, mx_fractal_noise_float, select, log, varying, floatBitsToUint,
+  mx_noise_float, mx_fractal_noise_float, mx_worley_noise_float, select, log, varying, floatBitsToUint, fwidth,
 } from 'three/tsl';
 
 /** A hash of a float (0..1), by its bits: three's hash() truncates a float to an integer first, so seeds between two
@@ -37,33 +39,80 @@ const h3 = (p, s) => hashf(p.x.mul(127.1).add(p.y.mul(311.7)).add(p.z.mul(74.7))
 export function snowShading(o) {
   const p = o.position, n = normalize(o.normal), cover = clamp(o.cover ?? float(1), 0, 1);
   const crust = clamp(o.crust ?? float(0), 0, 1), slab = clamp(o.slab ?? float(0), 0, 1), fresh = clamp(o.fresh ?? float(1).sub(crust), 0, 1);
-  const camD = length(p.sub(cameraPosition)), V = normalize(cameraPosition.sub(p));
+  const cups = clamp(o.suncups ?? float(0), 0, 1), dirt = clamp(o.dirt ?? float(0), 0, 1);
+  const camD = length(p.sub(cameraPosition));
   const wind = o.wind ?? vec2(1, 0), wd = normalize(wind.add(vec2(1e-5, 0))), across = vec2(wd.y.negate(), wd.x);
-  // the surface's own relief: sastrugi along the wind on crust (a few dm long), ripples across it on slab, soft lumps on powder
-  const along = p.x.mul(wd.x).add(p.z.mul(wd.y)), side = p.x.mul(across.x).add(p.z.mul(across.y));
-  const near = smoothstep(220, 40, camD);
-  const sast = mx_noise_float(vec3(along.div(1.6), side.div(0.22), p.y.div(3))).mul(crust);
-  const ripple = sin(along.div(0.09).add(mx_noise_float(vec3(along.div(0.7), side.div(0.7), 1.3)).mul(4))).mul(0.5).mul(slab).mul(float(1).sub(crust));
-  const lump = mx_fractal_noise_float(vec3(p.x.div(0.8), p.y.div(0.8), p.z.div(0.8)), 2, 2, 0.5).mul(fresh).mul(0.6);
-  const bump = sast.add(ripple.mul(0.35)).add(lump);
-  const e = 0.05;
-  const gx = mx_noise_float(vec3(along.add(e).div(1.6), side.div(0.22), p.y.div(3))).sub(mx_noise_float(vec3(along.sub(e).div(1.6), side.div(0.22), p.y.div(3)))).mul(crust).div(2 * e);
-  const gs = mx_noise_float(vec3(along.div(1.6), side.add(e).div(0.22), p.y.div(3))).sub(mx_noise_float(vec3(along.div(1.6), side.sub(e).div(0.22), p.y.div(3)))).mul(crust).div(2 * e);
-  const tilt = vec3(wd.x.mul(gx).add(across.x.mul(gs)), 0, wd.y.mul(gx).add(across.y.mul(gs))).mul(0.06).mul(near);
-  const ns = normalize(n.sub(tilt).add(vec3(0, 0, 0).mul(bump)));
-  // albedo: powder near white, crust a touch grey-blue and darker in the hollows of its relief
-  const white = vec3(0.86, 0.88, 0.9), crusted = vec3(0.74, 0.77, 0.8), slabC = vec3(0.82, 0.84, 0.86);
-  const base = mix(mix(white, slabC, slab), crusted, crust).mul(float(1).sub(clamp(bump.negate(), 0, 1).mul(0.06)));
-  const rough = mix(mix(float(0.82), float(0.7), slab), float(0.42), crust);
-  // glints: cells of the surface about a pixel apart (finer near), a few of them ice facets turned at random and polished,
-  // so the lighting itself flashes them where they mirror the sun into the eye (and only where the sun reaches); none far
-  const cell = max(camD.mul(0.0016), 0.006), q = floor(p.div(cell));
+  // (the pixel's footprint: each relief fades where a pixel covers a good part of it, so nothing aliases)
+  const pix = max(length(fwidth(p)), 1e-4);
+  const kOf = size => smoothstep(size * 0.6, size * 0.15, pix);
+  // the surface's own relief (m), over the ground's plane: what the wind and the sun carve
+  //   sastrugi: sharp ridges along the wind on wind crust, 0.3 to 2 m long, a few centimetres high, steep upwind
+  //   ripples: across the wind on slab and crust, 8 to 10 cm apart, a few millimetres high
+  //   drifts: soft dunes a few metres long, a decimetre high, on slab
+  //   suncups: summer's cups in old snow and firn, 0.3 to 0.6 m across and up to 0.15 m deep, sharp-rimmed (a honeycomb)
+  //   lumps: fresh powder's soft lumps
+  const kS = kOf(0.12), kR = kOf(0.05), kD = kOf(1.5), kC = kOf(0.25), kL = kOf(0.4);
+  const relief = (x, z) => {
+    const a = x.mul(wd.x).add(z.mul(wd.y)), sd = x.mul(across.x).add(z.mul(across.y));
+    // (sastrugi: two sizes of sharp-crested ridges along the wind, broken into lengths, a few centimetres high)
+    // (long and straight along the wind (twenty times longer than wide), in patches where the crust is scoured; a steep head
+    // upwind and a long tail: the noise read along the wind through a ramp)
+    const sg = mx_noise_float(vec3(a.div(2.4), sd.div(0.12), 0.7)), sr = float(1).sub(abs(sg));
+    const sg2 = mx_noise_float(vec3(a.div(0.9), sd.div(0.05), 3.9)), sr2 = float(1).sub(abs(sg2));
+    const tail = fract(a.div(1.7).add(mx_noise_float(vec3(sd.div(0.4), 1.1, a.div(6))).mul(1.3)));
+    const breakup = smoothstep(0.05, 0.45, mx_noise_float(vec3(a.div(5), sd.div(2.2), 2.3)));
+    const sast = sr.mul(sr).mul(sr).mul(sr).mul(smoothstep(0.0, 0.15, tail).mul(float(1).sub(tail)).mul(1.4)).mul(breakup).mul(0.03).add(sr2.mul(sr2).mul(sr2).mul(0.005)).mul(crust).mul(kS);
+    const rip = sin(a.div(0.085).add(mx_noise_float(vec3(a.div(0.6), sd.div(0.9), 4.1)).mul(3.5))).mul(0.004).mul(max(slab, crust.mul(0.6))).mul(kR);
+    const dune = mx_noise_float(vec3(a.div(5.5), sd.div(2.2), 5.3)).mul(0.1).mul(slab.add(crust.mul(0.5))).mul(kD);
+    // (round bowls with thin sharp rims: the cell distance eased so the bowl is flat-bottomed and steep near its rim; a
+    // second, smaller set of cups breaks the honeycomb)
+    const F1 = mx_worley_noise_float(vec2(x, z).div(0.45), 0.9), F2 = mx_worley_noise_float(vec2(x, z).div(0.21).add(17.3), 0.9);
+    const bowl = f => smoothstep(0.08, 0.62, f).mul(smoothstep(0.08, 0.62, f));
+    const cup = bowl(F1).mul(0.06).add(bowl(F2).mul(0.03)).mul(cups).mul(kC);
+    const lump = mx_noise_float(vec3(x.div(0.7), z.div(0.7), 6.7)).mul(0.03).mul(fresh).mul(float(1).sub(cups)).mul(kL);
+    return sast.add(rip).add(dune).add(cup).add(lump);
+  };
+  // (only near, and only where it shows: the relief's noises are the dearest part of a snow pixel)
+  const near = smoothstep(140, 25, camD).mul(select(cover.greaterThan(0.01), float(1), float(0)));
+  const nh = Fn(() => {
+    const r = vec4(n, 0).toVar();
+    If(near.greaterThan(0.001), () => {
+      const e = max(pix, 0.006), hc = relief(p.x, p.z), hx = relief(p.x.add(e), p.z), hz = relief(p.x, p.z.add(e));
+      const gx = hx.sub(hc).div(e).mul(near), gz = hz.sub(hc).div(e).mul(near);
+      // (tipped into the normal in the ground's plane: snow lies on ground under about 55 deg)
+      r.assign(vec4(normalize(n.sub(vec3(gx, 0, gz).mul(max(n.y, 0.25)))), hc));
+    });
+    return r;
+  })();
+  const ns = nh.xyz, h0 = nh.w;
+  // albedo: powder near white, crust a touch grey-blue and darker in the hollows of its relief, summer firn greyer and
+  // yellower with dust on the suncups' rims and in streaks
+  const white = vec3(0.86, 0.88, 0.9), crusted = vec3(0.74, 0.77, 0.8), slabC = vec3(0.82, 0.84, 0.86), firnC = vec3(0.66, 0.655, 0.63);
+  // (the dust: only where there are suncups and dirt to show)
+  const dust = Fn(() => {
+    const d = float(0).toVar();
+    If(dirt.mul(cover).greaterThan(0.01), () => {
+      const F1c = mx_worley_noise_float(vec2(p.x, p.z).div(0.45), 0.9);
+      const rim = smoothstep(0.28, 0.5, F1c).mul(cups).mul(max(kC, 0.35));
+      const streak = smoothstep(0.55, 0.85, mx_noise_float(vec3(p.x.div(1.5), p.z.div(9), 7.7)).mul(0.5).add(0.5));
+      d.assign(clamp(dirt.mul(rim.mul(0.8).add(streak.mul(0.35)).add(0.18)), 0, 1));
+    });
+    return d;
+  })();
+  const base = mix(mix(mix(white, slabC, slab), crusted, crust), firnC, cups.mul(0.75)).mul(float(1).sub(clamp(h0.negate().mul(4), 0, 1).mul(0.05)));
+  const baseD = mix(base, vec3(0.42, 0.37, 0.31), dust.mul(0.6));
+  const rough = mix(mix(mix(float(0.82), float(0.7), slab), float(0.42), crust), float(0.6), cups);
+  // glints: cells of the surface about a pixel apart (finer near), a few of them hold a tiny ice facet (a round spot a third
+  // of the cell, at a random place in it) turned at random and polished, so the lighting itself flashes it where it mirrors
+  // the sun into the eye (and only where the sun reaches); none far
+  const cell = max(camD.mul(0.0016), 0.004), pc = p.div(cell), q = floor(pc);
+  const spot = length(fract(pc).sub(vec3(h3(q, 5), h3(q, 6), h3(q, 7)).mul(0.5).add(0.25)));
   const facet = normalize(ns.add(vec3(h3(q, 1).sub(0.5), h3(q, 2).sub(0.5), h3(q, 3).sub(0.5)).mul(1.2)));
-  const isGlint = smoothstep(0.996, 0.9965, h3(q, 4).mul(mix(float(1), float(1.003), crust))).mul(smoothstep(450, 60, camD)).mul(o.glint ?? float(1));
+  const isGlint = smoothstep(0.988, 0.9885, h3(q, 4).mul(mix(float(1), float(1.004), crust))).mul(smoothstep(0.24, 0.12, spot)).mul(smoothstep(450, 60, camD)).mul(o.glint ?? float(1));
   // subsurface: a little blue light from within, more for deep snow
   const deep = clamp((o.depth ?? float(1)).div(0.6), 0, 1);
-  const sub = vec3(0.12, 0.24, 0.42).mul(0.012).mul(deep).mul(cover);
-  const color = mix(o.color, base, cover);
+  const sub = vec3(0.12, 0.24, 0.42).mul(0.016).mul(deep).mul(cover);
+  const color = mix(o.color, baseD, cover);
   const nOut = normalize(mix(ns, facet, isGlint)), rOut = mix(rough, float(0.04), isGlint);
   return {
     color, roughness: mix(o.roughness, rOut, cover), normal: normalize(mix(n, nOut, cover)),

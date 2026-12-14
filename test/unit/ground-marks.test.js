@@ -6,6 +6,8 @@
 // - paws, knees, dents, footprints, scrapes and drags press in where they should; a press takes the deeper of two, and
 //   sand pushed into a hollow fills it a little; a fire's ash is heaviest on its floor and streams downwind;
 // - the map's bytes: 128 + height / step, loose, ash and soot; bakeMarks from data is the same as the calls;
+// - with time: each cell keeps the time it was first marked; a timed walk's prints get later along the path; marks made
+//   without a time are always there; without time the map is as before, byte for byte;
 // - everything bounded (MARKS_LIMITS, loop guards) and checked.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
@@ -110,4 +112,29 @@ test('marks: bounded and checked (MARKS_LIMITS, loop guards)', () => {
   refused(() => fresh().walk([[0, 0], [1, 0]], { stride: 0.001 }), /stride/);
   // (and each map counts its marks: past MARKS_LIMITS.marks it stops)
   const m = fresh({ cell: 0.1 }); assert.throws(() => { for (let i = 0; i <= MARKS_LIMITS.marks; i++) m.stamp(0, 0, 0, [0.01, 0.01], () => null); }, e => e.code === 'over_limit');
+});
+
+test('marks with time: first-marked time per cell, timed walks later along the path, untimed marks always there, the bytes unchanged', () => {
+  const plain = fresh(), timed = fresh({ time: true });
+  for (const m of [plain, timed]) {
+    m.walk([[-0.8, 0], [0.8, 0]], { speed: 0.8, depth: 0.008, t0: 100, t1: 104 });
+    m.when(-Infinity); m.dent(0.5, 0.6, { radius: 0.03, depth: 0.006 });
+    m.when(50); m.dent(-0.5, -0.6, { radius: 0.03, depth: 0.006 });
+    m.when(200); m.dent(-0.5, -0.6, { radius: 0.03, depth: 0.004 });
+  }
+  const A = plain.bake(), B = timed.bake();
+  assert.deepEqual(B.data, A.data, 'the map itself is the same with time on');
+  assert.equal(A.time, undefined, 'no time without it');
+  const T = B.time, at = (x, z) => T[Math.floor((z - B.origin[1]) / B.cell) * B.nx + Math.floor((x - B.origin[0]) / B.cell)];
+  assert.ok(at(0.5, 0.6) < -1e38, 'an untimed mark: always there');
+  assert.equal(at(-0.5, -0.6), 50, 'a cell keeps the first time it was marked');
+  assert.ok(at(0.9, 0.9) > 1e38, 'never marked');
+  // the walk's prints: their cells' times rise along the path from about t0 to t1
+  const xs = [], ts = [];
+  for (let j = 0; j < B.nz; j++) for (let i = 0; i < B.nx; i++) { const k = j * B.nx + i; if (Math.abs(T[k]) < 1e30 && T[k] >= 100) { xs.push(B.origin[0] + (i + 0.5) * B.cell); ts.push(T[k]); } }
+  assert.ok(xs.length > 100, `the walk's cells are timed (${xs.length})`);
+  assert.ok(Math.min(...ts) >= 100 && Math.max(...ts) <= 104, `within t0..t1: ${Math.min(...ts).toFixed(2)}..${Math.max(...ts).toFixed(2)}`);
+  const mx = xs.reduce((a, b) => a + b) / xs.length, mt = ts.reduce((a, b) => a + b) / ts.length; let c = 0; xs.forEach((x, i) => { c += (x - mx) * (ts[i] - mt); });
+  assert.ok(c > 0, 'later along the path');
+  refused(() => timed.when(NaN), /when\(t\)/);
 });

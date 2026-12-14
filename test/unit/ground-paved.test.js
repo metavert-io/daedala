@@ -9,10 +9,10 @@
 import { test, after } from 'node:test';
 import assert from 'node:assert/strict';
 import * as THREE from 'three/webgpu';
-import { vec3, float, mix, step } from 'three/tsl';
+import { vec3, float, mix, step, uniform } from 'three/tsl';
 import { getGpu, closeGpu } from '../../src/host/gpu.js';
 import * as GROUND from '../../src/nodes/ground.js';
-import { pavedGround, stoneTextures, mapTexture, sampleMap, stoneDensity, PAVED_DEFAULTS } from '../../src/nodes/ground.js';
+import { pavedGround, stoneTextures, mapTexture, timeTexture, sampleMap, stoneDensity, PAVED_DEFAULTS } from '../../src/nodes/ground.js';
 import { stoneTile, coverTable } from '../../src/ground/stones.js';
 import { createMarks } from '../../src/ground/marks.js';
 
@@ -76,6 +76,18 @@ gpuTest("pavedGround: a print in the marks map presses the surface in", async ()
   const line = i => { let s = 0; for (let j = 47; j <= 53; j++) s += img.at(i, j); return s / 7; };
   const heel = line(50 - 10), toe = line(50 + 9), off = (line(10) + line(90)) / 2;
   assert.ok(heel < off - 10 && toe < off - 10, `heel ${heel.toFixed(1)}, toe ${toe.toFixed(1)}, untouched ${off.toFixed(1)}`);
+});
+
+gpuTest('pavedGround: with marks.time, a print shows only once it has been made', async () => {
+  const m = createMarks({ origin: [-1, -1], size: [2, 2], cell: 0.01, step: 0.00015, seed: 1, time: true }); m.when(30); m.boot(0, 0, 0, 1, { depth: 0.012 });
+  const b = m.bake(), now = uniform(0);
+  const G = ground({ marks: { texture: mapTexture(b.data, b.nx, b.nz), time: timeTexture(b.time, b.nx, b.nz), now, origin: b.origin, size: b.size, step: b.step }, finish: (c, S) => vec3(S.height.mul(12)) });
+  // (the heel's height as grey, against the same ground with no marks at all)
+  const heel = async g => { const img = await draw(g, { basic: true, span: 1, W: 100 }); let s = 0; for (let j = 47; j <= 53; j++) s += img.at(40, j); return s / 7; };
+  const bare = await heel(ground({ marks: null, finish: (c, S) => vec3(S.height.mul(12)) }));
+  now.value = 10; const before = await heel(G); now.value = 40; const after = await heel(G);
+  assert.ok(Math.abs(before - bare) < 2 && bare - after > 10, `the heel: ${before.toFixed(1)} before its time, ${after.toFixed(1)} after, ${bare.toFixed(1)} unmarked`);
+  assert.throws(() => ground({ marks: { texture: MTEX, time: MTEX, origin: [0, 0], size: [1, 1], step: 0.001 } }), /marks.time/);
 });
 
 gpuTest('pavedGround: its stones shade the ground toward a low light, not an overhead one, nor with the relief off', async () => {

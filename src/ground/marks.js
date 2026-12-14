@@ -6,15 +6,18 @@
 // box's footprint, a floor pressed flat, tent stakes driven in through a heap of loosened sand, a log's drag furrow, scuffs,
 // and a fire pit's ash, spilled between its stones and blown downwind, with the sand round it scorched.
 //
-//   const m = createMarks({ origin: [x, z], size: [w, d], cell = 0.01, step = 0.00015, seed = 1 })
+//   const m = createMarks({ origin: [x, z], size: [w, d], cell = 0.01, step = 0.00015, seed = 1, time = false })
 //   m.walk(path, { speed, depth | weight, fresh, start, gauge, toeOut, stride, boot })   prints along a path, oriented by
 //     its heading, alternating feet; m.boot(x, z, yaw, side, { depth | weight, fresh, length, width, lugs, rim })
 //   m.crouch(at, facing, opts), m.kneel(at, facing, { knee: 'L' | 'R' }), m.paw(x, z, yaw, opts), m.lie(x, z, yaw, opts),
 //   m.dent(x, z, opts), m.scrape(x, z, yaw, opts), m.footprint(x, z, yaw, opts), m.press(x, z, yaw, opts),
 //   m.stake(x, z, opts), m.drag(a, b, opts), m.scuff(x, z, opts), m.fire(at, opts), m.stamp(x, z, yaw, half, f)
+//   m.when(t): the story time (s) of the marks that follow (default -Infinity: always there); with `time`, each cell keeps
+//   the time it was first marked, and walk(path, { t0, t1 }) times each print by its distance along the path
 //   m.random(): the map's own seeded draws (what it uses for a print's depth, a stake's turn...); m.heights: the height
 //   change in each cell so far (m, row by row from origin)
-//   m.bake() -> { data (Uint8Array RGBA), origin, size, nx, nz, cell, step }
+//   m.bake() -> { data (Uint8Array RGBA), origin, size, nx, nz, cell, step, time? (Float32Array: each cell's first mark's
+//     time; 3.4e38 never marked, -3.4e38 always there) }
 //     R the ground's height change: 128 none, a step `step` m (prints, dents, furrows below; the sand pushed up above)
 //     G loose sand (scuffed, kicked, dragged), B ash, A scorch and soot
 //   bakeMarks({ origin, size, cell, step, seed, walks: [{ path, ...walk opts }], marks: [{ kind, ...args }] }) -> the same,
@@ -68,6 +71,10 @@ export function createMarks(o = {}) {
   if (!(nx >= 1 && nz >= 1)) fail('setting_range', `${W}: size ${cw} x ${cd} m at ${cell} m is less than one cell`);
   if (nx * nz > MARKS_LIMITS.texels) overLimit(`${W}: ${nx} x ${nz} cells, more than MARKS_LIMITS.texels (${MARKS_LIMITS.texels})`, 'Use a larger cell, or a smaller area.');
   const H = new Float32Array(nx * nz), loose = new Float32Array(nx * nz), ash = new Float32Array(nx * nz), soot = new Float32Array(nx * nz);
+  // (with time: the story time each cell was first marked, so a page can show only what has been made by now; a mark made
+  // without a time has always been there)
+  const T = o.time ? new Float32Array(nx * nz).fill(Infinity) : null; let now = -Infinity;
+  const when = t => { if (t !== null && t !== undefined && !Number.isFinite(t) && t !== -Infinity) fail('setting_type', `marks: when(t) needs a finite time (s) or -Infinity, got ${t}`); now = t ?? -Infinity; return now; };
   const R = seeded(seed), marksGuard = loopGuard(`${W}: marks`, MARKS_LIMITS.marks);
   const num = (who, k, v, lim = {}) => finite(who, k, v, { min: -X, max: X, ...lim });
 
@@ -87,6 +94,7 @@ export function createMarks(o = {}) {
       const k = j * nx + i, [dh, l] = out;
       H[k] = dh < 0 ? Math.min(H[k], dh) : (H[k] >= 0 ? Math.max(H[k], dh) : H[k] + dh * 0.3);
       loose[k] = Math.max(loose[k], l);
+      if (T && (dh !== 0 || l > 0)) T[k] = Math.min(T[k], now);
     }
   };
   const reachOf = (reach, hu, hv) => (reach == null ? [hu, hv] : typeof reach === 'number' ? [reach, reach] : reach);
@@ -128,18 +136,24 @@ export function createMarks(o = {}) {
     num('walk', 'stride', stride, { min: 0.05, max: 10 });
     const depth = opts.depth ?? (opts.weight === undefined ? 0.008 : undefined), printGuard = loopGuard('walk: prints', MARKS_LIMITS.prints);
     let carry = stride * R();
+    // (timed: each print when the foot came down, by its distance along the path from t0 to t1)
+    const timed = opts.t0 !== undefined && opts.t1 !== undefined, was = now;
+    if (timed) { num('walk', 't0', opts.t0); num('walk', 't1', opts.t1); }
+    let total = 0, gone = 0; if (timed) for (let k = 1; k < path.length; k++) total += Math.hypot(path[k][0] - path[k - 1][0], path[k][1] - path[k - 1][1]);
     for (let k = 1; k < path.length; k++) {
       const [ax, az] = path[k - 1], [bx, bz] = path[k], L = Math.hypot(bx - ax, bz - az); if (L < 1e-3) continue;
       const dx = (bx - ax) / L, dz = (bz - az) / L, yaw = Math.atan2(dz, dx);
       for (let s = carry; s < L; s += stride) {
         printGuard();
+        if (timed) now = opts.t0 + (opts.t1 - opts.t0) * Math.min(1, (gone + s) / Math.max(1e-6, total));
         const x = ax + dx * s - dz * side * gauge, z = az + dz * s + dx * side * gauge;
         if (depth !== undefined) boot(x, z, yaw + side * toeOut, side, { ...opts.boot, depth: depth * (0.85 + 0.3 * R()), fresh: opts.fresh ?? 1 });
         else boot(x, z, yaw + side * toeOut, side, { ...opts.boot, weight: opts.weight * (0.85 + 0.3 * R()), soil: opts.soil, fresh: opts.fresh ?? 1 });
         side = -side;
       }
-      carry = (carry - L % stride + stride) % stride;
+      carry = (carry - L % stride + stride) % stride; gone += L;
     }
+    if (timed) now = was;
   };
   // a crouch: both feet's toes dug in, `stance` apart, a little behind the point; facing [x, z] the way the body faces
   const crouch = (at, facing = [0, 1], opts = {}) => {
@@ -234,9 +248,9 @@ export function createMarks(o = {}) {
       data[k * 4] = Math.max(0, Math.min(255, Math.round(128 + H[k] / step)));
       data[k * 4 + 1] = Math.round(Math.min(1, loose[k]) * 255); data[k * 4 + 2] = Math.round(Math.min(1, ash[k]) * 255); data[k * 4 + 3] = Math.round(Math.min(1, soot[k]) * 255);
     }
-    return { data, origin: co, size: [cw, cd], nx, nz, cell, step };
+    return { data, origin: co, size: [cw, cd], nx, nz, cell, step, ...(T ? { time: T.map(v => (v === Infinity ? 3.4e38 : v === -Infinity ? -3.4e38 : v)) } : {}) };
   };
-  return { random: R, stamp, boot, walk, crouch, kneel, paw, lie, dent, scrape, footprint, press, stake, drag, scuff, fire, bake, nx, nz, origin: co, size: [cw, cd], cell, step, heights: H };
+  return { random: R, when, stamp, boot, walk, crouch, kneel, paw, lie, dent, scrape, footprint, press, stake, drag, scuff, fire, bake, nx, nz, origin: co, size: [cw, cd], cell, step, heights: H };
 }
 
 // ---- the same from data

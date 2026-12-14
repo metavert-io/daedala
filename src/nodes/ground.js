@@ -42,7 +42,7 @@
 //   (daedala/ground/stones), sand grain and wind ripples and the marks left on it (daedala/ground/marks), by parallax
 //   occlusion in world space, self-shadowed toward the sun or a fire, its stones thinned by a density the caller gives,
 //   faded to the stones' mean colour where they are smaller than a pixel (more in the section below).
-// stoneTextures(tile), mapTexture(bytes, w, h, { repeat }), sampleMap(tex, { origin, size }, xz), stoneDensity({ base,
+// stoneTextures(tile), mapTexture(bytes, w, h, { repeat }), timeTexture(times, w, h), sampleMap(tex, { origin, size }, xz), stoneDensity({ base,
 //   vary, thin, max }): the textures and fields pavedGround reads.
 import * as THREE from 'three/webgpu';
 import { Fn, Loop, If, Break, float, int, uint, vec2, vec3, vec4, floor, fract, sin, mix, smoothstep, step, max, min, clamp, abs, dot, select, texture, dFdx, dFdy, fwidth, hash, pow, length, normalize, positionWorld, positionLocal, cameraPosition, normalWorld, transformNormalToView, mx_noise_float, uniform } from 'three/tsl';
@@ -189,12 +189,14 @@ export function flattenImage(rgba, size, { radius = Math.max(1, Math.round(size 
 //   stones: { data, albedo (textures: stoneTextures(tile)), tile, height, grain, size, cover (coverTable(tile)), mean, turn,
 //     occlusion (true when the tile was made with stoneTile's occlusion: its B is then how open each texel is, and the ground
 //     is darkened by `occlusion` (0.6) times its shade, with the stone that casts it) }
-//   marks:  { texture (mapTexture(m.data, m.nx, m.nz)), origin, size: [w, d], step } or null
+//   marks:  { texture (mapTexture(m.data, m.nx, m.nz)), origin, size: [w, d], step, time?, now? } or null; time
+//           (timeTexture(m.time, m.nx, m.nz)) and now (a node: the story time, s) show only the marks made by now
 // The mesh is drawn in world space (no transform); it is lifted by `top - offset - 0.55 x grain` close up, so the sand
 // between the stones lies where the mesh would be.
 //
 // stoneTextures(tile) -> { data, albedo }: the tile's two textures (repeating, mipmapped, linear data)
 // mapTexture(bytes, w, h, { repeat }) -> THREE.DataTexture: an RGBA map for these (mipmapped, linear data)
+// timeTexture(times, w, h) -> THREE.DataTexture: a marks map's first-marked times, nearest
 // sampleMap(tex, { origin, size }, xz) -> vec4: a map over a square or rectangle (size: a length or [w, d]), 0 off it
 // stoneDensity({ base, vary: [[noise 0..1, amount]...], thin: [[mask 0..1, k]...], max }) -> float: a density that varies
 //   at every scale (each noise moves it by amount x (noise - 0.5)) and thins where masks say (x (1 - k x mask))
@@ -203,6 +205,13 @@ export function mapTexture(bytes, w, h, { repeat = false, anisotropy = 8 } = {})
   const t = new THREE.DataTexture(bytes, w, h, THREE.RGBAFormat, THREE.UnsignedByteType);
   t.wrapS = t.wrapT = repeat ? THREE.RepeatWrapping : THREE.ClampToEdgeWrapping; t.magFilter = THREE.LinearFilter; t.minFilter = THREE.LinearMipmapLinearFilter;
   t.generateMipmaps = true; t.anisotropy = anisotropy; t.colorSpace = THREE.NoColorSpace; t.needsUpdate = true;
+  return t;
+}
+// timeTexture(times, w, h) -> THREE.DataTexture: a marks map's times (createMarks({ time: true }).bake().time), one float a
+// cell, read nearest (a cell's time is not blended with its neighbour's)
+export function timeTexture(times, w, h) {
+  const t = new THREE.DataTexture(times instanceof Float32Array ? times : Float32Array.from(times), w, h, THREE.RedFormat, THREE.FloatType);
+  t.wrapS = t.wrapT = THREE.ClampToEdgeWrapping; t.magFilter = t.minFilter = THREE.NearestFilter; t.generateMipmaps = false; t.colorSpace = THREE.NoColorSpace; t.needsUpdate = true;
   return t;
 }
 export const stoneTextures = tile => ({ data: mapTexture(tile.data, tile.size, tile.size, { repeat: true }), albedo: mapTexture(tile.albedo, tile.size, tile.size, { repeat: true }) });
@@ -238,6 +247,7 @@ export function pavedGround(o = {}) {
   if (typeof o.density !== 'function' || typeof o.sand !== 'function') throw new Error('pavedGround: density(S0) and sand(S) are required functions');
   const Mk = o.marks ?? null;
   if (Mk && (!Mk.texture?.isTexture || !Array.isArray(Mk.origin) || !Array.isArray(Mk.size) || !(Mk.step > 0))) throw new Error('pavedGround: marks needs { texture, origin: [x, z], size: [w, d], step }');
+  if (Mk?.time && (!Mk.time.isTexture || !Mk.now?.isNode)) throw new Error('pavedGround: marks.time needs a texture (timeTexture(m.time, m.nx, m.nz)) and marks.now a node (the story time, s)');
   const offset = o.offset ?? D.offset, top = o.top ?? D.top, RIP = o.ripple ?? D.ripple, [n0, n1] = o.near ?? D.near, [stepsClose, stepsFar] = o.steps ?? D.steps;
   const closeUnder = o.closeUnder ?? D.closeUnder, slant = o.slant ?? D.slant;
   const SH = { ...D.shadow, ...(o.shadow ?? {}) }, NM = { ...D.normals, ...(o.normals ?? {}) }, RP = { ...D.ripples, ...(o.ripples ?? {}) }, GN = { ...D.grain, ...(o.grain ?? {}) }, FAR = { ...D.far, ...(o.far ?? {}) };
@@ -261,7 +271,13 @@ export function pavedGround(o = {}) {
   const P = positionWorld, xz0 = P.xz, dist = camD(P), V = normalize(P.sub(cameraPosition));
   // ---- what the marks say at the mesh's point (constant over the few centimetres the march travels)
   let cuv0 = null, loose = float(0), ash = float(0), soot = float(0);
-  if (Mk) { cuv0 = marksUV(xz0); const cIn = inside(cuv0), Cm = texture(Mk.texture, cuv0.clamp(0, 1)); loose = Cm.g.mul(cIn); ash = Cm.b.mul(cIn); soot = Cm.a.mul(cIn); }
+  // (with marks.time and marks.now: only what has been made by now, by the time the mesh's point was first marked)
+  let made = float(1);
+  if (Mk) {
+    cuv0 = marksUV(xz0); const cIn = inside(cuv0), Cm = texture(Mk.texture, cuv0.clamp(0, 1));
+    if (Mk.time) made = step(texture(Mk.time, cuv0.clamp(0, 1)).r, Mk.now).toVar();
+    loose = Cm.g.mul(cIn).mul(made); ash = Cm.b.mul(cIn); soot = Cm.a.mul(cIn);
+  }
   const flat0 = o.flat ? o.flat(xz0).toVar() : null;
   const S0 = { xz: xz0, P, dist, V, loose, ash, soot, flat: flat0 ?? float(0) };
   const dens = o.density(S0).toVar();
@@ -277,7 +293,7 @@ export function pavedGround(o = {}) {
     const T = texture(S.data, tileUV(xz)).grad(gx, gy), kept = float(1).sub(smoothstep(dens.sub(keepW), dens.add(keepW), T.g));
     return T.a.mul(GR).add(ripple(xz).mul(RIP).mul(ripAmt)).add(T.r.mul(HS).mul(kept).mul(press));
   };
-  const marksAt = xz => { const cu = marksUV(xz); return texture(Mk.texture, cu.clamp(0, 1)).grad(cgx, cgy).r.sub(128 / 255).mul(255 * Mk.step).mul(inside(cu)); };
+  const marksAt = xz => { const cu = marksUV(xz); return texture(Mk.texture, cu.clamp(0, 1)).grad(cgx, cgy).r.sub(128 / 255).mul(255 * Mk.step).mul(inside(cu)).mul(made); };
   const hAt = Mk ? (xz => float(offset).add(marksAt(xz)).add(fineAt(xz))) : (xz => float(offset).add(fineAt(xz)));
   // ---- the march along the view ray down through the field; the first crossing, refined between the last two steps
   const pom = Fn(() => {

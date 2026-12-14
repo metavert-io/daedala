@@ -8,6 +8,10 @@ may change the stable interface described in the README, and a patch version (0.
 
 ### Added
 
+- `daedala/ground/marks`: `time`, each cell's story time when it was first marked (`when(t)` for the marks that follow,
+  `walk(path, { t0, t1 })` timing each print by its distance along the path); `bake().time`. `daedala/nodes/ground`:
+  `timeTexture`, and `pavedGround`'s `marks.time` and `marks.now`, so only the marks made by now show: prints appear as
+  they are made and go when the story is wound back. Off by default, and the map's bytes are the same with it on.
 - `cloth`: `tension`, pre-tension: the rest lengths shortened by a share, so a sheet pinned where it was laid out pulls
   taut between its holds (a tent's fly over its poles, a sail) instead of only sagging. Checked against a catenary: a strip
   5 % longer than its span hangs to the catenary's sag, and 6 % of tension pulls it nearly straight.

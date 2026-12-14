@@ -768,7 +768,9 @@ Use these instead of guessing what happened:
 - **Ground close up, with real relief:** `daedala/nodes/ground`'s `pavedGround` over a mesh in world space: make the stone
   tile (`daedala/ground/stones`' `stoneTile`, about a second at 1024: in a worker) and the marks map
   (`daedala/ground/marks`: `createMarks`, then `walk` each path the people take, `crouch`/`kneel`/`paw`/`dent`/`drag`/
-  `fire`...; depth by `weight` through Bekker's sinkage, or a `depth`) off the main thread, then give `pavedGround` your
+  `fire`...; depth by `weight` through Bekker's sinkage, or a `depth`; `time: true` with `when(t)` and timed walks
+  (`t0`, `t1`) keeps when each cell was marked: pass `timeTexture(bake.time, ...)` and the story time as `marks.time` and
+  `marks.now` and prints appear as they are made, seekably) off the main thread, then give `pavedGround` your
   `density` (`stoneDensity`: a base, noises at several scales, masks that thin it: sand, paths, ash), `sand` colour and
   `finish`. It costs about 1 to 1.5 ms at a close view (`uniforms.enabled` 0 turns it off); drive `uniforms.lightDir` (or
   `lightPoint` and `pointLight` 1 for a fire at night) each frame. A random mark turned by the map's own draws keeps the map

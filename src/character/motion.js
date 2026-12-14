@@ -25,7 +25,7 @@ import { gripOffset, gripPose, applyGrip } from './hand.js';
 import { planGait, gaitAt } from './gait.js';
 import * as Seat from './seat.js';
 import { breathAt, swayAt, idlePlan, idleAt } from './idle.js';
-import { posed, segSeg, massCentre, supportHull, insideHull } from './collide.js';
+import { posed, segSeg, radiusAt, massCentre, supportHull, insideHull } from './collide.js';
 import { farEndGrip, safeRelease } from './hazard.js';
 import { faceAt, applyFace } from './face.js';
 
@@ -624,7 +624,7 @@ export function createPerformer(rig, { actor = 'actor', actions, ground = () => 
     if (!pairs) { const set = new Set(ids), legs = CAPS.caps[ids[0]]?.group === 'leg'; pairs = CAPS.pairs.filter(([i, j]) => (set.has(i) || set.has(j)) && !(legs && (CAPS.caps[i].group === 'arm' || CAPS.caps[j].group === 'arm'))); pairsOf.set(key, pairs); }
     const P = posed(CAPS, world); let worst = { depth: 0 };
     for (const [i, j] of pairs) {
-      const A = P[i], B = P[j], q = segSeg(A.a, A.b, B.a, B.b), depth = A.r + B.r - q.d;
+      const A = P[i], B = P[j], q = segSeg(A.a, A.b, B.a, B.b), depth = radiusAt(A, q.s) + radiusAt(B, q.t) - q.d;
       if (depth > worst.depth) worst = { depth, i, j, normal: q.d > 1e-9 ? scale(sub(q.c1, q.c2), 1 / q.d) : [0, 1, 0], mine: ids.includes(i) ? i : j };
     }
     return worst;
@@ -636,7 +636,7 @@ export function createPerformer(rig, { actor = 'actor', actions, ground = () => 
       let moved = false;
       for (const c of P) {
         if (c.group === 'arm') continue;
-        const ab = sub(c.b, c.a), u = clamp(dot(sub(q, c.a), ab) / (dot(ab, ab) || 1), 0, 1), on = add(c.a, scale(ab, u)), d = dist(q, on), need = c.r + hr + 0.004;
+        const ab = sub(c.b, c.a), u = clamp(dot(sub(q, c.a), ab) / (dot(ab, ab) || 1), 0, 1), on = add(c.a, scale(ab, u)), d = dist(q, on), need = radiusAt(c, u) + hr + 0.004;
         if (d < need) { const n = d > 1e-6 ? scale(sub(q, on), 1 / d) : [0, 1, 0]; q = add(on, scale(n, need)); moved = true; }
       }
       if (!moved) break;
@@ -1018,7 +1018,7 @@ export function createPerformer(rig, { actor = 'actor', actions, ground = () => 
         res.push(r.error * 12 + (Math.max(0, d - maxLeg) + Math.max(0, minLeg - d)) * 6);
       }
       // (bending over, the trunk never into the thighs: it leans between them or stays up)
-      if (CAPS) { const P = posed(CAPS, w); let pen = 0; for (const tn of ['abdomenL', 'abdomenR', 'chestL', 'chestR']) for (const ln of ['thighL', 'thighR']) { const A = P[CAPS.index.get(tn)], B = P[CAPS.index.get(ln)]; if (A && B) pen = Math.max(pen, A.r + B.r - segSeg(A.a, A.b, B.a, B.b).d); } res.push(Math.max(0, pen) * 8); }
+      if (CAPS) { const P = posed(CAPS, w); let pen = 0; for (const tn of ['abdomenL', 'abdomenR', 'chestL', 'chestR']) for (const ln of ['thighL', 'thighR']) { const A = P[CAPS.index.get(tn)], B = P[CAPS.index.get(ln)]; if (A && B) { const q = segSeg(A.a, A.b, B.a, B.b); pen = Math.max(pen, radiusAt(A, q.s) + radiusAt(B, q.t) - q.d); } } res.push(Math.max(0, pen) * 8); }
       res.push(adj[0] * 0.22, adj[1] * 0.35, adj[2] * 0.5, adj[3] * 0.2, adj[4] * 0.6, adj[5] * 0.6);
       return res;
     };

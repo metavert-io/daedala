@@ -11,7 +11,8 @@
 //     instead of b: the far end that far from a, straight down in the world, or with `back` (and `fwd`, the face's
 //     forward in the bone's frame) along normalize(-back f.x, -1, -back f.z) of the face's forward f (hair hanging). They are tested against the arms and the legs
 //     only (never the head, the neck, the trunk or each other).
-//   posed(capsules, world) -> [{ name, a, b, r }]     the capsules in the world for a pose's fk
+//   posed(capsules, world) -> [{ name, a, b, r, rb }]     the capsules in the world for a pose's fk (rb: a tapered
+//     capsule's radius at b, a thigh's at the knee; radiusAt(c, u))
 //   penetrations(capsules, world, { only, limit }) -> [{ a, b, depth, normal, pa, pb }]   pairs that overlap
 //   clipPenetration(rig, capsules, sampleAt(t, quats, root), { t0, t1, step, limit, allow }) -> { max, worst: [...],
 //     frames }  over a baked clip (daedala/character/clip): every step and halfway between, each pair's worst depth
@@ -45,7 +46,7 @@ function segmentList(rig) {
     out.push({ name: `upperarm${s}`, a: P(S.upperarm), b: P(S.forearm), bones: [S.upperarm, S.upperarmTwist], side: s, group: 'arm' });
     out.push({ name: `forearm${s}`, a: P(S.forearm), b: P(S.hand), bones: [S.forearm, S.forearmTwist], side: s, group: 'arm' });
     out.push({ name: `hand${s}`, a: P(S.hand, [0, 0.02, 0]), b: mid >= 0 ? P(mid) : tail(S.hand), bones: [S.hand, ...S.metacarpals, ...Object.values(S.fingers).flat()].filter(i => i >= 0), side: s, group: 'arm' });
-    out.push({ name: `thigh${s}`, a: P(S.thigh), b: P(S.shin), bones: [S.thigh, S.thighTwist], side: s, group: 'leg' });
+    out.push({ name: `thigh${s}`, a: P(S.thigh), b: P(S.shin), bones: [S.thigh, S.thighTwist], side: s, group: 'leg', taper: true });
     out.push({ name: `shin${s}`, a: P(S.shin), b: P(S.foot), bones: [S.shin, S.shinTwist], side: s, group: 'leg' });
     out.push({ name: `foot${s}`, a: P(S.foot, [0, -0.02, 0]), b: toe.length ? P(toe[Math.floor(toe.length / 2)]) : tail(S.foot), bones: [S.foot, ...toe], side: s, group: 'leg' });
   }
@@ -67,7 +68,7 @@ export function bodyCapsules(rig, { radii = {}, fit = null, percentile = 0.5, sc
   let fitted = {};
   if (fit) {
     const owner = new Map(); segs.forEach((s, k) => { if (!(s.oval < 0)) s.bones.forEach(b => owner.set(b, k)); });
-    const d = segs.map(() => []);
+    const d = segs.map(() => []), dEnd = segs.map(() => []);
     const n = fit.positions.length / 3;
     // (the trunk: every vertex in a half's height band that is not carried by an arm or a leg, its section measured
     // front to back about its middle and side to side; the limbs: the distance from their axis)
@@ -86,6 +87,8 @@ export function bodyCapsules(rig, { radii = {}, fit = null, percentile = 0.5, sc
       const ab = sub(b, a), u = dot(sub(p, a), ab) / (dot(ab, ab) || 1);
       if (u < 0.05 || u > 0.95) continue;                                // (the ends: where the next segment takes over)
       d[k].push(length(sub(p, add(a, scale(ab, u)))));
+      // (a thigh narrows to the knee: its last quarter measured on its own)
+      if (s.taper && u > 0.72) dEnd[k].push(length(sub(p, add(a, scale(ab, u)))));
     }
     const pick = (a, q) => { a.sort((x, y) => x - y); return a[Math.floor(a.length * q)]; };
     segs.forEach((s, k) => {
@@ -94,7 +97,7 @@ export function bodyCapsules(rig, { radii = {}, fit = null, percentile = 0.5, sc
         const src = d[segs.findIndex(o => o.name === s.name.replace(/R$/, 'L'))];
         if (src.length > 8) { const zs = src.map(e => e[0]), lo = pick(zs, 0.06), hi = pick(zs, 0.94), zc = (lo + hi) / 2, depth = (hi - lo) / 2, half = pick(src.map(e => e[1]), 0.9); fitted[s.name] = depth; fitted[s.name + ':x'] = Math.max(0, half - depth); fitted[s.name + ':z'] = zc; }
       }
-      else if (d[k].length > 8) fitted[s.name] = pick(d[k], percentile);
+      else if (d[k].length > 8) { fitted[s.name] = pick(d[k], percentile); if (s.taper && dEnd[k].length > 8) fitted[s.name + ':b'] = pick(dEnd[k], percentile); }
     });
   }
   const base = n => n.replace(/[LR]$/, '');
@@ -103,6 +106,8 @@ export function bodyCapsules(rig, { radii = {}, fit = null, percentile = 0.5, sc
     let r = (radii[s.name] ?? radii[base(s.name)] ?? fitted[s.name] ?? DEFAULT_R[base(s.name)] ?? 0.04) * scaleR;
     if (/^hand/.test(s.name)) r = Math.min(r, 0.024);
     const c = { name: s.name, a: s.a, b: s.b, side: s.side ?? null, group: s.group, r };
+    // (tapered: the radius at its b end, narrowing linearly from a; never wider than at a)
+    if (s.taper && fitted[s.name + ':b'] != null && !radii[s.name] && !radii[base(s.name)]) c.rb = Math.min(r, fitted[s.name + ':b'] * scaleR);
     if (s.oval) { const x = (fitted[s.name + ':x'] ?? radii[base(s.name) + 'X'] ?? 0.05) * s.oval, z = fitted[s.name + ':z'] ?? 0.02; c.a = { ...s.a, shift: [x, 0, z] }; c.b = { ...s.b, shift: [x, 0, z] }; }
     return c;
   });
@@ -131,8 +136,10 @@ export function posed(C, world) {
     const f = qrot(world.rot[e.bone], e.fwd), d = [-e.back * f[0], -1, -e.back * f[2]], L = length(d);
     return add(p, scale(d, e.hang / L));
   };
-  return C.caps.map(c => ({ name: c.name, a: end(c.a), b: end(c.b), r: c.r, group: c.group, side: c.side }));
+  return C.caps.map(c => ({ name: c.name, a: end(c.a), b: end(c.b), r: c.r, rb: c.rb, group: c.group, side: c.side }));
 }
+// a capsule's radius at a point along it (0 at a, 1 at b): tapered ones narrow from r to rb
+export const radiusAt = (c, u) => (c.rb != null ? c.r + (c.rb - c.r) * u : c.r);
 // the closest points of two segments (Ericson, Real-Time Collision Detection 5.1.9)
 export function segSeg(p1, q1, p2, q2) {
   const d1 = sub(q1, p1), d2 = sub(q2, p2), r = sub(p1, p2), a = dot(d1, d1), e = dot(d2, d2), f = dot(d2, r);
@@ -156,7 +163,7 @@ export function penetrations(C, world, { only = null, limit = 0, P = null } = {}
   const ps = P ?? posed(C, world), out = [];
   for (const [i, j] of C.pairs) {
     if (only && !only.has(i) && !only.has(j)) continue;
-    const A = ps[i], B = ps[j], q = segSeg(A.a, A.b, B.a, B.b), depth = A.r + B.r - q.d;
+    const A = ps[i], B = ps[j], q = segSeg(A.a, A.b, B.a, B.b), depth = radiusAt(A, q.s) + radiusAt(B, q.t) - q.d;
     if (depth > limit) { const n = q.d > 1e-9 ? scale(sub(q.c1, q.c2), 1 / q.d) : [0, 1, 0]; out.push({ a: A.name, b: B.name, i, j, depth, normal: n, pa: q.c1, pb: q.c2 }); }
   }
   return out;

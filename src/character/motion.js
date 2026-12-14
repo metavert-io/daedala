@@ -314,6 +314,16 @@ export function createPerformer(rig, { actor = 'actor', actions, ground = () => 
         }
         break;
       }
+      case 'stretch': {
+        // both arms up over the head, palms in, held a breath, and down again (sitting or standing)
+        const k = ease(u, 0.05, 0.35) * (1 - ease(u, 0.65, 0.95));
+        for (const h of ['L', 'R']) {
+          const sgn = h === 'L' ? -1 : 1;
+          const top = { pos: add(add(frame.shoulder[h], [0, dims.arm * 0.8, 0]), add(scale(fwd, 0.03), scale(right, -sgn * 0.07))), rot: handRot(h, [0, 1, 0], scale(right, -sgn), frame) };
+          out[h] = { ...lerpPose(frame.restHand[h], top, k), w: 1, grip: gripPose(rig, h, { kind: 'open' }), gripW: k };
+        }
+        break;
+      }
       case 'strike': {
         // the box in the left hand at the chest, the match struck along its side in the right, away from the body
         const box = add(add(shoulderMid, scale(fwd, 0.3)), add(scale(right, -0.04), [0, -0.28, 0]));

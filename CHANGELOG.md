@@ -68,7 +68,7 @@ may change the stable interface described in the README, and a patch version (0.
     body; hand over (to a dog: held out low where its muzzle comes, `extra.meet`); place at an exact pose, the piece
     taken into the grip whose turn about it the arm can reach, or turned in the fingers to it on the way when it was
     carried in that hand, the elbow's swing about the line to the hand chosen so the hand turns as the piece needs;
-    strike a match and shield it; blow; look) performed as poses: the spine and the pelvis bend and shift so the hands
+    strike a match and shield it; blow; stretch; look) performed as poses: the spine and the pelvis bend and shift so the hands
     reach (each try solving the limbs too, so planted feet do not slide), what each hand holds tracked as it goes,
     breathing and blinking on top.
   - `daedala/character/clip`: baked animation as keyframes kept where interpolation would miss by more than a tolerance,

@@ -126,3 +126,19 @@ test('clip: the baked keyframes play back within tolerance, in any order', () =>
     for (let i = 0; i < qa.length; i++) assert.ok(Math.abs(qa[i] - qb[i]) < 1e-4);
   }
 });
+
+test('motion: a stretch, sitting: both hands come up over the head, and back down to rest', () => {
+  const P = createPerformer(rig, { actions: [
+    { t0: 0, t1: 1.5, kind: 'sit', target: { at: [0, 0, 0], facing: [0, 1] } },
+    { t0: 1.5, t1: 7.5, kind: 'stretch', target: { seated: true } },
+    { t0: 7.5, t1: 9, kind: 'sit', target: { idle: true } },
+  ], objects: {}, seed: 1 });
+  let over = Infinity, after = -Infinity;
+  P.run({ t0: 0, t1: 9, fps: 30, onFrame: (t, pose, info) => {
+    const w = info.world, head = w.pos[rig.roles.head][1];
+    if (t > 1.5 + 6 * 0.4 && t < 1.5 + 6 * 0.6) over = Math.min(over, w.pos[S.L.hand][1] - head, w.pos[S.R.hand][1] - head);
+    if (t > 8.5) after = Math.max(after, w.pos[S.L.hand][1] - head, w.pos[S.R.hand][1] - head);
+  } });
+  assert.ok(over > 0.1, `held up, the lower hand only ${(over * 100).toFixed(0)} cm over the head`);
+  assert.ok(after < -0.3, 'back down at rest afterwards');
+});

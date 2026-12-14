@@ -121,7 +121,17 @@
     "./desert": "./src/geo/desert.js",
     "./cache": "./src/cache/player.js",
     "./cache/writer": "./src/cache/writer.js",
-    "./cache/format": "./src/cache/format.js"
+    "./cache/format": "./src/cache/format.js",
+    "./character/math": "./src/character/math.js",
+    "./character/rig": "./src/character/rig.js",
+    "./character/ik": "./src/character/ik.js",
+    "./character/hand": "./src/character/hand.js",
+    "./character/motion": "./src/character/motion.js",
+    "./character/clip": "./src/character/clip.js",
+    "./character/makehuman": "./src/character/makehuman.js",
+    "./character/dog": "./src/character/dog.js",
+    "./character/player": "./src/character/player.js",
+    "./nodes/human": "./src/nodes/human.js"
   },
   "files": [
     "bin",

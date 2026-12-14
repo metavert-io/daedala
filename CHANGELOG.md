@@ -141,6 +141,12 @@ may change the stable interface described in the README, and a patch version (0.
   together and how many point sets there are.
 - `createTimeline` and `createDirector` refuse a non-finite duration or step and sample within `TIMELINE_LIMITS` (a very
   long run is sampled more coarsely); segments and stages are capped.
+- `decodePng` checks a PNG's size against `PNG_LIMITS` (16384 pixels a side, 2^26 in all) before anything is inflated or
+  allocated, inflates no more than its rows take (a deflate bomb is refused as it inflates), and refuses a malformed file
+  (a chunk past the end, a missing or second header, rows missing, an unknown filter, a pixel past its palette) instead of
+  reading past it; it takes a Uint8Array as well as a Buffer. `resizeImage` makes nothing larger than `PNG_LIMITS` and
+  refuses image data shorter than its size. `parseProxy` checks the vertices a proxy deletes against `MAKEHUMAN_LIMITS`
+  before it makes the mask, so a malformed file cannot make it loop or allocate without bound.
 
 ## [0.1.1] - 2026-12-13
 

@@ -23,8 +23,20 @@
 //   scaled as the body is
 // proxyWeights(proxy, baseWeights) -> { index, weight } for the proxy's vertices, from its reference vertices'
 // parseMaterial(text) -> { key: value } of an .mhmat (textures, colours)
+//
+// A proxy file comes from elsewhere: the vertices it deletes are checked against MAKEHUMAN_LIMITS (each below
+// `vertices`, and no more than that many in all) before the mask is made, so a malformed file cannot make parseProxy
+// loop or allocate without bound.
 
 const num = Number;
+
+// MakeHuman's base mesh has about 19,000 vertices; a proxy deletes at most this many, each below it
+export const MAKEHUMAN_LIMITS = Object.freeze({ vertices: 1 << 20 });
+const deletedVertex = x => {
+  const v = num(x);
+  if (!Number.isInteger(v) || v < 0 || v >= MAKEHUMAN_LIMITS.vertices) throw new Error(`parseProxy: deleted vertex ${x} is not a vertex index below MAKEHUMAN_LIMITS.vertices (${MAKEHUMAN_LIMITS.vertices})`);
+  return v;
+};
 
 export function parseObj(text) {
   const P = [], T = [], fv = [], ft = [], start = [0], group = [], groups = [];
@@ -142,8 +154,8 @@ export function parseWeights(json, boneNames, count, { max = 4 } = {}) {
 export function parseProxy(text) {
   const out = { name: '', obj: '', material: '', refs: null, w: null, d: null, scale: { x: null, y: null, z: null }, deleteVerts: null, zDepth: 50, license: null, tags: [] };
   const refs = [], w = [], d = [];
-  let mode = '';
-  const del = [];
+  let mode = '', marked = 0, top = -1;
+  const del = [];   // ranges [first, last] of deleted vertices
   for (const raw of text.split('\n')) {
     const l = raw.trim();
     if (!l) continue;
@@ -155,7 +167,15 @@ export function parseProxy(text) {
       continue;
     }
     if (mode === 'delete' && /^\d/.test(s[0])) {
-      for (let k = 0; k < s.length; k++) { if (s[k + 1] === '-') { const a = num(s[k]), b = num(s[k + 2]); for (let v = a; v <= b; v++) del.push(v); k += 2; } else del.push(num(s[k])); }
+      for (let k = 0; k < s.length; k++) {
+        const range = s[k + 1] === '-', a = deletedVertex(s[k]), b = range ? deletedVertex(s[k + 2]) : a;
+        if (b >= a) {
+          marked += b - a + 1;
+          if (marked > MAKEHUMAN_LIMITS.vertices) throw new Error(`parseProxy: more than MAKEHUMAN_LIMITS.vertices (${MAKEHUMAN_LIMITS.vertices}) deleted vertices`);
+          del.push(a, b); top = Math.max(top, b);
+        }
+        if (range) k += 2;
+      }
       continue;
     }
     // (a keyword inside the vertex list, as some files put their material there, keeps the list going)
@@ -174,7 +194,7 @@ export function parseProxy(text) {
     }
   }
   out.refs = Int32Array.from(refs); out.w = Float32Array.from(w); out.d = Float32Array.from(d);
-  if (del.length) { const m = new Uint8Array(Math.max(...del) + 1); for (const v of del) m[v] = 1; out.deleteVerts = m; }
+  if (del.length) { const m = new Uint8Array(top + 1); for (let i = 0; i < del.length; i += 2) m.fill(1, del[i], del[i + 1] + 1); out.deleteVerts = m; }
   return out;
 }
 

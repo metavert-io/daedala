@@ -45,7 +45,7 @@
 // stoneTextures(tile), mapTexture(bytes, w, h, { repeat }), timeTexture(times, w, h), sampleMap(tex, { origin, size }, xz), stoneDensity({ base,
 //   vary, thin, max }): the textures and fields pavedGround reads.
 import * as THREE from 'three/webgpu';
-import { Fn, Loop, If, Break, float, int, uint, vec2, vec3, vec4, floor, fract, sin, mix, smoothstep, step, max, min, clamp, abs, dot, select, texture, dFdx, dFdy, fwidth, hash, pow, length, normalize, positionWorld, positionLocal, cameraPosition, normalWorld, transformNormalToView, mx_noise_float, uniform } from 'three/tsl';
+import { Fn, Loop, If, Break, float, int, uint, vec2, vec3, vec4, floor, fract, sin, cos, mix, smoothstep, step, max, min, clamp, abs, dot, select, texture, dFdx, dFdy, fwidth, hash, pow, length, normalize, positionWorld, positionLocal, cameraPosition, normalWorld, transformNormalToView, mx_noise_float, uniform } from 'three/tsl';
 
 const node = v => (typeof v === 'number' ? float(v) : v);
 
@@ -57,6 +57,18 @@ const hashU = (ix, iz, seed) => {
   return h.bitXor(h.shiftRight(uint(16)));
 };
 const hash01 = (ix, iz, seed) => float(hashU(ix, iz, seed).bitAnd(uint(0xffffff))).div(16777216);
+// (2D gradient noise, unit gradients at the lattice, and its gradient worked out: vec3(value, d/dx, d/dy), the value
+// within about +-0.7, as mx_noise_float's; one evaluation)
+const gradNoiseD = (p, seed) => {
+  const c = floor(p), f = fract(p), ix = int(c.x), iz = int(c.y);
+  const g = (dx, dz) => { const h = hashU(ix.add(int(dx)), iz.add(int(dz)), seed); return normalize(vec2(float(h.bitAnd(uint(0xffff))), float(h.shiftRight(uint(16)))).div(65535).mul(2).sub(1).add(vec2(1e-4, 0))); };
+  const ga = g(0, 0), gb = g(1, 0), gc = g(0, 1), gd = g(1, 1);
+  const va = dot(ga, f), vb = dot(gb, f.sub(vec2(1, 0))), vc = dot(gc, f.sub(vec2(0, 1))), vd = dot(gd, f.sub(vec2(1, 1)));
+  const u = f.mul(f).mul(f).mul(f.mul(f.mul(6).sub(15)).add(10)), du = f.mul(f).mul(30).mul(f.mul(f.sub(2)).add(1)), k = va.sub(vb).sub(vc).add(vd);
+  const n = va.add(u.x.mul(vb.sub(va))).add(u.y.mul(vc.sub(va))).add(u.x.mul(u.y).mul(k));
+  const d = ga.add(gb.sub(ga).mul(u.x)).add(gc.sub(ga).mul(u.y)).add(ga.sub(gb).sub(gc).add(gd).mul(u.x.mul(u.y))).add(du.mul(vec2(u.y, u.x).mul(k).add(vec2(vb, vc)).sub(va)));
+  return vec3(n, d.x, d.y);
+};
 export const valueNoise = Fn(([p, seed]) => {
   const c = floor(p), f = fract(p), ix = int(c.x), iz = int(c.y), s = int(seed);
   const u = f.mul(f).mul(f.mul(-2).add(3));
@@ -182,6 +194,13 @@ export function flattenImage(rgba, size, { radius = Math.max(1, Math.round(size 
 //                         pale undersides of stones turned over on trodden ground
 //   tintChroma (1)        how much of each repeat's random tint is colour rather than value (0: value alone)
 //   shadow.bias (0, m)    lifts the stones' self-shadow test: no dashed acne where the march lands a hair inside a stone
+//   distant               the relief past the march, as shading, so nothing changes where the march fades out:
+//                         { ripples (true: the march's own amount; false; or S0 => amount), undulate (S0 => 0..1: where
+//                         the ground has hummocks and scours too small for its mesh; none without it), undulation
+//                         ([[size m, height m]...]: two octaves, 0.77 m at 6 mm and 0.32 m at 2.5 mm), fade ([60, 140] m) }.
+//                         The ripples' slope is exact and fades where a ripple is narrower than about two pixels, the sand's
+//                         ripple shade going to its mean there; the stones' and ripples' shadows toward the light carry on
+//                         by the march's own test, the ripples' as their mean where they are too fine to draw
 // S0 = { xz, P, dist, V, loose, ash, soot, flat }: the mesh's point (marks sampled there); S = S0 + { at (where the ray
 // landed), height, shadow, grain, tone, stone, kept, ripple, grit }.
 //
@@ -239,6 +258,7 @@ export const PAVED_DEFAULTS = Object.freeze({
   grain: Object.freeze({ shade: 0.14, base: 0.93 }), keep: 0.015, cavity: 0.5, blur: 6, tint: [0.16, 0.92], toneScale: 2.1, toneLift: 0.08,
   far: Object.freeze({ fade: [5, 16], mean: 1.05, cover: 0.9 }),
   colours: Object.freeze({ ash: '#a9a49c', ashDark: '#5f5b56', soot: '#1c1916' }), ashNoise: 14, occlusion: 0.6,
+  distant: Object.freeze({ fade: [60, 140], undulation: [[0.77, 0.006], [0.32, 0.0025]] }),
 });
 export function pavedGround(o = {}) {
   const D = PAVED_DEFAULTS, S = o.stones;
@@ -250,6 +270,14 @@ export function pavedGround(o = {}) {
   const Mk = o.marks ?? null;
   if (Mk && (!Mk.texture?.isTexture || !Array.isArray(Mk.origin) || !Array.isArray(Mk.size) || !(Mk.step > 0))) throw new Error('pavedGround: marks needs { texture, origin: [x, z], size: [w, d], step }');
   if (Mk?.time && (!Mk.time.isTexture || !Mk.now?.isNode)) throw new Error('pavedGround: marks.time needs a texture (timeTexture(m.time, m.nx, m.nz)) and marks.now a node (the story time, s)');
+  if (o.distant != null) {
+    const d = o.distant, num = (v, lo, hi) => typeof v === 'number' && Number.isFinite(v) && v >= lo && v <= hi;
+    if (typeof d !== 'object' || Array.isArray(d)) throw new Error('pavedGround: distant must be an object { ripples, undulate, undulation, fade }');
+    if (d.ripples != null && typeof d.ripples !== 'boolean' && typeof d.ripples !== 'function') throw new Error('pavedGround: distant.ripples must be true, false or a function S0 => amount');
+    if (d.undulate != null && typeof d.undulate !== 'function') throw new Error('pavedGround: distant.undulate must be a function S0 => 0..1');
+    if (d.undulation != null && !(Array.isArray(d.undulation) && d.undulation.length >= 1 && d.undulation.length <= 4 && d.undulation.every(u => Array.isArray(u) && u.length === 2 && num(u[0], 0.01, 100) && num(u[1], 0, 1)))) throw new Error('pavedGround: distant.undulation must be 1 to 4 octaves [size (0.01 to 100 m), height (0 to 1 m)]');
+    if (d.fade != null && !(Array.isArray(d.fade) && d.fade.length === 2 && num(d.fade[0], 0, 1e5) && num(d.fade[1], 0, 1e5) && d.fade[0] < d.fade[1])) throw new Error('pavedGround: distant.fade must be [from, to] m, from < to');
+  }
   const offset = o.offset ?? D.offset, top = o.top ?? D.top, RIP = o.ripple ?? D.ripple, [n0, n1] = o.near ?? D.near, [stepsClose, stepsFar] = o.steps ?? D.steps;
   const closeUnder = o.closeUnder ?? D.closeUnder, slant = o.slant ?? D.slant;
   const SH = { ...D.shadow, ...(o.shadow ?? {}) }, NM = { ...D.normals, ...(o.normals ?? {}) }, RP = { ...D.ripples, ...(o.ripples ?? {}) }, GN = { ...D.grain, ...(o.grain ?? {}) }, FAR = { ...D.far, ...(o.far ?? {}) };
@@ -328,7 +356,12 @@ export function pavedGround(o = {}) {
   const xz = pom.xy, h = pom.z;
   // ---- the surface where the ray landed: its slope from the field (fading out far off, where it would only shimmer)
   const fp = length(fwidth(xz0)), e = max(NM.least, fp.mul(NM.footprint)), nf = float(1).sub(smoothstep(NM.fade[0], NM.fade[1], dist));
-  const f0 = fineAt(xz), fx = fineAt(xz.add(vec2(e, 0))).sub(f0).div(e), fz = fineAt(xz.add(vec2(0, e))).sub(f0).div(e);
+  // (with `distant` the ripples leave the field's slope past the march, and come back below exact and filtered)
+  const DS = o.distant ?? null, nearOnly = DS ? float(1).sub(smoothstep(n0, n1, dist)) : null;
+  const stonesAt = q => { const T = texture(S.data, tileUV(q)).grad(gx, gy), kp = float(1).sub(smoothstep(dens.sub(keepW), dens.add(keepW), T.g)); return T.a.mul(GR).add(T.r.mul(HS).mul(kp).mul(press)); };
+  // (fineN in fineAt's order, so that within `near` it is fineAt to the bit)
+  const fineN = DS && DS.ripples !== false ? (q => { const T = texture(S.data, tileUV(q)).grad(gx, gy), kp = float(1).sub(smoothstep(dens.sub(keepW), dens.add(keepW), T.g)); return T.a.mul(GR).add(ripple(q).mul(RIP).mul(ripAmt).mul(nearOnly)).add(T.r.mul(HS).mul(kp).mul(press)); }) : fineAt;
+  const f0 = fineN(xz), fx = fineN(xz.add(vec2(e, 0))).sub(f0).div(e), fz = fineN(xz.add(vec2(0, e))).sub(f0).div(e);
   let tilt;
   if (Mk) {
     // (the marks are a map of their own cell: their slope by central differences about a cell apart, so their outlines are
@@ -336,7 +369,69 @@ export function pavedGround(o = {}) {
     const em = NM.marks, mx = marksAt(xz.add(vec2(em, 0))).sub(marksAt(xz.sub(vec2(em, 0)))).div(2 * em), mz = marksAt(xz.add(vec2(0, em))).sub(marksAt(xz.sub(vec2(0, em)))).div(2 * em);
     tilt = vec3(fx.add(mx).negate(), 0, fz.add(mz).negate());
   } else tilt = vec3(fx.negate(), 0, fz.negate());
-  const nW = normalize(normalWorld.add(tilt.mul(nf)));
+  let tiltAll = tilt.mul(nf), farShadow = null, resolved = null;
+  if (DS) {
+    const DF = DS.fade ?? D.distant.fade, fd = float(1).sub(smoothstep(DF[0], DF[1], dist)), beyond = smoothstep(n0, n1, dist);
+    const on = flat0 ? U.enabled.mul(float(1).sub(flat0)) : U.enabled, reach = beyond.mul(fd).mul(on).toVar();
+    const rippling = DS.ripples !== false, rq = q => sin(q.add(sin(q).mul(RP.skew))).mul(0.5).add(0.5);
+    const phase = q => dot(q, U.wind).div(RP.wavelength).add(mx_noise_float(vec3(q.x.mul(RP.wander), 1.3, q.y.mul(RP.wander))).mul(RP.swing));
+    // (the ripples' phase here and how fine they are on screen, in uniform control flow: fwidth needs it)
+    // (and the phase's gradient in the world from its screen derivatives and the point's: the phase changes over metres,
+    // so a pixel's difference is exact enough, and costs nothing more; the wind's where the two are parallel, at the horizon)
+    const p0 = rippling ? phase(xz0).toVar() : null, H = rippling ? (DS.ripples === true || DS.ripples == null ? ripAmt : node(DS.ripples(S0))).mul(RIP).toVar() : null;
+    let gp = null;
+    if (rippling) {
+      const px = dFdx(p0), py = dFdy(p0), a = dFdx(xz0), b = dFdy(xz0), det = a.x.mul(b.y).sub(a.y.mul(b.x));
+      resolved = float(1).sub(smoothstep(0.22, 0.55, abs(px).add(abs(py)))).toVar();
+      gp = select(abs(det).greaterThan(1e-12), vec2(px.mul(b.y).sub(py.mul(a.y)), a.x.mul(py).sub(b.x.mul(px))).div(det), U.wind.div(RP.wavelength)).toVar();
+    }
+    const Lw = normalize(mix(U.lightDir, U.lightPoint.sub(P), U.pointLight)), run = Lw.xz.div(max(Lw.y, SH.least));
+    // past the march, and only where it reaches (x, z: the ripples' slope; y: the shadow left)
+    const far = Fn(() => {
+      const out = vec3(0, 1, 0).toVar();
+      If(reach.greaterThan(0.0005), () => {
+        // the ripples: height RIP x amount x r(q), r(q) = sin(q + skew sin q) / 2 + 1/2 with q = 2 pi phase, so their
+        // slope is r'(q) 2 pi grad(phase); faded in over `near`, out over the distant fade, and where a ripple is narrower
+        // than about two pixels
+        let qr = null, dq = null;
+        if (rippling) {
+          qr = p0.mul(6.2832);
+          const dr = cos(qr.add(sin(qr).mul(RP.skew))).mul(cos(qr).mul(RP.skew).add(1)).mul(0.5 * 6.2832), sr = gp.mul(dr).mul(H).mul(resolved).mul(reach);
+          out.x.assign(sr.x); out.z.assign(sr.y); dq = dot(gp, run).mul(6.2832);
+        }
+        // the shadows toward the key light, by the march's own test (the same rises, softness and strength) on the stones
+        // as this mip level has them and the ripples by their phase (straight over the few centimetres it looks); the
+        // marks' are left to the march (they lie close by)
+        If(Lw.y.greaterThan(SH.above), () => {
+          const F0 = stonesAt(xz0), rel = SH.rises.map(rise => stonesAt(xz0.add(run.mul(rise))).sub(F0).sub(SH.bias ? rise + SH.bias : rise));
+          const occAt = q => {
+            const r0 = q ? rq(q) : null; let occ = float(0);
+            SH.rises.forEach((rise, i) => { occ = max(occ, (q ? rel[i].add(H.mul(rq(q.add(dq.mul(rise))).sub(r0))) : rel[i]).div(rise * SH.soft[0] + SH.soft[1])); });
+            return occ.clamp(0, 1);
+          };
+          const occ = (rippling ? occAt(qr) : occAt(null)).toVar();
+          // (where the ripples are too fine to draw, the mean over a ripple, at 8 phases fixed in it: the mean does not then
+          // follow the ripples it stands for; a low light shades only a narrow band of a ripple's phases, which fewer miss)
+          if (rippling) If(resolved.lessThan(0.999), () => { const M = 8; let mean = float(0); for (let j = 0; j < M; j++) mean = mean.add(occAt(float(6.2832 * j / M))); occ.assign(mix(mean.div(M), occ, resolved)); });
+          out.y.assign(float(1).sub(occ.mul(SH.strength).mul(reach)));
+        });
+      });
+      return out;
+    })().toVar();
+    farShadow = far.y;
+    // the undulation: hummocks and scours the mesh is too coarse for, each octave [size (m), height (m)] a gradient noise
+    // with its slope worked out, each faded where it would be finer than about three pixels
+    let su = vec2(0, 0);
+    if (DS.undulate) {
+      (DS.undulation ?? D.distant.undulation).forEach(([size, ht], i) => {
+        const g = gradNoiseD(xz0.div(size), 101 + i);
+        su = su.add(vec2(g.y, g.z).mul(ht / size).mul(float(1).sub(smoothstep(0.3, 0.7, fp.div(size)))));
+      });
+      su = su.mul(node(DS.undulate(S0))).mul(fd).mul(on);
+    }
+    tiltAll = tiltAll.add(vec3(far.x.add(su.x).negate(), 0, far.z.add(su.y).negate()));
+  }
+  const nW = normalize(normalWorld.add(tiltAll));
   // ---- its colour: the stone there (the albedo tile: premultiplied, so a mip level is its stones' mean) or the sand,
   // faded to their mean where a stone is smaller than a pixel
   const T = texture(S.data, tileUV(xz)).grad(gx, gy), Ta = texture(S.albedo, tileUV(xz)).grad(gx, gy), Tb = texture(S.data, tileUV(xz)).grad(gx.mul(blur), gy.mul(blur));
@@ -353,7 +448,7 @@ export function pavedGround(o = {}) {
   const SX = { ...S0, at: xz, height: h, shadow: pom.w, grain, tone, stone, kept, ripple: ripple(xz), grit, density: dens, press, rippleAmount: ripAmt, relief: k, stoneHash };
   if (o.stone) stoneLin = o.stone(stoneLin, SX);
   let sand = o.sand(SX);
-  sand = sand.mul(grain.mul(GN.shade).add(GN.base)).mul(ripple(xz).mul(RP.shade).mul(ripAmt).add(1 - RP.shade / 2));
+  sand = sand.mul(grain.mul(GN.shade).add(GN.base)).mul((resolved ? mix(float(0.5), ripple(xz), resolved) : ripple(xz)).mul(RP.shade).mul(ripAmt).add(1 - RP.shade / 2));
   // (the sand round a stone's foot in its shade: the blurred height above this point's)
   const cav = Tb.r.mul(kept).sub(stone).clamp(0, 1);
   sand = sand.mul(float(1).sub(cav.mul(cavity)));
@@ -373,7 +468,7 @@ export function pavedGround(o = {}) {
   }
   if (o.finish) col = o.finish(col, SX);
   return {
-    positionNode, colorNode: col, normalNode: transformNormalToView(nW), receivedShadowNode: Fn(([shadow]) => shadow.mul(pom.w)), uniforms: U,
-    nodes: { pom, at: xz, height: h, shadow: pom.w, density: dens, press, rippleAmount: ripAmt, relief: k, normal: nW, stone, kept, grain, tone },
+    positionNode, colorNode: col, normalNode: transformNormalToView(nW), receivedShadowNode: Fn(([shadow]) => (farShadow ? shadow.mul(pom.w).mul(farShadow) : shadow.mul(pom.w))), uniforms: U,
+    nodes: { pom, at: xz, height: h, shadow: pom.w, density: dens, press, rippleAmount: ripAmt, relief: k, normal: nW, stone, kept, grain, tone, farShadow, resolved },
   };
 }

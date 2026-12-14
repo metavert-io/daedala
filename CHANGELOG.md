@@ -18,6 +18,13 @@ may change the stable interface described in the README, and a patch version (0.
   toward the fire's middle; a piece resting on one counts it as a support. Without solids, or with none under a falling
   piece, every fall is exactly as before. Checked by a stick dropped half over a block: without the solid it lies through
   the block, with it it rests on the block's edge, clear by its own radius, its other end on the ground.
+- `daedala/nodes/ground`: `pavedGround`'s `distant`, the relief past the march as shading, so nothing changes where the
+  march fades out: the wind ripples carried on with their exact slope (faded where a ripple is narrower than about two
+  pixels, the sand's ripple shade going to its mean there, so they never shimmer), an undulation of hummocks and scours
+  too small for the mesh (`undulate` says where; two octaves of 0.77 and 0.32 m at a few millimetres by default), and the
+  shadows toward the light by the march's own test on the stones as their mip level has them and on the ripples, as the
+  ripples' mean where they are too fine to draw (checked: the same mean as drawn). Off by default: without it nothing
+  changes.
 - `cloth`: `tension`, pre-tension: the rest lengths shortened by a share, so a sheet pinned where it was laid out pulls
   taut between its holds (a tent's fly over its poles, a sail) instead of only sagging. Checked against a catenary: a strip
   5 % longer than its span hangs to the catenary's sag, and 6 % of tension pulls it nearly straight.

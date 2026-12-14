@@ -5,7 +5,10 @@
 // - its self-shadowing: with the key light low the stones shade the ground round them; overhead, or with the relief turned
 //   off (enabled 0), nothing is shaded;
 // - far off (a stone smaller than a pixel) the stones melt into their mean colour: the picture goes smooth;
-// - the existing exports of nodes/ground are all still there (their own tests: ground.test.js).
+// - the existing exports of nodes/ground are all still there (their own tests: ground.test.js);
+// - distant (the relief past the march): without it nothing changes; the ripples carry on past `near` while they can be
+//   drawn and go flat where they are finer than a pixel; the undulation tilts the ground; the shadows toward a low light
+//   carry on past the march, the ripples' as their mean where they are too fine to draw (the same mean as drawn).
 import { test, after } from 'node:test';
 import assert from 'node:assert/strict';
 import * as THREE from 'three/webgpu';
@@ -29,9 +32,9 @@ const stones = { data: TEX.data, albedo: TEX.albedo, tile: TILE.tile, height: TI
 const ground = ({ keep = 0.9, ...o } = {}) => pavedGround({ stones, marks: { texture: MTEX, origin: MARKS.origin, size: MARKS.size, step: MARKS.step }, density: () => float(keep), sand: () => vec3(0.5, 0.42, 0.33), ...o });
 
 // draw a 4 m square of the ground seen from straight above (an orthographic camera `span` m across), W x W pixels
-async function draw(G, { span = 2, W = 96, basic = false, height = 3 } = {}) {
+async function draw(G, { span = 2, W = 96, basic = false, height = 3, sun: sunAt = [0.3, 1, 0.2] } = {}) {
   const { renderer } = gpu, scene = new THREE.Scene();
-  scene.add(new THREE.AmbientLight(0xffffff, 0.6)); const sun = new THREE.DirectionalLight(0xffffff, 1.5); sun.position.set(0.3, 1, 0.2); scene.add(sun);
+  scene.add(new THREE.AmbientLight(0xffffff, 0.6)); const sun = new THREE.DirectionalLight(0xffffff, 1.5); sun.position.set(...sunAt); scene.add(sun);
   const geo = new THREE.PlaneGeometry(Math.max(4, span * 1.5), Math.max(4, span * 1.5), 4, 4); geo.rotateX(-Math.PI / 2);
   const mat = basic ? new THREE.MeshBasicNodeMaterial() : new THREE.MeshLambertNodeMaterial();
   mat.positionNode = G.positionNode; mat.colorNode = G.colorNode; if (!basic) { mat.normalNode = G.normalNode; mat.receivedShadowNode = G.receivedShadowNode; }
@@ -140,4 +143,65 @@ gpuTest('pavedGround tintChroma: the repeats tinted in value alone at 0, in colo
   };
   const c1 = await chroma(1), c0 = await chroma(0);
   assert.ok(c0 < 0.6 && c1 > c0 + 1, `mean chroma ${c0.toFixed(2)} at 0, ${c1.toFixed(2)} at 1`);
+});
+
+// ---- distant: the relief past the march (the camera `height` m up puts the whole picture past `near`)
+const dist = (o = {}) => ground({ keep: 0, rippleAmount: () => float(1), ...o });
+
+test('pavedGround distant: builds without a GPU, its nodes there only when asked for, and refuses what it cannot use', () => {
+  const G = dist({ distant: { ripples: true, undulate: () => float(1) } });
+  assert.ok(G.nodes.farShadow?.isNode && G.nodes.resolved?.isNode, 'farShadow and resolved are nodes');
+  assert.equal(ground().nodes.farShadow, null, 'none without distant');
+  assert.ok(dist({ distant: { ripples: S0 => S0.loose, undulation: [[0.5, 0.004]], fade: [30, 80] } }).nodes.farShadow.isNode);
+  assert.equal(PAVED_DEFAULTS.distant.fade[1], 140);
+  for (const [bad, re] of [[[], /distant must be an object/], [{ ripples: 1 }, /distant.ripples/], [{ undulate: 0.5 }, /distant.undulate/],
+    [{ undulation: [] }, /undulation/], [{ undulation: [[0, 0.01]] }, /undulation/], [{ undulation: Array(5).fill([1, 0.01]) }, /undulation/],
+    [{ fade: [80, 30] }, /distant.fade/], [{ fade: [0, Infinity] }, /distant.fade/]]) assert.throws(() => dist({ distant: bad }), re);
+});
+
+gpuTest('pavedGround distant: absent, or asking for nothing, the ground is drawn as before', async () => {
+  for (const height of [3, 20]) {
+    const a = await draw(dist(), { height }), b = await draw(dist({ distant: { ripples: false } }), { height });
+    let max = 0; for (let k = 0; k < a.px.length; k++) max = Math.max(max, Math.abs(a.px[k] - b.px[k]));
+    assert.ok(max <= 1, `${height} m up: at most ${max} apart`);
+  }
+});
+
+gpuTest('pavedGround distant: the ripples carry on past near where they can be drawn, flat where finer than a pixel and past the fade', async () => {
+  // (a light low across the ripples, so their slopes show; 50 m off, past where the field's own slope has faded)
+  const sun = [0, 0.5, 1], sd = async (o, opt) => stats(await draw(dist(o), { sun, ...opt })).sd;
+  const close = { span: 1, W: 96, height: 50 }, fine = { span: 60, W: 96, height: 50 }, beyond = { span: 1, W: 96, height: 300 };
+  const rip = { distant: { ripples: true } };
+  const [c0, c1] = [await sd({}, close), await sd(rip, close)];
+  assert.ok(c1 > 3 * c0 && c1 > c0 + 1, `50 m off, drawn: ${c1.toFixed(2)} with the distant ripples, ${c0.toFixed(2)} without`);
+  const [f0, f1] = [await sd({}, fine), await sd(rip, fine)];
+  // (finer than a pixel: flat, the sand's ripple shade at its mean too, where without it the shade aliases)
+  assert.ok(f1 < 0.3 && f1 <= f0 + 0.1, `finer than a pixel, no shimmer: ${f1.toFixed(2)} against ${f0.toFixed(2)}`);
+  const [b0, b1] = [await sd({}, beyond), await sd(rip, beyond)];
+  assert.ok(Math.abs(b1 - b0) < 0.5, `past the fade nothing: ${b1.toFixed(2)} against ${b0.toFixed(2)}`);
+  // (and the amount: a function of S0, here none)
+  assert.ok(Math.abs(await sd({ distant: { ripples: () => float(0) } }, close) - c0) < 0.5, 'an amount of 0 draws none');
+});
+
+gpuTest('pavedGround distant: the undulation tilts the ground where undulate says, nowhere else', async () => {
+  const opt = { span: 6, W: 96, height: 20, sun: [1, 0.35, 0] }, sd = async o => stats(await draw(dist({ rippleAmount: () => float(0), ...o }), opt)).sd;
+  const none = await sd({}), on = await sd({ distant: { undulate: () => float(1), undulation: [[0.77, 0.03]] } }), off = await sd({ distant: { undulate: () => float(0), undulation: [[0.77, 0.03]] } });
+  assert.ok(on > 4 * none + 0.5 && Math.abs(off - none) < 0.2, `undulated ${on.toFixed(2)}, undulate 0 ${off.toFixed(2)}, none ${none.toFixed(2)}`);
+});
+
+gpuTest('pavedGround distant: the shadows toward a low light carry on past the march; the ripples\' mean where too fine to draw', async () => {
+  // (the far shadow as grey, the light low along the wind so the ripples' crests shade their troughs)
+  const shade = async (o, { dir = [0, 0.12, 1], enabled = 1, ...opt }) => {
+    const G = dist(o); G.uniforms.lightDir.value.set(...dir).normalize(); G.uniforms.enabled.value = enabled;
+    return stats(await draw({ ...G, colorNode: vec3(G.nodes.farShadow) }, { basic: true, ...opt })).mean / 255;
+  };
+  const rip = { distant: { ripples: true } }, drawn = { span: 1, W: 96, height: 20 }, fine = { span: 60, W: 96, height: 20 };
+  const r1 = await shade(rip, drawn), r2 = await shade(rip, fine), up = await shade(rip, { ...drawn, dir: [0, 1, 0] }), off = await shade(rip, { ...drawn, enabled: 0 });
+  assert.ok(r1 < 0.97 && r2 < 0.97, `the ripples shade: ${r1.toFixed(3)} drawn, ${r2.toFixed(3)} finer than a pixel`);
+  assert.ok(Math.abs(r1 - r2) < 0.04, `the same mean either way: ${r1.toFixed(3)} and ${r2.toFixed(3)}`);
+  assert.ok(up > 0.995 && off > 0.995, `overhead ${up.toFixed(3)}, relief off ${off.toFixed(3)}: none`);
+  // the stones' shadows too, and none close up (the march's own there)
+  const st = await shade({ keep: 0.95, rippleAmount: () => float(0), distant: {} }, { span: 1, W: 96, height: 20, dir: [1, 0.12, 0.3] });
+  const near = await shade({ keep: 0.95, rippleAmount: () => float(0), distant: {} }, { span: 1, W: 96, height: 3, dir: [1, 0.12, 0.3] });
+  assert.ok(st < 0.985 && near > 0.999, `the stones past the march ${st.toFixed(3)}, within it ${near.toFixed(3)} (left to the march)`);
 });

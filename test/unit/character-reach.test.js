@@ -7,7 +7,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createRig, ROLES_MAKEHUMAN, humanoidSkeleton } from '../../src/character/rig.js';
 import { createPerformer } from '../../src/character/motion.js';
-import { bodyCapsules } from '../../src/character/collide.js';
+import { bodyCapsules, penetrations } from '../../src/character/collide.js';
 import { dist, pmul, qangle, qframe, normalize, sub, add, scale, length } from '../../src/character/math.js';
 
 const rig = createRig(humanoidSkeleton({ height: 1.8 }), { roles: ROLES_MAKEHUMAN });
@@ -95,15 +95,24 @@ test('motion: standing back from a fire, a stick is lobbed from a standing reach
   ];
   const P = createPerformer(rig, { actions: acts, objects, start: { pos: [1.35, -1.0], facing: [0, 1] }, seed: 9, capsules: C,
     hazard: { at: heat, hot: 3, limit: 5, rest: 3, centre: [0, 0, 0], reach: 0.5, mode: () => 'toss' } });
-  let last = null, rel = null, miss = null;
+  let last = null, lastT = 0, rel = null, miss = null, handV = null, prevHand = null;
   P.run({ t0: 0, t1: 6, fps: 30, onFrame: (t, pose, info) => {
     const hd = info.holds.find(h => h.item === 's');
     if (info.seg.a.kind !== 'place') return;
-    if (hd) { last = pmul({ pos: info.world.pos[S.R.hand], rot: info.world.rot[S.R.hand] }, hd.offset); rel = info.seg.rel; }
-    else if (last && miss == null) miss = dist(last.pos, rel.pose.pos);
+    const hand = { pos: info.world.pos[S.R.hand], rot: info.world.rot[S.R.hand] };
+    if (hd) { last = pmul(hand, hd.offset); lastT = t; rel = info.seg.rel; if (prevHand) handV = scale(sub(hand.pos, prevHand), 30); }
+    else if (last && miss == null) miss = dist(last.pos, rel.arc.at(lastT - rel.tRel).pos);
+    prevHand = hand.pos;
   } });
-  assert.ok(rel?.pose, 'a toss was planned');
-  assert.ok(miss != null && miss < 0.02, `let go ${miss == null ? 'never' : (miss * 100).toFixed(1) + ' cm'} from where the toss was planned`);
+  assert.ok(rel?.pose && rel.arc, 'a toss was planned, with its flight');
+  // (the hand throws it: the piece in the hand the frame before it goes lies on its flight run back to then, but for what
+  // the fingers could not turn of it (a settle turns a piece at most 35 degrees))
+  assert.ok(miss != null && miss < 0.06, `let go ${miss == null ? 'never' : (miss * 100).toFixed(1) + ' cm'} off its flight`);
+  // a lob a hand gives: under 4.5 m/s, the hand moving with it as it lets go (within a third of its speed), landing at the
+  // place's time (72% of the action)
+  assert.ok(rel.arc.speed > 0.3 && rel.arc.speed <= 4.5, `released at ${rel.arc.speed.toFixed(2)} m/s`);
+  assert.ok(handV && dist(handV, rel.arc.v0) < rel.arc.speed / 3, `the hand at ${handV?.map(v => v.toFixed(2))} m/s, the piece leaves at ${rel.arc.v0.map(v => v.toFixed(2))}`);
+  assert.ok(Math.abs(rel.tRel + rel.T - (4 + 0.72 * 2)) < 1e-9, 'lands at the place\'s time');
 });
 
 test('motion: kneeling with a bundle of sticks in one hand, it is held lying forward, its loose ends out in front for the other hand', () => {
@@ -143,6 +152,97 @@ test('motion: a stick tossed into a fire is let go clear of the pieces already t
     hazard: { at: heat, hot: 3, limit: 5, rest: 3, centre: [0, 0, 0], reach: 0.5, mode: () => 'toss', clear } });
   P.run({ t0: 0, t1: 6, fps: 30, onFrame: (t, pose, info) => { if (info.seg.rel) rel = info.seg.rel; } });
   assert.ok(rel?.pose && clear('s', rel.pose), 'let go where the stick would be in what is there');
+});
+
+test('motion: a toss over something in the way goes higher: the gentlest lob whose whole flight is clear', () => {
+  const heat = p => 4 / Math.max(0.01, p[0] * p[0] + (p[1] - 0.15) ** 2 + p[2] * p[2]);
+  const ax = normalize([0.6, 0.5, 0.1]), place = { pos: [0.12, 0.13, 0.02], quat: qframe(ax, [0, 1, 0]) };
+  const objects2 = { s: { pose: { pos: [1.35, 0.03, -0.45], quat: qframe([0, 0, 1], [0, 1, 0]) }, length: 0.5, diameter: 0.04, type: 'stick' } };
+  // (a wall of pieces half way in, a little higher than where the gentlest lob crosses it: in its way, under a higher one)
+  const wallAt = 0.5;
+  let wallH = 0; const clear = (id, pose) => !(Math.abs(Math.hypot(pose.pos[0], pose.pos[2]) - wallAt) < 0.06 && pose.pos[1] < wallH);
+  const acts = [
+    { t0: 0, t1: 0.9, kind: 'crouch', target: { at: [1.35, -0.85], facing: [0, 1] } },
+    { t0: 0.9, t1: 2.2, kind: 'pick', target: { pieces: ['s'], hand: 'R', hold: 'one-hand' } },
+    { t0: 2.2, t1: 3.1, kind: 'stand', target: {} },
+    { t0: 3.1, t1: 4.0, kind: 'turn', target: { facing: [-1, 0.6] } },
+    { t0: 4.0, t1: 6.0, kind: 'place', target: { piece: 's', hand: 'R', pose: place } },
+  ];
+  const run = c => { let rel = null; createPerformer(rig, { actions: acts, objects: objects2, start: { pos: [1.35, -1.0], facing: [0, 1] }, seed: 9, capsules: C, hazard: { at: heat, hot: 3, limit: 5, rest: 3, centre: [0, 0, 0], reach: 0.5, mode: () => 'toss', clear: c } }).run({ t0: 0, t1: 5.5, fps: 30, onFrame: (t, pose, info) => { if (info.seg.rel?.arc) rel = info.seg.rel; } }); return rel; };
+  const free = run(() => true);
+  for (let k = 0; k <= 200; k++) { const q = free.arc.at(free.T * k / 200); if (Math.abs(Math.hypot(q.pos[0], q.pos[2]) - wallAt) < 0.01) wallH = Math.max(wallH, q.pos[1] + 0.04); }
+  const over = run(clear);
+  assert.ok(over.clear && over.T > free.T, `the flight ${over.T} s over the wall, ${free.T} s with nothing there`);
+  for (let k = 0; k < 12; k++) { const q = over.arc.at(over.T * k / 12); if (dist(q.pos, place.pos) > 0.04) assert.ok(clear('s', { pos: q.pos }), `through the wall ${k}/12 of the way`); }
+  assert.ok(free.arc.speed <= 4.5 && over.arc.speed <= 4.5);
+});
+
+test('motion: a split taken from a pile in both hands, however it lies: the hands take it from above, wrists out, and never cross as they lift it', () => {
+  // (a split lying every way round, a little to either side of the middle in front of a squatting camper)
+  let worst = 0, order = Infinity, at = '';
+  for (let deg = -180; deg < 180; deg += 30) for (const x of [-0.06, 0.06]) {
+    const a = deg * Math.PI / 180, objects3 = { sp: { pose: { pos: [x, 0.08, 0.5], quat: qframe(normalize([Math.sin(a), 0, Math.cos(a)]), [0, 1, 0]) }, length: 0.42, diameter: 0.16, type: 'split' } };
+    const acts = [
+      { t0: 0, t1: 0.9, kind: 'crouch', target: { at: [0, 0], facing: [0, 1] } },
+      { t0: 0.9, t1: 2.8, kind: 'pick', target: { pieces: ['sp'], hand: 'both', hold: 'two-hands' } },
+      { t0: 2.8, t1: 3.7, kind: 'stand', target: {} },
+    ];
+    const P = createPerformer(rig, { actions: acts, objects: objects3, start: { pos: [0, 0], facing: [0, 1] }, seed: 4, capsules: C, idle: false });
+    P.run({ t0: 0, t1: 3.7, fps: 30, onFrame: (t, pose, info) => {
+      if (t < 1.8) return;
+      for (const pr of penetrations(C, info.world, { limit: 0 })) if ((/^(hand|forearm)L$/.test(pr.a) && /^(hand|forearm)R$/.test(pr.b)) || (/^(hand|forearm)R$/.test(pr.a) && /^(hand|forearm)L$/.test(pr.b))) if (pr.depth > worst) { worst = pr.depth; at = `${deg}/${x} ${t.toFixed(2)} s`; }
+      const yaw = info.state.yaw, r = [-Math.cos(yaw), 0, Math.sin(yaw)], d = sub(info.world.pos[S.R.hand], info.world.pos[S.L.hand]);
+      order = Math.min(order, d[0] * r[0] + d[2] * r[2]);
+    } });
+  }
+  assert.ok(worst < 0.005, `the hands passed into each other ${(worst * 100).toFixed(1)} cm (${at})`);
+  // (a piece lying on the diagonal can leave one wrist a little past the other's line where they hold it, by less than a
+  // hand's width; reversed, they would be a forearm's width over)
+  assert.ok(order > -0.15, `the right wrist ${(-order * 100).toFixed(1)} cm left of the left`);
+});
+
+test('motion: a toss over something in the way goes higher: the gentlest lob whose whole flight is clear', () => {
+  const heat = p => 4 / Math.max(0.01, p[0] * p[0] + (p[1] - 0.15) ** 2 + p[2] * p[2]);
+  const ax = normalize([0.6, 0.5, 0.1]), place = { pos: [0.12, 0.13, 0.02], quat: qframe(ax, [0, 1, 0]) };
+  const objects2 = { s: { pose: { pos: [1.35, 0.03, -0.45], quat: qframe([0, 0, 1], [0, 1, 0]) }, length: 0.5, diameter: 0.04, type: 'stick' } };
+  // (a wall of pieces half way in, a little higher than where the gentlest lob crosses it: in its way, under a higher one)
+  const wallAt = 0.5;
+  let wallH = 0; const clear = (id, pose) => !(Math.abs(Math.hypot(pose.pos[0], pose.pos[2]) - wallAt) < 0.06 && pose.pos[1] < wallH);
+  const acts = [
+    { t0: 0, t1: 0.9, kind: 'crouch', target: { at: [1.35, -0.85], facing: [0, 1] } },
+    { t0: 0.9, t1: 2.2, kind: 'pick', target: { pieces: ['s'], hand: 'R', hold: 'one-hand' } },
+    { t0: 2.2, t1: 3.1, kind: 'stand', target: {} },
+    { t0: 3.1, t1: 4.0, kind: 'turn', target: { facing: [-1, 0.6] } },
+    { t0: 4.0, t1: 6.0, kind: 'place', target: { piece: 's', hand: 'R', pose: place } },
+  ];
+  const run = c => { let rel = null; createPerformer(rig, { actions: acts, objects: objects2, start: { pos: [1.35, -1.0], facing: [0, 1] }, seed: 9, capsules: C, hazard: { at: heat, hot: 3, limit: 5, rest: 3, centre: [0, 0, 0], reach: 0.5, mode: () => 'toss', clear: c } }).run({ t0: 0, t1: 5.5, fps: 30, onFrame: (t, pose, info) => { if (info.seg.rel?.arc) rel = info.seg.rel; } }); return rel; };
+  const free = run(() => true);
+  for (let k = 0; k <= 200; k++) { const q = free.arc.at(free.T * k / 200); if (Math.abs(Math.hypot(q.pos[0], q.pos[2]) - wallAt) < 0.01) wallH = Math.max(wallH, q.pos[1] + 0.04); }
+  const over = run(clear);
+  assert.ok(over.clear && over.T > free.T, `the flight ${over.T} s over the wall, ${free.T} s with nothing there`);
+  for (let k = 0; k < 12; k++) { const q = over.arc.at(over.T * k / 12); if (dist(q.pos, place.pos) > 0.04) assert.ok(clear('s', { pos: q.pos }), `through the wall ${k}/12 of the way`); }
+  assert.ok(free.arc.speed <= 4.5 && over.arc.speed <= 4.5);
+});
+
+test('motion: a split taken from a pile in both hands, lying pointing away: the hands take it from above, wrists out, and never cross as they lift it', () => {
+  // (a split lying along the way the camper faces, just to the left of the middle: the end each hand takes is the one on
+  // its side only by a little)
+  const objects3 = { sp: { pose: { pos: [-0.03, 0.08, 0.5], quat: qframe(normalize([-0.12, 0, 1]), [0, 1, 0]) }, length: 0.42, diameter: 0.16, type: 'split' } };
+  const acts = [
+    { t0: 0, t1: 0.9, kind: 'crouch', target: { at: [0, 0], facing: [0, 1] } },
+    { t0: 0.9, t1: 2.8, kind: 'pick', target: { pieces: ['sp'], hand: 'both', hold: 'two-hands' } },
+    { t0: 2.8, t1: 3.7, kind: 'stand', target: {} },
+  ];
+  const P = createPerformer(rig, { actions: acts, objects: objects3, start: { pos: [0, 0], facing: [0, 1] }, seed: 4, capsules: C, idle: false });
+  let worst = 0, at = 0, order = Infinity;
+  P.run({ t0: 0, t1: 3.7, fps: 30, onFrame: (t, pose, info) => {
+    if (t < 1.8) return;
+    for (const pr of penetrations(C, info.world, { limit: 0 })) if (/^(hand|forearm)L$/.test(pr.a) && /^(hand|forearm)R$/.test(pr.b) || /^(hand|forearm)R$/.test(pr.a) && /^(hand|forearm)L$/.test(pr.b)) if (pr.depth > worst) { worst = pr.depth; at = t; }
+    const yaw = info.state.yaw, r = [-Math.cos(yaw), 0, Math.sin(yaw)], d = sub(info.world.pos[S.R.hand], info.world.pos[S.L.hand]);
+    order = Math.min(order, d[0] * r[0] + d[2] * r[2]);
+  } });
+  assert.ok(worst < 0.005, `the hands crossed ${(worst * 100).toFixed(1)} cm at ${at.toFixed(2)} s`);
+  assert.ok(order > -0.02, `the right wrist ${(-order * 100).toFixed(1)} cm left of the left`);
 });
 
 test('motion: kneeling on one knee to blow on a fire, both hands braced on the ground, no arm along the raised thigh', async () => {

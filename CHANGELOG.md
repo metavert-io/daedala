@@ -392,6 +392,36 @@ may change the stable interface described in the README, and a patch version (0.
   place where the hand takes no more than `hazard.peak` for that moment. Hands resting on the thighs sitting down or
   rising sit on top of them (`seat.hands`' `above`), the elbows out; squatting, the forearms rest over the knees with the
   elbows out beside them.
+- `character/collide`: `sections` (with `fit`): the limbs ('hand', 'forearm', 'upperarm', 'thigh', 'shin', or `true`)
+  measured by direction round their axis, the outer layer's distance in 12 sectors in three bands along each, turning
+  with the limb; `radiusToward(c, u, n)` and `pairDepth(A, B)`, which measures a pair where an arm meets a leg by their
+  sections (and the rest by their radii, as before). A thigh's bone runs well behind its middle: a round capsule about it
+  fell 2 to 5 cm short of a clothed thigh's front, where a seated hand rests, and the check passed hands sunk into
+  the trousers. Checked on a thigh whose flesh lies in front of its bone: 11 cm in front, 3 behind, turning up as the
+  hip bends; a hand laid on the round capsule's top is found 3 cm into it.
+- `character/hazard`: `tossArc(from, to, T)`, a piece's free flight under gravity alone from where it is let go to where
+  it lands T seconds later (its release velocity, speed, launch angle, the arc's height g T^2 / 8 over the straight line,
+  a steady turn, and its pose at any moment), and `tossTime` (a drop from rest falls for sqrt(2 h / g)). Checked: the
+  acceleration g straight down, the landing exact, the turn steady.
+- `character/motion`, tosses: a piece let go short of its place goes on a free flight (`seg.rel`: `{ pose, T, tRel, v0,
+  arc }`), the gentlest lob a hand gives (at most 4.5 m/s) whose whole flight is clear of what `hazard.clear` says is
+  there, down to within its own thickness of its place; the hand winds up on the line of the throw and swings through
+  the release at the piece's own velocity, follows through and is snatched back. Before, the flight was whatever the
+  caller drew (a line, or an arc up to 0.4 m high in 0.2 s, several times gravity). A drop from rest straight over its
+  place falls for its own time.
+- `character/motion`: `skewer { prop, food }` loads a roasting fork crouched: the fork's hand slides up the shaft and
+  holds the tines out in front, the other hand takes the food from where it lies, lines it up with the tines and pushes
+  it on (its middle 7 cm from the tip), lets go, and the hand slides back down to the handle (before, the food appeared
+  on the fork). `objNow(id)` gives where a held thing is now.
+- `character/motion`, resting on the legs: a hand resting on a thigh (seated, a bundle on a knee, the lap) is placed on
+  the thigh's own surface by its section; a hand's target, with its forearm's wrist half, is kept off the legs with the
+  hand turned as it really was a frame ago (its knuckles dipped into the thigh while its wrist was clear); a hand back
+  from a hand-over swings out round its own knee. Squatting to reach down in front, the knees open a little (at a
+  body's pace), so the chest goes down between the thighs.
+- `character/motion`: a piece taken in both hands is taken from above with each wrist out on its own side, so the hands
+  never cross as they lift it, however it lies (checked every 30 degrees round); a hand going up to the head for a
+  fidget (the nape, the temple, the hat's brim) bows out round the side on its way, not past the face, the neck or a
+  ponytail.
 - `character/motion`, keeping limbs out of the body: a turn of the elbow or knee costs what it travels in the frame and
   an overlap under 3 mm is let be (a millimetre bought a 0.2 rad flick of the elbow, chasing a pinned hand's contact
   with the head from frame to frame); a precise hand's elbow turn goes on from the last frame's, a change paying for the

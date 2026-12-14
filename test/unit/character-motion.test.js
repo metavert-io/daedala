@@ -210,3 +210,56 @@ test('motion: up from a squat in under a second, hips first: an even rise (peak 
   const at = u => trunk.reduce((b, x) => (Math.abs(x[0] - (2.0 + 0.9 * u)) < Math.abs(b[0] - (2.0 + 0.9 * u)) ? x : b));
   assert.ok(at(0.5)[1] > 0.6 * at(0)[1], `half way up the trunk had straightened to ${(at(0.5)[1] * 57.3).toFixed(0)} of ${(at(0)[1] * 57.3).toFixed(0)} degrees`);
 });
+
+test('motion: a roasting fork loaded crouched: the other hand takes the frank from where it lies, lines it up with the tines and pushes it on', async () => {
+  const { bodyCapsules } = await import('../../src/character/collide.js');
+  const L = 1.1, fork = { pose: { pos: [0.25, 0.3, 0.75], quat: qframe(normalize([0.3, 0.55, 0.8]), [0, 1, 0]) }, length: L, diameter: 0.0094, type: 'prop' };
+  const frank = { pose: { pos: [-0.05, 0.4, 0.62], quat: qframe([1, 0, 0], [0, 1, 0]) }, length: 0.14, diameter: 0.023, type: 'food' };
+  const acts = [
+    { t0: 0, t1: 0.9, kind: 'crouch', target: { at: [0, 0], facing: [0, 1] } },
+    { t0: 0.9, t1: 2.3, kind: 'pick', target: { prop: 'fork', hand: 'R', hold: 'stick' } },
+    { t0: 2.3, t1: 6.8, kind: 'skewer', target: { prop: 'fork', food: 'frank', hand: 'L' } },
+  ];
+  const P = createPerformer(rig, { actions: acts, objects: { fork, frank }, start: { pos: [0, 0], facing: [0, 1] }, seed: 3, capsules: bodyCapsules(rig), idle: false });
+  let taken = null, onTip = null, slid = 0, gripBack = null;
+  P.run({ t0: 0, t1: 6.8, fps: 30, onFrame: (t, pose, info) => {
+    const hand = h => ({ pos: info.world.pos[S[h].hand], rot: info.world.rot[S[h].hand] });
+    const f = info.holds.find(x => x.item === 'frank'), k = info.holds.find(x => x.item === 'fork');
+    if (f && taken == null) taken = { t, at: dist(pmul(hand('L'), f.offset).pos, frank.pose.pos) };
+    if (k && info.seg.a.kind === 'skewer') {
+      // (how far along the fork, toward its tip from its middle, the fork's hand holds it: slid up and back down)
+      const fk_ = pmul(hand('R'), k.offset), along = dot(sub(info.world.pos[S.R.hand], fk_.pos), normalize(sub(pmul(fk_, { pos: [0, 1, 0], rot: [0, 0, 0, 1] }).pos, fk_.pos)));
+      slid = Math.max(slid, along); if (t > 6.7) gripBack = along;
+      // (the frank's last moment in the hand: where it is against where it rides on the fork, 7 cm from the tip)
+      if (f) { const on = pmul(fk_, { pos: [0, L / 2 - 0.07, 0], rot: [0, 0, 0, 1] }), fr = pmul(hand('L'), f.offset); onTip = { d: dist(fr.pos, on.pos), turn: qangle(fr.rot, on.rot) }; }
+    }
+  } });
+  assert.ok(taken && taken.at < 0.01, `the frank taken ${taken ? (taken.at * 1000).toFixed(0) + ' mm off where it lay' : 'never'}`);
+  assert.ok(taken.t > 2.3 && taken.t < 2.3 + 0.4 * 4.5, 'taken in the first part of the loading');
+  assert.ok(onTip && onTip.d < 0.015 && onTip.turn < 0.15, `let go ${onTip ? (onTip.d * 1000).toFixed(0) + ' mm and ' + (onTip.turn * 57.3).toFixed(0) + ' degrees' : 'never'} off where it rides on the fork`);
+  // (the fork's hand slid most of the way up to the middle to bring the tines near, and back down to the handle)
+  assert.ok(slid > -0.1 && gripBack < -0.4, `held ${slid.toFixed(2)} m from the middle at most, ${gripBack?.toFixed(2)} at the end`);
+  assert.ok(!P.holds.has('frank'), 'the frank is on the fork, not in the hand');
+});
+
+test('motion: seated, a hand going up to the back of the neck goes out round the side, not through the neck or the hair', async () => {
+  const { bodyCapsules, penetrations } = await import('../../src/character/collide.js');
+  const rig2 = createRig(humanoidSkeleton({ height: 1.7 }), { roles: ROLES_MAKEHUMAN });
+  const head = rig2.roles.head, back = rig2.roles.spine[rig2.roles.spine.length - 1];
+  // (a ponytail from the back of the head to the upper back)
+  const C = bodyCapsules(rig2, { extra: [{ name: 'ponytail', bone: head, a: [0, 0.1, -0.09], b: { bone: rig2.bones[back].name, at: [0, 0.02, -0.06] }, r: 0.03, group: 'hair' }] });
+  let worst = 0, at = '', n = 0;
+  for (const seed of [23, 31, 43]) {
+    const P = createPerformer(rig2, { actions: [
+      { t0: 0, t1: 1.5, kind: 'sit', target: { at: [0, 0.45, 0], facing: [0, 1] } },
+      { t0: 1.5, t1: 60, kind: 'sit', target: { idle: true } },
+    ], objects: {}, seed, capsules: C, idle: { kinds: { sit: ['scratch'] } } });
+    P.run({ t0: 0, t1: 60, fps: 30, onFrame: (t, pose, info) => {
+      if (!(info.hands.L.target.idle ?? info.hands.R.target.idle)) return;
+      n++;
+      for (const p of penetrations(C, info.world, { limit: 0 })) if (/arm/.test(p.a + p.b) && /neck|head|ponytail/.test(p.a + p.b) && p.depth > worst) { worst = p.depth; at = `seed ${seed}, ${t.toFixed(2)} s`; }
+    } });
+  }
+  assert.ok(n > 100, 'fidgets at the head happened');
+  assert.ok(worst < 0.003, `an arm ${(worst * 100).toFixed(1)} cm into the neck, the head or the hair (${at})`);
+});

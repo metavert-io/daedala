@@ -437,16 +437,24 @@ with `daedala guide 5`). This skill is the short version; where they differ, the
   head and the elbows never pull against each other; changing posture, resting and carrying hands go from one
   posture's place to the other's with the body. Check a baked clip with `clipPenetration(rig, capsules,
   sampler.sample, { limit, allow })` (every frame and half frame; `allow` for soft folds like the belly on the thighs;
-  `overLimit` counts pairs, one per pair per sample). Heat (`character/hazard`): `hazardGrid` over a baked
+  `overLimit` counts pairs, one per pair per sample). Fit with `sections: true` so the limbs are measured by direction
+  where an arm meets a leg (`radiusToward`, `pairDepth`): a thigh's bone runs well behind its middle, so a round capsule
+  about it misses its front by several centimetres and a hand resting there sinks in; the performer then keeps resting
+  hands and forearms on the legs' real surface. Heat (`character/hazard`): `hazardGrid` over a baked
   field (e.g. kW/m^2), passed as `hazard: { at, hot, limit, rest, centre, reach }`: pieces placed into the hot zone are
   held by the far end (`farEndGrip`), brought in low from outside, let go from where the hand is under the limit
-  (`safeRelease`) before tPlace and tossed the rest of the way (draw the toss yourself from the release pose: the
-  hand's offset at release; one from further than 0.45 m is let go pointing at the fire, so turn it to its final pose
-  over the flight), the hand snatched back; resting hands and bundles kept back from it. Standing, the toss is let go
+  (`safeRelease`) before tPlace and tossed the rest of the way: a free flight (`tossArc(from, to, T)`: gravity alone, a
+  steady turn), the gentlest lob that is clear, the hand swinging through the release at the piece's own velocity.
+  The performer's `seg.rel` carries `{ pose, T, tRel, v0, arc }`; draw the flight with `tossArc` from where the piece
+  left the hand to its place (the same function the performer chose it with), the hand snatched back; resting hands
+  and bundles kept back from it. Standing, the toss is let go
   from a standing reach at about hip height; `mode(piece)` `'drop'` sets a piece down by hand where the heat allows;
   give `clear(piece, pose, t)` (is the piece clear of what is already in the fire there?) and tosses and drops are let go
   clear of it, a straight way in preferred, and `peak` (the brief heat a hand may take) for drops let go straight over
-  their place. Several sticks taken in one grab are drawn together in the hand (`target.regrips`: a stage each). Check exposure with
+  their place. Several sticks taken in one grab are drawn together in the hand (`target.regrips`: a stage each); a piece
+  taken in both hands is taken from above, each wrist out on its own side. `skewer { prop, food }` loads a roasting fork:
+  its hand slides up the shaft, the other takes the food from where it lies and pushes it onto the tines (give the food
+  an object with a pose). Check exposure with
   `exposure(samples, { peak, peakFor, sustained, window })` (peak, longest over the peak, the windowed average, the
   thermal dose). Keep where a person kneels sensible yourself: close only while a fire is small.
 - **Faces and clothes close up (0.5 to 1 m):** `skinMaterial({ map, face, age, male })` with `face` from

@@ -5,12 +5,12 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createRig, ROLES_MAKEHUMAN, humanoidSkeleton, fk, restPose, localQuats } from '../../src/character/rig.js';
 import { createPerformer } from '../../src/character/motion.js';
-import { bodyCapsules, posed, penetrations, segSeg, massCentre, supportHull, insideHull, clipPenetration, worldFromLocal } from '../../src/character/collide.js';
+import { bodyCapsules, posed, penetrations, segSeg, massCentre, supportHull, insideHull, clipPenetration, worldFromLocal, radiusToward, pairDepth } from '../../src/character/collide.js';
 import { chairOf, SEAT_OFF, SEAT_ON } from '../../src/character/seat.js';
 import { breathAt, swayAt, idlePlan, idleAt, FIDGETS } from '../../src/character/idle.js';
-import { hazardGrid, farEndGrip, safeRelease, exposure } from '../../src/character/hazard.js';
+import { hazardGrid, farEndGrip, safeRelease, exposure, tossArc, tossTime, GRAVITY } from '../../src/character/hazard.js';
 import { clipRecorder, packClip, unpackClip, createSampler } from '../../src/character/clip.js';
-import { qaxis, qframe, qrot, dist } from '../../src/character/math.js';
+import { qaxis, qframe, qrot, dist, add, sub, scale, normalize, lerp } from '../../src/character/math.js';
 
 const rig = createRig(humanoidSkeleton({ height: 1.75 }), { roles: ROLES_MAKEHUMAN });
 const S = rig.roles.sides;
@@ -190,4 +190,59 @@ test('hazard: a far field blended in past the grid, continuous and falling with 
     }
     assert.ok(Math.abs(at([1.5, 0.15, 0], t) - ps(t, 1.5)) < 1e-9, 'the point source past 1.2 m');
   }
+});
+
+test('collide: a limb by its section: a thigh whose flesh lies in front of its bone, a hand resting on its front', () => {
+  // a mesh of the two thighs only (the rest keep their default radii): rings of vertices round each thigh bone, their
+  // middle 4 cm in front of the bone, 7 cm across; the round capsule about the bone falls short of the front
+  const W = fk(rig, restPose(rig)), P = [], SI = [], SW = [];
+  for (const h of ['L', 'R']) {
+    const a = W.pos[S[h].thigh], b = W.pos[S[h].shin], ax = normalize(sub(b, a)), e1 = normalize(sub([0, 0, 1], scale(ax, ax[2]))), e2 = [ax[1] * e1[2] - ax[2] * e1[1], ax[2] * e1[0] - ax[0] * e1[2], ax[0] * e1[1] - ax[1] * e1[0]];
+    for (let i = 1; i < 20; i++) for (let k = 0; k < 24; k++) {
+      const g = k / 24 * 2 * Math.PI, c = add(lerp(a, b, i / 20), scale(e1, 0.04));
+      P.push(...add(c, add(scale(e1, 0.07 * Math.cos(g)), scale(e2, 0.07 * Math.sin(g))))); SI.push(S[h].thigh, 0, 0, 0); SW.push(1, 0, 0, 0);
+    }
+  }
+  const round = bodyCapsules(rig, { fit: { positions: P, skinIndex: SI, skinWeight: SW } }), cut = bodyCapsules(rig, { fit: { positions: P, skinIndex: SI, skinWeight: SW }, sections: ['thigh'] });
+  const w = fk(rig, restPose(rig)), th = posed(cut, w)[cut.index.get('thighL')], th0 = posed(round, w)[round.index.get('thighL')];
+  const front = radiusToward(th, 0.5, [0, 0, 1]), back = radiusToward(th, 0.5, [0, 0, -1]);
+  // (the outer layer's distance that way: 11 cm in front, 3 cm behind; the round fit sits between)
+  assert.ok(Math.abs(front - 0.11) < 0.012 && Math.abs(back - 0.03) < 0.012, `front ${front.toFixed(3)}, back ${back.toFixed(3)}`);
+  assert.ok(th0.r < front - 0.02 && radiusToward(th0, 0.5, [0, 0, 1]) === th0.r, 'the round capsule falls short of the front');
+  // the section turns with the thigh: raised to sitting (the hip bent 90 degrees), its front faces up
+  const pose = restPose(rig); pose.d[S.L.thigh] = qaxis([1, 0, 0], -Math.PI / 2);
+  const ws = fk(rig, pose), ts = posed(cut, ws)[cut.index.get('thighL')];
+  assert.ok(Math.abs(radiusToward(ts, 0.5, [0, 1, 0]) - front) < 0.01, `seated, the front faces up: ${radiusToward(ts, 0.5, [0, 1, 0]).toFixed(3)}`);
+  // a hand (a capsule) laid on the round capsule's top: through the section's front by centimetres, and found where an arm
+  // meets a leg; the round measure says it only touches
+  const mid = lerp(ts.a, ts.b, 0.5), hand = { name: 'handL', group: 'arm', a: add(mid, [-0.04, th0.r + 0.024, 0]), b: add(mid, [0.04, th0.r + 0.024, 0]), r: 0.024 };
+  const roundHit = pairDepth(hand, { ...ts, section: undefined }).depth, cutHit = pairDepth(hand, ts).depth;
+  assert.ok(roundHit < 0.001 && cutHit > 0.02, `round ${roundHit.toFixed(3)}, by its section ${cutHit.toFixed(3)}`);
+  // a trunk against the same thigh is measured round (sections only where an arm meets a leg)
+  assert.ok(pairDepth({ ...hand, group: 'trunk' }, ts).depth < 0.001);
+});
+
+test('hazard: a toss is a free flight under gravity alone, landing exactly; a drop from rest falls for its own time', () => {
+  const from = { pos: [0.9, 0.95, 0.3], rot: qframe(normalize([-1, -0.2, 0]), [0, 1, 0]) }, to = { pos: [0.05, 0.15, 0.02], quat: qframe(normalize([0.3, 0.6, 0.1]), [0, 1, 0]) };
+  const T = 0.4, A = tossArc(from, to, T);
+  assert.ok(dist(A.at(0).pos, from.pos) < 1e-12 && dist(A.at(T).pos, to.pos) < 1e-12, 'leaves from its release and lands on its place');
+  const q = A.at(T).rot, d = Math.abs(q[0] * to.quat[0] + q[1] * to.quat[1] + q[2] * to.quat[2] + q[3] * to.quat[3]);
+  assert.ok(d > 1 - 1e-9, 'lying as it will lie');
+  // the acceleration from the second difference: g straight down; the velocity at the start the release velocity
+  const h = 1e-3;
+  for (const tau of [0.05, 0.2, 0.35]) {
+    const acc = [0, 1, 2].map(i => (A.at(tau + h).pos[i] - 2 * A.at(tau).pos[i] + A.at(tau - h).pos[i]) / (h * h));
+    assert.ok(Math.abs(acc[0]) < 1e-4 && Math.abs(acc[2]) < 1e-4 && Math.abs(acc[1] + GRAVITY) < 1e-4, `acceleration ${acc.map(v => v.toFixed(4))}`);
+  }
+  const v = [0, 1, 2].map(i => (A.at(h).pos[i] - A.at(0).pos[i]) / h);
+  assert.ok(dist(v, A.v0) < 0.01, 'leaves at its release velocity');
+  // the arc's height over the straight line, g T^2 / 8, at the middle of the flight; the turn steady
+  const chord = lerp(from.pos, to.pos, 0.5);
+  assert.ok(Math.abs(A.at(T / 2).pos[1] - chord[1] - GRAVITY * T * T / 8) < 1e-9 && Math.abs(A.apex - GRAVITY * T * T / 8) < 1e-12);
+  const ang = (a, b) => 2 * Math.acos(Math.min(1, Math.abs(a[0] * b[0] + a[1] * b[1] + a[2] * b[2] + a[3] * b[3])));
+  assert.ok(Math.abs(ang(A.at(0).rot, A.at(T / 4).rot) - ang(A.at(T / 2).rot, A.at(3 * T / 4).rot)) < 1e-6, 'a steady turn');
+  // let go from rest 12 cm straight over its place: it falls for sqrt(2 h / g), leaving the hand at rest
+  const over = { pos: [to.pos[0], to.pos[1] + 0.12, to.pos[2]], rot: to.quat }, Td = tossTime(over, to);
+  assert.ok(Math.abs(Td - Math.sqrt(2 * 0.12 / GRAVITY)) < 1e-12 && Math.hypot(...tossArc(over, to, Td).v0) < 1e-9);
+  assert.throws(() => tossArc(from, to, 0));
 });

@@ -14,6 +14,12 @@
 //     to let go of it from: its final pose moved out (toward `toward`, the one placing it) along the ground and lifted until
 //     the grip point's hazard is
 //     under `limit`, at most `max` m; the rest of the way it slides or drops by itself
+//   tossArc(from, to, T, { g }) -> { T, v0, speed, launch, apex, omega, at(tau) }   a piece let go at `from` ({ pos, rot })
+//     that lands at `to` T seconds later in free flight: its release velocity (m/s), speed and launch angle (rad over the
+//     horizontal), the arc's height over the straight line between (g T^2 / 8), its steady turn (rad/s) and its pose at
+//     any time into the flight (at(tau): gravity alone carries it, and it turns at a steady rate about one axis, as a body
+//     thrown spinning does). tossTime(from, to, { g, apex }) gives the T for an arc `apex` over the line; a piece let go
+//     from rest straight over its place falls for sqrt(2 h / g)
 //   exposure(samples, { peak, peakFor, sustained, window }) -> { peak, longestOverPeak, sustainedMax, dose, ok }
 //     samples [[t, value]]: the highest value, the longest stretch above `peak` (s), the highest `window`-second average,
 //     the thermal dose (integral of q^(4/3) dt, (kW/m^2)^(4/3) s); ok when the stretch is under `peakFor` and the average
@@ -93,3 +99,31 @@ export function exposure(samples, { peak = 10, peakFor = 1, sustained = 3, windo
   }
   return { peak: max, peakAt: maxAt, longestOverPeak: longest, longestAt, sustainedMax: sMax, sustainedAt: sAt, dose, ok: longest < peakFor && sMax <= sustained };
 }
+
+// ---------------------------------------------------------------------------------------------- tossing
+// a piece's free flight from where it is let go to where it lands: gravity alone, a steady turn
+export const GRAVITY = 9.81;
+function slerp_(a, b, t) {
+  let d = a[0] * b[0] + a[1] * b[1] + a[2] * b[2] + a[3] * b[3], c = b;
+  if (d < 0) { d = -d; c = [-b[0], -b[1], -b[2], -b[3]]; }
+  if (d > 0.9995) { const r = a.map((x, i) => x + (c[i] - x) * t), L = Math.hypot(...r); return r.map(x => x / L); }
+  const th = Math.acos(d), s = Math.sin(th), wa = Math.sin((1 - t) * th) / s, wb = Math.sin(t * th) / s;
+  return a.map((x, i) => x * wa + c[i] * wb);
+}
+export function tossArc(from, to, T, { g = GRAVITY } = {}) {
+  if (!(T > 0)) throw new Error(`tossArc: the flight time must be more than 0, got ${T}`);
+  const F = from.pos, P = to.pos, qa = from.rot ?? from.quat, qb = to.rot ?? to.quat;
+  const v0 = [(P[0] - F[0]) / T, (P[1] - F[1]) / T + g * T / 2, (P[2] - F[2]) / T];
+  const speed = Math.hypot(...v0), launch = Math.atan2(v0[1], Math.hypot(v0[0], v0[2]));
+  const d = Math.abs(qa[0] * qb[0] + qa[1] * qb[1] + qa[2] * qb[2] + qa[3] * qb[3]), turn = 2 * Math.acos(Math.min(1, d));
+  const at = tau => {
+    const u = clamp(tau / T, 0, 1);
+    return { pos: [F[0] + v0[0] * tau, F[1] + v0[1] * tau - g * tau * tau / 2, F[2] + v0[2] * tau], rot: slerp_(qa, qb, u) };
+  };
+  return { T, v0, speed, launch, apex: g * T * T / 8, omega: turn / T, at };
+}
+export const tossTime = (from, to, { g = GRAVITY, apex = 0 } = {}) => {
+  // (from rest straight down: the fall's own time; else the time for an arc `apex` over the straight line)
+  const F = from.pos ?? from, P = to.pos ?? to, dy = F[1] - P[1], flat = Math.hypot(P[0] - F[0], P[2] - F[2]);
+  return apex > 0 ? Math.sqrt(8 * apex / g) : flat < 1e-6 && dy > 0 ? Math.sqrt(2 * dy / g) : Math.sqrt(8 * 0.05 / g);
+};

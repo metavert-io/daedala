@@ -138,6 +138,8 @@
     "./character/seat": "./src/character/seat.js",
     "./character/collide": "./src/character/collide.js",
     "./character/face": "./src/character/face.js",
+    "./character/idle": "./src/character/idle.js",
+    "./character/hazard": "./src/character/hazard.js",
     "./character/clip": "./src/character/clip.js",
     "./character/makehuman": "./src/character/makehuman.js",
     "./character/dog": "./src/character/dog.js",

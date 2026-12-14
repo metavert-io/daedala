@@ -65,11 +65,11 @@ export function riseState(from, to, u, dims) {
   const s = clone(to);
   s.kind = u < SEAT_OFF ? 'sit' : 'stand';
   // the trunk: forward until the nose is over the toes, held through the lift-off, upright behind the legs
-  s.pelvisPitch = (-2 + 34 * smooth(u / 0.32) - 32 * smooth((u - 0.42) / 0.48)) * D2R;
-  s.spine = { flex: (6 + 14 * smooth(u / 0.3) - 20 * smooth((u - 0.45) / 0.5)) * D2R, twist: 0, side: 0 };
+  s.pelvisPitch = (-2 + 40 * smooth(u / 0.32) - 38 * smooth((u - 0.5) / 0.45)) * D2R;
+  s.spine = { flex: (6 + 16 * smooth(u / 0.3) - 22 * smooth((u - 0.52) / 0.45)) * D2R, twist: 0, side: 0 };
   s.neckFlex = -0.35 * (s.pelvisPitch + s.spine.flex) + 2 * D2R * (1 - u);
   // the hips: a little forward on the seat, then forward over the feet as the seat is left, then up
-  const hx = 0.12 * smooth(u / SEAT_OFF) + 0.88 * smoother((u - SEAT_OFF + 0.04) / 0.34);
+  const hx = 0.16 * smooth(u / SEAT_OFF) + 0.84 * smoother((u - SEAT_OFF + 0.04) / 0.28);
   const hy = smoother((u - SEAT_OFF) / 0.54);
   const P = lerp(from.pelvis, to.pelvis, hx);
   P[1] = from.pelvis[1] + (to.pelvis[1] - from.pelvis[1]) * hy;
@@ -94,12 +94,15 @@ export function sitState(from, to, u, dims, prepared) {
     } else s.feet[h] = stepFoot(prepared.feet[h], to.feet[h], u, 0.8 + k * 0.08, 0.92 + k * 0.08, 0.025);
   }
   // the trunk forward to keep the weight over the feet while the hips go back and down, then back into the chair
-  s.pelvisPitch = (30 * smooth((u - 0.1) / 0.45) - 44 * smooth((u - SEAT_ON) / 0.26)) * D2R;
-  s.spine = { flex: (16 * smooth((u - 0.12) / 0.43) - 12 * smooth((u - SEAT_ON) / 0.26)) * D2R, twist: 0, side: 0 };
+  s.pelvisPitch = (38 * smooth((u - 0.1) / 0.4) - 52 * smooth((u - SEAT_ON) / 0.26)) * D2R;
+  s.spine = { flex: (20 * smooth((u - 0.12) / 0.38) - 16 * smooth((u - SEAT_ON) / 0.26)) * D2R, twist: 0, side: 0 };
   s.neckFlex = -0.35 * (s.pelvisPitch + s.spine.flex) + 6 * D2R * smooth((u - 0.85) / 0.15);
   // the hips: back and down onto the front of the seat (the descent slowing near it: eased), then back into the chair
-  const hx = smoother((u - 0.12) / (SEAT_ON - 0.12)), hy = smoother((u - 0.2) / (SEAT_ON - 0.2));
-  const P = lerp(from.pelvis, prepared.pelvis, hx);
+  const hx = smoother((u - 0.2) / (SEAT_ON - 0.2)), hy = smoother((u - 0.22) / (SEAT_ON - 0.22));
+  // (the hips go with the feet as they step back: the weight stays over them)
+  const mid = F => scale(add(F.L.pos, F.R.pos), 0.5), m0 = mid(from.feet), mNow = u < SEAT_ON ? mid(s.feet) : mid(prepared.feet);
+  const P0 = add(from.pelvis, [mNow[0] - m0[0], 0, mNow[2] - m0[2]]);
+  const P = lerp(P0, prepared.pelvis, hx);
   P[1] = from.pelvis[1] + (prepared.pelvis[1] - from.pelvis[1]) * hy;
   const back = smoother((u - SEAT_ON) / 0.22);
   s.pelvis = lerp(P, to.pelvis, back);

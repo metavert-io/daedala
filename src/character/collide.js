@@ -1,0 +1,190 @@
+// A humanoid's body as capsules and masses, for keeping its limbs out of itself and its weight over its feet
+// (daedala/character/rig). Plain JavaScript, browser-safe.
+//
+//   bodyCapsules(rig, { radii, fit }) -> capsules     a capsule per segment (head, neck, chest, abdomen, pelvis, and per
+//     side upper arm, forearm, hand, thigh, shin, foot), each between two points fixed to bones ({ bone, at } in the
+//     bone's own frame), its radius from `radii` (by name), else fitted to a mesh (`fit`: { positions, skinIndex,
+//     skinWeight } in the rest pose: the median distance of the vertices each segment carries, a core inside the
+//     surface), else a default for an adult. Adjacent segments (sharing a joint) are never tested against each other.
+//   posed(capsules, world) -> [{ name, a, b, r }]     the capsules in the world for a pose's fk
+//   penetrations(capsules, world, { only, limit }) -> [{ a, b, depth, normal, pa, pb }]   pairs that overlap
+//   clipPenetration(rig, capsules, sampleAt(t, quats, root), { t0, t1, step, limit, allow }) -> { max, worst: [...],
+//     frames }  over a baked clip (daedala/character/clip): every step and halfway between, each pair's worst depth
+//   worldFromLocal(rig, quats, root) -> { pos, rot }   forward kinematics from three.js-style local quaternions
+//   SEGMENT_MASS, massCentre(rig, world) -> [x, y, z]  the body's centre of mass (Winter 2009's segment fractions)
+//   supportHull(points) -> hull, insideHull(hull, p, margin) -> signed distance (m, + inside)
+import { add, sub, scale, dot, length, dist, lerp, clamp, qrot, qmul } from './math.js';
+import { fk, restPose } from './rig.js';
+
+const DEFAULT_R = { head: 0.095, neck: 0.055, chest: 0.115, abdomen: 0.115, pelvis: 0.105, upperarm: 0.045, forearm: 0.036, hand: 0.025, thigh: 0.07, shin: 0.048, foot: 0.035 };
+
+// the segments: two ends each ({ bone role, at }: a point in that bone's rest frame, or 'tail'), the bones whose
+// vertices fit its radius
+function segmentList(rig) {
+  const R = rig.roles, out = [], B = rig.bones;
+  const len = i => B[i]?.length ?? 0;
+  const P = (bone, at = [0, 0, 0]) => ({ bone, at });
+  const tail = bone => ({ bone, at: [0, len(bone), 0] });
+  const sp = R.spine, last = sp[sp.length - 1];
+  const neck0 = R.neck[0] >= 0 ? R.neck[0] : R.head;
+  out.push({ name: 'pelvis', a: P(R.sides.L.thigh), b: P(R.sides.R.thigh), bones: [R.pelvis, R.sides.L.hip, R.sides.R.hip], group: 'trunk' });
+  out.push({ name: 'abdomen', a: P(sp[0]), b: P(sp[Math.min(3, sp.length - 1)]), bones: sp.slice(0, 3), group: 'trunk' });
+  out.push({ name: 'chest', a: P(sp[Math.min(3, sp.length - 1)]), b: P(last, [0, len(last) * 0.6, 0]), bones: sp.slice(3), group: 'trunk' });
+  out.push({ name: 'neck', a: P(neck0), b: P(R.head), bones: R.neck.filter(i => i >= 0), group: 'head' });
+  out.push({ name: 'head', a: P(R.head, [0, len(R.head) * 0.35, 0]), b: P(R.head, [0, len(R.head) * 0.6, 0]), bones: [R.head, R.jaw].filter(i => i >= 0), group: 'head' });
+  for (const s of ['L', 'R']) {
+    const S = R.sides[s], mid = S.fingers.middle?.[0] ?? -1, toe = S.toes.filter(i => i >= 0);
+    out.push({ name: `upperarm${s}`, a: P(S.upperarm), b: P(S.forearm), bones: [S.upperarm, S.upperarmTwist], side: s, group: 'arm' });
+    out.push({ name: `forearm${s}`, a: P(S.forearm), b: P(S.hand), bones: [S.forearm, S.forearmTwist], side: s, group: 'arm' });
+    out.push({ name: `hand${s}`, a: P(S.hand, [0, 0.02, 0]), b: mid >= 0 ? P(mid) : tail(S.hand), bones: [S.hand, ...S.metacarpals, ...Object.values(S.fingers).flat()].filter(i => i >= 0), side: s, group: 'arm' });
+    out.push({ name: `thigh${s}`, a: P(S.thigh), b: P(S.shin), bones: [S.thigh, S.thighTwist], side: s, group: 'leg' });
+    out.push({ name: `shin${s}`, a: P(S.shin), b: P(S.foot), bones: [S.shin, S.shinTwist], side: s, group: 'leg' });
+    out.push({ name: `foot${s}`, a: P(S.foot, [0, -0.02, 0]), b: toe.length ? P(toe[Math.floor(toe.length / 2)]) : tail(S.foot), bones: [S.foot, ...toe], side: s, group: 'leg' });
+  }
+  return out;
+}
+// pairs that share a joint (never tested)
+const ADJ = [['pelvis', 'abdomen'], ['abdomen', 'chest'], ['chest', 'neck'], ['neck', 'head'], ['pelvis', 'thighL'], ['pelvis', 'thighR'],
+  ['chest', 'upperarmL'], ['chest', 'upperarmR'], ['upperarmL', 'forearmL'], ['upperarmR', 'forearmR'], ['forearmL', 'handL'], ['forearmR', 'handR'],
+  ['thighL', 'shinL'], ['thighR', 'shinR'], ['shinL', 'footL'], ['shinR', 'footR'], ['abdomen', 'thighL'], ['abdomen', 'thighR'], ['chest', 'head']];
+
+export function bodyCapsules(rig, { radii = {}, fit = null, percentile = 0.5, scaleR = 1 } = {}) {
+  const segs = segmentList(rig).filter(s => s.a.bone >= 0 && s.b.bone >= 0);
+  const W = fk(rig, restPose(rig));
+  const pt = (e, w) => add(w.pos[e.bone], qrot(w.rot[e.bone], e.at));
+  // fitted: the median (or `percentile`) distance from each segment's axis of the vertices its bones carry most
+  let fitted = {};
+  if (fit) {
+    const owner = new Map(); segs.forEach((s, k) => s.bones.forEach(b => owner.set(b, k)));
+    const d = segs.map(() => []);
+    const n = fit.positions.length / 3;
+    for (let v = 0; v < n; v++) {
+      let best = -1, bw = 0;
+      for (let k = 0; k < 4; k++) { const w = fit.skinWeight[v * 4 + k]; if (w > bw) { bw = w; best = fit.skinIndex[v * 4 + k]; } }
+      const k = owner.get(best); if (k == null) continue;
+      const s = segs[k], a = pt(s.a, W), b = pt(s.b, W), p = [fit.positions[v * 3], fit.positions[v * 3 + 1], fit.positions[v * 3 + 2]];
+      const ab = sub(b, a), u = dot(sub(p, a), ab) / (dot(ab, ab) || 1);
+      if (u < 0.05 || u > 0.95) continue;                                // (the ends: where the next segment takes over)
+      d[k].push(dist(p, add(a, scale(ab, u))));
+    }
+    segs.forEach((s, k) => { if (d[k].length > 8) { d[k].sort((x, y) => x - y); fitted[s.name] = d[k][Math.floor(d[k].length * percentile)]; } });
+  }
+  const base = n => n.replace(/[LR]$/, '');
+  const caps = segs.map(s => ({ name: s.name, a: s.a, b: s.b, side: s.side ?? null, group: s.group, r: (radii[s.name] ?? radii[base(s.name)] ?? fitted[s.name] ?? DEFAULT_R[base(s.name)] ?? 0.04) * scaleR }));
+  const idx = new Map(caps.map((c, i) => [c.name, i])), adj = new Set();
+  for (const [x, y] of ADJ) if (idx.has(x) && idx.has(y)) { adj.add(`${idx.get(x)}|${idx.get(y)}`); adj.add(`${idx.get(y)}|${idx.get(x)}`); }
+  const pairs = [];
+  for (let i = 0; i < caps.length; i++) for (let j = i + 1; j < caps.length; j++) if (!adj.has(`${i}|${j}`)) pairs.push([i, j]);
+  return { caps, pairs, index: idx };
+}
+export function posed(C, world) {
+  return C.caps.map(c => ({ name: c.name, a: add(world.pos[c.a.bone], qrot(world.rot[c.a.bone], c.a.at)), b: add(world.pos[c.b.bone], qrot(world.rot[c.b.bone], c.b.at)), r: c.r, group: c.group, side: c.side }));
+}
+// the closest points of two segments (Ericson, Real-Time Collision Detection 5.1.9)
+export function segSeg(p1, q1, p2, q2) {
+  const d1 = sub(q1, p1), d2 = sub(q2, p2), r = sub(p1, p2), a = dot(d1, d1), e = dot(d2, d2), f = dot(d2, r);
+  let s, t;
+  if (a <= 1e-12 && e <= 1e-12) { s = 0; t = 0; }
+  else if (a <= 1e-12) { s = 0; t = clamp(f / e, 0, 1); }
+  else {
+    const c = dot(d1, r);
+    if (e <= 1e-12) { t = 0; s = clamp(-c / a, 0, 1); }
+    else {
+      const b = dot(d1, d2), den = a * e - b * b;
+      s = den > 1e-12 ? clamp((b * f - c * e) / den, 0, 1) : 0;
+      t = (b * s + f) / e;
+      if (t < 0) { t = 0; s = clamp(-c / a, 0, 1); } else if (t > 1) { t = 1; s = clamp((b - c) / a, 0, 1); }
+    }
+  }
+  const c1 = add(p1, scale(d1, s)), c2 = add(p2, scale(d2, t));
+  return { c1, c2, d: dist(c1, c2), s, t };
+}
+export function penetrations(C, world, { only = null, limit = 0, P = null } = {}) {
+  const ps = P ?? posed(C, world), out = [];
+  for (const [i, j] of C.pairs) {
+    if (only && !only.has(i) && !only.has(j)) continue;
+    const A = ps[i], B = ps[j], q = segSeg(A.a, A.b, B.a, B.b), depth = A.r + B.r - q.d;
+    if (depth > limit) { const n = q.d > 1e-9 ? scale(sub(q.c1, q.c2), 1 / q.d) : [0, 1, 0]; out.push({ a: A.name, b: B.name, i, j, depth, normal: n, pa: q.c1, pb: q.c2 }); }
+  }
+  return out;
+}
+
+// world positions and rotations from local quaternions (each in its parent's frame; the root's in the model's) and the
+// root bone's position: what a clip's sampler gives
+export function worldFromLocal(rig, quats, root) {
+  const n = rig.count, pos = new Array(n), rot = new Array(n);
+  for (let i = 0; i < n; i++) {
+    const b = rig.bones[i], q = [quats[i * 4], quats[i * 4 + 1], quats[i * 4 + 2], quats[i * 4 + 3]];
+    if (b.parent < 0) { pos[i] = [root[0], root[1], root[2]]; rot[i] = q; continue; }
+    const pr = rot[b.parent];
+    pos[i] = add(pos[b.parent], qrot(pr, b.restLocalPos)); rot[i] = qmul(pr, q);
+  }
+  return { pos, rot };
+}
+// a baked clip checked for the body passing through itself: at every step and halfway between (where playback blends),
+// each pair's worst depth and when; `allow`: names of pairs ('handL|thighL') given a larger limit ({ pair: metres })
+export function clipPenetration(rig, C, sampleAt, { t0 = 0, t1 = 1, step = 1 / 30, limit = 0.005, allow = {} } = {}) {
+  const quats = new Float32Array(rig.count * 4), root = new Float32Array(3), worst = new Map();
+  let frames = 0, max = 0, over = 0;
+  for (let t = t0; t <= t1 + 1e-9; t += step / 2) {
+    sampleAt(t, quats, root);
+    const w = worldFromLocal(rig, quats, root);
+    for (const p of penetrations(C, w, { limit: 0 })) {
+      const key = `${p.a}|${p.b}`, lim = allow[key] ?? allow[`${p.b}|${p.a}`] ?? limit, ex = p.depth - lim;
+      const cur = worst.get(key);
+      if (!cur || p.depth > cur.depth) worst.set(key, { pair: key, depth: +p.depth.toFixed(4), t: +t.toFixed(3), limit: lim, frames: (cur?.frames ?? 0) });
+      if (ex > 0) { worst.get(key).frames++; over++; max = Math.max(max, ex); }
+    }
+    frames++;
+  }
+  const list = [...worst.values()].sort((a, b) => (b.depth - b.limit) - (a.depth - a.limit));
+  return { samples: frames, overLimit: over, maxOver: +max.toFixed(4), worst: list };
+}
+
+// ---------------------------------------------------------------------------------------------- mass
+// segment masses as fractions of the body's, and where each one's centre lies from its proximal end (Winter,
+// Biomechanics and Motor Control of Human Movement, 2009, table 4.1, after Dempster)
+export const SEGMENT_MASS = { headNeck: [0.081, 1.0], trunk: [0.497, 0.5], upperArm: [0.028, 0.436], forearm: [0.016, 0.43], hand: [0.006, 0.506], thigh: [0.1, 0.433], shank: [0.0465, 0.433], foot: [0.0145, 0.5] };
+export function massCentre(rig, world) {
+  const R = rig.roles, P = i => world.pos[i];
+  let m = 0, c = [0, 0, 0];
+  const add_ = (frac, p) => { c = add(c, scale(p, frac)); m += frac; };
+  const at = (a, b, k) => lerp(a, b, k);
+  const hipMid = scale(add(P(R.sides.L.thigh), P(R.sides.R.thigh)), 0.5), shMid = scale(add(P(R.sides.L.upperarm), P(R.sides.R.upperarm)), 0.5);
+  add_(SEGMENT_MASS.trunk[0], at(hipMid, shMid, SEGMENT_MASS.trunk[1]));
+  const head = R.head >= 0 ? add(P(R.head), qrot(world.rot[R.head], [0, rig.bones[R.head].length * 0.3, 0])) : shMid;
+  add_(SEGMENT_MASS.headNeck[0], head);
+  for (const s of ['L', 'R']) {
+    const S = R.sides[s], toe = S.toes.filter(i => i >= 0);
+    add_(SEGMENT_MASS.upperArm[0], at(P(S.upperarm), P(S.forearm), SEGMENT_MASS.upperArm[1]));
+    add_(SEGMENT_MASS.forearm[0], at(P(S.forearm), P(S.hand), SEGMENT_MASS.forearm[1]));
+    add_(SEGMENT_MASS.hand[0], add(P(S.hand), qrot(world.rot[S.hand], [0, 0.05, 0])));
+    add_(SEGMENT_MASS.thigh[0], at(P(S.thigh), P(S.shin), SEGMENT_MASS.thigh[1]));
+    add_(SEGMENT_MASS.shank[0], at(P(S.shin), P(S.foot), SEGMENT_MASS.shank[1]));
+    add_(SEGMENT_MASS.foot[0], toe.length ? at(P(S.foot), P(toe[Math.floor(toe.length / 2)]), 0.5) : P(S.foot));
+  }
+  return scale(c, 1 / m);
+}
+// a convex hull of points on the ground (x, z), and how far inside it a point lies (negative: outside)
+export function supportHull(points) {
+  const p = points.map(q => [q[0], q[2]]).sort((a, b) => a[0] - b[0] || a[1] - b[1]);
+  if (p.length < 3) return p;
+  const cr = (o, a, b) => (a[0] - o[0]) * (b[1] - o[1]) - (a[1] - o[1]) * (b[0] - o[0]);
+  const lo = [], hi = [];
+  for (const q of p) { while (lo.length >= 2 && cr(lo[lo.length - 2], lo[lo.length - 1], q) <= 0) lo.pop(); lo.push(q); }
+  for (const q of p.slice().reverse()) { while (hi.length >= 2 && cr(hi[hi.length - 2], hi[hi.length - 1], q) <= 0) hi.pop(); hi.push(q); }
+  return lo.slice(0, -1).concat(hi.slice(0, -1));
+}
+export function insideHull(hull, p) {
+  const x = p[0], z = p[2];
+  if (hull.length < 3) { let d = Infinity; for (let i = 0; i < hull.length; i++) { const a = hull[i], b = hull[(i + 1) % hull.length]; d = Math.min(d, segDist2(a, b, x, z)); } return -d; }
+  let inside = true, d = Infinity;
+  for (let i = 0; i < hull.length; i++) {
+    const a = hull[i], b = hull[(i + 1) % hull.length];
+    if ((b[0] - a[0]) * (z - a[1]) - (b[1] - a[1]) * (x - a[0]) < 0) inside = false;
+    d = Math.min(d, segDist2(a, b, x, z));
+  }
+  return inside ? d : -d;
+}
+function segDist2(a, b, x, z) { const dx = b[0] - a[0], dz = b[1] - a[1], u = clamp(((x - a[0]) * dx + (z - a[1]) * dz) / (dx * dx + dz * dz || 1), 0, 1); return Math.hypot(x - a[0] - dx * u, z - a[1] - dz * u); }
+void length;

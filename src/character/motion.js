@@ -23,6 +23,7 @@ import { fk, restPose, fromAngles, limitJoint, tailOf } from './rig.js';
 import { solveLimb, setChain, lookAt, solveDLS } from './ik.js';
 import { gripOffset, gripPose, applyGrip } from './hand.js';
 import { planGait, gaitAt } from './gait.js';
+import * as Seat from './seat.js';
 
 const D2R = Math.PI / 180;
 const hash = (n) => { let x = Math.sin(n * 127.1 + 311.7) * 43758.5453; return x - Math.floor(x); };
@@ -131,12 +132,31 @@ export function createPerformer(rig, { actor = 'actor', actions, ground = () => 
   let cur = posture('stand', { base: G([p0[0], 0, p0[1]]), yaw: yawOf(f0), dims });
   if (!start && first?.kind === 'sit') cur = posture('sit', { base: G([first.target.at[0], 0, first.target.at[2]]), yaw: yawOf(first.target.facing), dims, opts: { at: first.target.at } });
   const segs = [];
-  for (const a of acts) {
-    const s = makeSegment(a, cur);
+  for (const [i, a] of acts.entries()) {
+    const s = makeSegment(a, cur, acts[i + 1]);
     s.prev = segs[segs.length - 1] ?? null; if (s.prev) s.prev.next = s;
+    // (getting ready to stand: the last second seated draws the feet back and the bottom forward)
+    if (s.prepared && s.prev) prepareTail(s.prev, s);
     segs.push(s); cur = s.end;
   }
-  function makeSegment(a, start) {
+  function prepareTail(p, s) {
+    const orig = p.at, T1 = p.a.t1, T0 = Math.max(p.a.t0 + (p.kind === 'sit' && p.chair ? (p.a.t1 - p.a.t0) * 0.9 : 0), T1 - 1.0);
+    p.prepT0 = T0; p.prepUseArms = s.useArms; p.prepChair = s.chair;
+    p.at = t => {
+      const b = orig(t); if (t < T0) return b;
+      const u = clamp((t - T0) / Math.max(1e-3, T1 - T0), 0, 1), e = smoother(u), q = cloneState(b), P = s.prepared;
+      q.pelvis = lerp(b.pelvis, P.pelvis, e); q.pelvisPitch = b.pelvisPitch + (P.pelvisPitch - b.pelvisPitch) * e;
+      for (const k of ['flex', 'twist', 'side']) q.spine[k] = b.spine[k] + (P.spine[k] - b.spine[k]) * e;
+      q.neckFlex = b.neckFlex + (P.neckFlex - b.neckFlex) * e;
+      // (the feet drawn back one after the other, sliding a little off the ground)
+      for (const [h, u0] of [['L', 0.05], ['R', 0.4]]) {
+        const w = smooth((u - u0) / 0.45), A = b.feet[h], B = P.feet[h];
+        q.feet[h] = { pos: lerp(A.pos, B.pos, w), yaw: lerpAng(A.yaw ?? b.yaw, B.yaw ?? b.yaw, w), heel: 0, lift: Math.sin(Math.PI * clamp((u - u0) / 0.45, 0, 1)) * 0.02, planted: w <= 0 || w >= 1 };
+      }
+      return q;
+    };
+  }
+  function makeSegment(a, start, next = null) {
     const T = a.target ?? {}, d = a.t1 - a.t0;
     const seg = { a, start, end: start, kind: a.kind };
     switch (a.kind) {
@@ -161,7 +181,14 @@ export function createPerformer(rig, { actor = 'actor', actions, ground = () => 
         break;
       }
       case 'turn': {
-        const yaw1 = yawOf(T.facing);
+        let yaw1 = yawOf(T.facing);
+        // (turning to a chair before sitting in it: half of the way round to the seat's facing here, the rest while
+        // stepping back to it, so the sitter backs into the seat)
+        if (next?.kind === 'sit' && next.target?.at && next.target?.facing) {
+          const sy = yawOf(next.target.facing); let dT = angDiff(sy, start.yaw);
+          if (Math.abs(dT) > 2.7) dT = (hash(seed * 5 + a.t0) < 0.5 ? 1 : -1) * Math.abs(dT);
+          yaw1 = start.yaw + dT / 2;
+        }
         const end = posture('stand', { base: start.base, yaw: yaw1, dims });
         seg.end = end; seg.at = t => turnState(start, end, (t - a.t0) / d, dims);
         break;
@@ -173,10 +200,33 @@ export function createPerformer(rig, { actor = 'actor', actions, ground = () => 
         if (a.kind === 'sit') { const base = G([T.at[0] + T.facing[0] * 0.14, 0, T.at[2] + T.facing[1] * 0.14]); end = posture('sit', { base, yaw: yawOf(T.facing), dims, opts: { at: T.at } }); }
         else end = posture(a.kind, { base: start.base, yaw: start.yaw, dims, opts: { knee: T.knee ?? 'R' } });
         if (start.kind === end.kind && a.kind === 'sit') { seg.end = start; seg.at = () => start; break; }
+        if (a.kind === 'sit') {
+          // sitting down into a chair: a step back, a reach for the armrests, the trunk forward as the hips go down,
+          // the seat taken gently, then back into it (daedala/character/seat)
+          const chair = Seat.chairOf({ at: T.at, facing: T.facing, armrest: T.armrest ?? null });
+          end.chair = chair; end.feet.L.pos[1] = G(end.feet.L.pos)[1]; end.feet.R.pos[1] = G(end.feet.R.pos)[1];
+          const prepared = Seat.prepareRise(end, dims, chair);
+          for (const h of ['L', 'R']) prepared.feet[h].pos = G(prepared.feet[h].pos);
+          seg.chair = chair; seg.useArms = !!chair.grips && hash(seed * 13 + a.t0) < 0.65; seg.end = end;
+          seg.at = t => Seat.sitState(start, end, (t - a.t0) / d, dims, prepared);
+          break;
+        }
         seg.end = end; seg.at = t => transitionState(start, end, (t - a.t0) / d, dims);
         break;
       }
       case 'stand': {
+        if (start.kind === 'sit' && start.chair) {
+          // standing up out of a chair: prepared in the last moments seated (the feet drawn back, the bottom forward,
+          // the hands to the armrests or the thighs), then the four phases (daedala/character/seat)
+          const prepared = Seat.prepareRise(start, dims, start.chair);
+          for (const h of ['L', 'R']) prepared.feet[h].pos = G(prepared.feet[h].pos);
+          const mid = scale(add(prepared.feet.L.pos, prepared.feet.R.pos), 0.5);
+          const end = posture('stand', { base: G(mid), yaw: start.yaw, dims });
+          end.feet.L = { ...prepared.feet.L }; end.feet.R = { ...prepared.feet.R };
+          seg.prepared = prepared; seg.chair = start.chair; seg.useArms = !!start.chair.grips && hash(seed * 17 + a.t0) < 0.6; seg.end = end;
+          seg.at = t => Seat.riseState(prepared, end, (t - a.t0) / d, dims);
+          break;
+        }
         let base = start.base;
         if (start.kind === 'sit') base = add(start.base, scale(fwdOf(start.yaw), 0.16));
         const end = posture('stand', { base, yaw: start.yaw, dims });
@@ -192,6 +242,14 @@ export function createPerformer(rig, { actor = 'actor', actions, ground = () => 
   // returns { L, R: { pos, rot, w, grip, gripW } | null } (null: the hand is free: carrying or relaxed decides)
   function handWork(seg, t, frame) {
     const a = seg.a, T = a.target ?? {}, u = clamp((t - a.t0) / (a.t1 - a.t0), 0, 1), out = {};
+    if (seg.prepT0 != null && t >= seg.prepT0) {
+      // getting ready to stand: the hands go to the armrests (or the thighs) in the last moments seated
+      const v = smooth((t - seg.prepT0) / Math.max(1e-3, (a.t1 - seg.prepT0) * 0.8));
+      for (const h of ['L', 'R']) {
+        const H = Seat.hands(seg.prepChair, 'rise', 0, h, frame, { useArms: seg.prepUseArms });
+        if (H) out[h] = { pos: lerp(frame.restHand[h].pos, H.pos, v), rot: qslerp(frame.restHand[h].rot, gripRot(h, frame, seg.prepUseArms), v), w: 1, grip: gripPose(rig, h, { kind: seg.prepUseArms ? 'power' : 'relaxed', radius: 0.012 }), gripW: v, prep: true, noReach: true };
+      }
+    }
     const shoulderMid = frame.chest;
     const fwd = fwdOf(frame.state.yaw), right = rightOf(frame.state.yaw);
     const ease = (x, a0, a1) => smoother((x - a0) / (a1 - a0));
@@ -324,6 +382,15 @@ export function createPerformer(rig, { actor = 'actor', actions, ground = () => 
         }
         break;
       }
+      case 'sit': case 'stand': {
+        // into or out of a chair: the hands on the armrests (or the thighs) while they help carry the weight
+        if (!seg.chair || (a.kind === 'sit' && !T.at) || (a.kind === 'stand' && !seg.prepared)) break;
+        for (const h of ['L', 'R']) {
+          const H = Seat.hands(seg.chair, a.kind === 'stand' ? 'rise' : 'sit', u, h, frame, { useArms: seg.useArms });
+          if (H) out[h] = { pos: H.pos, rot: qslerp(frame.restHand[h].rot, gripRot(h, frame, seg.useArms), H.w), w: 1, grip: gripPose(rig, h, { kind: seg.useArms ? 'power' : 'relaxed', radius: 0.012 }), gripW: H.w, noReach: true };
+        }
+        break;
+      }
       case 'stretch': {
         // both arms up over the head, palms in, held a breath, and down again (sitting or standing)
         const k = ease(u, 0.05, 0.35) * (1 - ease(u, 0.65, 0.95));
@@ -396,6 +463,11 @@ export function createPerformer(rig, { actor = 'actor', actions, ground = () => 
     return out;
   }
 
+  // a hand on an armrest (palm down round it, fingers forward and a little in) or flat on a thigh
+  function gripRot(h, frame, onArm) {
+    const f = fwdOf(frame.state.yaw), r = rightOf(frame.state.yaw), sg = h === 'L' ? -1 : 1;
+    return handRot(h, normalize(add(f, add(scale(r, -sg * 0.25), [0, onArm ? -0.15 : -0.3, 0]))), [0, -1, 0], frame);
+  }
   const gripCache = new Map();
   function gripFor(h, o, { at = 0, twist = 0 } = {}) {
     const r = clamp((o.diameter ?? 0.03) / 2, 0.004, 0.06), kind = 'power';
@@ -451,6 +523,27 @@ export function createPerformer(rig, { actor = 'actor', actions, ground = () => 
     return best;
   }
 
+  // ---------------------------------------------------------------------------------------------- the gaze
+  // eyes and head chasing what is looked at: the eyes by a fast step (a saccade, about 60 ms), the head by a critically
+  // damped spring whose time grows with how far it has to turn; both kept between frames (run() goes in order)
+  const gaze = { eye: null, head: null, hv: [0, 0, 0], w: 1, t: -Infinity };
+  function gazeStep(look, w, t, dt, world) {
+    const eyeMid = world.pos[R.head];
+    if (!gaze.head || t - gaze.t > 0.5) { gaze.eye = look.slice(); gaze.head = look.slice(); gaze.hv = [0, 0, 0]; gaze.w = w; }
+    else {
+      gaze.eye = lerp(gaze.eye, look, 1 - Math.exp(-dt / 0.03));
+      // (the turn still to go, as an angle from the eyes: a bigger turn is slower)
+      const a = Math.acos(clamp(dot(normalize(sub(gaze.head, eyeMid)), normalize(sub(look, eyeMid))), -1, 1));
+      const T = 0.16 + 0.22 * Math.min(1, a / 1.5), om = 1 / T;
+      // (critically damped: x'' = om^2 (target - x) - 2 om x')
+      const acc = sub(scale(sub(look, gaze.head), om * om), scale(gaze.hv, 2 * om));
+      gaze.hv = add(gaze.hv, scale(acc, dt)); gaze.head = add(gaze.head, scale(gaze.hv, dt));
+      gaze.w += (w - gaze.w) * (1 - Math.exp(-dt / 0.3));
+    }
+    gaze.t = t;
+    return { eye: gaze.eye, head: gaze.head, w: gaze.w };
+  }
+
   // ---------------------------------------------------------------------------------------------- solving a frame
   let prevSpineAdj = [0, 0, 0, 0, 0, 0];
   const handNow = { L: null, R: null };
@@ -478,7 +571,7 @@ export function createPerformer(rig, { actor = 'actor', actions, ground = () => 
     let world = fk(rig, pose);
     const S = R.sides;
     const frame = {
-      state: s, chest: scale(add(world.pos[S.L.upperarm], world.pos[S.R.upperarm]), 0.5),
+      state: s, world, roles: R, chest: scale(add(world.pos[S.L.upperarm], world.pos[S.R.upperarm]), 0.5),
       shoulder: { L: world.pos[S.L.upperarm], R: world.pos[S.R.upperarm] }, restHand: {}, handNow, pose, forkPose: null, foodPose: null, mouth: extra.mouthAt?.(world, rig) ?? null, meet: extra.meet,
     };
     for (const h of ['L', 'R']) {
@@ -521,7 +614,7 @@ export function createPerformer(rig, { actor = 'actor', actions, ground = () => 
     // (the feet stay where they stand: a pelvis that would take a hip out of its foot's reach, or crush its knee past
     // its bend, is penalised)
     const ankles = {}; for (const h of ['L', 'R']) if (s.feet[h]) ankles[h] = footTarget(s.feet[h], h, s).pos;
-    const maxLeg = dims.leg * 0.995, minLeg = Math.sqrt(dims.thigh ** 2 + dims.shin ** 2 - 2 * dims.thigh * dims.shin * Math.cos(32 * D2R)) + 0.02;
+    const maxLeg = Math.sqrt(dims.thigh ** 2 + dims.shin ** 2 + 2 * dims.thigh * dims.shin * Math.cos(4.5 * D2R)), minLeg = Math.sqrt(dims.thigh ** 2 + dims.shin ** 2 - 2 * dims.thigh * dims.shin * Math.cos(32 * D2R)) + 0.02;
     const low = s.kind === 'kneel' || s.kind === 'crouch';
     // (blowing at the base of the fire, or shielding a match at the tinder, the face goes low; otherwise no lower than
     // half a metre)
@@ -548,7 +641,7 @@ export function createPerformer(rig, { actor = 'actor', actions, ground = () => 
       return res;
     };
     // (nothing to reach for: the adjustment eases back to the posture's own, at the body's pace, without a solve)
-    const reaching = ['L', 'R'].some(h => !targets[h].relaxed && (targets[h].w ?? 1) >= 1 && dist(world.pos[S[h].upperarm], targets[h].pos) > dims.arm * 0.8);
+    const reaching = ['L', 'R'].some(h => !targets[h].relaxed && !targets[h].noReach && (targets[h].w ?? 1) >= 1 && dist(world.pos[S[h].upperarm], targets[h].pos) > dims.arm * 0.8);
     if (!reaching) {
       const dt = 1 / (extra.fps ?? 30), lim = [1, 1, 1, 1, 0.3, 0.3].map(v => v * dt);
       prevSpineAdj = prevSpineAdj.map((v, i) => v - clamp(v, -lim[i], lim[i]));
@@ -595,9 +688,14 @@ export function createPerformer(rig, { actor = 'actor', actions, ground = () => 
       if (T.grip) applyGrip(rig, pose, h, T.grip, T.gripW ?? 1);
       handsInfo[h] = { target: T, error: r.error };
     }
-    // the head: what to look at (the action's object, else the state's), with small saccades; the eyes blink
+    // the head: what to look at (the action's object, else the state's), with small saccades; the eyes jump to a new
+    // target within a few frames and the head follows it more slowly (it lags the eyes by a quarter second or so, more
+    // for a big turn), so a look leads every turn; the eyes blink
     const look = extra.look;
-    if (look) lookAt(rig, pose, add(look, [noise1(t * 0.7, seed + 3) * 0.02, noise1(t * 0.6, seed + 4) * 0.015, 0]), { weight: extra.lookW ?? 1 });
+    if (look) {
+      const g = gazeStep(look, extra.lookW ?? 1, t, 1 / (extra.fps ?? 30), world);
+      lookAt(rig, pose, g.head, { weight: g.w, eyePoint: add(g.eye, [noise1(t * 0.7, seed + 3) * 0.02, noise1(t * 0.6, seed + 4) * 0.015, 0]) });
+    }
     face(pose, t, extra);
     world = fk(rig, pose);
     return { pose, world, targets, work, feetInfo, handsInfo, state: s };

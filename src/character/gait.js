@@ -57,6 +57,8 @@ const NORM_TO = GAIT_NORMS.toeOff;
 // the pelvis's forward tilt in standing that the hip angle is measured from (the thigh's angle from vertical is the hip
 // flexion less this)
 const TILT0 = 9;
+// how far the toes bend up before the foot rolls onto their tips (degrees)
+const TOE_MAX = 32;
 
 const fwdOf = yaw => [Math.sin(yaw), 0, Math.cos(yaw)];
 const rightOf = yaw => [-Math.cos(yaw), 0, Math.sin(yaw)];
@@ -143,7 +145,7 @@ export function planGait(path, from, t0, t1, dims, { seed = 1, ground = () => 0,
   for (let i = 0; i < falls.length; i++) {
     const f = falls[i];
     if (f.closing) keys.push([f.tHS, L]);
-    else { const back = i === 0 ? 0 : falls[i - 1].s; keys.push([f.tHS, Math.min(L, back + 0.55 * (f.s - back))]); }
+    else { const back = i === 0 ? 0 : falls[i - 1].s; keys.push([f.tHS, Math.min(L, back + (i < 2 ? 0.47 : 0.55) * (f.s - back))]); }
   }
   keys.push([t1, L]);
   const sAt = monotone(keys);
@@ -236,7 +238,9 @@ function pelvisXZ(plan, t) {
       break;
     }
   }
-  return { s, p: add(sp.p, scale(rightOf(yaw), lat)), yaw, lat };
+  // (the hips, not the pelvis bone's head behind them, are what the steps are spaced about)
+  const back = scale(fwdOf(yaw), -plan.dims.hipOff[2] * envelope(plan, t));
+  return { s, p: add(add(sp.p, scale(rightOf(yaw), lat)), back), yaw, lat };
 }
 function envelope(plan, t) { return smooth((t - plan.t0) / 0.45) * (1 - smooth((t - (plan.t1 - 0.35)) / 0.35)); }
 
@@ -257,12 +261,18 @@ function stanceFoot(plan, foot, ph, startFoot) {
   if (ph.final) p = Math.max(0, p) * (1 - smooth(ph.phi / 0.12));
   const pitch = (p + slope) * D2R;
   const yq = yawQ(yaw), Rp = qaxis([1, 0, 0], -pitch);
-  let ankle, contact;
+  let ankle, contact, toeBend = 0;
   if (p >= 0) { contact = heel; ankle = add(heel, qrot(yq, qrot(Rp, [0, dims.ankleH, dims.heelBack]))); }
-  else { contact = ball; ankle = add(ball, qrot(yq, qrot(Rp, [0, dims.ankleH, -dims.ballFwd]))); }
-  // (on the flat, the ankle over the point between heel and ball at the slope)
+  else if (p >= -TOE_MAX) { contact = ball; ankle = add(ball, qrot(yq, qrot(Rp, [0, dims.ankleH, -dims.ballFwd]))); toeBend = -p * D2R; }
+  else {
+    // the toe rocker: past the toes' bend the foot turns on the tips of its toes (the ball rising off the ground)
+    const lt = Math.max(0.03, dims.toeFwd - dims.ballFwd), tip = add(ball, scale(f, lt)); tip[1] = G(tip[0], tip[2]);
+    const pt = (p + TOE_MAX + slope) * D2R;
+    const b2 = add(tip, qrot(yq, qrot(qaxis([1, 0, 0], -pt), [0, 0, -lt])));
+    contact = tip; ankle = add(b2, qrot(yq, qrot(Rp, [0, dims.ankleH, -dims.ballFwd]))); toeBend = TOE_MAX * D2R;
+  }
   const rot = qnorm(qmul(yq, qmul(Rp, dims.restFoot[foot])));
-  return { pos: land.pos, yaw, ankle, rot, planted: true, contact, contactLocal: p >= 0 ? 'heel' : 'ball', toeBend: p < 0 ? -p * D2R : 0, pitch };
+  return { pos: land.pos, yaw, ankle, rot, planted: true, contact, toeBend, pitch };
 }
 // the hips' height that gives the standing knees the curve's bend, weighted by how much each foot carries
 function pelvisHeight(plan, t, rootXZ, rot, feetSt) {
@@ -274,9 +284,9 @@ function pelvisHeight(plan, t, rootXZ, rot, feetSt) {
     const hip = add(rootXZ, hipOff), h = Math.hypot(hip[0] - F.ankle[0], hip[2] - F.ankle[2]);
     const k = (4 + (F.knee - 4) * F.g) * D2R, d = Math.sqrt(l1 * l1 + l2 * l2 + 2 * l1 * l2 * Math.cos(k));
     const y = F.ankle[1] + Math.sqrt(Math.max(0, d * d - h * h)) - hipOff[1];
-    const dMax = (l1 + l2) * 0.993, yMax = F.ankle[1] + Math.sqrt(Math.max(0, dMax * dMax - h * h)) - hipOff[1];
+    const dMax = Math.sqrt(l1 * l1 + l2 * l2 + 2 * l1 * l2 * Math.cos(4.5 * D2R)), yMax = F.ankle[1] + Math.sqrt(Math.max(0, dMax * dMax - h * h)) - hipOff[1];
     cap = Math.min(cap, yMax);
-    ys += y * F.load; ws += F.load;
+    const wt = Math.sqrt(F.load); ys += y * wt; ws += wt;
   }
   return Math.min(ws > 0 ? ys / ws : rootXZ[1], cap);
 }
@@ -303,49 +313,46 @@ function loads(plan, t) {
   return { L: clamp(wL, 0, 1), R: clamp(1 - wL, 0, 1) };
 }
 
-export function gaitAt(plan, t) {
-  const dims = plan.dims, env = envelope(plan, t);
-  const P = pelvisXZ(plan, t), yaw = P.yaw;
+// the pelvis at t: along and across the path, turned, and at the height the standing legs give it (the same for the
+// state and for a swing's ends, so a foot lands exactly where it was meant to)
+function rootAt(plan, t) {
+  const env = envelope(plan, t), P = pelvisXZ(plan, t), yaw = P.yaw;
   const phL = footPhase(plan, 'L', t), phR = footPhase(plan, 'R', t), ph = { L: phL, R: phR };
-  // the pelvis's turns from the left leg's phase (the right's is the same half a cycle on), scaled down at slow speed
-  const pa = env * clamp(0.5 + 0.5 * plan.vRel, 0.5, 1);
-  const phiL = toNorm(phL.phi, plan.beta);
+  // the pelvis's turns from the left leg's phase (the right's is the same half a cycle on), less at slow speed
+  const pa = env * clamp(0.5 + 0.5 * plan.vRel, 0.5, 1), phiL = toNorm(phL.phi, plan.beta);
   const rotL = norm('pelvisRotation', phiL) * pa, obL = norm('pelvisObliquity', phiL) * pa, tilt = norm('pelvisTilt', phiL) * pa;
   const pelvisYaw = -rotL * D2R, pelvisRoll = obL * D2R, pelvisPitch = (2 + tilt) * D2R * env;
   const rot = qnorm(qmul(yawQ(yaw + pelvisYaw), qmul(qaxis([1, 0, 0], pelvisPitch), qaxis([0, 0, 1], pelvisRoll))));
-  // the standing feet
-  const ld = loads(plan, t), feet = {}, st = {};
+  const ld = loads(plan, t), st = {};
   for (const foot of ['L', 'R']) {
-    const p = ph[foot];
-    if (p.stance) {
-      const F = stanceFoot(plan, foot, p, plan.from.feet[foot]);
-      F.knee = kneeCurve(plan, p.phi, p.land?.amp ?? 1); F.g = p.g; F.stance = true; F.load = ld[foot] + 1e-3;
-      feet[foot] = F; st[foot] = F;
-    }
+    const p = ph[foot]; if (!p.stance) continue;
+    const F = stanceFoot(plan, foot, p, plan.from.feet[foot]);
+    F.knee = kneeCurve(plan, p.phi, p.land?.amp ?? 1); F.g = p.g; F.stance = true; F.load = ld[foot] + 1e-3;
+    st[foot] = F;
   }
-  // the pelvis's height from the standing legs
-  const rootXZ = [P.p[0], 0, P.p[2]];
-  rootXZ[1] = pelvisHeight(plan, t, [rootXZ[0], 0, rootXZ[2]], rot, st);
+  const xz = [P.p[0], 0, P.p[2]];
+  xz[1] = pelvisHeight(plan, t, xz, rot, st);
   // (from the posture it stood in: eased over the first moments)
   const u0 = smooth((t - plan.t0) / Math.max(0.05, (plan.falls[0].tTO - plan.t0) * 0.9));
-  const root = plan.from.pelvis ? lerp(plan.from.pelvis, rootXZ, u0) : rootXZ;
+  const root = plan.from.pelvis ? lerp(plan.from.pelvis, xz, u0) : xz;
+  return { root, rot, yaw, P, ph, st, env, rotL, obL, pelvisYaw, pelvisRoll, pelvisPitch };
+}
+
+export function gaitAt(plan, t) {
+  const R = rootAt(plan, t), { root, rot, yaw, P, ph, env, rotL, obL } = R, feet = { ...R.st };
   // the swinging foot: the curves' hip and knee about the real hip, eased onto its lift-off and its footfall
-  for (const foot of ['L', 'R']) {
-    const p = ph[foot]; if (p.stance) continue;
-    const f = p.swing;
-    feet[foot] = swingFoot(plan, foot, f, t, root, rot, yaw);
-  }
-  // the thorax turns against the pelvis; the trunk leans a little into the walk and back as it stops
+  for (const foot of ['L', 'R']) if (!ph[foot].stance) feet[foot] = swingFoot(plan, foot, ph[foot].swing, t, root, rot, yaw);
+  // the thorax turns against the pelvis; the trunk leans a little into the walk, and back as it stops
   const fwdLean = 0.035 * env + 0.03 * Math.sin(Math.PI * clamp((t - plan.t0) / 0.6, 0, 1)) - 0.025 * Math.sin(Math.PI * clamp((t - (plan.t1 - 0.55)) / 0.55, 0, 1));
   const spine = { flex: fwdLean, twist: rotL * D2R * 1.55, side: -obL * D2R * 0.6 };
-  // the arms swing with the opposite leg: the shoulder's flexion and the elbow's from the curves, by this arm's own leg
+  // the arms swing with the opposite leg: the shoulder's and the elbow's flexion from the curves, by this arm's own leg
   const arms = {};
   for (const h of ['L', 'R']) {
     const phi = toNorm(ph[h].phi, plan.beta), a = plan.armA * env;
     arms[h] = { flex: (-4 + (norm('shoulder', phi) + 8) * a) * D2R, elbow: (14 + (norm('elbow', phi) - 14) * a) * D2R, abd: 9 * D2R };
   }
   const base = [P.p[0], plan.ground(P.p[0], P.p[2]), P.p[2]];
-  return { kind: 'stand', gait: true, base, yaw, pelvis: root, pelvisPitch, pelvisRoll, pelvisYaw, spine, neckFlex: 0, feet, knees: {}, kneeDown: null, arms, phase: { L: phL.phi, R: phR.phi } };
+  return { kind: 'stand', gait: true, base, yaw, pelvis: root, pelvisPitch: R.pelvisPitch, pelvisRoll: R.pelvisRoll, pelvisYaw: R.pelvisYaw, spine, neckFlex: 0, feet, knees: {}, kneeDown: null, arms, phase: { L: ph.L.phi, R: ph.R.phi } };
 }
 
 function swingFoot(plan, foot, f, t, root, rot, yaw) {
@@ -387,21 +394,11 @@ function swingEnds(plan, foot, f) {
   const dims = plan.dims, fy = f.yaw, ff = fwdOf(fy), heel = sub(f.pos, scale(ff, dims.heelBack)); heel[1] = plan.ground(heel[0], heel[2]);
   const p1 = Math.max(0, pitchCurve(plan, 0, f.amp));
   const landAnkle = add(heel, qrot(yawQ(fy), qrot(qaxis([1, 0, 0], -p1 * D2R), [0, dims.ankleH, dims.heelBack])));
-  const at = (tt) => { const P = pelvisXZ(plan, tt), st = {}; const ph = footPhase(plan, foot === 'L' ? 'R' : 'L', tt);
-    const o = foot === 'L' ? 'R' : 'L';
-    const rotL = env_rot(plan, tt);
-    if (ph.stance) { const F = stanceFoot(plan, o, ph, plan.from.feet[o]); F.knee = kneeCurve(plan, ph.phi, ph.land?.amp ?? 1); F.g = ph.g; F.stance = true; F.load = 1; st[o] = F; }
-    const y = pelvisHeight(plan, tt, [P.p[0], 0, P.p[2]], rotL.rot, st);
-    return { root: [P.p[0], y, P.p[2]], rot: rotL.rot, yaw: P.yaw }; };
+  const at = (tt) => rootAt(plan, tt);
   const A = at(f.tTO), B = at(f.tHS);
   const e0 = sub(before.ankle, swingFK(plan, foot, plan.beta, A.root, A.rot, A.yaw, f.amp));
   const e1 = sub(landAnkle, swingFK(plan, foot, 1, B.root, B.rot, B.yaw, f.amp));
   return { e0, e1, p0: before.pitch / D2R };
-}
-function env_rot(plan, t) {
-  const P = pelvisXZ(plan, t), env = envelope(plan, t), phL = footPhase(plan, 'L', t), pa = env * clamp(0.5 + 0.5 * plan.vRel, 0.5, 1), phiL = toNorm(phL.phi, plan.beta);
-  const rotL = norm('pelvisRotation', phiL) * pa, obL = norm('pelvisObliquity', phiL) * pa, tilt = norm('pelvisTilt', phiL) * pa;
-  return { rot: qnorm(qmul(yawQ(P.yaw - rotL * D2R), qmul(qaxis([1, 0, 0], (2 + tilt) * D2R * env), qaxis([0, 0, 1], obL * D2R)))) };
 }
 function gaitStanceAt(plan, foot, t) { const ph = footPhase(plan, foot, t); return stanceFoot(plan, foot, { ...ph, stance: true }, plan.from.feet[foot]); }
 
@@ -411,7 +408,9 @@ function gaitStanceAt(plan, foot, t) { const ph = footPhase(plan, foot, t); retu
 const restCache = new WeakMap();
 function rawAngles(rig, world, rootRot) {
   const R = rig.roles, out = {};
-  const up = qrot(rootRot, [0, 1, 0]), fwd = qrot(rootRot, [0, 0, 1]), lat = qrot(rootRot, [1, 0, 0]);
+  // (the heading's frame: the thigh's angle from the vertical, as the gait's own model has it; the hip angle is that
+  // plus the pelvis's standing tilt)
+  const f0 = qrot(rootRot, [0, 0, 1]), fwd = normalize([f0[0], 0, f0[2]]), up = [0, 1, 0], lat = cross(up, fwd);
   const proj = v => normalize(sub(v, scale(lat, dot(v, lat))));
   for (const s of ['L', 'R']) {
     const S = R.sides[s], hip = world.pos[S.thigh], knee = world.pos[S.shin], ankle = world.pos[S.foot];
@@ -419,7 +418,9 @@ function rawAngles(rig, world, rootRot) {
     const ball = toes.length ? scale(toes.reduce((a, b) => add(a, b), [0, 0, 0]), 1 / toes.length) : add(ankle, fwd);
     const th = proj(sub(knee, hip)), sh = proj(sub(ankle, knee)), ft = proj(sub(ball, ankle));
     const ang = (a, b) => Math.atan2(dot(cross(a, b), lat), dot(a, b)) / D2R;
-    out[s] = { hip: Math.atan2(dot(th, fwd), -dot(th, up)) / D2R, knee: -ang(th, sh), ankle: ang(sh, ft) };
+    // (the knee's flexion from straight, in three dimensions: a hinge's angle, as the gait's legs are bent)
+    const kn = Math.acos(clamp(dot(normalize(sub(knee, hip)), normalize(sub(ankle, knee))), -1, 1)) / D2R;
+    out[s] = { hip: Math.atan2(dot(th, fwd), -dot(th, up)) / D2R + TILT0, knee: kn, ankle: ang(sh, ft) };
   }
   return out;
 }
@@ -427,7 +428,7 @@ export function gaitAngles(rig, world, rootRot) {
   let r0 = restCache.get(rig);
   if (!r0) { const p = restPose(rig); r0 = rawAngles(rig, fk(rig, p), p.root.rot); restCache.set(rig, r0); }
   const a = rawAngles(rig, world, rootRot), out = {};
-  for (const s of ['L', 'R']) out[s] = { hip: a[s].hip - r0[s].hip, knee: a[s].knee - r0[s].knee, ankle: -(a[s].ankle - r0[s].ankle) };
+  for (const s of ['L', 'R']) out[s] = { hip: a[s].hip, knee: a[s].knee, ankle: -(a[s].ankle - r0[s].ankle) };
   return out;
 }
 // mean curves of a walk's strides (each [{ phase, hip, knee, ankle }] sampled through one heel strike to the next)

@@ -303,7 +303,7 @@ export function dogGroom(p, n, tag = 0) {
   if (isHead) {
     // back from the nose over the head; down and back on the cheeks; round the eyes
     dir = [0, 0.08, -1]; len = 0.011; lift = 0.18; dens = 2.1;
-    if (z > 0.5) { len = z > 0.592 ? 0.0024 : 0.0058; lift = z > 0.592 ? 0.06 : 0.14; dens = 2.6; dir = [0, 0.15 * Math.sign(n[1] + 0.3), -1]; }
+    if (z > 0.5) { len = z > 0.598 ? 0 : z > 0.588 ? 0.0024 : 0.0058; lift = z > 0.588 ? 0.06 : 0.14; dens = 2.6; dir = [0, 0.15 * Math.sign(n[1] + 0.3), -1]; }
     else if (z > 0.465) { len = 0.0085; }
     if (ax > 0.03 && y < 0.73) { dir = [sg * 0.2, -0.45, -1]; len = z < 0.47 ? 0.018 : 0.01; }
     if (z < 0.43) { len = mixf(0.012, 0.03, sm(0.43, 0.38, z)); dir = [0, -0.3, -1]; }

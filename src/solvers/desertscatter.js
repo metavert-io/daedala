@@ -19,8 +19,8 @@ const smooth = (a, b, x) => { const t = Math.min(1, Math.max(0, (x - a) / (b - a
 // The species, biggest first. root: competition radius (m) at size 1; density: plants per square metre where the habitat
 // is perfect; habitat(env) -> 0..1. size: [min, max] of the plant's relative size drawn for it (1 the biggest variant).
 export const DESERT_SPECIES = {
-  mesquite: { root: 3.6, density: 1 / 42, size: [0.4, 1], habitat: e => smooth(0.4, 0.8, e.water) * (1 - e.wash) },
-  paloverde: { root: 2.8, density: 1 / 60, size: [0.35, 1], habitat: e => Math.max(smooth(0.3, 0.7, e.water) * (1 - e.wash), 0.22 * smooth(0.2, 0.6, e.rock + e.slope)) * (1 - 0.7 * e.wash) },
+  mesquite: { root: 4.2, density: 1 / 75, size: [0.4, 1], habitat: e => smooth(0.4, 0.8, e.water) * (1 - e.wash) },
+  paloverde: { root: 3.2, density: 1 / 100, size: [0.35, 1], habitat: e => Math.max(smooth(0.3, 0.7, e.water) * (1 - e.wash), 0.22 * smooth(0.2, 0.6, e.rock + e.slope)) * (1 - 0.7 * e.wash) },
   saguaro: { root: 1.6, density: 1 / 160, size: [0.05, 1], habitat: e => (0.35 + 0.65 * smooth(0.05, 0.4, e.slope + 0.5 * e.rock)) * (1 - e.wash) * (1 - smooth(0.65, 0.95, e.water)) },
   ocotillo: { root: 1.3, density: 1 / 90, size: [0.3, 1], habitat: e => smooth(0.25, 0.75, e.rock + e.slope) * (1 - e.wash) * (1 - smooth(0.5, 0.9, e.water)) },
   chainfruit: { root: 1.1, density: 1 / 1300, size: [0.3, 1], habitat: e => (1 - 0.6 * e.rock) * (1 - e.wash) * (1 - 0.7 * smooth(0.5, 0.9, e.water)) },

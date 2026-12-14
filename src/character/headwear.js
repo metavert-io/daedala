@@ -18,7 +18,9 @@
 //   mesh: { positions, normals, uvs (metres on the cloth), index, part (Uint8: the part's index into mesh.parts), seam
 //     (Float32 x 4: signed distance to a seam, along it, distance to the nearest edge, rows), stain (Float32: metres above
 //     the band's top on the crown, below 0 on the band and the sweatband, 1 elsewhere), parts (names), details (eyelets:
-//     [{ kind: 'eyelet', at, normal, r, part }]), inside(p, margin) -> p pushed inside the crown (for hair under it) }
+//     [{ kind: 'eyelet', at, normal, r, part }]), inside(p, margin) -> p pushed inside the crown (for hair under it),
+//     proxies: [{ name, a, b, r }] (capsules in the same rest space, for keeping hands and arms off it: the crown as one,
+//     a hat's brim as a ring of eight, a cap's bill as one), all from the same parameters as the mesh }
 const TAU = Math.PI * 2;
 const add = (a, b, k = 1) => [a[0] + b[0] * k, a[1] + b[1] * k, a[2] + b[2] * k];
 const sub = (a, b) => [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
@@ -193,7 +195,14 @@ export function capMesh(band, {
     const hh = Math.min(h, H - margin * 1.5), pE = pExp(th), s = Math.asin(Math.min(1, Math.pow(Math.max(0, hh / H), pE / 2))) / (Math.PI / 2), lim = Math.max(0.002, R(th) * prof(th, s).r - margin);
     return r > lim || hh < h ? add(add(band.centre, up, hh), hor, Math.min(1, lim / Math.max(r, 1e-6))) : p;
   };
-  return b.done(['crown', 'bill', 'under', 'button', 'strap'], { details, apex, inside, opening: { at: crownAt(Math.PI, (O.strap + O.height * 0.45) / H * 0.8), ...O } });
+  // (capsules for keeping hands off it: the crown, its axis from low in the band to under the button, as wide as the band
+  // is round on average; the bill along its middle)
+  const Ravg = [0, 1, 2, 3, 4, 5, 6, 7].reduce((a, k) => a + R(k / 8 * TAU), 0) / 8;
+  const proxies = [
+    { name: 'crown', a: add(band.centre, up, Math.min(0.02, H * 0.3)), b: add(band.centre, up, Math.max(H - Ravg * 0.8, H * 0.35)), r: Ravg * 0.92 },
+    { name: 'bill', a: billAt(-half * 0.6, 0.5, 0).p, b: billAt(half * 0.6, 0.5, 0).p, r: B.thickness / 2 + 0.012 },
+  ];
+  return b.done(['crown', 'bill', 'under', 'button', 'strap'], { details, apex, inside, proxies, opening: { at: crownAt(Math.PI, (O.strap + O.height * 0.45) / H * 0.8), ...O } });
 }
 
 // ---- the hat
@@ -267,5 +276,10 @@ export function hatMesh(band, {
     const hh = Math.min(h, height - C.depth - margin * 1.5), lim = R(th) + (R(th) * taper - R(th)) * Math.min(1, Math.max(0, hh) / Hw) - margin;
     return r > lim || hh < h ? add(add(band.centre, up, hh), hor, Math.min(1, lim / Math.max(r, 1e-6))) : p;
   };
-  return b.done(['felt', 'band', 'binding', 'sweatband'], { details: [], inside });
+  // (capsules for keeping hands off it: the crown as one, the brim as a ring of eight round its middle)
+  const Ravg = [0, 1, 2, 3, 4, 5, 6, 7].reduce((a, k) => a + R(k / 8 * TAU), 0) / 8;
+  const brimAt = th => { const { e } = band.frame(th), u = 0.55, front = Math.max(0, Math.cos(th)), back = Math.max(0, -Math.cos(th)); return add(add(band.centre, e, R(th) + u * Br.width), up, Br.curl * Math.sin(th) ** 2 * Math.pow(u, 1.7) - Br.dipFront * front * front * u - Br.dipBack * back * back * u); };
+  const proxies = [{ name: 'crown', a: add(band.centre, up, 0.02), b: add(band.centre, up, Math.max(0.03, height - Ravg * taper * 0.8)), r: Ravg * (1 + taper) / 2 }];
+  for (let k = 0; k < 8; k++) proxies.push({ name: `brim${k}`, a: brimAt(k / 8 * TAU), b: brimAt((k + 1) / 8 * TAU), r: Br.thickness / 2 + 0.005 });
+  return b.done(['felt', 'band', 'binding', 'sweatband'], { details: [], inside, proxies });
 }

@@ -135,6 +135,7 @@ test('a six-panel cap: parts, eyelets, an opening at the back, a crown over the 
   // (a point outside the crown is pulled in under it; one inside is left alone)
   const q = cap.inside([0.2, 1.8, 0.05]); assert.ok(Math.hypot(q[0], q[2] - 0.05) < 0.1);
   const r = cap.inside([0.01, 1.8, 0.05]); assert.deepEqual(r, [0.01, 1.8, 0.05]);
+  assert.deepEqual(cap.proxies.map(c => c.name), ['crown', 'bill']); assert.ok((cap.proxies[1].a[2] + cap.proxies[1].b[2]) / 2 > band.point(0)[2] - 0.01, 'the bill out in front');
 });
 
 test('a wide-brimmed hat: creased and pinched crown above the head, a brim curled up at the sides, a band and its stain line', () => {
@@ -158,6 +159,10 @@ test('a wide-brimmed hat: creased and pinched crown above the head, a brim curle
   assert.ok(sideY > frontY + 0.02, `curled: side ${sideY.toFixed(3)} front ${frontY.toFixed(3)}`);
   // (the stain line: 0 at the band's top, below it on the band and the sweatband)
   assert.ok(hat.stain.some(v => v < 0) && hat.stain.some(v => v > 0 && v < 0.02));
+  // (capsules for keeping hands off it: the crown and a ring of eight round the brim, each end a point near the mesh)
+  assert.equal(hat.proxies.length, 9); assert.ok(hat.proxies.every(c => c.r > 0 && c.a.length === 3 && !c.a.some(Number.isNaN)));
+  const near = q => { let d = Infinity; for (let i = 0; i < hat.vertices; i++) d = Math.min(d, Math.hypot(hat.positions[i * 3] - q[0], hat.positions[i * 3 + 1] - q[1], hat.positions[i * 3 + 2] - q[2])); return d; };
+  assert.ok(hat.proxies.filter(c => c.name.startsWith('brim')).every(c => near(c.a) < 0.01), 'the ring lies in the brim');
 });
 
 test('strand cards: an atlas of single hairs, cards lying along the flow, a ponytail and its tie', () => {

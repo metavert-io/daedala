@@ -177,6 +177,10 @@ may change the stable interface described in the README, and a patch version (0.
   `limits`; the plant and twig builders stop at `GEO_LIMITS.builder` points as they grow; the campfire, the hot dog, the
   performer and the clip recorder count their steps and frames; and a declared min and max is now enforced on lists of
   numbers and scales too, as on every other numeric setting. Past any of these the error is `over_limit`.
+- `createStarSky` bounds its options (`STAR_LIMITS`): `faint` up to magnitude 12 and a faint field of at most 2^20 stars
+  (give `faintCount`, or a brighter `faint`, past that), the dome's segments 3 to 256 a side, a finite latitude, sidereal
+  time and seed, a positive radius; `noiseVolume` takes a size up to 256 and a period up to 64, checked even once it is
+  made; the faint field's sampling loop is counted.
 
 ## [0.1.1] - 2026-12-13
 

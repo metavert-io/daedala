@@ -37,6 +37,13 @@ import {
   select, Discard, If, texture3D, mat3,
 } from 'three/tsl';
 import { BSC_COUNT, BSC_B64, NAMES, FIGURES } from './stars-bsc.js';
+import { loopGuard } from '../geo/limits.js';
+
+// What a sky may be asked for: the faint field to magnitude `faint` (12 is some 2.8 million stars, so a field of more
+// than `faintCount` is refused: give faintCount or a brighter limit), the dome's segments a side, the noise volume's
+// size and period. Each a finite, positive number within these.
+export const STAR_LIMITS = Object.freeze({ faint: 12, faintCount: 1 << 20, sphere: 256, noise: 256, noisePeriod: 64 });
+const whole = (x, lo, hi) => Number.isInteger(x) && x >= lo && x <= hi;
 
 export { NAMES as STAR_NAMES, FIGURES as CONSTELLATIONS };
 const D = Math.PI / 180;
@@ -141,6 +148,8 @@ const lane = (dl, db, a, b, w) => {
 // sky's dome costs a fifth as much); each octave is turned its own way so no lattice or repeat lines up
 let NOISE = null;
 export function noiseVolume(size = 96, period = 8) {
+  // (checked whether or not the volume is made already: size^3 bytes, period^3 gradients)
+  if (!whole(size, 2, STAR_LIMITS.noise) || !whole(period, 1, Math.min(size, STAR_LIMITS.noisePeriod))) throw new Error(`noiseVolume: size must be a whole number from 2 to STAR_LIMITS.noise (${STAR_LIMITS.noise}) and period from 1 to ${STAR_LIMITS.noisePeriod} (at most the size), got ${size} and ${period}`);
   if (NOISE) return NOISE;
   const R = rng(91), g = [];
   for (let i = 0; i < period * period * period; i++) { const z = 2 * R() - 1, ph = 2 * Math.PI * R(), r = Math.sqrt(1 - z * z); g.push([r * Math.cos(ph), r * Math.sin(ph), z]); }
@@ -275,7 +284,10 @@ function rng(seed) { let a = seed >>> 0; return () => { a = (a + 0x6d2b79f5) >>>
 function faintField(count, magMin, magMax, seed) {
   const R = rng(seed), dirs = new Float32Array(count * 3), mags = new Float32Array(count), bvs = new Float32Array(count);
   const kk = 0.46 * Math.LN10, e0 = Math.exp(kk * magMin), e1 = Math.exp(kk * magMax);
+  // (a candidate is kept at least one time in twelve: far fewer tries than this)
+  const guard = loopGuard('the faint stars', count * 64 + 1024);
   for (let n = 0; n < count;) {
+    guard();
     // uniform on the sphere (galactic), kept by the stars' density: more toward the plane and the bulge
     const z = 2 * R() - 1, phi = 2 * Math.PI * R(), s = Math.sqrt(1 - z * z), g = [s * Math.cos(phi), s * Math.sin(phi), z];
     const l = Math.atan2(g[1], g[0]) / D, b = Math.asin(z) / D;
@@ -294,6 +306,12 @@ function faintField(count, magMin, magMax, seed) {
 
 // ---------------------------------------------------------------- the sky
 export function createStarSky({ lat = 32, lst = 18, magLimit = 6.5, faint = 9, faintCount = null, radius = 100000, seed = 7, sphere = [96, 48] } = {}) {
+  const L = STAR_LIMITS, bad = msg => { throw new Error(`createStarSky: ${msg}`); };
+  for (const [k, v] of [['lat', lat], ['lst', lst], ['magLimit', magLimit], ['seed', seed]]) if (!Number.isFinite(v)) bad(`${k} must be a number, got ${v}`);
+  if (!(Number.isFinite(faint) && faint <= L.faint)) bad(`faint must be a magnitude up to STAR_LIMITS.faint (${L.faint}), got ${faint}`);
+  if (faintCount !== null && !whole(faintCount, 0, L.faintCount)) bad(`faintCount must be a whole number up to STAR_LIMITS.faintCount (${L.faintCount}), got ${faintCount}`);
+  if (!(Number.isFinite(radius) && radius > 0)) bad(`radius must be a positive number, got ${radius}`);
+  if (!Array.isArray(sphere) || !whole(sphere[0], 3, L.sphere) || !whole(sphere[1], 2, L.sphere)) bad(`sphere must be [segments around (3 to ${L.sphere}), segments up (2 to ${L.sphere})], got ${JSON.stringify(sphere)}`);
   const U = {
     lst: uniform(lst), lat: uniform(lat), gain: uniform(1), stars: uniform(1), mw: uniform(1), nebula: uniform(1),
     twinkle: uniform(1), extinction: uniform(1), psf: uniform(0.75), saturation: uniform(1.25),
@@ -338,6 +356,7 @@ export function createStarSky({ lat = 32, lst = 18, magLimit = 6.5, faint = 9, f
   for (let i = 0; i < C.count; i++) if (C.mag[i] <= magLimit) bright.push(i);
   // (the sky holds about 4,800 stars to magnitude 6, some three times as many each magnitude fainter: 115,000 to 9)
   const nF = faint > magLimit ? (faintCount ?? Math.round(4800 * (Math.pow(10, 0.46 * (faint - 6)) - Math.pow(10, 0.46 * (magLimit - 6))))) : 0;
+  if (nF > L.faintCount) bad(`a faint field to magnitude ${faint} is ${nF} stars, more than STAR_LIMITS.faintCount (${L.faintCount}): give faintCount, or a brighter faint`);
   const F = nF > 0 ? faintField(nF, magLimit, faint, seed) : null;
   const N = bright.length + nF;
   const sdir = new Float32Array(N * 3), sinfo = new Float32Array(N * 4), scol = new Float32Array(N * 3);

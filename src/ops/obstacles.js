@@ -13,7 +13,13 @@ export function solidCells(obstacles, { dims, min, dx, sdf = null }) {
   const hf = obstacles ? [...obstacles.fields.values()].find(f => f.kind === 'height' && f.layers.has('height')) : null;
   const at = hf ? fieldSampler(hf, { fail: () => null }) : null;
   const meshes = obstacles?.primCount ? meshQuery(obstacles) : null;
-  const inside = (x, y, z) => { let n = 0, oy = y; for (let t = 0; t < 64; t++) { const h = meshes.intersect(x, oy, z, 0, 1e3, 0); if (!h) break; n++; oy = h.y + 1e-5; } return n % 2 === 1; };
+  // (the ray up from a cell must reach past the meshes' top, or a cell inside one taller than the ray reads as outside: 1 km,
+  // doubled until it passes their highest point from the box's floor. Obstacles within 1 km of the floor keep 1 km exactly;
+  // past that, doubling scales the ray test's products by a power of two, exactly, so the hits 1 km reached are the same. A
+  // ray past the meshes' top meets no more of their tree than one that ends there: no cell costs more for the length)
+  let up = 1e3;
+  if (meshes) { const P = obstacles.P; let top = -Infinity; for (let i = 1; i < P.length; i += 3) if (P[i] > top) top = P[i]; while (up <= top - min[1] + dx && up < 1e300) up *= 2; }
+  const inside = (x, y, z) => { let n = 0, oy = y; for (let t = 0; t < 64; t++) { const h = meshes.intersect(x, oy, z, 0, up, 0); if (!h) break; n++; oy = h.y + 1e-5; } return n % 2 === 1; };
   for (let k = 0; k < NZ; k++) for (let j = 0; j < NY; j++) for (let i = 0; i < NX; i++) {
     const [x, y, z] = cell(i, j, k), id = i + NX * (j + NY * k);
     if (sdf && sdf.distanceAt(x, y, z) < 0) { solid[id] = 1; continue; }

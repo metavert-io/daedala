@@ -12,14 +12,14 @@
 // The file is kept inside the scene's project (and, through MCP, inside the server's root), links followed at every step
 // of its path (project/outdir.js opFile), and written by an exclusive temporary file and a rename at the real path that
 // check returned (cache/writer.js writeFileExclusive): never through a link, a pipe or a device standing at its name.
-import { mkdirSync } from 'node:fs';
 import { basename, dirname } from 'node:path';
 import { mergeAll } from './modify.js';
 import { fail } from '../errors.js';
 import { writeFileExclusive } from '../cache/writer.js';
 import { opWriteFile } from '../project/outdir.js';
-import { fileIn } from '../project/confine.js';
+import { fileIn, makeFolder } from '../project/confine.js';
 import * as SH from './shapes.js';
+import { nodeMemory } from '../geo/limits.js';
 
 const pad4 = (b, fill = 0) => Buffer.concat([b, Buffer.alloc((4 - (b.length % 4)) % 4, fill)]);
 const TYPE = { 1: 'SCALAR', 2: 'VEC2', 3: 'VEC3', 4: 'VEC4', 16: 'MAT4' };
@@ -147,8 +147,9 @@ export class GltfWriter {
     c0.writeUInt32LE(js.length, 0); c0.writeUInt32LE(0x4e4f534a, 4); c1.writeUInt32LE(bin.length, 0); c1.writeUInt32LE(0x004e4942, 4);
     return Buffer.concat([head, c0, js, c1, bin]);
   }
-  // (file: a path its caller has confined: the real path opFile returned, checked again as it is written: real)
-  write(file) { mkdirSync(dirname(file), { recursive: true }); const out = this.bytes(); writeFileExclusive(fileIn(dirname(file), basename(file), { what: 'The export file', real: true }), out, { real: true }); return out.length; }
+  // (file: a path its caller has confined: the real path opFile returned, its folder made where that check put it (each
+  // missing folder in its real parent, never through a link come onto the path since) and checked again as it is written)
+  write(file) { makeFolder(dirname(file), { what: "The export file's folder", code: 'bad_out' }); const out = this.bytes(); writeFileExclusive(fileIn(dirname(file), basename(file), { what: 'The export file', real: true }), out, { real: true }); return out.length; }
 }
 
 // one glTF file from a list of primitives, one node each: { mode (0 points, 1 lines, 4 triangles), attributes: { NAME: { data: Float32Array, size } }, indices?: Uint32Array, name }
@@ -268,7 +269,7 @@ function sceneOf(g, s) {
 // the scene file: a node per part (and per empty, bone, and every node the settings name), materials by name, skins, morphs
 function partsFile(ctx, g, s) {
   const { nodes: defs, skeleton, materials: factors } = sceneOf(g, s);
-  const fail = ctx.fail;
+  const fail = ctx.fail, mem = ctx.alloc ? ctx : nodeMemory(ctx.limits, 'export');
   const partAttr = g.prims.has(s.parts) ? g.prims.get(s.parts) : null;
   if (!partAttr) fail('missing_attribute', `export parts: there is no prim attribute '${s.parts}'.`, { hint: `Prim attributes: ${g.prims.names().join(', ') || 'none'}. Give each polygon a part name (a str prim attribute).` });
   const partName = p => (partAttr.type === 'str' ? partAttr.data[p] : `${s.parts}_${partAttr.data[p]}`);
@@ -393,8 +394,14 @@ function partsFile(ctx, g, s) {
       });
       attrs.JOINTS_0 = { data: j4, size: 4 }; attrs.WEIGHTS_0 = { data: w4, size: 4 }; skinned = true;
     }
-    // morph targets (offsets into local space; normals' change from the moved shape's own normals)
-    const targets = morphs.length ? morphs.map(([, a]) => {
+    // morph targets (offsets into local space; normals' change from the moved shape's own normals), each counted before it
+    // is made: its offsets, and with normals their change, 3 values a point each, held until the part is written, the
+    // writer's copy of them in the file's chunks and the file's own; and once a part, the normals' working arrays (the two
+    // shapes' normals and the moved points, 9 values a point, and the list of its triangles)
+    const withN = !!(attrs.NORMAL && s.morphNormals), per = 3 * n * (withN ? 2 : 1);
+    if (morphs.length && withN) mem.reserve(9 * n + 2 * [...mats.values()].reduce((t, b) => t + b.tris.length, 0), `the morph normals' working arrays of part '${name}' (${n} points)`);
+    const targets = morphs.length ? morphs.map(([tn, a]) => {
+      for (const copy of ['', "; the file's chunks' copy", "; the file's copy"]) mem.reserve(per, `morph target '${tn}' of part '${name}' (${n} points x ${withN ? 6 : 3}${copy})`);
       const D = g.points.data(a), dl = new Float32Array(n * 3);
       ids.forEach((i, k) => { const v = apply(Wi, D[i * 3], D[i * 3 + 1], D[i * 3 + 2], 0); dl.set(v, k * 3); });
       const t = { POSITION: dl };

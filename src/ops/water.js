@@ -2,7 +2,7 @@
 import { pickField } from './fields.js';
 import { fail } from '../errors.js';
 import { settle, trapGpuErrors } from '../host/gpu.js';
-import { plannedFits, plannedWork } from '../geo/limits.js';
+import { nodeMemory, plannedFits, plannedWork } from '../geo/limits.js';
 
 const G = 9.81, VMAX = 22;   // the solver's gravity and speed cap
 // the most substeps a frame: what a person may give, and what the automatic choice may pick (each is a GPU dispatch, five
@@ -14,6 +14,22 @@ const SUBSTEPS_MAX = 100000, SETTLE_SUBSTEPS = 2048;
 const SHALLOW_FLOOR = 1 << 14;
 export function shallowWork(cells, frames, substeps) {
   return { units: Math.max(cells, SHALLOW_FLOOR) * frames * substeps, product: `cell substeps (${cells} cells${cells < SHALLOW_FLOOR ? `, counted as ${SHALLOW_FLOOR},` : ''} x ${frames} frames x ${substeps} substeps)` };
+}
+// What the shallow-water solver allocates for n cells, buffer by buffer, in values (src/solvers/swe.js createSWE, readback,
+// readRecord, drainedTotal): per cell the water's state twice (a vec4), the bed (copied), the sources and held depths (a
+// vec2), what held cells drained, with record its sums (a vec2), with a sea its weights (copied): each on the GPU and in the
+// array three.js keeps of it; the second order's stage and slopes (three vec4s), in the arrays three.js keeps of them and,
+// at order 2, on the GPU (order 1 never binds them). Read back: the state and the three or four layers sorted from it, what
+// held cells drained, and the record and its two layers.
+export function sweBuffers(n, { order = 2, record = false, sea = false } = {}) {
+  const both = (v, what) => [[v, `${what} on the GPU`], [v, `${what} (the array three.js keeps of it)`]];
+  return [
+    ...both(4 * n, "the water's state"), ...both(4 * n, "the state's second buffer"), ...both(n, 'bed'), ...both(2 * n, 'sources and held depths'), ...both(n, 'drained water'),
+    ...(record ? both(2 * n, "record's sums") : []), ...(sea ? both(n, "sea's weights") : []),
+    ...["second order's stage", "second order's slopes along x", "second order's slopes along z"].flatMap(what => (order === 2 ? both(4 * n, what) : [[4 * n, `${what} (the array three.js keeps of it)`]])),
+    [4 * n, 'state read back'], ...['depth', 'momentum along x', 'momentum along z', 'foam'].map(k => [n, `${k} read back`]), [n, 'drained water read back'],
+    ...(record ? [[2 * n, 'record read back'], [n, "record's wet time"], [n, "record's run length"]] : []),
+  ];
 }
 
 const shallow = {
@@ -207,6 +223,10 @@ const shallow = {
     let h = h0, hu = null, hv = null, foam = null, drained = 0, drainedBefore = null, recorded = null;
     const foamOn = Object.keys(s.foam).length > 0;
     if (steps > 0) {
+      // (the solver's buffers, the arrays three.js keeps of them and what is read back, counted with the rest of the node's
+      // memory before the GPU is asked for: sweBuffers)
+      const mem = ctx.alloc ? ctx : nodeMemory(ctx.limits, 'shallow');
+      for (const [v, what] of sweBuffers(n, { order: s.order, record: s.record, sea: !!sea })) mem.reserve(v, `the shallow-water solver's ${what} (${nx} x ${nz} cells)`);
       const gpu = await ctx.gpu();
       const { createSWE } = await import('../solvers/swe.js');
       const q = k => (u0 || v0) ? Float32Array.from({ length: n }, (_, i) => (k === 0 ? u0?.[i] ?? 0 : v0?.[i] ?? 0) * h0[i]) : null;

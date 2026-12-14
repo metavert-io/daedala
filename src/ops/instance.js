@@ -1,8 +1,8 @@
 // Ops that place things: scatter (points on surfaces), copytopoints (instances), sweep (tubes along curves).
 import { Geometry, triangulate } from '../geo/geometry.js';
 import { rng } from '../rand.js';
-import { subset, mergeAll } from './modify.js';
-import { plannedFits } from '../geo/limits.js';
+import { mergeAll } from './modify.js';
+import { nodeMemory, plannedFits } from '../geo/limits.js';
 
 // ------------------------------------------------------------------ scatter
 const scatter = {
@@ -96,15 +96,42 @@ const copytopoints = {
     let pieces = null, pick = null;
     if (s.variant) {
       for (const [geo, what] of [[shape, 'shape'], [targets, 'targets']]) if (!geo.points.has(s.variant)) ctx.fail('missing_attribute', `variant '${s.variant}' is not a point attribute of the ${what}.`, { hint: `Point attributes there: ${geo.points.names().join(', ')}.` });
+      // (the shape's prims by that value, in order; a piece is made when a target first picks it, from its own prims alone,
+      // its points through one map of the shape's points for them all, as subset would make it from masks of the shape's
+      // size: the pieces together are the shape's prims, vertices and points once each, however many values there are)
       const sv = shape.points.data(s.variant), byVal = new Map();
-      for (let p = 0; p < shape.primCount; p++) { const v = Math.round(sv[shape.vertPoint[shape.primStart[p]]]); if (!byVal.has(v)) byVal.set(v, new Uint8Array(shape.primCount)); byVal.get(v)[p] = 1; }
-      pieces = new Map([...byVal].map(([v, keepPr]) => {
-        const keepPt = new Uint8Array(shape.pointCount);
-        for (let p = 0; p < shape.primCount; p++) if (keepPr[p]) for (let k = shape.primStart[p]; k < shape.primStart[p + 1]; k++) keepPt[shape.vertPoint[k]] = 1;
-        return [v, subset(shape, keepPt, keepPr)];
-      }));
+      for (let p = 0; p < shape.primCount; p++) { const v = Math.round(sv[shape.vertPoint[shape.primStart[p]]]); if (!byVal.has(v)) byVal.set(v, []); byVal.get(v).push(p); }
+      // (but every piece has its own copy of the shape's fields: counted before it is made)
+      let fieldValues = 0;
+      for (const f of shape.fields.values()) for (const d of f.layers.values()) fieldValues += d.length;
+      const mem = fieldValues ? (ctx.reserve ? ctx : nodeMemory(ctx.limits, 'copytopoints')) : null;
+      const remap = new Int32Array(shape.pointCount).fill(-1);
+      const piece = prims => {
+        mem?.reserve(fieldValues, "a variant's copy of the shape's fields");
+        const pts = [], vertIdx = [], starts = [0], closed = [];
+        for (const p of prims) for (let k = shape.primStart[p]; k < shape.primStart[p + 1]; k++) { const i = shape.vertPoint[k]; if (remap[i] < 0) { remap[i] = 0; pts.push(i); } }
+        pts.sort((a, b) => a - b);
+        for (let k = 0; k < pts.length; k++) remap[pts[k]] = k;
+        for (const p of prims) { closed.push(shape.primClosed[p]); for (let k = shape.primStart[p]; k < shape.primStart[p + 1]; k++) vertIdx.push(k); starts.push(vertIdx.length); }
+        const g = new Geometry();
+        g.setTopology(Uint32Array.from(starts), Uint32Array.from(vertIdx, k => remap[shape.vertPoint[k]]), Uint8Array.from(closed));
+        g.points = shape.points.select(pts); g.verts = shape.verts.select(vertIdx); g.prims = shape.prims.select(prims);
+        g.detail = structuredClone(shape.detail);
+        for (const [k, f] of shape.fields) g.fields.set(k, f.clone());
+        for (const i of pts) remap[i] = -1;
+        return g;
+      };
+      pieces = new Map();
       const tv = targets.points.data(s.variant);
-      pick = t => { const v = Math.round(tv[t]), g = pieces.get(v); if (!g) ctx.fail('setting_range', `Target ${t} asks for variant ${v}, which the shape does not have.`, { hint: `Variants in the shape: ${[...pieces.keys()].sort((a, b) => a - b).join(', ')}.` }); return g; };
+      pick = t => {
+        const v = Math.round(tv[t]);
+        let g = pieces.get(v);
+        if (!g) {
+          if (!byVal.has(v)) ctx.fail('setting_range', `Target ${t} asks for variant ${v}, which the shape does not have.`, { hint: `Variants in the shape: ${[...byVal.keys()].sort((a, b) => a - b).join(', ')}.` });
+          pieces.set(v, g = piece(byVal.get(v)));
+        }
+        return g;
+      };
     }
     // (every copy, and the merge of them all, held to the node's limits before the first is made: each copy's attributes,
     // field layers and frames, the characters of its str attributes, and the target's attributes carried to its points,

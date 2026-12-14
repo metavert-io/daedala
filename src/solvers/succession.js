@@ -34,7 +34,9 @@
 //   height?: Float32Array (terrain y), wetness?: Float32Array (0..1), before?: [{ x, z, species, height, alive }],
 //   species?: { name: { param: value } } (overrides; a new name needs like: 'existing'), seed, maxPlants, cell (m, the model
 //   grid: light, herbs and seedlings' sites; default 2), edges: 'none' | 'continue' (seed from beyond the edges as at them),
-//   fireSeason, wind: [x, z] (snag falls lean this way) }) ->
+//   fireSeason, wind: [x, z] (snag falls lean this way), mem (an op's node account, { reserve(values, what) }: what grows past
+//   the op's own count of the plants alive at once, the records ever made, the snags and morels, build's pools and the
+//   lists read out of them, is counted on it before it is made; default none) }) ->
 //   { species, year, run(years), at(t), atArrays(t), plants, sizeAt(plant, t), snags, cover(t, where?), coverHistory,
 //     events, season(t), stats }
 import { rng, hash01, fbm3 } from '../rand.js';
@@ -243,6 +245,7 @@ export function createSuccession(o) {
   if (!sev || sev.length !== N) throw new Error(`succession needs severity: ${N} values (nx * nz), one per cell.`);
   for (const [name, a] of [['height', o.height], ['wetness', o.wetness]]) if (a && a.length !== N) throw new Error(`${name} must have ${N} values (nx * nz).`);
   const species = resolveSpecies(o.species), NS = species.length, seed = (o.seed ?? 0) | 0;
+  const count = o.mem ? (values, what) => o.mem.reserve(values, what) : () => {};
   const maxPlants = Math.floor(o.maxPlants ?? 60000), fireSeason = o.fireSeason ?? 0.62, edges = o.edges ?? 'none', wind = o.wind ?? [0, 0];
   if (!(maxPlants >= 100)) throw new Error('maxPlants must be at least 100.');
   if (!(fireSeason >= 0.58 && fireSeason <= 0.9)) throw new Error('fireSeason must be between 0.58 (late July) and 0.9 (late November): the fire comes after the growing season.');
@@ -354,13 +357,16 @@ export function createSuccession(o) {
     return (grid[k0 * gx + i0] * (1 - tx) + grid[k0 * gx + i1] * tx) * (1 - tz) + (grid[k1 * gx + i0] * (1 - tx) + grid[k1 * gx + i1] * tx) * tz;
   }
 
-  // ---- woody records (struct of arrays)
+  // ---- woody records (struct of arrays): counted as they are made, thirteen and a half values a record in typed arrays (new
+  // ones each time they double) and its track's own plain array, some eleven
   let cap = 4096, n = 0;
+  count(13.5 * cap + 11 * cap, "the woody plants' records");
   let Rsp = new Uint8Array(cap), Rorg = new Uint8Array(cap), Rx = new Float32Array(cap), Rz = new Float32Array(cap), Rborn = new Float32Array(cap), Rdied = new Float32Array(cap),
     Rcount = new Float32Array(cap), Rage = new Float64Array(cap), Rh = new Float32Array(cap), Rvig = new Float32Array(cap), Rown = new Float32Array(cap), Rscorch = new Float32Array(cap),
     Rfrom = new Int32Array(cap), Rpatch = new Int32Array(cap);
   const Rtrack = [];
   function grow() {
+    count(13.5 * 2 * cap + 11 * cap, `the woody plants' records (${2 * cap} of them)`);
     cap *= 2;
     const g = (a, C) => { const b = new C(cap); b.set(a); return b; };
     Rsp = g(Rsp, Uint8Array); Rorg = g(Rorg, Uint8Array); Rx = g(Rx, Float32Array); Rz = g(Rz, Float32Array); Rborn = g(Rborn, Float32Array); Rdied = g(Rdied, Float32Array);
@@ -510,6 +516,7 @@ export function createSuccession(o) {
       }
     }
     vx += wind[0]; vz += wind[1];
+    count(52, 'the snags (plain objects, some fifty values each)');
     snags.push({ x, z, species: sp.name, height: h, died: died, fall: Math.max(died, 0) + Math.max(fall, 0.05), direction: Math.atan2(vz, vx), cause, plant });
   }
   {
@@ -685,6 +692,7 @@ export function createSuccession(o) {
         for (let tries = 0; tries < 8 && !ok; tries++) { x = Math.min(x0 + W - 1e-3, x0 + cxp * P + wq * (0.2 + 0.6 * r())); z = Math.min(z0 + D - 1e-3, z0 + czp * P + dq * (0.2 + 0.6 * r())); ok = sev[cellAt(x, z)] >= 0.1; }
         if (!ok) continue;
         const born = t0 + sOf(fr[0]) + r() * frac(fr[1] - fr[0]) * 0.5;
+        count(46, 'the morels (plain objects, some forty-five values each)');
         morels.push({ sp: sp.index, x, z, born, died: born + 0.04 + 0.04 * r(), count: cnt, clump: c, spread: Math.min(Math.sqrt(clArea[c] / Math.PI) * 0.6, 3) });
         ev.sprout[sp.index][0]++; ev.sprout[sp.index][1] += cnt;
       }
@@ -796,6 +804,9 @@ export function createSuccession(o) {
     // woody tracks into pools
     let total = 0;
     for (let i = 0; i < n; i++) total += Rtrack[i].length / 3;
+    // (the pools of sizes, total values each, are what the op counts as the woody plants' sizes over the years; their offsets,
+    // two values for every record ever made, are counted here)
+    count(2 * n, "the woody records' offsets into their sizes");
     const wOff = new Int32Array(n), wLen = new Int32Array(n), wH = new Float32Array(total), wC = new Float32Array(total), wV = new Float32Array(total);
     let o2 = 0;
     for (let i = 0; i < n; i++) {
@@ -809,11 +820,14 @@ export function createSuccession(o) {
       for (let Y = 0; Y <= year + 1; Y++) {
         const v = Y <= year ? herbHist[Y][(k * NCL + c) * 3] : 0;
         if (v >= HERB_MIN && start < 0) start = Y;
-        if ((v < HERB_MIN || Y > year) && start >= 0) { hRec.push([k, c, start, Y - 1]); start = -1; }
+        if ((v < HERB_MIN || Y > year) && start >= 0) { count(24, "the herb clumps' runs (plain arrays)"); hRec.push([k, c, start, Y - 1]); start = -1; }
       }
     }
     const nh = hRec.length;
     let htot = 0; for (const r of hRec) htot += r[3] - r[2] + 1;
+    // (the herb clumps as records, and the herb history pooled for them: three values a clump and year it lives)
+    count(9.5 * nh, "the herb clumps' records");
+    for (const what of ['heights', 'stems', 'vigor']) count(htot, `the herb clumps' ${what} over the years (the herb history, pooled)`);
     const hOff = new Int32Array(nh), hLen = new Int32Array(nh), hH = new Float32Array(htot), hC = new Float32Array(htot), hV = new Float32Array(htot);
     const hSp = new Uint8Array(nh), hX = new Float32Array(nh), hZ = new Float32Array(nh), hBorn = new Float32Array(nh), hDied = new Float32Array(nh), hFrom = new Int32Array(nh), hOrg = new Uint8Array(nh), hSpread = new Float32Array(nh), hArea = new Float32Array(nh);
     let o3 = 0;
@@ -827,13 +841,12 @@ export function createSuccession(o) {
       hSpread[j] = Math.sqrt(clArea[c] / Math.PI);
     });
     // the most plants alive at once: woody from each spring, herb clumps of that year, its morels
+    // (each year's count of herb clumps and morels from where each starts and ends, not every record for every year)
     maxLive = 0;
-    for (let Y = 0; Y <= year; Y++) {
-      let h = 0;
-      for (let j = 0; j < nh; j++) if (hFrom[j] <= Y && Y < hFrom[j] + hLen[j]) h++;
-      for (const m of morels) if (Math.ceil(m.born) === Y) h++;
-      maxLive = Math.max(maxLive, woodyAtSpring[Y] + h);
-    }
+    const change = new Int32Array(year + 2);
+    for (let j = 0; j < nh; j++) { const a = hFrom[j], b = hFrom[j] + hLen[j]; if (a <= year && b > a) { change[Math.max(a, 0)]++; change[Math.min(b, year + 1)]--; } }
+    for (const m of morels) { const Y = Math.ceil(m.born); if (Y >= 0 && Y <= year) { change[Y]++; change[Y + 1]--; } }
+    for (let Y = 0, h = 0; Y <= year; Y++) { h += change[Y]; maxLive = Math.max(maxLive, woodyAtSpring[Y] + h); }
     built = { wOff, wLen, wH, wC, wV, nh, hSp, hX, hZ, hBorn, hDied, hFrom, hOrg, hOff, hLen, hH, hC, hV, hSpread, hArea };
     return built;
   }
@@ -884,6 +897,7 @@ export function createSuccession(o) {
   function atArrays(t) {
     t = clampT(t);
     const b = build(), cap2 = n + morels.length + b.nh, f32 = () => new Float32Array(cap2);
+    count(12.5 * cap2, `the plants' arrays, room for every record ever made (${cap2})`);
     const A = { count: 0, id: new Int32Array(cap2), species: new Uint8Array(cap2), x: f32(), z: f32(), height: f32(), crown: f32(), stems: f32(), spread: f32(), age: f32(), vigor: f32(), bloom: f32(), origin: new Uint8Array(cap2), born: f32(), died: f32() };
     let k = 0;
     sample(t, (id, sp, x, z, h, cr, cnt, spr, age, vig, bl, org, born, died) => { A.id[k] = id; A.species[k] = sp.index; A.x[k] = x; A.z[k] = z; A.height[k] = h; A.crown[k] = cr; A.stems[k] = cnt; A.spread[k] = spr; A.age[k] = age; A.vigor[k] = vig; A.bloom[k] = bl; A.origin[k] = org; A.born[k] = born; A.died[k] = died; k++; });
@@ -894,6 +908,7 @@ export function createSuccession(o) {
   // every plant ever: where, when, and its size each whole year (heights; stems; vigor) from year `from`
   function plants() {
     const b = build(), out = [];
+    count(120 * (n + morels.length + b.nh), `every plant's record (${n + morels.length + b.nh} plain objects, some 120 values each)`);
     for (let i = 0; i < n; i++) out.push({ id: i, species: species[Rsp[i]].name, x: Rx[i], z: Rz[i], born: Rborn[i], died: Rdied[i], origin: ORIGINS[Rorg[i]], from: Rfrom[i], heights: b.wH.subarray(b.wOff[i], b.wOff[i] + b.wLen[i]), stems: b.wC.subarray(b.wOff[i], b.wOff[i] + b.wLen[i]), vigor: b.wV.subarray(b.wOff[i], b.wOff[i] + b.wLen[i]) });
     morels.forEach((m, j) => out.push({ id: n + j, species: species[m.sp].name, x: m.x, z: m.z, born: m.born, died: m.died, origin: 'fruit', from: Math.ceil(m.born), heights: Float32Array.of(species[m.sp].maxHeight), stems: Float32Array.of(m.count), vigor: Float32Array.of(1), spread: m.spread }));
     for (let j = 0; j < b.nh; j++) out.push({ id: n + morels.length + j, species: species[b.hSp[j]].name, x: b.hX[j], z: b.hZ[j], born: b.hBorn[j], died: b.hDied[j], origin: ORIGINS[b.hOrg[j]], from: b.hFrom[j], heights: b.hH.subarray(b.hOff[j], b.hOff[j] + b.hLen[j]), stems: b.hC.subarray(b.hOff[j], b.hOff[j] + b.hLen[j]), vigor: b.hV.subarray(b.hOff[j], b.hOff[j] + b.hLen[j]), spread: b.hSpread[j] });

@@ -1,5 +1,6 @@
 // route: a climbing route over a mountain with its anchors and fixed lines (src/solvers/route.js).
 import { Geometry } from '../geo/geometry.js';
+import { nodeMemory, plannedFits } from '../geo/limits.js';
 import { makeGround, planRoute, climbKeys, packRoute, DEFAULTS, SECTIONS, ANCHOR_KINDS } from '../solvers/route.js';
 import { ROPE_MODELS } from '../solvers/rope.js';
 import * as SH from './shapes.js';
@@ -41,12 +42,22 @@ const route = {
     const G = makeGround({ nx: F.dims[0], nz: F.dims[1], dx: F.dx, origin: [F.origin[0] + F.dx / 2, F.origin[2] + F.dx / 2], height: F.layer(s.layer), layers });
     const o = { waypoints: [s.start, ...s.via, s.summit] };
     for (const k of Object.keys(DEFAULTS)) if (s[k] !== undefined) o[k] = s[k];
+    // (its searches held to a work budget, and its line and samples, one every step metres of the way through every
+    // waypoint, counted against the node's account before they are made: solvers/route.js planRoute)
+    o.limits = ctx.limits; o.mem = ctx.alloc ? ctx : nodeMemory(ctx.limits, 'route');
     const plan = planRoute(G, o);
     if (!plan.ok) ctx.fail('no_route', `No way from waypoint ${plan.failedLeg} (${plan.from.join(', ')}) to the next (${plan.to.join(', ')}): open crevasses, seracs or the cornice close it off.`, { hint: 'Move the waypoint, give the crevasse a snowbridge (bridge layer), or widen margin.' });
     plan.step = o.step ?? DEFAULTS.step;
     const climb = climbKeys(plan, { ...s.climb, eyeHeight: s.eyeHeight ?? DEFAULTS.eyeHeight, duration: s.climbSeconds ?? 240, ground: G });
     const detail = packRoute(plan, climb);
     let g;
+    // (what the output holds, from the plan's own counts, before it is made)
+    const n = plan.samples.length, linePoints = plan.lines.reduce((t, L) => t + L.points.length, 0);
+    let routePoints = 0; for (const sec of plan.sections) routePoints += Math.min(sec.to + 1, n - 1) - sec.from + 1;
+    const planned = s.output === 'route' ? { points: routePoints, prims: plan.sections.length, vertices: routePoints, values: 10 * routePoints + 3 * plan.sections.length }
+      : s.output === 'anchors' ? { points: plan.anchors.length, values: 12 * plan.anchors.length }
+        : { points: linePoints, prims: plan.lines.length, vertices: linePoints, values: 4 * linePoints + 3 * plan.lines.length };
+    plannedFits(ctx.limits, planned, `route (${s.output}: ${planned.points} points)`);
     if (s.output === 'route') {
       const P = [], polys = [], sA = [], N = [], sl = [], ex = [], su = [];
       for (const sec of plan.sections) {

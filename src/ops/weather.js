@@ -35,6 +35,17 @@ async function rivulets(jobs, o) {
   return out;
 }
 
+// The walls packed into one atlas (shelves, tallest first), from their sizes alone ([{ nu, nv }], each given its corner
+// ax, ay in the atlas): { AW, AH, sizes }. Its width is about the square root of all the walls' texels with their borders,
+// so a wall far taller than it is wide leaves the rest of its shelf empty.
+function packAtlas(sizes) {
+  const order = sizes.map((w, i) => i).sort((a, b) => sizes[b].nv - sizes[a].nv);
+  const total = sizes.reduce((a, w) => a + (w.nu + 2) * (w.nv + 2), 0), AW = Math.max(64, Math.ceil(Math.sqrt(total) * 1.15 / 4) * 4);
+  let x = 0, y = 0, row = 0;
+  for (const i of order) { const w = sizes[i]; if (x + w.nu + 2 > AW) { x = 0; y += row; row = 0; } w.ax = x + 1; w.ay = y + 1; x += w.nu + 2; row = Math.max(row, w.nv + 2); }
+  return { AW, AH: Math.ceil((y + row) / 4) * 4, sizes };
+}
+
 const UNIT = 11;   // facade's mat for units (rust comes off them)
 
 const weather = {
@@ -57,12 +68,19 @@ const weather = {
     const frames = src.detail?.facade?.frames;
     if (!Array.isArray(frames) || !frames.length) ctx.fail('missing_detail', 'weather needs a mesh from facade (detail.facade.frames).', { hint: 'g.weather(name, g.facade(...))' });
     const P = src.P, N = src.points.data('N'), mat = src.points.data('mat'), wallOf = src.points.data('wall');
-    // (every wall's grid, the rivulets' layers on it and the atlas they are packed into, held to the node's limits before
-    // the first is made: a wall's size comes from the input, its texel from res)
+    // (every wall's grid and the rivulets' layers on it, held to the node's limits before the first is made: a wall's size
+    // comes from the input, its texel from res; then the atlas they are packed into, which the shelves make larger than the
+    // walls (a tall thin wall leaves a whole shelf as wide as the atlas), with its five layers and what the input brings)
+    let pack;
     {
       let texels = 0;
-      for (const f of frames) { const res = f?.lod >= 1 ? s.farRes : s.res, nu = Math.max(1, Math.ceil(f?.L / res)), nv = Math.max(1, Math.ceil(f?.H / res)); texels += Number.isFinite(nu * nv) ? (nu + 2) * (nv + 2) : Infinity; }
+      const sizes = [];
+      for (const f of frames) { const res = f?.lod >= 1 ? s.farRes : s.res, nu = Math.max(1, Math.ceil(f?.L / res)), nv = Math.max(1, Math.ceil(f?.H / res)); texels += Number.isFinite(nu * nv) ? (nu + 2) * (nv + 2) : Infinity; sizes.push({ nu, nv }); }
       plannedFits(ctx.limits, { values: texels * 10 }, `weather (${texels} texels of walls)`);
+      pack = packAtlas(sizes);
+      let held = 2 * src.pointCount;
+      for (const t of [src.points, src.verts, src.prims]) for (const a of t.map.values()) if (t !== src.points || a.name !== 'wuv2') held += a.data.length;
+      plannedFits(ctx.limits, { values: held + 5 * pack.AW * pack.AH }, `weather (an atlas of ${pack.AW} x ${pack.AH} texels, five layers)`);
     }
     // each wall's grid
     const walls = frames.map((f, id) => {
@@ -95,12 +113,9 @@ const weather = {
     const done = await rivulets(jobs, o);
     let particles = 0;
     walls.forEach((w, i) => { w.wet = done[i].wet; w.dirt = done[i].dirt; w.rust = done[i].rust; particles += done[i].particles; });
-    // pack the walls into one atlas (shelves, tallest first)
-    const order = walls.map((w, i) => i).sort((a, b) => walls[b].nv - walls[a].nv);
-    const total = walls.reduce((a, w) => a + (w.nu + 2) * (w.nv + 2), 0), AW = Math.max(64, Math.ceil(Math.sqrt(total) * 1.15 / 4) * 4);
-    let x = 0, y = 0, row = 0;
-    for (const i of order) { const w = walls[i]; if (x + w.nu + 2 > AW) { x = 0; y += row; row = 0; } w.ax = x + 1; w.ay = y + 1; x += w.nu + 2; row = Math.max(row, w.nv + 2); }
-    const AH = Math.ceil((y + row) / 4) * 4;
+    // the walls in the atlas, where the plan packed them
+    const { AW, AH } = pack;
+    walls.forEach((w, i) => { w.ax = pack.sizes[i].ax; w.ay = pack.sizes[i].ay; });
     const field = new Field({ kind: 'atlas', dims: [AW, AH], dx: s.res });
     const L = Object.fromEntries(['wet', 'dirt', 'rust', 'moss', 'soot'].map(n => [n, field.addLayer(n)]));
     // the deposit of a smoke result, sampled where each texel's wall stands

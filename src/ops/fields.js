@@ -2,7 +2,7 @@
 import { Geometry, Field, AttribTable } from '../geo/geometry.js';
 import { parse, compileElement } from '../expr.js';
 import { fail } from '../errors.js';
-import { plannedFits } from '../geo/limits.js';
+import { nodeMemory, plannedFits } from '../geo/limits.js';
 import { pickField, sampler, codeHelpers, inputsFor } from './code.js';
 import { fbm3 } from '../rand.js';
 
@@ -137,6 +137,12 @@ const fieldwrangle = {
     const g = src.clone();
     const [, f] = pickField(ctx, g, s.field);
     const [nx, nz] = f.dims, n = nx * nz;
+    // (what the field comes out with, the layers it has and the ones writes adds, held to the node's limits before any is
+    // made; and the copy of each layer named in reads, which the code's changes are checked against, counted while it runs)
+    const adds = new Set(s.writes.filter(k => !f.layers.has(k))).size, copies = s.reads.filter(r => !s.writes.includes(r)).length;
+    plannedFits(ctx.limits, { values: (f.layers.size + adds) * n }, `fieldwrangle (${f.layers.size + adds} layers of ${nx} x ${nz} cells)`);
+    const mem = ctx.alloc ? ctx : nodeMemory(ctx.limits, 'fieldwrangle');
+    mem.reserve(copies * n, `fieldwrangle's copies of the ${copies} layers it reads (${nx} x ${nz} cells)`);
     const x = new Float32Array(n), z = new Float32Array(n);
     for (let i = 0; i < n; i++) { x[i] = f.origin[0] + ((i % nx) + 0.5) * f.dx; z[i] = f.origin[2] + (Math.floor(i / nx) + 0.5) * f.dx; }
     const input = inputsFor(ctx, others);

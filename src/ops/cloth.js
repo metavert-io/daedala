@@ -18,11 +18,13 @@ const checkTies = (v, key, op, node) => v.map((t, k) => {
 // water (Float64), their pinned and edge flags (bytes), each triangle's normal (Float64); in plain arrays and objects
 // (counted at 8 bytes an element) the edges, at most three a triangle, each with its two points and the triangles on it
 // (twelve values an edge), the constraints along and across them (five elements each: fourteen values with the array), and
-// with 64 holds or fewer a tether from every point to every hold (seven elements: eighteen values).
-function clothArrays(n, nt, holds) {
+// with 64 holds or fewer a tether from every point to every hold (seven elements: eighteen values); with reactions (the
+// machine op's cloths) the pull on each pinned point (Float64 xyz).
+export function clothArrays(n, nt, holds, { reactions = false } = {}) {
   return [
     [3 * nt, 'triangles'], [6 * n, 'positions'], [6 * n, 'velocities'], [6 * n, 'previous positions'], [2 * n, 'areas'], [2 * n, 'water'], [n / 2, 'flags'], [6 * nt, "triangles' normals"],
     [36 * nt, 'edges'], [63 * nt, 'constraints'], [holds <= 64 ? 18 * holds * n : 0, `tethers (${holds} holds)`],
+    ...(reactions ? [[6 * n, 'reactions']] : []),
   ];
 }
 

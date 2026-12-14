@@ -25,11 +25,16 @@ export function frontage(lot, block, tol = 0.05) {
   return out;
 }
 
+// What a lot holds on the heap, in 4-byte words: its record, its polygon of a few corners and its front, and a caller's
+// copy of its attributes
+const LOT_WORDS = 192;
+
 // Frontage strips. block: polygon (either orientation). Options: depth (m), width [min, max] of a lot's frontage (m),
 // seed, simplify (m: outline straightened first so curved streets give whole lots), minArea (m²: smaller pieces join
-// their neighbour along the strip).
+// their neighbour along the strip), mem (an account, { reserve(words, what) }: a node's, geo/limits.js nodeMemory) the
+// lots are counted against before they are cut, as many as each street edge's frontage may give (none: nothing counted).
 // Returns { block (ccw, cleaned), lots: [{ poly, edge, front: [a, b], depth, area, corner }], inner: [polys], ok }.
-export function stripParcels(blockIn, { depth = 20, width = [6, 12], seed = 0, simplify = 1, minArea = 20 } = {}) {
+export function stripParcels(blockIn, { depth = 20, width = [6, 12], seed = 0, simplify = 1, minArea = 20, mem = null } = {}) {
   let block = dedupe(blockIn, 1e-7);
   if (signedArea(block) < 0) block = block.slice().reverse();
   if (simplify > 0) block = simplifyPolygon(block, simplify);
@@ -46,6 +51,8 @@ export function stripParcels(blockIn, { depth = 20, width = [6, 12], seed = 0, s
     let s0 = Infinity, s1 = -Infinity;
     for (const p of strip) { const s = (p[0] - a[0]) * d[0] + (p[1] - a[1]) * d[1]; s0 = Math.min(s0, s); s1 = Math.max(s1, s); }
     // cuts across the edge: lots of a frontage drawn from width, the last one stretched to fit
+    // (no more of them than the edge's length over the narrowest frontage, and a piece either side of each cut: counted first)
+    mem?.reserve(LOT_WORDS * (Math.floor(L / Math.min(width[0], width[1])) + 2), "the lots (along a street edge's frontage)");
     const cuts = []; let s = 0;
     for (;;) { const w = width[0] + (width[1] - width[0]) * r(); if (s + w > L - width[0] * 0.5) break; s += w; cuts.push(s); }
     let pieces = [{ poly: strip, from: s0, to: s1 }];
@@ -149,17 +156,18 @@ function simplifyStraight(p) {
 }
 
 // Oriented-box splitting. Options: maxArea (m²: lots larger are split), minWidth (m: no lot narrower than this along its
-// street), seed, jitter (0..0.5: how far from the middle a cut may fall), maxDepth (recursion). A cut leaving a piece with
-// no frontage is tried at the box's other axis; if that fails too the lot stays whole.
+// street), seed, jitter (0..0.5: how far from the middle a cut may fall), maxDepth (recursion), mem (an account the lots
+// are counted against as each is made, as stripParcels'). A cut leaving a piece with no frontage is tried at the box's
+// other axis; if that fails too the lot stays whole.
 // Returns { block, lots: [{ poly, area, front: [a, b] | null }] }.
-export function obbParcels(blockIn, { maxArea = 600, minWidth = 8, seed = 0, jitter = 0.2, maxDepth = 14 } = {}) {
+export function obbParcels(blockIn, { maxArea = 600, minWidth = 8, seed = 0, jitter = 0.2, maxDepth = 14, mem = null } = {}) {
   let block = dedupe(blockIn, 1e-7);
   if (signedArea(block) < 0) block = block.slice().reverse();
   const r = rng(seed | 0), lots = [];
   const hasFront = p => frontage(p, block).some(f => f.len >= minWidth * 0.5);
   const split = (poly, depth) => {
     const A = signedArea(poly);
-    if (A <= maxArea || depth >= maxDepth) { lots.push(poly); return; }
+    if (A <= maxArea || depth >= maxDepth) { mem?.reserve(LOT_WORDS, 'the lots'); lots.push(poly); return; }
     const box = minAreaRect(poly);
     for (const [ax, az, half] of [[box.ux, box.uz, box.hl], [-box.uz, box.ux, box.hw]]) {
       const axis = [ax, az];
@@ -175,6 +183,7 @@ export function obbParcels(blockIn, { maxArea = 600, minWidth = 8, seed = 0, jit
         return;
       }
     }
+    mem?.reserve(LOT_WORDS, 'the lots');
     lots.push(poly);
   };
   split(block, 0);

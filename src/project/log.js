@@ -18,10 +18,10 @@
 // DAEDALA_NO_LOG=1 turns logging off. The log is read and written only where it stays in its project (a link that leads out
 // of an untrusted project, or out of an MCP server's root, is never followed: confine.js); a writer refused there goes
 // quiet. Log files are read as plain files (never a link at the last step, never waiting on a pipe), size-bounded.
-import { existsSync, lstatSync, mkdirSync, statSync } from 'node:fs';
+import { existsSync, lstatSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 import { runBox, runContext } from './context.js';
-import { appendPlainFile, fileIn, readPlainFile, readPlainRange, removePlainFile, renamePlainFile, statePath, statePathOrNull, stateRootOf } from './confine.js';
+import { appendPlainFile, fileIn, makeFolder, readPlainFile, readPlainRange, removePlainFile, renamePlainFile, statePath, statePathOrNull, stateRootOf } from './confine.js';
 import { DaedalaError } from '../errors.js';
 
 export const LOG = 'log.jsonl';
@@ -52,7 +52,7 @@ class Writer {
     let dir, file;
     const opts = { box: this.box, root: this.root };
     const boxed = this.box !== undefined ? { box: this.box } : {};
-    try { dir = statePath(this.dir, 'The run log\'s folder', opts); mkdirSync(dir, { recursive: true }); file = fileIn(dir, LOG, { what: LOGFILE, real: true, ...boxed }); } catch (e) {
+    try { dir = makeFolder(statePath(this.dir, 'The run log\'s folder', opts), { what: 'The run log\'s folder', code: 'bad_log' }); file = fileIn(dir, LOG, { what: LOGFILE, real: true, ...boxed }); } catch (e) {
       if (process.env.DAEDALA_LOG_DEBUG) process.stderr.write(`daedala: run log not written for ${this.dir}: ${e.message}\n`);
       return;
     }

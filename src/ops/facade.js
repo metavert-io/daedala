@@ -121,8 +121,13 @@ const facade = {
     const anchors = { units: [], plant: [], sills: [], sillKind: [] };
     const at3 = (F, u, v, w) => [F.o[0] + F.T[0] * u + F.N[0] * w, F.o[1] + v, F.o[2] + F.T[2] * u + F.N[2] * w];
     const win0 = [0, 0, 0, 0, 0];   // wuv, wsize, wid when not a window
-    // (checked as it grows: the buildings never hold more points than the node may have, however tall or cluttered)
-    const most = ctx.limits?.points ?? GEO_LIMITS.points, tooMany = () => overLimit(`facade: more than ${most} points (GEO_LIMITS.points)`, 'Fewer or lower buildings, larger bays, or less roof clutter.');
+    // (checked as it grows: the buildings never hold more points than the node may have, however tall or cluttered, nor more
+    // values: each point holds 17 (P, N, uv, mat, wall, bld, level, wuv, wsize, wid) and every carried prim attribute's)
+    const most = ctx.limits?.points ?? GEO_LIMITS.points, maxValues = ctx.limits?.values ?? GEO_LIMITS.values;
+    const perPoint = 17 + carry.reduce((t, a) => t + a.size, 0), byValues = Math.floor(maxValues / perPoint) < most, room = byValues ? Math.floor(maxValues / perPoint) : most;
+    const tooMany = () => (byValues
+      ? overLimit(`facade would make more than ${room} points of ${perPoint} values each (P, N, uv, mat, wall, bld, level, wuv, wsize, wid and the carried prim attributes), more than the ${maxValues} values a node may have (GEO_LIMITS.values)`, 'Fewer or lower buildings, larger bays, less roof clutter, or fewer prim attributes on the footprints.')
+      : overLimit(`facade: more than ${most} points (GEO_LIMITS.points)`, 'Fewer or lower buildings, larger bays, or less roof clutter.'));
 
     // one quad, its corners ordered so its normal is `want` (world vectors); uv per corner; optional window data per corner
     const sub = (a, b) => [a[0] - b[0], a[1] - b[1], a[2] - b[2]], crs = (a, b) => [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]];
@@ -131,7 +136,7 @@ const facade = {
       const n = crs(sub(c[1], c[0]), sub(c[2], c[0]));
       if (n[0] * want[0] + n[1] * want[1] + n[2] * want[2] < 0) { c = [c[0], c[3], c[2], c[1]]; u = [u[0], u[3], u[2], u[1]]; if (w) w = [w[0], w[3], w[2], w[1]]; }
       const l = Math.hypot(...want) || 1, nn = want.map(x => x / l), b = out.P.length / 3;
-      if (b + 4 > most) tooMany();
+      if (b + 4 > room) tooMany();
       c.forEach((p, k) => {
         out.P.push(p[0], p[1], p[2]); out.N.push(...nn); out.uv.push(u[k][0], u[k][1]); out.mat.push(mat); out.wall.push(cur.wall); out.bld.push(cur.bld); out.level.push(cur.level);
         const ww = w ? w[k] : win0; out.wuv.push(ww[0], ww[1]); out.wsize.push(ww[2], ww[3]); out.wid.push(ww[4]);
@@ -144,7 +149,7 @@ const facade = {
       const n = crs(sub(c[1], c[0]), sub(c[2], c[0]));
       if (n[0] * want[0] + n[1] * want[1] + n[2] * want[2] < 0) { c = [c[0], c[2], c[1]]; u = [u[0], u[2], u[1]]; }
       const b = out.P.length / 3;
-      if (b + 3 > most) tooMany();
+      if (b + 3 > room) tooMany();
       c.forEach((p, k) => {
         out.P.push(p[0], p[1], p[2]); out.N.push(...want); out.uv.push(u[k][0], u[k][1]); out.mat.push(mat); out.wall.push(cur.wall); out.bld.push(cur.bld); out.level.push(cur.level);
         out.wuv.push(0, 0); out.wsize.push(0, 0); out.wid.push(0); cur.carry.forEach((vals, i) => out.carried[i].push(...vals));

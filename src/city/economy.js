@@ -131,7 +131,10 @@ export function fieldPeaks(grid, data, { threshold = 0.3, spacing = 400, max = 4
 //   outside when sites cannot make enough (their flows come from 'import'); markets: { good: 'market' | 'export' } where
 //   final demand goes (default 'market');
 //   start, end, step (years); a site with nothing to do for `idle` years (default 30) closes; cost(a, b, good, year) -> cost of a tonne from a to b (a, b: site objects, or { market }
-//   / { import } objects with x, z); reuse(site, year) -> { year, as } | null for a closed site.
+//   / { import } objects with x, z); reuse(site, year) -> { year, as } | null for a closed site; mem (an account,
+//   { reserve(words, what) }: a node's, geo/limits.js nodeMemory) what the run keeps is counted against before it is made:
+//   each site as it opens, each decade's ledger, work and flows, and the largest list of pairs a good's flows are drawn
+//   from (none: nothing is counted).
 // Candidates may carry from / until (years they can be taken: a lot before its street, land before it is drained).
 // Returns { sites, decades: [year...], flows: { year: [flow] }, ledger: { year: { good: { need, made, imported, unmet } } },
 //   events: [{ site, year, kind: 'open'|'close'|'reuse', as?, why? }], work: { year: { siteId: share 0..1 } }, short: { year:
@@ -141,8 +144,15 @@ export function fieldPeaks(grid, data, { threshold = 0.3, spacing = 400, max = 4
 // sites making it share the work (pro rata to capacity, at most full); when they cannot make enough, new sites of the
 // newest kind that can are opened at the best free candidates until they can (else it is imported or left unmet). Flows
 // then carry each good from its makers to its users, cheapest pairs first, so every site's inputs and outputs balance.
+// What a run keeps on the heap, in 4-byte words: a site (its record and its three events at most) and 6 more a key of its
+// use and access; a decade (its year, flows and shortfall lists) and a good's line in its ledger; a site's work in a decade;
+// a flow; a pair a flow may be drawn from; a candidate in a kind's list
+const ECONOMY_WORDS = Object.freeze({ site: 96, key: 6, decade: 32, good: 32, work: 6, flow: 24, pair: 12, pool: 8 });
+
 export function runEconomy(spec) {
   const kinds = spec.kinds, names = Object.keys(kinds), start = spec.start ?? 1100, end = spec.end ?? 2020, step = spec.step ?? 10;
+  const W = ECONOMY_WORDS, mem = spec.mem ?? null;
+  let pairsHeld = 0;
   const demand = spec.demand ?? (() => 0), imports = spec.imports ?? {}, markets = spec.markets ?? {}, cost = spec.cost ?? ((a, b) => Math.hypot(a.x - b.x, a.z - b.z));
   const cand = spec.candidates ?? [];
   // goods and their order: a good comes after every good used to make it
@@ -163,6 +173,7 @@ export function runEconomy(spec) {
   const pools = new Map();
   const poolOf = k => {
     if (pools.has(k)) return pools.get(k);
+    mem?.reserve(W.pool * cand.length, "the economy's candidates for each kind");
     const K = kinds[k], list = [];
     for (const c of cand) { if (K.place && !(c.tags ?? []).includes(K.place)) continue; if (K.resource && !((c.resource?.[K.resource] ?? 0) > (K.minResource ?? 0.05))) continue; const sc = score(c, k); if (sc < (K.minScore ?? 0)) continue; list.push({ c, s: sc }); }
     list.sort((a, b) => b.s - a.s || (a.c.id < b.c.id ? -1 : 1)); pools.set(k, list); return list;
@@ -175,6 +186,7 @@ export function runEconomy(spec) {
     return true;
   };
   const openSite = (k, c, y) => {
+    mem?.reserve(W.site + W.key * (Object.keys(kinds[k].use ?? {}).length + Object.keys(c.access ?? {}).length), "the economy's sites");
     const K = kinds[k], s = { id: `s${sites.length}`, kind: k, make: K.make, cand: c.id, x: c.x, z: c.z, from: y, to: null, cap: K.cap * (c.capScale ?? 1), jobs: K.jobs ?? 0, use: { ...(K.use ?? {}) },
       reserve: K.resource && K.reserve ? K.reserve * (c.resource?.[K.resource] ?? 0) * (c.capScale ?? 1) : Infinity, mined: 0, idle: 0, score: score(c, k), access: { ...(c.access ?? {}) }, peak: 0, why: null };
     sites.push(s); open.push(s); taken.set(c.id, { site: s.id, until: Infinity });
@@ -194,6 +206,7 @@ export function runEconomy(spec) {
     if (r) events.push({ site: s.id, year: r.year, kind: 'reuse', as: r.as });
   };
   for (let y = start; y <= end; y += step) {
+    mem?.reserve(W.decade + W.good * goods.size, "the economy's decades (their ledgers)");
     decades.push(y);
     // closures: an era passed, a resource worked out, idle too long
     for (const s of open.slice()) {
@@ -234,6 +247,7 @@ export function runEconomy(spec) {
     }
     ledger[y] = led;
     // (idle: nothing at all to do; a site sharing even a little work stays open)
+    mem?.reserve(W.work * open.length, "the economy's work, a site a decade");
     const w = {}; for (const s of open) { const u = share.get(s) ?? 0; w[s.id] = u; s.idle = u <= 1e-9 ? s.idle + step : 0; if (s.reserve < Infinity) s.mined += s.cap * u * 365 * step; }
     work[y] = w;
     // flows: each good from its makers (and imports) to its users (sites, then the market or export), cheapest first
@@ -249,6 +263,12 @@ export function runEconomy(spec) {
       for (const s of open) { const r = s.use[g]; if (r && s.made > 1e-9) { users.push({ at: s, left: s.made * r * (1 - cut) }); if (cut > 0) (sh[s.id] ??= {})[g] = s.made * r * cut; } }
       if (fd - fromMarket > 1e-9) users.push({ at: markets[g] === 'export' ? exp : mk, left: fd - fromMarket });
       if (!supply.length || !users.length) continue;
+      // (every maker to every user: the largest such list is counted, once; each pair's flow uses up one side or the other)
+      if (mem) {
+        const np = supply.length * users.length;
+        if (np > pairsHeld) { mem.reserve(W.pair * (np - pairsHeld), "the economy's pairs of makers and users (a good's, in a decade)"); pairsHeld = np; }
+        mem.reserve(W.flow * (supply.length + users.length), "the economy's flows");
+      }
       const pairs = [];
       for (const a of supply) for (const b of users) if (a.at !== b.at) pairs.push({ a, b, c: cost(a.at, b.at, g, y) });
       pairs.sort((p, q) => p.c - q.c);

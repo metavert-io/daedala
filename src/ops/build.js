@@ -19,9 +19,9 @@ const extrude = {
     const P = src.P, pts = [], polys = [], part = [], level = [], source = [];
     const hA = s.heightAttrib && src.prims.has(s.heightAttrib) ? src.prims.data(s.heightAttrib) : null;
     const carry = src.prims.names().filter(n => src.prims.get(n).type !== 'str' && ![ 'part', 'level', 'source'].includes(n)).map(n => src.prims.get(n));
-    const carried = carry.map(() => []);
+    const carried = carry.map(() => []), carrySize = carry.reduce((t, a) => t + a.size, 0);
     const add = (x, y, z) => { pts.push(x, y, z); return pts.length / 3 - 1; };
-    const planned = { points: 0, prims: 0, vertices: 0 };
+    const planned = { points: 0, prims: 0, vertices: 0, values: 0 };
     for (let p = 0; p < src.primCount; p++) {
       if (!src.primClosed[p]) continue;
       let ids = Array.from(src.vertPoint.subarray(src.primStart[p], src.primStart[p + 1]));
@@ -31,8 +31,10 @@ const extrude = {
       if (area > 0) ids = ids.reverse();
       const h = hA ? hA[p] : s.height, bands = s.floors > 0 ? Math.max(1, Math.round(h / s.floors)) : 1;
       if (!Number.isFinite(h)) ctx.fail('bad_attribute', `Footprint ${p} has height ${h}.`, { hint: 'Heights must be finite numbers.' });
-      // (what every footprint so far makes, held to the node's limits before this one's storeys are made)
+      // (what every footprint so far makes, held to the node's limits before this one's storeys are made: its points (P), its
+      // prims (part, level, source and the footprint's prim attributes carried onto each) and their corners)
       planned.points += (bands + 1) * ids.length; planned.prims += bands * ids.length + 2; planned.vertices += bands * ids.length * 4 + 2 * ids.length;
+      planned.values += 3 * (bands + 1) * ids.length + (3 + carrySize) * (bands * ids.length + 2);
       plannedFits(ctx.limits, planned, `extrude (footprint ${p}: ${bands} storeys)`);
       const rings = [];
       for (let b = 0; b <= bands; b++) rings.push(ids.map(i => add(P[i * 3], P[i * 3 + 1] + h * b / bands, P[i * 3 + 2])));

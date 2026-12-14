@@ -2,6 +2,7 @@
 // marks, a conformal flattening per chart (least-squares conformal maps), packed into the unit square with padding, turned
 // to fit, at one texel density. Self-contained: everything this op needs is in this file and the geometry modules it imports.
 import { unwrap } from '../geo/uvunwrap.js';
+import { plannedFits } from '../geo/limits.js';
 
 const uv = {
   name: 'uv', version: 4, category: 'modify',
@@ -50,6 +51,13 @@ const uv = {
       // loose points (on no polygon) stay too
       const used = new Uint8Array(n); for (let v = 0; v < src.vertCount; v++) used[src.vertPoint[v]] = 1;
       for (let i = 0; i < n; i++) if (!used[i]) { from.push(i); U.push(0, 0); }
+      // (the points it comes out with, each with every point attribute of the input and the uv, and what the vertices and
+      // prims keep, held to the node's limits before the copy is made)
+      let size = 2, kept = r.chart.length;
+      for (const a of src.points.map.values()) if (a.name !== s.name) size += a.size;
+      for (const a of src.verts.map.values()) if (a.name !== s.name) kept += a.data.length;
+      for (const a of src.prims.map.values()) if (a.name !== 'chart') kept += a.data.length;
+      plannedFits(ctx.limits, { points: from.length, values: from.length * size + kept }, `uv (${from.length} points, one a chart corner, ${size} values each)`);
       g = src.clone();
       g.points = src.points.select(from);
       g.points.delete(s.name);

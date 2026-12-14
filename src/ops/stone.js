@@ -22,13 +22,15 @@ import { codeHelpers } from './code.js';
 import { triangulate } from '../geo/geometry.js';
 import * as M from '../geo/trimesh.js';
 import * as SH from './shapes.js';
+import { GEO_LIMITS, overLimit, plannedFits } from '../geo/limits.js';
 
 export const STONE_KINDS = { boulder: 0, tall: 1, flat: 2, step: 3, pebble: 4, block: 5 };
 const KIND_NAMES = Object.keys(STONE_KINDS);
 
 /** The shape of one stone in its own frame (metres; its middle at the origin, y up, unturned). sp: { kind, size, squash,
- *  seed, thin, fine, breaks }; s: the op's settings. Returns { P, T, S, layer, own }. */
-export function makeStone(sp, s, dress = null) {
+ *  seed, thin, fine, breaks }; s: the op's settings; most: the most points its even mesh may place (the op's: a node's
+ *  points), else no limit. Returns { P, T, S, layer, own }. */
+export function makeStone(sp, s, dress = null, most = Infinity) {
   const { noise, randf: rand, smooth, lerp } = codeHelpers(0);
   const clamp = (x, a, b) => Math.min(Math.max(x, a), b);
   const k = sp.kind, sd = sp.seed, size = sp.size;
@@ -57,7 +59,13 @@ export function makeStone(sp, s, dress = null) {
     const fine = noise(qx * 6 + 9, qy * 6 + 9, qz * 6 + 9) - 0.5;
     return r + (big * s.lump + ridged * s.lump * 0.45 + strata * s.strata + fine * s.lump * 0.14) * level * amt;
   };
-  const X = (wx, wy, wz) => { const r = radius(wx, wy, wz); return [S[0] * r * wx, S[1] * r * wy, S[2] * r * wz]; };
+  // (every point the even mesh places counted as it is placed, the new ones and each one again as the mesh is evened out,
+  // so the count runs ahead of the points it holds: a tiny edge or a huge stone stops at `most`, long before memory runs out)
+  let placed = 0;
+  const X = (wx, wy, wz) => {
+    if (++placed > most) overLimit(`stone would place more than the ${most} points a node may have making one stone's mesh, ${+size.toPrecision(4)} m across in triangles of ${+L.toPrecision(4)} m (GEO_LIMITS.points, and GEO_LIMITS.builder: it is built in plain arrays)`, 'A larger edge (or 0: by size), or a smaller size.');
+    const r = radius(wx, wy, wz); return [S[0] * r * wx, S[1] * r * wy, S[2] * r * wz];
+  };
   const dirOf = (x, y, z) => { const ux = x / S[0], uy = y / S[1], uz = z / S[2], l = Math.hypot(ux, uy, uz) || 1; return [ux / l, uy / l, uz / l]; };
 
   // ---- even triangles at the real size, then weathered round
@@ -359,6 +367,14 @@ const stone = {
     const outP = [], outT = [], outN = [], vN = [], stoneId = [], edgeA = [], rockh = [], layerA = [], ownA = [], SA = [], placeA = [], from = [];
     const per = [];
     let sharpTotal = 0;
+    // (each stone's mesh held to the node's points as it is made (makeStone); then all the stones so far, before each one's
+    // points are copied out: 19 numbers a point and every carried attribute's, the characters of its str attributes, and
+    // the triangles' corners (with their normals unless the points are split); the points to GEO_LIMITS.builder too, since
+    // they grow in plain arrays)
+    const most = Math.min(ctx.limits?.points ?? GEO_LIMITS.points, GEO_LIMITS.builder);
+    const OWN = new Set(['stone', 'edge', 'rockh', 'layer', 'own', 'S', 'place']), copied = carry.filter(a => !OWN.has(a.name));
+    const perPoint = 19 + copied.reduce((t, a) => t + a.size, 0), strs = copied.filter(a => a.type === 'str');
+    let chars = 0;
     for (let i = 0; i < n; i++) {
       const sp = { kind: kindOf(i), size: size(i), squash: squash(i), seed: Math.round(seed(i)), thin: thin(i), fine: fine(i), breaks: breaks(i) > 0.5, head: head(i) > 0.5 };
       if (!(sp.size > 0) || !(sp.squash > 0) || !(sp.thin > 0)) ctx.fail('setting_range', `Stone ${i}: size, squash and thin must be above 0 (got ${sp.size}, ${sp.squash}, ${sp.thin}).`);
@@ -377,7 +393,7 @@ const stone = {
         const RT = [R[0], R[3], R[6], R[1], R[4], R[7], R[2], R[5], R[8]], dd = Math.hypot(dw.dir[0], dw.dir[1]) || 1, dx = dw.dir[0] / dd, dz = dw.dir[1] / dd;
         dl = { ...dw, o: apply(RT, (dw.origin?.[0] ?? px) - px, 0, (dw.origin?.[1] ?? pz) - pz), dir: apply(RT, dx, 0, dz), side: apply(RT, -dz, 0, dx), up: apply(RT, 0, 1, 0), face: dw.face ?? 0, lean: dw.lean ?? 0 };
       }
-      let { P, T, S, layer, own, dressed } = makeStone(sp, s, dl);
+      let { P, T, S, layer, own, dressed } = makeStone(sp, s, dl, most);
       // thinned to the budget
       let area = 0; { const { A } = M.faceNormals(P, T); for (const a of A) area += a; }
       // how sharp an edge or deep a crease each point sits on: the mean curvature of the even mesh (softened over its
@@ -397,13 +413,14 @@ const stone = {
       let top = -Infinity, bottom = Infinity; for (let v = 1; v < P.length; v += 3) { top = Math.max(top, P[v]); bottom = Math.min(bottom, P[v]); }
       per.push({ seed: sp.seed, kind: KIND_NAMES[sp.kind], ...(dressed ? { dressed } : {}), triangles: T.length / 3, sharp, top: +top.toFixed(4), bottom: +bottom.toFixed(4), volume: +M.meshVolume(P, T).toPrecision(5), area: +area.toPrecision(5) });
       // points out: split along sharp edges (each corner its own normal), or welded with the corner normals as a vertex attribute
-      let OP = P, OT = T, ON, src;
-      if (s.split_points) { const sp2 = M.splitByNormals(P, T, s.cusp); OP = sp2.P; OT = sp2.T; ON = sp2.N; src = sp2.from; }
-      else {
-        ON = Array.from(M.vertexNormals(P, T)); src = Array.from({ length: P.length / 3 }, (_, v) => v);
-        const sp2 = M.splitByNormals(P, T, s.cusp); for (let c = 0; c < T.length; c++) { const q = sp2.T[c]; vN.push(sp2.N[q * 3], sp2.N[q * 3 + 1], sp2.N[q * 3 + 2]); }
-      }
-      const base = outP.length / 3;
+      let OP = P, OT = T, ON, src, sp2;
+      if (s.split_points) { sp2 = M.splitByNormals(P, T, s.cusp); OP = sp2.P; OT = sp2.T; ON = sp2.N; src = sp2.from; }
+      else { ON = Array.from(M.vertexNormals(P, T)); src = Array.from({ length: P.length / 3 }, (_, v) => v); sp2 = M.splitByNormals(P, T, s.cusp); }
+      const base = outP.length / 3, np = base + src.length, nt = (outT.length + OT.length) / 3;
+      for (const a of strs) for (let c = 0; c < a.size; c++) chars += src.length * (typeof a.data[i * a.size + c] === 'string' ? a.data[i * a.size + c].length : 0);
+      plannedFits(ctx.limits, { points: np, prims: nt, vertices: 3 * nt, values: perPoint * np + (s.split_points ? 0 : 9 * nt), chars }, `stone (stones 0 to ${i}: ${np} points, ${nt} triangles)`);
+      if (np > GEO_LIMITS.builder) overLimit(`stone would make ${np} points (stones 0 to ${i}), more than the ${GEO_LIMITS.builder} it may hold in plain arrays (GEO_LIMITS.builder)`, 'Fewer or smaller stones, or a lower density.');
+      if (!s.split_points) for (let c = 0; c < T.length; c++) { const q = sp2.T[c]; vN.push(sp2.N[q * 3], sp2.N[q * 3 + 1], sp2.N[q * 3 + 2]); }
       for (let v = 0; v < src.length; v++) {
         const o = src[v];
         outP.push(OP[v * 3], OP[v * 3 + 1], OP[v * 3 + 2]); outN.push(ON[v * 3], ON[v * 3 + 1], ON[v * 3 + 2]);

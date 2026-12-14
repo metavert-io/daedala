@@ -101,8 +101,9 @@ const snowbridge = {
         // the far version: the top only, rows across the gap (lip overlap, lip, middle, lip, lip overlap), sagging
         for (const [d0, d1] of stretches) {
           const rows = Math.max(2, Math.ceil((d1 - d0) / s.stripStep) + 1), base = outP.length / 3;
-          // (five points a row, two triangles between each two of them: all the ribbons so far held to the node's limits)
-          plannedFits(ctx.limits, { points: base + rows * 5, prims: outT.length / 3 + (rows - 1) * 8, vertices: outT.length + (rows - 1) * 24 }, `snowbridge (the ribbons: ${base + rows * 5} points)`);
+          // (five points a row, seven numbers each, two triangles between each two of them: all the ribbons so far held to the
+          // node's limits)
+          plannedFits(ctx.limits, { points: base + rows * 5, prims: outT.length / 3 + (rows - 1) * 8, vertices: outT.length + (rows - 1) * 24, values: 7 * (base + rows * 5) }, `snowbridge (the ribbons: ${base + rows * 5} points)`);
           for (let r = 0; r < rows; r++) {
             const d = d0 + (d1 - d0) * r / (rows - 1), q = along(d), nx = -q.tz, nz = q.tx, hw = q.w / 2 + 0.3;
             const hR = hAt ? hAt(q.x + nx * hw, q.z + nz * hw) : q.y, hL = hAt ? hAt(q.x - nx * hw, q.z - nz * hw) : q.y;
@@ -166,7 +167,11 @@ const snowbridge = {
             }
           }
         }
-        const m = marchingTets(fld, 'sdf', 0), base = outP.length / 3, nv = m.P.length / 3;
+        // (the slab's mesh held to the node's limits as it is made; then, with the slabs and ribbons before it, its points
+        // (seven numbers each, in plain arrays until the end) and triangles, before they are copied)
+        const m = marchingTets(fld, 'sdf', 0, ctx.limits ?? GEO_LIMITS), base = outP.length / 3, nv = m.P.length / 3, nt = (outT.length + m.T.length) / 3;
+        plannedFits(ctx.limits, { points: base + nv, prims: nt, vertices: 3 * nt, values: 7 * (base + nv) }, `snowbridge (the bridges so far: ${base + nv} points, ${nt} triangles)`);
+        if (base + nv > GEO_LIMITS.builder) overLimit(`snowbridge would make ${base + nv} points (the bridges so far), more than the ${GEO_LIMITS.builder} it may hold in plain arrays (GEO_LIMITS.builder)`, 'A larger voxel, or fewer or shorter crevasses.');
         for (let q = 0; q < nv; q++) {
           const sv = m.P[q * 3], v = m.P[q * 3 + 1], n = m.P[q * 3 + 2];
           const i = Math.max(0, Math.min(NS - 1, Math.round((sv - S0) / V))), f = frame[i];

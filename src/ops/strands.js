@@ -29,6 +29,19 @@ const STEP_FLOOR = 1 << 16;
 export function strandsWork(nodes, frames, substeps) {
   return { units: Math.max(nodes, STEP_FLOOR) * (frames * substeps + 2), product: `node steps (${nodes} nodes${nodes < STEP_FLOOR ? `, counted as ${STEP_FLOOR},` : ''} x (${frames} frames x ${substeps} substeps + 2))` };
 }
+// What the strand solver allocates for n strands of m nodes, buffer by buffer, in values (src/solvers/strands.js
+// createStrands, readback): per node its place and its last place (vec4s), per strand its rest direction (a vec4), and a
+// ground's heights (copied, ground cells of them) when there is one: each on the GPU and in the array three.js keeps of it;
+// a solid's distances on the GPU (sdf cells of them: three.js keeps the input's own array). Read back at the end, three
+// times (the end and the two steps after it, all held): the places and the buffers they are sliced from.
+export function strandsBuffers(n, m, { ground = 0, sdf = 0 } = {}) {
+  const both = (v, what) => [[v, `${what} on the GPU`], [v, `${what} (the array three.js keeps of it)`]];
+  return [
+    ...both(4 * n * m, "nodes' places"), ...both(4 * n * m, "nodes' last places"), ...both(4 * n, "strands' rest directions"),
+    ...(ground ? both(ground, "ground's heights") : []), ...(sdf ? [[sdf, "solid's distances on the GPU"]] : []),
+    ...['the end', 'a step after it', 'two steps after it'].flatMap(when => [[4 * n * m, `places read back (${when})`], [4 * n * m, `the buffer they are sliced from (${when})`]]),
+  ];
+}
 
 const strands = {
   name: 'strands', version: 2, category: 'simulate',
@@ -81,12 +94,17 @@ const strands = {
     const work = strandsWork(n * M, steps, s.substeps);
     plannedWork(ctx.limits, 'strands', work.units, { where: 'strands', product: work.product, ask: 'Fewer roots or nodes, fewer seconds or frames per second, or fewer substeps' });
     // record's series, the tips' mean every frame (three numbers), in a typed array counted with what the node holds
-    const series = s.record ? (ctx.alloc ? ctx : nodeMemory(ctx.limits, 'strands')).alloc(Float32Array, 3 * steps, "record's series (the tips' mean every frame)") : null;
+    const mem = ctx.alloc ? ctx : nodeMemory(ctx.limits, 'strands');
+    const series = s.record ? mem.alloc(Float32Array, 3 * steps, "record's series (the tips' mean every frame)") : null;
     const P = src.P, dirA = src.points.has('dir') ? src.points.data('dir') : null, lenA = src.points.has('length') ? src.points.data('length') : null;
     const dirs = new Float32Array(n * 3), lengths = new Float32Array(n);
     for (let i = 0; i < n; i++) { if (dirA) dirs.set([dirA[i * 3], dirA[i * 3 + 1], dirA[i * 3 + 2]], i * 3); else dirs[i * 3 + 1] = 1; lengths[i] = lenA ? lenA[i] : s.length; }
     const hf = groundGeo ? [...groundGeo.fields.values()].find(f => f.kind === 'height' && f.layers.has('height')) : null;
     if (groundGeo && !hf) fail('missing_layer', 'The ground input has no height field with a height layer.');
+    // and the solver's buffers, the arrays three.js keeps of them and what is read back at the end (strandsBuffers), counted
+    // before the GPU is asked for
+    const sv = solid ? [...solid.fields.values()].find(f => f.kind === 'volume' && f.layers.has('sdf')) : null;
+    for (const [v, what] of strandsBuffers(n, M, { ground: hf ? hf.layer('height').length : 0, sdf: sv ? sv.layer('sdf').length : 0 })) mem.reserve(v, `the strand solver's ${what} (${n} strands of ${M} nodes)`);
     const gpu = await ctx.gpu();
     const { createStrands } = await import('../solvers/strands.js'), T = await import('three/tsl');
     let ground;

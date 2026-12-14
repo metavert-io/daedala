@@ -25,7 +25,9 @@
 //   where its charge is; 0, the default, lets the field alone decide) }, groundAt: (x, z) => y, conductors?: [{ x, z, y0?, top, radius? }],
 //   bounds: { min: [x, y, z], max: [x, y, z] }, cell = 4 (m), eta = 2.5, threshold = 0.85, current = 30 (kA, peak), seed = 0,
 //   drop = 0.05 (the share of the cloud's mean field the channel keeps along itself), segment = 3 (m), window = 6 (cells),
-//   sweeps = 4, maxSteps })
+//   sweeps = 4, maxSteps, most (the most points the bolt may be refined into: an op's node limits; past it, over_limit
+//   before a segment's points are made; default none), mem (an op's node account, { reserve(values, what) }: the refined
+//   points counted on it as they are made; default none) })
 // -> { points: Float32Array (x, y, z), parent: Int32Array (-1 the start, at the cloud base), main: Uint8Array (1 on the
 //      channel the return stroke follows, cloud to strike point), width: Float32Array (1 on the main channel, less on branches
 //      by their size), order: Int32Array (0 main, 1 its branches, ...), branch: Int32Array (one run of points per branch; a
@@ -36,6 +38,8 @@
 // strikeDistance(currentKA) -> m;  thunderDelay(distanceM, temperatureC = 15) -> s (the speed of sound in dry air).
 // growDBM({ dimension: 2 | 3, radius, eta, sites, seed, diagonal, window, sweeps }) -> { points (lattice offsets from the
 //   seed), parent, count, radius, massDimension, gyrationDimension };  massRadiusDimension(points, dimension, rmin, rmax) -> D.
+
+import { overLimit } from '../geo/limits.js';
 
 const FREE = 0, EDGE = 1, GROUND = 2, COND = 3, DOWN = 4, UP = 5, WALL = 6;
 const LEADER_SPEED = 2e5;        // m/s, a stepped leader's mean speed (Rakov and Uman 2003, Lightning: Physics and Effects)
@@ -446,7 +450,7 @@ export function createLightning(opts) {
 
 // The tree of lattice sites from the cloud to the strike point, smoothed and refined into the bolt.
 function assemble(g, site, [down, up], target, cloud, o, rand, h) {
-  const S = g.sites, n = S.idx.length;
+  const S = g.sites, n = S.idx.length, most = o.most ?? Infinity;
   // node 0..n-1 the sites, n the start in the cloud, n + 1 the strike point. Parent links run from the cloud.
   const parent = new Int32Array(n + 2).fill(-2), P = new Float64Array((n + 2) * 3), when = new Float64Array(n + 2);
   for (let s = 0; s < n; s++) { const p = site(s); for (let c = 0; c < 3; c++) P[s * 3 + c] = p[c] + (rand() - 0.5) * 0.6 * h; when[s] = S.step[s]; if (S.cluster[s] === 0) parent[s] = S.parent[s] >= 0 ? S.parent[s] : n; }
@@ -494,7 +498,13 @@ function assemble(g, site, [down, up], target, cloud, o, rand, h) {
       for (let q = 1; q < pts.length - 1; q++) for (let c = 0; c < 3; c++) pts[q][c] = 0.25 * prev[q - 1][c] + 0.5 * prev[q][c] + 0.25 * prev[q + 1][c];
     }
     nodes.forEach((s, q) => { if (s !== from) { smoothed[s * 3] = pts[q][0]; smoothed[s * 3 + 1] = pts[q][1]; smoothed[s * 3 + 2] = pts[q][2]; } });
-    // emit: refine each segment by midpoint displacement down to about `segment` metres
+    // emit: refine each segment by midpoint displacement down to about `segment` metres (its points counted before they are
+    // made: each midpoint's own array and the lists of them while a segment is made, seven numbers in plain arrays and nine
+    // in the typed ones made from them, about fifty values a point)
+    const room = k => {
+      if (out.main.length + k > most) overLimit(`lightning would refine its bolt into more than ${most} points (segments of about ${o.segment} m on a lattice of ${h} m cells), more than a node may have`, 'A longer segment, a coarser cell, or fewer bolts.');
+      o.mem?.reserve(50 * k, "the refined bolt's points");
+    };
     const emit = (p, par, s, w, t) => { const id = out.main.length; out.P.push(p[0], p[1], p[2]); out.parent.push(par); out.main.push(s >= 0 && onMain[s] ? 1 : 0); out.width.push(w); out.order.push(ord); out.branch.push(b); out.time.push(t); return id; };
     let last = from >= 0 ? emitted[from] : -1;
     for (let q = 0; q < nodes.length; q++) {
@@ -503,11 +513,13 @@ function assemble(g, site, [down, up], target, cloud, o, rand, h) {
       if (q > 0) {
         const a = pts[q - 1], c = pts[q], sa = nodes[q - 1], len = Math.hypot(c[0] - a[0], c[1] - a[1], c[2] - a[2]);
         const levels = Math.max(0, Math.ceil(Math.log2(len / o.segment)));
+        room(2 ** levels);
         const mids = refine(a, c, levels, sigma, rand), m = mids.length + 1;
         const wc = nodeWidth(s), wa = sa === from ? wc : nodeWidth(sa), ta = when[sa], tc = when[s];
         // points inside a segment are on the main channel when both its ends are
         mids.forEach((p, r) => { const f = (r + 1) / m, id = emit(p, last, onMain[sa] && onMain[s] ? sa : -1, wa + (wc - wa) * f, ta + (tc - ta) * f); last = id; });
       }
+      if (q === 0) room(1);
       last = emitted[s] = emit(pts[q], last, s, nodeWidth(s), when[s]);
     }
     chain.forEach(s => { for (const c of children[s]) if (c !== heir[s]) queue.push([c, s, ord + 1]); });

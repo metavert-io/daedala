@@ -3,7 +3,7 @@
 // A node's key is the hash of its op, op version, settings and its inputs' keys (Graph.keys). Results are kept in memory
 // for the process and on disk under <graph folder>/.daedala/cache, so a change re-cooks only the nodes downstream of it.
 // Ops marked `sideEffect` (exports) always run. Ops marked `noDiskCache` are kept in memory only.
-import { closeSync, mkdirSync, readSync, existsSync } from 'node:fs';
+import { closeSync, readSync, existsSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { asDaedalaError, DaedalaError, fail } from '../errors.js';
 import { Geometry, encode, decode } from '../geo/geometry.js';
@@ -12,7 +12,7 @@ import { registry } from '../ops/index.js';
 import { getGpu, gpuErrorCount } from '../host/gpu.js';
 import { findProjectRoot } from '../project/manifest.js';
 import { startCook } from '../project/track.js';
-import { confine, fileIn, openPlainFile, realish, statePath } from '../project/confine.js';
+import { confine, fileIn, makeFolder, openPlainFile, realish, statePath } from '../project/confine.js';
 import { runBox } from '../project/context.js';
 import { writeFileExclusive } from '../cache/writer.js';
 import { DGEO_LIMITS, dgeoHeader, dgeoHeaderLength, dgeoHeaderScan, dgeoShape } from '../geo/geometry.js';
@@ -129,7 +129,9 @@ async function cookNodes(graph, { force, keepGoing, log, cacheDir, targets, trac
           // (a result larger than a cache file may be stays in memory: written, it would never be read back)
           // (only a file its reader would take back: within DGEO_LIMITS, its header's text and structure included)
           if (buf.length <= DGEO_LIMITS.bytes && fitsDgeo(buf)) {
-            mkdirSync(cacheDir, { recursive: true });
+            // (made where cook() checked it, each missing folder in its real parent: a link come onto the path since is refused,
+            // never made through)
+            makeFolder(cacheDir, { what: 'The cache folder', code: 'bad_cache_file' });
             // (by an exclusive temporary file and a rename, the folder checked again as it is written: it is the real
             // path statePath or realish gave)
             writeFileExclusive(fileIn(cacheDir, `${key}.dgeo`, { what: 'A cache file', real: true }), buf, { real: true });

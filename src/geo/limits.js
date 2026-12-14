@@ -54,6 +54,9 @@ export const WORK_LIMITS = Object.freeze({
   smokeProbes: 2 ** 32,     // smoke's probes: their search's terms, probes x half the frames x frequencies
   smoke: 7e11,              // smoke: cell passes, max(cells, 65,536) x frames x substeps x (iterations + 32)
   liquid: 8e11,             // liquid: cell passes, (max(cells, 131,072) x (iterations + 16) + particles x 4) x frames x substeps...
+  firebrands: 2 ** 31,      // firespread's embers: the firebrands its torching and crowning cells send, each spotted (counted as they come)
+  crevasses: 2 ** 33,       // glacier's crevasse lines: cells looked at for their spacing, round each seed and traced point (counted as they go)
+  routeLegs: 2 ** 26,       // route's searches: the cells of every leg's box, summed (each an A* over 16 headings)
 });
 // The most the cook's own limits.work may multiply them by
 export const WORK_CEILING = 64;
@@ -104,6 +107,8 @@ const big = n => (Number.isFinite(n) ? (n >= 1e6 ? n.toPrecision(3) : String(Mat
  */
 export function plannedWork(limits, key, units, { where = 'this op', product = 'units of work', ask } = {}) {
   const budget = workBudget(limits, key);
+  // (a count that is not a number zero or more, NaN or below zero from settings that made no sense, fits nothing)
+  if (!(units >= 0)) overLimit(`${where}: its ${product} come to ${units}, not a count`, 'Check the settings that size this work: a bound given the wrong way round, or a number that is not one.');
   if (!(units <= budget)) overLimit(`${where} would take ${big(units)} ${product}, more than the ${big(budget)} it may (WORK_LIMITS.${key}${workOf(limits) !== 1 ? ` x ${workOf(limits)}` : ''})`, workHint(ask, limits));
 }
 /**
@@ -115,7 +120,7 @@ export function workCounter(limits, key, { where = 'this op', product = 'units o
   const budget = workBudget(limits, key);
   let total = 0;
   return {
-    add(n) { total += n; if (!(total <= budget)) overLimit(`${where} has taken more than the ${big(budget)} ${product} it may (WORK_LIMITS.${key}${workOf(limits) !== 1 ? ` x ${workOf(limits)}` : ''})`, workHint(ask, limits)); },
+    add(n) { if (!(n >= 0)) overLimit(`${where}: ${n} more ${product} is not a count`); total += n; if (!(total <= budget)) overLimit(`${where} has taken more than the ${big(budget)} ${product} it may (WORK_LIMITS.${key}${workOf(limits) !== 1 ? ` x ${workOf(limits)}` : ''})`, workHint(ask, limits)); },
     get total() { return total; },
   };
 }
@@ -157,6 +162,7 @@ export function plannedFits(limits, planned, where = 'this op') {
   for (const k of KEYS) {
     const v = planned[k];
     if (v === undefined) continue;
+    if (!(v >= 0)) overLimit(`${where}: ${v} ${k} is not a count`, 'Check the settings that size it: a bound given the wrong way round, or a number that is not one.');
     if (!(v <= L[k])) overLimit(`${where} would make ${Number.isFinite(v) ? Math.ceil(v) : v} ${k === 'values' ? 'values' : k}, more than the ${L[k]} a node may have (GEO_LIMITS.${k})`);
   }
 }

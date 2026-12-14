@@ -11,11 +11,12 @@ const PRESET_NAMES = ['maze', 'coral', 'spots', 'mitosis', 'worms', 'holes', 'wa
 const PATTERN_MAX_SEED_SIZE = 256, PATTERN_SEED_WORK = 1 << 28;
 
 // What the pattern solver allocates for N cells, buffer by buffer, in values (src/solvers/pattern.js createPattern,
-// readback): the start copied, the pair (u, v) twice on the GPU; on a mesh, each point's neighbours' offsets, the neighbours
-// and their weights (E of them), copied and on the GPU; read back, the pair and u and v apart.
+// readback): the pair (u, v) twice, the first copied from the start, the second new, each on the GPU and in the array
+// three.js keeps of it; on a mesh, each point's neighbours' offsets, the neighbours and their weights (E of them), copied
+// and on the GPU; read back, the pair and u and v apart.
 function patternBuffers(N, E) {
   return [
-    [2 * N, "start's copy"], [2 * N, 'cells'], [2 * N, "cells' second buffer"],
+    [2 * N, "start's copy"], [2 * N, 'cells'], [2 * N, "cells' second buffer"], [2 * N, "cells' second buffer (the array three.js keeps of it)"],
     ...(E === null ? [] : [[N + 1, "neighbours' offsets"], [N + 1, "neighbours' offsets' copy"], [E, 'neighbours'], [E, "neighbours' copy"], [E, 'weights'], [E, "weights' copy"]]),
     [2 * N, 'cells read back'], [N, 'u read back'], [N, 'v read back'],
   ];

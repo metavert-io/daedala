@@ -64,8 +64,10 @@ const fill = {
 
 // What the material point solver allocates, buffer by buffer, in values (src/solvers/mpm.js createMPM): per particle its
 // position and velocity (vec4s), its C matrix and stress (four vec4s) and its hold (a vec2); per grid node its momentum and
-// mass (four ints), its floor friction (an int) and its velocity (a vec4).
-const mpmBuffers = (n, NG) => [[4 * n, 'positions'], [4 * n, 'velocities'], [16 * n, 'C matrices and stresses'], [2 * n, 'holds'], [4 * NG, "grid's momentum"], [NG, "grid's friction"], [4 * NG, "grid's velocity"]];
+// mass (four ints), its floor friction (an int) and its velocity (a vec4). Each twice: on the GPU, and the array three.js
+// keeps of it (instancedArray). The mpm op's, and the machine op's sand regions'.
+export const mpmBuffers = (n, NG) => [[4 * n, 'positions'], [4 * n, 'velocities'], [16 * n, 'C matrices and stresses'], [2 * n, 'holds'], [4 * NG, "grid's momentum"], [NG, "grid's friction"], [4 * NG, "grid's velocity"]]
+  .flatMap(([v, what]) => [[v, `${what} on the GPU`], [v, `${what} (the array three.js keeps of it)`]]);
 
 const mpm = {
   name: 'mpm', version: 4, category: 'simulate',

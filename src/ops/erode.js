@@ -5,13 +5,14 @@ import { settle, trapGpuErrors } from '../host/gpu.js';
 import { plannedFits } from '../geo/limits.js';
 
 // What the erosion solver allocates for n cells, buffer by buffer, in values (src/solvers/erode.js createErode, readback):
-// on the GPU the bed, water and sediment twice each and the discharge (one a cell), the outflow, and its two halves (vec4s),
-// the velocity (a vec2), each cell's softness and rain (a vec2, and the array it is made from); read back, the bed, water,
-// sediment and discharge, and the copies sliced from them.
+// the bed, water and sediment twice each and the discharge (one a cell, copied or new), the outflow, and its two halves
+// (vec4s), the velocity (a vec2), each cell's softness and rain (a vec2): each on the GPU and in the array three.js keeps of
+// it; read back, the bed, water, sediment and discharge, and the copies sliced from them.
 function erodeBuffers(n) {
+  const both = (v, what) => [[v, `${what} on the GPU`], [v, `${what} (the array three.js keeps of it)`]];
   const out = [];
-  for (const what of ['bed', "bed's second buffer", 'water', "water's second buffer", 'sediment', "sediment's second buffer", 'discharge']) out.push([n, what]);
-  out.push([4 * n, 'outflow'], [4 * n, 'outflow (first half)'], [4 * n, 'outflow (second half)'], [2 * n, 'velocity'], [2 * n, "cells' softness and rain"], [2 * n, "cells' softness and rain on the GPU"]);
+  for (const what of ['bed', "bed's second buffer", 'water', "water's second buffer", 'sediment', "sediment's second buffer", 'discharge']) out.push(...both(n, what));
+  out.push(...both(4 * n, 'outflow'), ...both(4 * n, 'outflow (first half)'), ...both(4 * n, 'outflow (second half)'), ...both(2 * n, 'velocity'), ...both(2 * n, "cells' softness and rain"));
   for (const what of ['bed', 'water', 'sediment', 'discharge']) out.push([n, `${what} read back`], [n, `${what}'s copy`]);
   return out;
 }

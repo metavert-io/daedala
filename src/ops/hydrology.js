@@ -97,8 +97,10 @@ const hydrologyOp = {
     g.prims.set('order', 'f32', 1, Float32Array.from(order)); g.prims.set('reach', 'f32', 1, Float32Array.from(reach)); g.prims.set('to', 'f32', 1, Float32Array.from(to));
     g.prims.set('level', 'f32', 1, Float32Array.from(level)); g.prims.set('area', 'f32', 1, Float32Array.from(area)); g.prims.set('maxDepth', 'f32', 1, Float32Array.from(depth));
     const diag = channelStats({ nx, nz, dx, height: h.route, receiver: Int8Array.from(h.receiver, (r, i) => { if (r < 0) return 8; const ddx = (r % nx) - (i % nx), ddz = Math.floor(r / nx) - Math.floor(i / nx); return [[1, 0], [-1, 0], [0, 1], [0, -1], [1, 1], [-1, 1], [1, -1], [-1, -1]].findIndex(([a, b]) => a === ddx && b === ddz); }), area: Float32Array.from(h.area), minArea: 100 * dx * dx });
+    // (in loops: spread into Math.max, more than about 120,000 rivers overflow the stack)
     let qmax = 0; for (const q of h.discharge) qmax = Math.max(qmax, q);
-    g.detail.hydrology = { rivers: h.rivers.length, lakeCount: h.lakes.length, lakes: h.lakes.map(l => ({ level: l.level, area: l.area, maxDepth: l.maxDepth, outlet: l.outlet })), maxOrder: Math.max(0, ...h.rivers.map(r => r.order)), maxDischarge: qmax, hack: diag.hack };
+    let maxOrder = 0; for (const r of h.rivers) maxOrder = Math.max(maxOrder, r.order);
+    g.detail.hydrology = { rivers: h.rivers.length, lakeCount: h.lakes.length, lakes: h.lakes.map(l => ({ level: l.level, area: l.area, maxDepth: l.maxDepth, outlet: l.outlet })), maxOrder, maxDischarge: qmax, hack: diag.hack };
     return g;
   },
 };

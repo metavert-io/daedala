@@ -2,19 +2,18 @@
 // qz, qw]), ...meta }], points: [{ name, n, data: Float32Array (frames x n x 3), ...meta }], meta }, { root }) -> the
 // manifest. Writes dir/tracks.json and dir/tracks.bin (gzipped); see format.js. The folder is looked at where it really is
 // (confine: links followed) and must stay inside `root` (default: the folder itself) and, through MCP, inside the server's
-// root; both files are written by an exclusive temporary file and a rename (never through a link, a pipe or a device).
+// root; it is made there, each missing folder in its real parent (makeFolder: never through a link come onto the path
+// since); both files are written by an exclusive temporary file and a rename (never through a link, a pipe or a device).
 // loadTracksIn(dir, { max }) reads tracks back in Node: each file inside dir (readFileIn: a plain file, at most max bytes).
-import { mkdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { gzipSync } from 'node:zlib';
 import { TRACKS_FORMAT, TRACKS_VERSION, TRACKS_LIMITS, movingSpan, encodeRigid, encodePointFrames } from './format.js';
 import { writeFileExclusive } from '../cache/writer.js';
-import { confine, fileIn, readFileIn } from '../project/confine.js';
+import { confine, fileIn, makeFolder, readFileIn } from '../project/confine.js';
 import { loadTracks } from './player.js';
 
 export function writeTracks(dir, { fps, frames, parts = [], points = [], meta = undefined }, { root = dir } = {}) {
-  dir = confine(root, dir, { what: 'The tracks folder' });
-  mkdirSync(dir, { recursive: true });
+  dir = makeFolder(confine(root, dir, { what: 'The tracks folder' }), { what: 'The tracks folder', code: 'bad_out' });
   const blobs = [];
   let offset = 0;
   const outParts = parts.map(({ name, data, ...rest }) => {

@@ -4,8 +4,8 @@
 // (rivers, veins, lightning, cracks); 'paths': one polyline per end.
 import { Geometry } from '../geo/geometry.js';
 import { parse, compileElement } from '../expr.js';
-import { leastCostRoute, profile, bilinear } from '../city/route.js';
-import { plannedFits } from '../geo/limits.js';
+import { leastCostRoute, profile, bilinear, mask } from '../city/route.js';
+import { nodeMemory, plannedFits, plannedWork } from '../geo/limits.js';
 
 // a binary heap of (key, id)
 class Heap {
@@ -84,6 +84,17 @@ const shortestpath = {
     const floats = [...g.points.map.values()].filter(a => a.type === 'f32' && a.name !== 'P' && !written.includes(a.name));
 
     if (s.output === 'paths') {
+      // (each end's route is its own polyline, start to end: on a long chain of points that is about n^2 / 2 points in all.
+      // Each point's hops from its start, found once along the parents, give their count, held to the node's limits first)
+      const hops = (ctx.alloc ? ctx : nodeMemory(ctx.limits, 'shortestpath')).alloc(Int32Array, n, "the routes' hops").fill(-1), up = [];
+      let total = 0;
+      for (const e of ends) {
+        let w = e; while (w >= 0 && hops[w] < 0) { up.push(w); w = parent[w]; }
+        for (let h = w >= 0 ? hops[w] : -1; up.length;) hops[up.pop()] = ++h;
+        total += hops[e] + 1;
+      }
+      const carried = floats.reduce((t, a) => t + a.size, 0);
+      plannedFits(ctx.limits, { points: total, prims: ends.length, vertices: total, values: total * (6 + carried) + ends.length }, `shortestpath (${ends.length} paths, ${total} points in all)`);
       const Pout = [], cs = [], ls = [], srcs = [], polys = [], endOf = [];
       for (const e of ends) {
         const route = []; for (let w = e; w >= 0; w = parent[w]) route.push(w); route.reverse();
@@ -141,12 +152,20 @@ function routeOverField(ctx, pts, terrain, s) {
   for (let i = 0; i < pts.pointCount; i++) { if (isFrom(i)) starts.push(i); else if (isTo(i)) ends.push(i); }
   if (!starts.length) ctx.fail('no_starts', `No point matches from: ${s.from}.`);
   if (!ends.length) ctx.fail('no_routes', `No point matches to: ${s.to} (apart from the starts).`);
+  // (each end's route is a search over the whole field, held to a work budget before any starts: the routes x the field's
+  // cells, a cell counted once for every 4 headings its neighbourhood has (each move samples the ground and the water five
+  // times; measured, the most this allows takes about two minutes at any reach, the water everywhere))
+  const headings = mask(s.reach).length, cells = F.dims[0] * F.dims[1];
+  plannedWork(ctx.limits, 'routes', ends.length * cells * headings / 4, { where: 'shortestpath', product: `route-cells (${ends.length} routes over ${F.dims[0]} x ${F.dims[1]} cells, ${headings} headings: ${headings / 4} a cell)`, ask: 'Fewer ends, a coarser field or a smaller reach' });
   const Pout = [], ground = [], road = [], kind = [], polys = [], endA = [], lenA = [], costA = [], gradeA = [];
   for (const e of ends) {
     const ex = P[e * 3], ez = P[e * 3 + 2];
     const st = starts.reduce((b, i) => Math.hypot(P[i * 3] - ex, P[i * 3 + 2] - ez) < Math.hypot(P[b * 3] - ex, P[b * 3 + 2] - ez) ? i : b, starts[0]);
     const res = leastCostRoute(H, [P[st * 3], P[st * 3 + 2]], [ex, ez], { reach: s.reach, maxGrade: s.maxGrade, slopeWeight: s.slopeWeight, steepCost: s.steepCost, bridgeCost: s.bridgeCost, water: W });
     if (!res.ok) continue;
+    // (every route's points so far and this one's, held to the node's limits before they are kept)
+    const kept = Pout.length / 3 + res.points.length, prims = polys.length + 1;
+    plannedFits(ctx.limits, { points: kept, prims, vertices: kept, values: 6 * kept + 4 * prims }, `shortestpath (${prims} routes over the field, ${kept} points)`);
     const pr = profile(res.points, (x, z) => bilinear(H, x, z), { maxGrade: s.maxGrade, tunnelDepth: s.tunnelDepth, clearance: s.clearance, waterLevel: W ? (x, z) => (bilinear(W, x, z) > 0.5 ? s.waterLevel : null) : null });
     const base = Pout.length / 3;
     res.points.forEach(([x, z], k) => { Pout.push(x, pr.road[k], z); ground.push(pr.ground[k]); road.push(pr.road[k]); kind.push(pr.kind[k]); });

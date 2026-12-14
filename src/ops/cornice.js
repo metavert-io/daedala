@@ -24,7 +24,7 @@ import { pickField } from './code.js';
 import { marchingTets } from '../geo/remesh.js';
 import { heightSampler } from '../solvers/wind.js';
 import { rng, fbm3 } from '../rand.js';
-import { plannedFits } from '../geo/limits.js';
+import { GEO_LIMITS, overLimit, plannedFits } from '../geo/limits.js';
 
 // ---- crests: cells that are a local high along the wind with a steep fall on the lee, chained across the wind
 export function findCrests(h, nx, nz, dx, ox, oz, toward, { minSlope = 35, minLength = 20, lee = 12 } = {}) {
@@ -318,7 +318,11 @@ const cornice = {
           }
         }
       }
-      const m = marchingTets(fld, 'sdf', 0);
+      // (the crest's mesh held to the node's limits as it is made; then, with the crests before it, its points (nine numbers
+      // each, in plain arrays until the end) and triangles, before they are copied)
+      const m = marchingTets(fld, 'sdf', 0, ctx.limits ?? GEO_LIMITS), np = base + m.P.length / 3, nt = Tall.length / 3 + m.T.length / 3;
+      plannedFits(ctx.limits, { points: np, prims: nt, vertices: 3 * nt, values: 9 * np }, `cornice (crests 0 to ${ci}: ${np} points, ${nt} triangles)`);
+      if (np > GEO_LIMITS.builder) overLimit(`cornice would make ${np} points (crests 0 to ${ci}), more than the ${GEO_LIMITS.builder} it may hold in plain arrays (GEO_LIMITS.builder)`, 'A larger voxel, or fewer or shorter crests.');
       // to the world: x (s) along the crest, y (v) up, z (u) to the lee, interpolating the frame between stations
       const toWorld = (sv, v, u) => {
         const kf = stationAt(sv), k0 = Math.min(st.length - 2, Math.floor(kf)), t = Math.min(1, Math.max(0, kf - k0)), A = st[k0], B = st[k0 + 1];

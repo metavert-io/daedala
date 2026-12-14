@@ -6,7 +6,7 @@ import { Geometry } from '../geo/geometry.js';
 import { pickField } from './code.js';
 import { createGlacier, strainField, crevasseLines, bergschrund, RHO, GRAV } from '../solvers/glacier.js';
 import { perlin3, hash01 } from '../rand.js';
-import { loopGuard, plannedFits } from '../geo/limits.js';
+import { GEO_LIMITS, loopGuard, overLimit, plannedFits } from '../geo/limits.js';
 import * as SH from './shapes.js';
 
 // the most bed updates erode makes in one run (each a solve of the ice): deep time at its default step is a few hundred
@@ -143,7 +143,8 @@ const glacier = {
     const vel = G.velocity(); G.vel = vel;
     const F = strainField({ nx, nz, dx, H: G.H, ux: vel.ux, uz: vel.uz, A: s.A, n: s.n, smooth: s.smooth });
     const origin = [f.origin[0], f.origin[2]];
-    const C = s.crevasses.off ? [] : crevasseLines(G, F, { ...s.crevasses, origin });
+    // (the lines held to the node's points as they are traced: solvers/glacier.js)
+    const C = s.crevasses.off ? [] : crevasseLines(G, F, { ...s.crevasses, origin }, ctx.limits ?? GEO_LIMITS);
     const B = s.schrund.off ? [] : bergschrund(G, { ela: s.ela, ...s.schrund, origin });
     // layers
     const f32 = (a, what, fn = v => v) => { const o = ctx.alloc(Float32Array, N, `the glacier's ${what} layer`); for (let c = 0; c < N; c++) o[c] = fn(a[c], c); return o; };
@@ -487,14 +488,29 @@ const seracs = {
       const out = { P: [], N: [], up: [], tris: [], block: [], piece: [], fresh: [], snow: [] };
       let pieceN = 0, rubbleN = 0, hmin = Infinity, hmax = 0, minSlope = Infinity;
       const list = [];
+      // (the mesh held to the node's limits as each point and triangle is added, with the field it comes out with: seven
+      // numbers a point, five a triangle and its three corners; its points to GEO_LIMITS.builder too, since they grow in
+      // plain arrays. Blocks and their rubble stop there, long before memory runs out)
+      const lim = { ...GEO_LIMITS, ...ctx.limits }, maxP = Math.min(lim.points, GEO_LIMITS.builder);
+      let fieldValues = f.layers.has('icefallDrop') ? 0 : N;
+      for (const fl of src.fields.values()) { if (!fl.layers.size) fieldValues += fl.count ?? 0; for (const d of fl.layers.values()) fieldValues += d.length; }
+      let np = 0, nt = 0;
+      const room = (p, t) => {
+        np += p; nt += t;
+        if (np > maxP || nt > lim.prims || 3 * nt > lim.vertices || 7 * np + 5 * nt + fieldValues > lim.values) {
+          plannedFits(ctx.limits, { points: np, prims: nt, vertices: 3 * nt, values: 7 * np + 5 * nt + fieldValues }, `seracs (${list.length} blocks so far, and their rubble)`);
+          overLimit(`seracs would make ${np} points (${list.length} blocks so far, and their rubble), more than the ${GEO_LIMITS.builder} it may hold in plain arrays (GEO_LIMITS.builder)`, 'Larger blocks (size), less rubble, or a smaller region.');
+        }
+      };
       const emit = (q, place, blockId, fresh, snow, floorY, topY, normals) => {
         const map = new Map(), pid = pieceN++;
         for (const t of q.T) {
           if (t[3] === -1) continue;
+          room(0, 1);
           const tri = [];
           for (let k = 0; k < 3; k++) {
             let o = map.get(t[k]);
-            if (o === undefined) { o = out.P.length / 3; map.set(t[k], o); const w = place(q.P[t[k]]); out.P.push(w[0], w[1], w[2]); out.up.push(Math.max(0, Math.min(1, (w[1] - floorY) / Math.max(1, topY - floorY)))); const nn = normals ? place.dir(normals[t[k]]) : [0, 0, 0]; out.N.push(nn[0], nn[1], nn[2]); }
+            if (o === undefined) { room(1, 0); o = out.P.length / 3; map.set(t[k], o); const w = place(q.P[t[k]]); out.P.push(w[0], w[1], w[2]); out.up.push(Math.max(0, Math.min(1, (w[1] - floorY) / Math.max(1, topY - floorY)))); const nn = normals ? place.dir(normals[t[k]]) : [0, 0, 0]; out.N.push(nn[0], nn[1], nn[2]); }
             tri.push(o);
           }
           out.tris.push(tri); out.block.push(blockId); out.piece.push(pid); out.fresh.push(snow ? 0 : fresh(t[3])); out.snow.push(snow ? 1 : 0);

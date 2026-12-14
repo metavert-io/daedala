@@ -18,17 +18,22 @@ export function columnGaps(al, lo, hi, limits) {
   return bins.filter(b => b < meanBin * 0.2).length;
 }
 
-// What the boids solver allocates for n agents, buffer by buffer, in values (src/solvers/boids.js createBoids with the
-// buckets it picks, readback): its species and the starting positions and velocities (vec4s) made on the CPU; on the GPU
-// the positions, velocities, the next velocities and the extra state (vec4s), the buckets' counts and starts (a power of
-// two, at least twice the agents and 16,384), the blocks' sums, and per agent its bucket, its rank and the sorted order.
-// Read back: positions, velocities and extra state, and the copies sliced from them.
-function boidsBuffers(n) {
+// What the boids solver allocates for n agents of S species with NP predators' slots, buffer by buffer, in values
+// (src/solvers/boids.js createBoids with the buckets it picks, readback): its species, made on the CPU; the positions and
+// velocities (vec4s, from the starting ones it makes), the next velocities and the extra state (vec4s), the buckets' counts
+// and starts (a power of two, at least twice the agents and 16,384), the blocks' sums, and per agent its bucket, its rank and
+// the sorted order: each on the GPU and in the array three.js keeps of it. The species' parameters (12 vec4s each) and the
+// predators' places and velocities (a vec4 each), in uniform arrays: each vec4 a three.js Vector4 in a plain array (some
+// 128 bytes in all: 32 values), the uniforms' array and its buffer on the GPU (4 each). Read back: positions, velocities and
+// extra state, and the copies sliced from them.
+function boidsBuffers(n, S = 1, NP = 1) {
   const H = Math.max(16384, 2 ** Math.ceil(Math.log2(n * 2)));
+  const both = (v, what) => [[v, `${what} on the GPU`], [v, `${what} (the array three.js keeps of it)`]];
+  const vec4s = (k, what) => [[32 * k, `${what} (three.js Vector4s)`], [4 * k, `${what} (the uniforms' array)`], [4 * k, `${what} (the uniforms on the GPU)`]];
   return [
-    [n, "agents' species"], [4 * n, 'starting positions'], [4 * n, 'starting velocities'],
-    [4 * n, 'positions'], [4 * n, 'velocities'], [4 * n, 'next velocities'], [4 * n, 'extra state'],
-    [H, "buckets' counts"], [H, "buckets' starts"], [Math.ceil(H / 256), "blocks' sums"], [n, "agents' buckets"], [n, "agents' ranks"], [n, 'sorted agents'],
+    [n, "agents' species"], ...both(4 * n, 'positions'), ...both(4 * n, 'velocities'), ...both(4 * n, 'next velocities'), ...both(4 * n, 'extra state'),
+    ...both(H, "buckets' counts"), ...both(H, "buckets' starts"), ...both(Math.ceil(H / 256), "blocks' sums"), ...both(n, "agents' buckets"), ...both(n, "agents' ranks"), ...both(n, 'sorted agents'),
+    ...vec4s(12 * S, `${S} species' parameters`), ...vec4s(2 * NP, `${NP} predators' places and velocities`),
     [4 * n, 'positions read back'], [4 * n, "positions' copy"], [4 * n, 'velocities read back'], [4 * n, "velocities' copy"], [4 * n, 'extra state read back'], [4 * n, "extra state's copy"],
   ];
 }
@@ -83,7 +88,7 @@ const boids = {
     // what the node comes out with (the agents, eleven numbers each) and what it holds while it cooks (the solver's buffers on
     // the GPU and read back, the agents' arrays here, the neighbour grid), before any is made or the GPU is asked for
     plannedFits(ctx.limits, { points: n, values: 11 * n }, `boids (${n} agents)`);
-    for (const [v, what] of boidsBuffers(n)) ctx.reserve(v, `the boids solver's ${what} (${n} agents)`);
+    for (const [v, what] of boidsBuffers(n, S, Math.max(1, s.predators.length))) ctx.reserve(v, `the boids solver's ${what} (${n} agents)`);
     // (the neighbour grid: a key and a list for each occupied cell, at most one cell an agent: four plain elements an agent)
     ctx.reserve(8 * n, `the boids' neighbour grid (${n} agents)`);
     const kind = ctx.alloc(Float32Array, n, "the agents' species"); for (let i = 0; i < n; i++) { kind[i] = sp ? Math.round(sp[i]) : 0; if (kind[i] < 0 || kind[i] >= S) ctx.fail('setting_range', `Point ${i} has species ${kind[i]}; there ${S === 1 ? 'is one species' : `are ${S} species`}.`); }

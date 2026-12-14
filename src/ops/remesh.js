@@ -69,12 +69,14 @@ const remesh = {
       res = s.iterations > 0 ? isotropic(Float64Array.from(Pm), mt.T, { L, iterations: s.iterations, featureAngle: 180, limits }) : { P: Float64Array.from(Pm), T: mt.T, features: new Int32Array(0), stats: {} };
       voxel = { size: dx, cells: vol.fields.get('sdf').dims, rawTriangles: mt.T.length / 3 };
     }
-    // the geometry, with float point attributes from the input's nearest point
+    // the geometry, with float point attributes from the input's nearest point: its points' P and every carried attribute's
+    // components, and its corners' normals, held to the node's limits before any of it is made
     const n = res.P.length / 3, nt = res.T.length / 3;
+    const carry = [...src.points.map.values()].filter(a => a.type === 'f32' && a.name !== 'P' && a.name !== 'N');
+    plannedFits(limits, { points: n, prims: nt, vertices: 3 * nt, values: n * (3 + carry.reduce((t, a) => t + a.size, 0)) + 9 * nt }, `remesh (${n} points with ${carry.length} carried attributes, ${nt} triangles)`);
     const g = Geometry.fromPositions(Float32Array.from(res.P));
     const start = new Uint32Array(nt + 1); for (let t = 0; t <= nt; t++) start[t] = t * 3;
     g.setTopology(start, Uint32Array.from(res.T), new Uint8Array(nt).fill(1));
-    const carry = [...src.points.map.values()].filter(a => a.type === 'f32' && a.name !== 'P' && a.name !== 'N');
     if (carry.length) {
       const near = nearestTo(P0, T0), q = new Float64Array(3), data = carry.map(a => new Float32Array(n * a.size));
       for (let i = 0; i < n; i++) {

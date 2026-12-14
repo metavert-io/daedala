@@ -1,8 +1,8 @@
 // cables: hanging cables, ropes and chains (src/solvers/cables.js).
 import { Geometry } from '../geo/geometry.js';
 import { perlin3 } from '../rand.js';
-import { createCables } from '../solvers/cables.js';
-import { GEO_LIMITS, overLimit, plannedFits, plannedWork } from '../geo/limits.js';
+import { createCables, cablesBuffers } from '../solvers/cables.js';
+import { GEO_LIMITS, nodeMemory, overLimit, plannedFits, plannedWork } from '../geo/limits.js';
 
 // The work cables do (geo/limits.js WORK_LIMITS.cables), in constraint passes: every node, every step, each substep's step
 // with its wind (3 passes' worth) and its constraint passes (1 each). { units, product }
@@ -51,6 +51,15 @@ const cables = {
     // and the work (cablesWork)
     const work = cablesWork(total, s);
     plannedWork(ctx.limits, 'cables', work.units, { where: 'cables', product: work.product, ask: 'Fewer seconds or frames per second, fewer substeps or iterations, or fewer segments' });
+    // and what it holds while it runs, before any of it is made: the nodes and links as they are built (plain arrays, 8
+    // bytes an element: a node's position, pin, mass and place in its polyline, and its cable's points as it is cut, 10; a
+    // link's two nodes and rest length, 3), the masses and the copies handed to the solver, the solver's own arrays
+    // (cablesBuffers), and the frames as they are recorded and once more joined
+    const mem = ctx.alloc ? ctx : nodeMemory(ctx.limits, 'cables'), links0 = total - cablesN, of = `${total} nodes, ${links0} links`;
+    mem.reserve(20 * total + 6 * links0, `the cables' nodes and links as they are built (${of})`);
+    mem.reserve(6 * total + 3 * links0, `the nodes' masses and the copies handed to the solver (${of})`);
+    for (const [v, what] of cablesBuffers(total, links0)) mem.reserve(v, `the cables solver's ${what} (${of})`);
+    if (nf) { mem.reserve(nf * total * 3, `the frames (${nf} of ${total} nodes)`); mem.reserve(nf * total * 3, 'the frames joined'); }
     const P = [], pinned = [], extra = [], links = [], rest = [], polys = [];
     let count = 0;
     for (let p = 0; p < src.primCount; p++) {

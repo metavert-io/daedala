@@ -1,7 +1,7 @@
 // City ops: networks (planar graphs of roads, rail, rivers, power lines) and the blocks between them. The work is done by
 // the browser-safe modules in src/city/, which pages import directly (daedala/city).
 import { Geometry } from '../geo/geometry.js';
-import { GEO_LIMITS, loopGuard, overLimit } from '../geo/limits.js';
+import { GEO_LIMITS, loopGuard, overLimit, nodeMemory, plannedFits } from '../geo/limits.js';
 import { Network } from '../city/network.js';
 import { straightSkeleton, inset as insetPoly, roof as roofOf } from '../city/skeleton.js';
 import { stripParcels, obbParcels } from '../city/parcels.js';
@@ -14,9 +14,19 @@ import { buildBuildings, TYPOLOGIES, styleOf } from '../city/buildings.js';
 import { runEconomy, flowBalance, networkCost } from '../city/economy.js';
 import * as SH from './shapes.js';
 
-// a Network from a geometry's open polylines (and closed polygons, as loops); number prim attributes become edge attributes
-export function networkFromGeometry(g, { snap = 0.5, cell = 40, defaults = {} } = {}) {
-  const net = new Network({ snap, cell }), P = g.P;
+// What a city op holds while it cooks (its networks as they grow: a node at every crossing of the curves it is given; the
+// faces traced round them; the tensor's streamlines, parcels' lots, the economy's sites and decades) is counted against the
+// node's memory account before it is made (geo/limits.js nodeMemory: ctx.reserve), so an input or a setting that asks for
+// too much fails at once with over_limit; what each op returns is held to the node's limits (plannedFits) before it is made.
+const memoryOf = (ctx, where) => (ctx.alloc ? ctx : nodeMemory(ctx.limits, where));
+// the faces of a network, traced (Network.faces): about 64 words an edge (both its half-edges: their place in a face's
+// lists and outline, and in the set of those walked) and 16 a node (its edges in angular order)
+const facesWords = net => 64 * net.edgeCount + 16 * net.nodeCount;
+
+// a Network from a geometry's open polylines (and closed polygons, as loops); number prim attributes become edge attributes.
+// mem: the node's account, every node and edge counted against it as the network grows (none: nothing counted)
+export function networkFromGeometry(g, { snap = 0.5, cell = 40, defaults = {}, mem = null } = {}) {
+  const net = new Network({ snap, cell, mem }), P = g.P;
   const nums = g.prims.names().map(n => g.prims.get(n)).filter(a => a.type !== 'str' && a.size === 1);
   for (let p = 0; p < g.primCount; p++) {
     const a = g.primStart[p], b = g.primStart[p + 1];
@@ -28,15 +38,19 @@ export function networkFromGeometry(g, { snap = 0.5, cell = 40, defaults = {} } 
   return net;
 }
 
-// a Network as geometry: points are the nodes (y 0), each edge a two-point open prim with the edges' number attributes
-export function networkToGeometry(net) {
+// a Network as geometry: points are the nodes (y 0), each edge a two-point open prim with the edges' number attributes.
+// limits (a node's): what it makes is held to them first; mem: the node's account, the faces traced for detail.network
+// counted against it first
+export function networkToGeometry(net, { limits = null, mem = null, where = 'network' } = {}) {
   const ids = new Map(), P = [];
   for (const n of net.nodes()) { ids.set(n, ids.size); P.push(net.x[n], 0, net.z[n]); }
-  const edges = net.edges(), g = Geometry.fromPositions(Float32Array.from(P));
+  const edges = net.edges(), keys = new Set(); for (const e of edges) for (const [k, v] of Object.entries(net.attr[e])) if (typeof v === 'number') keys.add(k);
+  if (limits) plannedFits(limits, { points: ids.size, prims: edges.length, vertices: 2 * edges.length, values: 4 * ids.size + edges.length * keys.size }, `${where} (a network of ${ids.size} nodes and ${edges.length} edges)`);
+  const g = Geometry.fromPositions(Float32Array.from(P));
   g.setPolys(edges.map(e => [ids.get(net.a[e]), ids.get(net.b[e])]), false);
-  const keys = new Set(); for (const e of edges) for (const [k, v] of Object.entries(net.attr[e])) if (typeof v === 'number') keys.add(k);
   for (const k of keys) { const d = g.prims.add(k, 'f32', 1).data; edges.forEach((e, i) => { d[i] = net.attr[e][k] ?? 0; }); }
   const deg = g.points.add('degree', 'i32', 1).data; for (const [n, i] of ids) deg[i] = net.degree(n);
+  mem?.reserve(facesWords(net), "the network's faces");
   const { count } = net.components(), faces = net.faces();
   g.detail.network = { nodes: ids.size, edges: edges.length, components: count, faceCycles: faces.length, blocks: faces.filter(f => f.area > 0).length, euler: ids.size - edges.length + faces.length - 2 * count, crossings: net.crossings().length };
   return g;
@@ -47,16 +61,16 @@ const network = {
   summary: 'A planar network (roads, rail, rivers, power lines) from curves: ends snap together, crossings become junctions, overlaps merge. Points are the nodes, each edge a two-point curve carrying the curves\' number attributes.',
   inputs: { min: 1, max: 1, doc: 'Curves (open polylines; closed polygons are taken as loops). Number prim attributes (kind, width, year...) go onto every edge cut from that curve.' },
   settings: {
-    snap: { type: 'number', default: 0.5, min: 0, doc: 'Points closer than this (m) are one node; an end this close to an edge joins it (a T-junction).' },
+    snap: { type: 'number', default: 0.5, min: 0, max: 1000, doc: 'Points closer than this (m) are one node; an end this close to an edge joins it (a T-junction). At most 1,000 m (every point looks this far round it).' },
     kind: { type: 'number', default: 0, doc: 'The kind given to edges whose curve has no kind attribute (e.g. 0 path, 1 local street, 2 main street, 3 highway, 4 rail, 5 river, 6 power).' },
   },
   reads: ['P', '(number prim attribs)'], writes: ['points: degree', 'prims: kind and the carried attribs', 'detail.network (nodes, edges, components, faceCycles, blocks, euler (0 when V - E + F = 2C), crossings (0))'],
   example: "g.network('streets', curves, { snap: 0.5 })",
   pitfalls: ['A curve drawn twice over the same line makes no second edge: overlaps merge.', 'Bridges and tunnels that cross without meeting belong in their own network (a planar graph has a junction at every crossing).'],
   cook(ctx, [src], s) {
-    const net = networkFromGeometry(src, { snap: s.snap, defaults: { kind: s.kind } });
+    const mem = memoryOf(ctx, 'network'), net = networkFromGeometry(src, { snap: s.snap, defaults: { kind: s.kind }, mem });
     if (!net.edgeCount) ctx.fail('no_edges', 'network found no curves with length in its input.', { hint: 'Give it open polylines (e.g. from line, resample or shortestpath).' });
-    return networkToGeometry(net);
+    return networkToGeometry(net, { limits: ctx.limits, mem, where: 'network' });
   },
 };
 
@@ -65,14 +79,19 @@ const blocks = {
   summary: 'The blocks of a network: its bounded faces as closed polygons, dead ends taken out of their outlines.',
   inputs: { min: 1, max: 1, doc: 'A network (two-point edges, as the network op makes; any curves are joined into one first).' },
   settings: {
-    snap: { type: 'number', default: 0.5, min: 0, doc: 'Joining distance when the input is not yet a network (m).' },
+    snap: { type: 'number', default: 0.5, min: 0, max: 1000, doc: 'Joining distance when the input is not yet a network (m), at most 1,000 m.' },
     minArea: { type: 'number', default: 1, min: 0, doc: 'Faces smaller than this (m²) are dropped.' },
   },
   reads: ['P', '(edge attribs)'], writes: ['prims: area (m²), block (index)', 'detail.blocks (count, area)'],
   example: "g.blocks('blocks', streets, { minArea: 200 })",
   cook(ctx, [src], s) {
-    const net = networkFromGeometry(src, { snap: s.snap }), list = net.blocks({ minArea: s.minArea });
+    const mem = memoryOf(ctx, 'blocks'), net = networkFromGeometry(src, { snap: s.snap, mem });
+    // (its faces, then each one's outline with its dead ends taken out: about as much again)
+    mem.reserve(2 * facesWords(net), "the network's faces and the blocks' outlines");
+    const list = net.blocks({ minArea: s.minArea });
     if (!list.length) ctx.fail('no_blocks', 'The network encloses no faces.', { hint: 'Blocks need loops: streets that meet up again.' });
+    let corners = 0; for (const b of list) corners += b.poly.length;
+    plannedFits(ctx.limits, { points: corners, prims: list.length, vertices: corners, values: 3 * corners + 2 * list.length }, `blocks (${list.length} blocks, ${corners} corners)`);
     const P = [], polys = [];
     for (const b of list) { const base = P.length / 3; b.poly.forEach(([x, z]) => P.push(x, 0, z)); polys.push(b.poly.map((_, i) => base + i)); }
     const g = Geometry.fromPositions(Float32Array.from(P)); g.setPolys(polys, true);
@@ -94,8 +113,15 @@ export function polygonsOf(g) {
   }
   return out;
 }
-// polygons back into geometry (y given per polygon), with prim attributes from a list of objects of numbers / vectors
-function polygonsToGeometry(list) {
+// polygons back into geometry (y given per polygon), with prim attributes from a list of objects of numbers / vectors;
+// limits (a node's): what it makes is held to them first
+function polygonsToGeometry(list, limits = null, where = 'this op') {
+  if (limits) {
+    let corners = 0, values = 0; const sizes = new Map();
+    for (const it of list) { corners += it.pts.length; for (const [k, v] of Object.entries(it.attr ?? {})) if (!sizes.has(k)) sizes.set(k, Array.isArray(v) ? v.length : 1); }
+    for (const size of sizes.values()) values += size * list.length;
+    plannedFits(limits, { points: corners, prims: list.length, vertices: corners, values: 3 * corners + values }, `${where} (${list.length} polygons, ${corners} corners)`);
+  }
   const P = [], polys = [];
   for (const it of list) { const base = P.length / 3; it.pts.forEach(([x, z]) => P.push(x, it.y ?? 0, z)); polys.push(it.pts.map((_, i) => base + i)); }
   const g = Geometry.fromPositions(Float32Array.from(P)); g.setPolys(polys, true);
@@ -137,7 +163,7 @@ const inset = {
   cook(ctx, [src], s) {
     const per = src.prims.has('inset') ? src.prims.data('inset') : null, list = [];
     for (const { prim, pts, y } of polygonsOf(src)) for (const q of insetPoly(pts, per ? per[prim] : s.distance)) list.push({ pts: q, y, attr: { source: prim } });
-    const g = polygonsToGeometry(list); g.detail.inset = { in: polygonsOf(src).length, out: list.length };
+    const g = polygonsToGeometry(list, ctx.limits, 'inset'); g.detail.inset = { in: polygonsOf(src).length, out: list.length };
     return g;
   },
 };
@@ -200,10 +226,11 @@ const parcels = {
   example: "g.parcels('lots', blocks, { method: 'strip', depth: 18, width: [5, 9] })",
   pitfalls: ['The front attribute is the direction facade reads to put shopfronts on street walls.'],
   cook(ctx, [src], s) {
-    const list = []; let lotsN = 0, inn = 0, A = 0;
+    // (the lots are counted against the node's account as each block is cut: as many as its frontage or its splits give)
+    const list = [], mem = memoryOf(ctx, 'parcels'); let lotsN = 0, inn = 0, A = 0;
     for (const { prim, pts, y } of polygonsOf(src)) {
       const seed = s.seed * 7919 + prim;
-      const res = s.method === 'obb' ? obbParcels(pts, { maxArea: s.maxArea, minWidth: s.minWidth, seed }) : stripParcels(pts, { depth: s.depth, width: s.width, seed, simplify: s.simplify });
+      const res = s.method === 'obb' ? obbParcels(pts, { maxArea: s.maxArea, minWidth: s.minWidth, seed, mem }) : stripParcels(pts, { depth: s.depth, width: s.width, seed, simplify: s.simplify, mem });
       for (const l of res.lots) {
         let front = [0, 0, 0], fl = 0;
         if (l.front) { const [a, b] = l.front, dx = b[0] - a[0], dz = b[1] - a[1]; fl = Math.hypot(dx, dz); if (fl > 0) front = [dz / fl, 0, -dx / fl]; }   // outward: right of the ccw edge
@@ -212,7 +239,7 @@ const parcels = {
       if (s.inner && s.method === 'strip') for (const q of res.inner) { list.push({ pts: q, y, attr: { lot: -1, block: prim, area: Math.abs(q.reduce((a, p, i) => a + p[0] * q[(i + 1) % q.length][1] - q[(i + 1) % q.length][0] * p[1], 0) / 2), front: [0, 0, 0], frontage: 0, corner: 0 } }); inn++; }
     }
     if (!list.length) ctx.fail('no_lots', 'No lots came out of the blocks.', { hint: 'Check the blocks are closed polygons larger than a lot.' });
-    const g = polygonsToGeometry(list); g.detail.parcels = { lots: lotsN, insides: inn, area: A };
+    const g = polygonsToGeometry(list, ctx.limits, 'parcels'); g.detail.parcels = { lots: lotsN, insides: inn, area: A };
     return g;
   },
 };
@@ -251,7 +278,8 @@ const streets = {
     const H = F ? { nx: F.dims[0], nz: F.dims[1], dx: F.dx, origin: [F.origin[0], F.origin[2]], data: F.layer('height') } : null;
     const [x0, z0, x1, z1] = s.box, slopeAt = (x, z) => { const e = H.dx; return Math.hypot(bilinear(H, x + e, z) - bilinear(H, x - e, z), bilinear(H, x, z + e) - bilinear(H, x, z - e)) / (2 * e); };
     const domain = (x, z) => x >= x0 && x <= x1 && z >= z0 && z <= z1 && (!H || (bilinear(H, x, z) >= s.above && slopeAt(x, z) <= s.maxSlope));
-    const net = existing ? networkFromGeometry(existing, { snap: 0.5 }) : new Network({ snap: 0.5 });
+    // (its network counted as it grows: the existing streets, the streamlines and every crossing among them, what grows)
+    const mem = memoryOf(ctx, 'streets'), net = existing ? networkFromGeometry(existing, { snap: 0.5, mem }) : new Network({ snap: 0.5, mem });
     const attr = { kind: s.kind, width: s.width }, curves = [];
     if (guide && s.method !== 'walk') for (let p = 0; p < guide.primCount; p++) { const pts = []; for (let v = guide.primStart[p]; v < guide.primStart[p + 1]; v++) { const i = guide.vertPoint[v]; pts.push([guide.P[i * 3], guide.P[i * 3 + 2]]); } if (pts.length > 1) curves.push({ pts, closed: !!guide.primClosed[p] }); }
     let info = {};
@@ -263,7 +291,7 @@ const streets = {
       const seeds = [[(x0 + x1) / 2, (z0 + z1) / 2]];
       for (const n of net.nodes()) seeds.push([net.x[n], net.z[n]]);
       const existingLines = net.chains().map(c => ({ points: c.pts, family: 0, both: true }));
-      const { lines } = traceStreamlines(f, { seeds, dsep: s.spacing, domain, existing: existingLines, maxLines: s.maxSegments });
+      const { lines } = traceStreamlines(f, { seeds, dsep: s.spacing, domain, existing: existingLines, maxLines: s.maxSegments, mem });
       for (const l of lines) net.addPolyline(l.points, attr);
       const t = tidyNetwork(net, { reach: Math.min(...s.spacing) * 0.6, spur: Math.min(...s.spacing) * 0.15, attr });
       info = { lines: lines.length, ...t };
@@ -284,7 +312,7 @@ const streets = {
       info = { paths: r.paths.length };
     }
     if (!net.edgeCount) ctx.fail('no_edges', 'No streets came out.', { hint: 'Check the box and that the ground in it is buildable (maxSlope, above).' });
-    const g = networkToGeometry(net); g.detail.streets = { method: s.method, ...info };
+    const g = networkToGeometry(net, { limits: ctx.limits, mem, where: 'streets' }); g.detail.streets = { method: s.method, ...info };
     return g;
   },
 };
@@ -303,7 +331,7 @@ const traffic = {
   reads: ['P', 'prims: kind'], writes: ['network: prims traffic (cars/h)', 'cars: points v, yaw', 'detail.traffic (cars, meanSpeed)'],
   example: "g.traffic('rush', streets, { cars: 400, seconds: 600 })",
   cook(ctx, [src], s) {
-    const net = networkFromGeometry(src, { snap: 0.5 });
+    const mem = memoryOf(ctx, 'traffic'), net = networkFromGeometry(src, { snap: 0.5, mem });
     const tr = createTraffic(net, { cars: s.cars, seed: s.seed });
     // (seconds and dt are bounded, so t always moves on; the steps are counted all the same)
     const guard = loopGuard('traffic: steps', Math.ceil(s.seconds / s.dt) + 2);
@@ -316,7 +344,7 @@ const traffic = {
       return g;
     }
     for (const e of net.edges()) net.attr[e].traffic = tr.counts[e] * 3600 / Math.max(1, s.seconds);
-    const g = networkToGeometry(net); g.detail.traffic = { cars: tr.cars.length, meanSpeed };
+    const g = networkToGeometry(net, { limits: ctx.limits, mem, where: 'traffic' }); g.detail.traffic = { cars: tr.cars.length, meanSpeed };
     return g;
   },
 };
@@ -332,10 +360,10 @@ const centrality = {
   reads: ['P', '(edge attribs)'], writes: ['points: betweenness', 'prims: betweenness (pairs of junctions whose shortest route uses the street), share (0..1 of the largest)'],
   example: "g.centrality('busy', streets, { samples: 64 })",
   cook(ctx, [src], s) {
-    const net = networkFromGeometry(src, { snap: 0.5 }), b = betweennessOf(net, { samples: s.samples, seed: s.seed });
+    const mem = memoryOf(ctx, 'centrality'), net = networkFromGeometry(src, { snap: 0.5, mem }), b = betweennessOf(net, { samples: s.samples, seed: s.seed });
     let mx = 0; for (const e of net.edges()) mx = Math.max(mx, b.edge[e]);
     for (const e of net.edges()) { net.attr[e].betweenness = b.edge[e]; net.attr[e].share = mx > 0 ? b.edge[e] / mx : 0; }
-    const g = networkToGeometry(net), ids = net.nodes(), d = g.points.add('betweenness', 'f32', 1).data;
+    const g = networkToGeometry(net, { limits: ctx.limits, mem, where: 'centrality' }), ids = net.nodes(), d = g.points.add('betweenness', 'f32', 1).data;
     ids.forEach((n, i) => { d[i] = b.node[n]; });
     return g;
   },
@@ -381,7 +409,7 @@ const buildings = {
     const { mb, footprints } = buildBuildings(list, { ground });
     const skipped = list.length - new Set(footprints.map(f => f.id)).size;
     if (s.output === 'footprints') {
-      const g = polygonsToGeometry(footprints.map(f => ({ pts: f.poly, y: f.base, attr: { height: f.height, base: f.base, id: f.id } })));
+      const g = polygonsToGeometry(footprints.map(f => ({ pts: f.poly, y: f.base, attr: { height: f.height, base: f.base, id: f.id } })), ctx.limits, 'buildings');
       g.detail.buildings = { buildings: list.length - skipped, parts: footprints.length, skipped };
       return g;
     }
@@ -416,10 +444,14 @@ const economy = {
       const a = {}; for (const k of names) a[k] = pts.points.data(k)[i];
       cands.push({ id: `c${i}`, x: P[i * 3], z: P[i * 3 + 2], tags: tag ? String(tag[i]).split(',').map(t => t.trim()).filter(Boolean) : [], access: a, resource: a, from: 'from' in a ? a.from : undefined, until: 'until' in a && a.until > 0 ? a.until : undefined });
     }
-    const cost = roads ? networkCost(networkFromGeometry(roads, { snap: 0.5 })) : undefined;
+    // (the roads' network, and the run's sites, decades and flows as it goes: counted against the node's account)
+    const mem = memoryOf(ctx, 'economy');
+    const cost = roads ? networkCost(networkFromGeometry(roads, { snap: 0.5, mem })) : undefined;
     let r;
-    try { r = runEconomy({ kinds: s.kinds, candidates: cands, demand: tableDemand(s.demand), imports: s.imports, market: s.market, start: s.start, end: s.end, step: s.step, cost }); }
-    catch (e) { ctx.fail('economy', String(e.message), { hint: 'Check that no good is made, however indirectly, from itself.' }); }
+    try { r = runEconomy({ kinds: s.kinds, candidates: cands, demand: tableDemand(s.demand), imports: s.imports, market: s.market, start: s.start, end: s.end, step: s.step, cost, mem }); }
+    catch (e) { if (e?.code === 'over_limit') throw e; ctx.fail('economy', String(e.message), { hint: 'Check that no good is made, however indirectly, from itself.' }); }
+    let chars = 0; for (const q of r.sites) chars += String(q.kind).length + String(q.cand).length;
+    plannedFits(ctx.limits, { points: r.sites.length, values: 10 * r.sites.length, chars }, `economy (${r.sites.length} sites)`);
     const g = Geometry.fromPositions(Float32Array.from(r.sites.flatMap(q => [q.x, 0, q.z])));
     const kind = g.points.add('kind', 'str', 1).data, from = g.points.add('from', 'f32', 1).data, to = g.points.add('to', 'f32', 1).data, cap = g.points.add('cap', 'f32', 1).data, peak = g.points.add('peak', 'f32', 1).data, jobs = g.points.add('jobs', 'f32', 1).data, cand = g.points.add('candidate', 'str', 1).data;
     r.sites.forEach((q, i) => { kind[i] = q.kind; from[i] = q.from; to[i] = q.to ?? -1; cap[i] = q.cap; peak[i] = q.peak; jobs[i] = q.jobs; cand[i] = q.cand; });

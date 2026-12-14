@@ -8,19 +8,22 @@ import { fail } from '../errors.js';
 import { plannedFits } from '../geo/limits.js';
 
 // What the fire solver allocates for a box of NX x NY x NZ cells, buffer by buffer, in values (src/solvers/combustion.js
-// createCombustion with no texture, readback): on the GPU the velocity on the faces twice over, and three more of each for
-// its MacCormack advection (forward, back, and the bounds: a vec2); per cell the scalars (fuel, temperature, soot, spent
-// air: a vec4) twice and four times more for their advection, the vorticity (a vec4), the pressure twice, the divergence,
-// the expansion, the vents' speed and the burning rate; per column the ground (and the copy it is made from), its source and
-// the lights' sums (vec4s); per layer the profile (a vec2). Read back: each face set, the scalars and the burning rate, and
-// the copies sliced from them.
+// createCombustion with no texture, readback): the velocity on the faces twice over, and three more of each for its
+// MacCormack advection (forward, back, and the bounds: a vec2); per cell the scalars (fuel, temperature, soot, spent air: a
+// vec4) twice and four times more for their advection, the vorticity (a vec4), the pressure twice, the divergence, the
+// expansion, the vents' speed and the burning rate; per column the ground (copied), its source and the lights' sums (vec4s);
+// per layer the profile (a vec2): each on the GPU and in the array three.js keeps of it. Read back: each face set, the
+// scalars and the burning rate, and the copies sliced from them.
 function combustionBuffers(NX, NY, NZ) {
   const NC = NX * NY * NZ, NG = NX * NZ, faces = [['x', (NX + 1) * NY * NZ], ['y', NX * (NY + 1) * NZ], ['z', NX * NY * (NZ + 1)]];
+  const both = (v, what) => [[v, `${what} on the GPU`], [v, `${what} (the array three.js keeps of it)`]];
   const out = [];
-  for (const [a, n] of faces) out.push([n, `${a} velocity`], [n, `${a} velocity's second buffer`], [n, `${a} velocity forward`], [n, `${a} velocity back`], [2 * n, `${a} velocity's bounds`], [n, `${a} velocity read back`], [n, `${a} velocity's copy`]);
-  for (const what of ['scalars', "scalars' second buffer", 'scalars ahead', 'scalars back', "scalars' lower bound", "scalars' upper bound", 'vorticity', 'scalars read back', "scalars' copy"]) out.push([4 * NC, what]);
-  for (const what of ['pressure', "pressure's second buffer", 'divergence', 'expansion', "vents' speed", 'burning rate', 'burning rate read back', "burning rate's copy"]) out.push([NC, what]);
-  out.push([NG, 'ground'], [NG, "ground's copy"], [4 * NG, 'ground source'], [4 * NG, "columns' sums"], [2 * NY, 'profile']);
+  for (const [a, n] of faces) out.push(...both(n, `${a} velocity`), ...both(n, `${a} velocity's second buffer`), ...both(n, `${a} velocity forward`), ...both(n, `${a} velocity back`), ...both(2 * n, `${a} velocity's bounds`), [n, `${a} velocity read back`], [n, `${a} velocity's copy`]);
+  for (const what of ['scalars', "scalars' second buffer", 'scalars ahead', 'scalars back', "scalars' lower bound", "scalars' upper bound", 'vorticity']) out.push(...both(4 * NC, what));
+  out.push([4 * NC, 'scalars read back'], [4 * NC, "scalars' copy"]);
+  for (const what of ['pressure', "pressure's second buffer", 'divergence', 'expansion', "vents' speed", 'burning rate']) out.push(...both(NC, what));
+  out.push([NC, 'burning rate read back'], [NC, "burning rate's copy"]);
+  out.push(...both(NG, 'ground'), ...both(4 * NG, 'ground source'), ...both(4 * NG, "columns' sums"), ...both(2 * NY, 'profile'));
   return out;
 }
 

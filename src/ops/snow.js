@@ -8,10 +8,29 @@ import { meshTree, fieldTriangles, triGeo } from './occlusion.js';
 import { rayBVH } from '../geo/bvh.js';
 import { pointNormals } from './modify.js';
 import { occlusionHash } from '../geo/occlude.js';
-import { plannedFits, plannedWork } from '../geo/limits.js';
+import { nodeMemory, plannedFits, plannedWork } from '../geo/limits.js';
+import { windSolverBuffers } from './wind.js';
 
 // the most cells the wind's box may have: the wind op's own largest (its grids and the solver's live on the GPU)
 const WIND_MAX_CELLS = 24e6;
+
+// What the snowpack allocates for N cells, buffer by buffer, in values (src/solvers/snowpack.js createSnowpack, readback,
+// totals): per cell the ground (copied), the snow's state twice and its slab and drift twice (vec4s), the snow in transport
+// twice, the surface wind and exposure (a vec4), the depth, and the shedding both ways (vec4s): each on the GPU and in the
+// array three.js keeps of it; the texture pages draw, on the GPU only (half-float RGBA: two values a cell; three.js keeps no
+// copy of a storage texture). Read back: the state, the slab, the transport and the surface, and the thirteen layers sorted
+// from them (a value a cell each); twice, since the end's are held while the totals read them all back again.
+export function snowpackBuffers(N) {
+  const both = (v, what) => [[v, `${what} on the GPU`], [v, `${what} (the array three.js keeps of it)`]];
+  const read = when => [[4 * N, `state read back (${when})`], [4 * N, `slab and drift read back (${when})`], [N, `snow in transport read back (${when})`], [4 * N, `surface wind and exposure read back (${when})`],
+    ...['swe', 'density', 'age', 'crust', 'slab', 'scour', 'deposit', 'mobile', 'depth', 'exposure', 'windX', 'windZ', 'sep'].map(k => [N, `${k} read back (${when})`])];
+  return [
+    ...both(N, 'ground'), ...both(4 * N, 'state'), ...both(4 * N, "state's second buffer"), ...both(4 * N, 'slab and drift'), ...both(4 * N, "slab and drift's second buffer"),
+    ...both(N, 'snow in transport'), ...both(N, "snow in transport's second buffer"), ...both(4 * N, 'surface wind and exposure'), ...both(N, 'depth'),
+    ...both(4 * N, 'shedding'), ...both(4 * N, "shedding's second buffer"), [2 * N, 'texture'],
+    ...read('the end'), ...read('the totals'),
+  ];
+}
 
 const common = {
   field: { type: 'string', default: '', doc: 'Which field (default: the only one).' },
@@ -73,6 +92,11 @@ async function runField(ctx, src, s, drift) {
   // field still costs each step its dispatches, as much as 65,536 cells)
   const steps = snowSteps(s);
   plannedWork(ctx.limits, 'snowSteps', snowWork(steps, N), { where: drift ? 'drift' : 'snowcover', product: `steps x cells (${steps} steps of ${s.dt} s over ${s.hours} hours, x ${N} cells${N < SNOW_CELLS_FLOOR ? `, counted as ${SNOW_CELLS_FLOOR}` : ''})`, ask: 'Fewer hours, a longer dt or a coarser field' });
+  // (and what it holds while it runs, before anything is made or the GPU is asked for: the wind solver's buffers for its box
+  // (none read back), and the snowpack's for the field, with the arrays three.js keeps of them and what is read back)
+  const mem = ctx.alloc ? ctx : nodeMemory(ctx.limits, drift ? 'drift' : 'snowcover');
+  if (box) for (const [v, what] of windSolverBuffers(box.WX, box.WY, box.WZ, false, { readback: false })) mem.reserve(v, `the wind solver's ${what} (a box of ${box.WX} x ${box.WY} x ${box.WZ} cells)`);
+  for (const [v, what] of snowpackBuffers(N)) mem.reserve(v, `the snowpack's ${what} (${nx} x ${nz} cells)`);
   const gpu = await ctx.gpu();
   const { createWind } = await import('../solvers/wind.js');
   const { createSnowpack } = await import('../solvers/snowpack.js');

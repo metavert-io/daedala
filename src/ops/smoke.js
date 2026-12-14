@@ -22,6 +22,26 @@ export function probeSearch(frames, fps) {
   if (half > 0) for (let fq = 2 / dur; fq <= fps / 4; fq += 1 / (4 * dur)) freqs++;
   return { half, freqs, terms: half * freqs };
 }
+// What the smoke solver allocates for a box of NX x NY x NZ cells, buffer by buffer, in values (src/solvers/smoke.js
+// createSmoke as the op makes it, readback): on each set of faces the velocity twice and, for its MacCormack advection,
+// forward, back and the bounds (a vec2); per cell the scalars (density and temperature: a vec2) twice and four more for their
+// advection (ahead, back and both bounds), the pressure twice, the divergence, the solid cells (copied), with deposit its
+// record, the sources (copied: a vec4), and the probes' places: each on the GPU and in the array three.js keeps of it. Read
+// back: the faces, the scalars, the pressure and the deposit, and the copies sliced from them. (The probes' record is
+// counted with the probes.)
+export function smokeBuffers(NX, NY, NZ, { deposit = false, probes = 0 } = {}) {
+  const NC = NX * NY * NZ, faces = [['x', (NX + 1) * NY * NZ], ['y', NX * (NY + 1) * NZ], ['z', NX * NY * (NZ + 1)]];
+  const both = (v, what) => [[v, `${what} on the GPU`], [v, `${what} (the array three.js keeps of it)`]];
+  const out = [];
+  for (const [a, n] of faces) out.push(...both(n, `${a} velocity`), ...both(n, `${a} velocity's second buffer`), ...both(n, `${a} velocity forward`), ...both(n, `${a} velocity back`), ...both(2 * n, `${a} velocity's bounds`));
+  for (const what of ['scalars', "scalars' second buffer", 'scalars ahead', 'scalars back', "scalars' lower bound", "scalars' upper bound"]) out.push(...both(2 * NC, what));
+  for (const what of ['pressure', "pressure's second buffer", 'divergence', 'solid cells', ...(deposit ? ['deposit'] : [])]) out.push(...both(NC, what));
+  out.push(...both(4 * NC, 'sources'), ...(probes ? both(4 * probes, "probes' places") : []));
+  for (const [a, n] of faces) out.push([n, `${a} velocity read back`], [n, `${a} velocity's copy`]);
+  out.push([2 * NC, 'scalars read back'], [2 * NC, "scalars' copy"]);
+  for (const what of ['pressure', ...(deposit ? ['deposit'] : [])]) out.push([NC, `${what} read back`], [NC, `${what}'s copy`]);
+  return out;
+}
 
 const smoke = {
   name: 'smoke', version: 4, category: 'simulate',
@@ -85,13 +105,15 @@ const smoke = {
     // and what holds the probes' record while it cooks, counted with the rest of the node's memory before the GPU is asked
     // for: every probe every frame on the GPU, in the array three.js keeps of it, as it is read back and copied; one probe's
     // series at a time, in a typed array; every probe's series in detail.smoke (three plain arrays a probe)
+    const mem = ctx.alloc ? ctx : nodeMemory(ctx.limits, 'smoke');
     let probeSeries = null;
     if (NPR && frames) {
-      const mem = ctx.alloc ? ctx : nodeMemory(ctx.limits, 'smoke');
       for (const what of ["the probes' record on the GPU", 'the array three.js keeps of it', 'the record read back', 'its copy']) mem.reserve(4 * NPR * frames, what);
       probeSeries = mem.alloc(Float32Array, 3 * frames, "a probe's series");
       for (let q = 0; q < 3 * NPR; q++) mem.reserve(2 * frames, "the probes' series in detail.smoke");
     }
+    // and the solver's own buffers, the arrays three.js keeps of them and what is read back (smokeBuffers)
+    for (const [v, what] of smokeBuffers(NX, NY, NZ, { deposit: s.deposit, probes: NPR })) mem.reserve(v, `the smoke solver's ${what} (a box of ${NX} x ${NY} x ${NZ} cells)`);
     const o = s.min, dx = s.dx, cell = (i, j, k) => [o[0] + (i + 0.5) * dx, o[1] + (j + 0.5) * dx, o[2] + (k + 0.5) * dx];
     // solids: cells under a height field's ground, and cells inside closed meshes (ray parity)
     const vf = obstacles ? [...obstacles.fields.values()].find(f => f.kind === 'volume' && f.layers.has('sdf')) : null;

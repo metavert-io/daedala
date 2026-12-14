@@ -3,7 +3,7 @@
 // like colonize's), so treeskeleton sizes it and sweeps it; then needles puts foliage on its thin shoots, and fuel says what
 // each piece would burn as.
 import { Geometry } from '../geo/geometry.js';
-import { GEO_LIMITS, loopGuard, overLimit, plannedFits } from '../geo/limits.js';
+import { GEO_LIMITS, loopGuard, nodeMemory, overLimit, plannedFits } from '../geo/limits.js';
 import { fail } from '../errors.js';
 import { codeHelpers } from './code.js';
 
@@ -233,7 +233,11 @@ const needles = {
     const at = i => [Pn[i * 3], Pn[i * 3 + 1], Pn[i * 3 + 2]];
     const out = { P: [], axis: [], N: [], size: [], variant: [], h: [], path: [], order: [], tree: [] };
     const treeOf = A('tree');
+    // (each card counted before it is made: nineteen numbers in plain arrays (these, then depth and Nc) and its place in the
+    // list of those kept, eight bytes each; budget thins them only once they are all made)
+    const mem = ctx.reserve ? ctx : nodeMemory(ctx.limits, 'needles');
     const push = (p, ax, nr, size, i, c) => {
+      mem.reserve(2 * 20, 'the cards (plain arrays, twenty numbers a card)');
       out.tree.push(treeOf ? treeOf[i] : 0); out.P.push(...p); out.axis.push(...ax); out.N.push(...nr); out.size.push(size); out.variant.push(Math.floor(randf(i * 3.7 + c) * s.variants));
       out.h.push((p[1] - y0) / Math.max(1e-6, y1 - y0)); out.path.push(path ? path[i] : 0); out.order.push(ord ? ord[i] : 0);
     };
@@ -296,6 +300,9 @@ const needles = {
     }
     let keep = null;
     if (s.budget && m > s.budget) { const f = s.budget / m; keep = []; for (let k = 0; k < m; k++) if (randf(k * 1.618 + 0.5) < f) keep.push(k); }
+    // (the cards kept, eighteen numbers each, held to the node's limits before they are made)
+    const kept = keep ? keep.length : m;
+    plannedFits(ctx.limits, { points: kept, values: 18 * kept }, `needles (${kept} cards)`);
     const col = (a, w) => (keep ? Float32Array.from(keep.flatMap(k => a.slice(k * w, k * w + w))) : Float32Array.from(a));
     const g = Geometry.fromPositions(col(out.P, 3));
     g.points.set('axis', 'f32', 3, col(out.axis, 3)); g.points.set('N', 'f32', 3, col(out.N, 3));

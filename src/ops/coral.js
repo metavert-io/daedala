@@ -5,7 +5,7 @@
 import { Geometry } from '../geo/geometry.js';
 import { fail } from '../errors.js';
 import { codeHelpers } from './code.js';
-import { GEO_LIMITS, overLimit, plannedFits } from '../geo/limits.js';
+import { GEO_LIMITS, overLimit, plannedFits, workCounter } from '../geo/limits.js';
 import trees from './trees.js';
 
 const [colonize, treeskeleton] = trees;
@@ -183,7 +183,10 @@ const coral = {
     if (s.form === 'encrusting' && !solid) ctx.fail('missing_input', "An encrusting coral needs the rock it grows over: give an sdf volume as the second input.");
     const R = roots?.pointCount ? Array.from({ length: roots.pointCount }, (_, i) => [roots.P[i * 3], roots.P[i * 3 + 1], roots.P[i * 3 + 2]]) : [[0, 0, 0]];
     const seeds = roots?.points.has('seed') ? roots.points.data('seed') : null;
-    const parts = [];
+    const parts = [], held = { points: 0, prims: 0, vertices: 0, values: 0 };
+    // (the colonies grown by colonize, counted as each starts against the budget one colonize run has: its attraction points
+    // over its iterations, the most its live attraction points can sum to, so that many roots cannot make a cook run for hours)
+    const grown = workCounter(ctx.limits, 'colonize', { where: 'coral', product: 'attraction points over the iterations of its colonies', ask: 'Fewer roots, or a lower density' });
     R.forEach((at, q) => {
       const seed = s.seed * 1000 + (seeds ? Math.round(seeds[q]) : q);
       let g, skel = { baseRadius: 0.012 * s.size, tipRadius: 0.004 * s.size, minExponent: 2, maxExponent: 3 };
@@ -199,6 +202,7 @@ const coral = {
         g = graphGeo(t);
       } else {
         const f = formOf(s.form, s.size, seed, s.density, s.current, s.patchy);
+        grown.add(f.attract.length * f.grow.iterations);
         const start = graphGeo({ P: f.start.P.map(p => p.map((v, c) => v + at[c])), parent: f.start.parent, order: f.start.P.map(() => 0) });
         start.points.set('age', 'i32', 1, new Int32Array(f.start.P.length));
         const attract = Geometry.fromPositions(Float32Array.from(f.attract.flatMap(p => p.map((v, c) => v + at[c]))));
@@ -210,6 +214,11 @@ const coral = {
         if (s.lattice > 0 && s.form === 'fan') g = latticed(g, s.lattice, s.size, seed);
       }
       g.prims.set('colony', 'f32', 1, new Float32Array(g.primCount).fill(q));
+      // (each colony is held to the node's limits as it is made; the colonies so far with this one, merged into one output, are
+      // held to them before it is kept)
+      held.points += g.pointCount; held.prims += g.primCount; held.vertices += g.vertCount;
+      for (const t of [g.points, g.prims]) for (const a of t.map.values()) held.values += a.data.length;
+      plannedFits(ctx.limits, held, `coral (${q + 1} of ${R.length} colonies, merged)`);
       parts.push(g);
     });
     const out = parts.length === 1 ? parts[0] : merge(parts);
@@ -266,11 +275,13 @@ export function latticed(g, share, S, seed) {
 function defaults(op) { const d = {}; for (const [k, v] of Object.entries(op.settings)) if (v.default !== undefined && typeof v.default !== 'function') d[k] = structuredClone(v.default); return d; }
 function merge(parts) {
   let np = 0; const P = [], polys = [], attrs = new Map(), prims = new Map();
+  // (element by element: a part of more than some 65,000 points is more than one call's arguments)
+  const add = (to, from) => { for (let k = 0; k < from.length; k++) to.push(from[k]); };
   for (const g of parts) {
-    P.push(...g.P);
+    add(P, g.P);
     for (let p = 0; p < g.primCount; p++) { const a = g.primStart[p], b = g.primStart[p + 1], poly = []; for (let v = a; v < b; v++) poly.push(g.vertPoint[v] + np); polys.push(poly); }
-    for (const n of g.points.names()) if (n !== 'P') { const a = g.points.get(n); if (!attrs.has(n)) attrs.set(n, { type: a.type, size: a.size, data: [] }); attrs.get(n).data.push(...a.data); }
-    for (const n of g.prims.names()) { const a = g.prims.get(n); if (!prims.has(n)) prims.set(n, { type: a.type, size: a.size, data: [] }); prims.get(n).data.push(...a.data); }
+    for (const n of g.points.names()) if (n !== 'P') { const a = g.points.get(n); if (!attrs.has(n)) attrs.set(n, { type: a.type, size: a.size, data: [] }); add(attrs.get(n).data, a.data); }
+    for (const n of g.prims.names()) { const a = g.prims.get(n); if (!prims.has(n)) prims.set(n, { type: a.type, size: a.size, data: [] }); add(prims.get(n).data, a.data); }
     np += g.pointCount;
   }
   const out = Geometry.fromPositions(Float32Array.from(P));

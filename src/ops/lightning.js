@@ -4,16 +4,19 @@
 import { Geometry } from '../geo/geometry.js';
 import { pickField, sampler } from './code.js';
 import { createLightning, strikeDistance } from '../solvers/lightning.js';
-import { plannedFits } from '../geo/limits.js';
+import { GEO_LIMITS, plannedFits } from '../geo/limits.js';
 
 // What one bolt holds while it is solved, buffer by buffer, in values (src/solvers/lightning.js createLightning and its
 // grower, for a lattice of nx x ny x nz sites): the potential (Float64) and kind (a byte) of every site and the ground per
 // column; the leader's sites, at most one a step and at most its maxSteps (40 ny + 4000) steps: five plain arrays and a map
 // entry each, fourteen values a site at 8 bytes an element; the candidates next to them, at most 26 a site and at most every
-// site of the lattice: their typed arrays, which double as they grow, and a map entry, twenty values each.
+// site of the lattice: their typed arrays, which double as they grow, and a map entry, twenty values each; and the tree the
+// bolt is assembled from, a node a site grown (and the two ends): twenty values in typed arrays, its children's lists, order
+// and branches in plain arrays, and a branch's positions smoothed (with their copies), at most about ninety values a node.
+// (The points the bolt is refined into are counted by the solver as it makes them, held to what the node may still have.)
 function boltBuffers(nx, ny, nz) {
   const sites = nx * ny * nz, steps = 40 * ny + 4000;
-  return [[2 * sites, 'potential'], [sites / 4, "sites' kinds"], [nx * nz, 'ground'], [14 * steps, "leader's sites"], [20 * Math.min(sites, 26 * steps), "leader's candidates"]];
+  return [[2 * sites, 'potential'], [sites / 4, "sites' kinds"], [nx * nz, 'ground'], [14 * steps, "leader's sites"], [20 * Math.min(sites, 26 * steps), "leader's candidates"], [96 * (Math.min(sites, steps + 2) + 2), 'tree (assembled from its sites)']];
 }
 
 const lightning = {
@@ -86,11 +89,13 @@ const lightning = {
     const P = [], width = [], main = [], order = [], parent = [], branch = [], time = [], bolt = [], polys = [], pMain = [], pOrder = [], pBolt = [];
     const strikes = [], struck = new Array(objects ? objects.pointCount : 0).fill(0);
     let first = null, branches = 0;
+    // (each bolt's points, ten numbers each, at most what the node may still have: the solver stops before one more is made)
+    const L = ctx.limits ?? GEO_LIMITS, most = Math.min(L.points, Math.floor(L.values / 10));
     for (let b = 0; b < s.count; b++) {
       let r;
       try {
-        r = createLightning({ cloud: { y: s.cloudHeight, center: s.center, radius: s.radius }, groundAt, conductors, bounds: { min: [x0, y0, z0], max: [x1, s.cloudHeight, z1] }, cell: s.cell, eta: s.eta, threshold: s.threshold, current: s.current, segment: s.segment, seed: s.seed + b });
-      } catch (e) { ctx.fail('lightning_failed', e.message); }
+        r = createLightning({ cloud: { y: s.cloudHeight, center: s.center, radius: s.radius }, groundAt, conductors, bounds: { min: [x0, y0, z0], max: [x1, s.cloudHeight, z1] }, cell: s.cell, eta: s.eta, threshold: s.threshold, current: s.current, segment: s.segment, seed: s.seed + b, most: most - P.length / 3, mem: ctx });
+      } catch (e) { if (e?.code) throw e; ctx.fail('lightning_failed', e.message); }
       const base = P.length / 3, n = r.points.length / 3, cn = r.strike.conductor >= 0 ? conductors[r.strike.conductor].index : -1;
       // (the bolts' points so far with this one's, ten numbers each, held to the node's limits before they are kept: in plain
       // arrays until the end, eight bytes a number, with one corner each in the polylines)

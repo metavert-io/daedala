@@ -14,17 +14,19 @@ const WIND_MAX_CELLS = 24e6;
 const cellsText = n => n < 1e12 ? `${(n / 1e6).toFixed(1)} million` : n.toPrecision(3);
 
 // What the wind solver allocates for a box of NX x NY x NZ cells, buffer by buffer, in values (src/solvers/wind.js
-// createWind, readback and residualCheck): on the GPU per cell its type, its velocity (a vec4), the texture pages draw
-// (half-float RGBA: two values) and the multigrid's levels (a vec4 a cell on the finest; each coarser level halves at least
-// one axis, so all of them together at most as much again); the faces twice (the first guess and the solved); per column
-// its ground (and the copy it is made from) and two vec4s; the obstacles' cells and their copy when there are any. Read
-// back: the velocity and the copy sliced from it, the faces and the cell types.
-function windSolverBuffers(NX, NY, NZ, solid) {
+// createWind, readback and residualCheck): per cell its type, its velocity (a vec4) and the multigrid's levels (a vec4 a cell
+// on the finest; each coarser level halves at least one axis, so all of them together at most as much again); the faces
+// twice (the first guess and the solved); per column its ground (copied) and two vec4s; the obstacles' cells (copied) when
+// there are any: each on the GPU and in the array three.js keeps of it. The texture pages draw, on the GPU only (half-float
+// RGBA: two values a cell; three.js keeps no copy of a storage texture). Read back (readback: the wind op's; the snow ops
+// read none): the velocity and the copy sliced from it, the faces and the cell types.
+export function windSolverBuffers(NX, NY, NZ, solid, { readback = true } = {}) {
   const NC = NX * NY * NZ, NCOL = NX * NZ, NF = (NX + 1) * NY * NZ + NX * (NY + 1) * NZ + NX * NY * (NZ + 1);
+  const both = (v, what) => [[v, `${what} on the GPU`], [v, `${what} (the array three.js keeps of it)`]];
   return [
-    [NC, 'cell types'], [4 * NC, 'velocity'], [2 * NC, 'texture'], [4 * NC, 'finest multigrid level'], [4 * NC, 'coarser multigrid levels'],
-    [NF, 'first guess on the faces'], [NF, 'faces'], [2 * NCOL, 'ground'], [8 * NCOL, 'columns'], ...(solid ? [[NC, 'obstacles'], [NC, "obstacles' copy"]] : []),
-    [4 * NC, 'velocity read back'], [4 * NC, "velocity's copy"], [NF, 'faces read back'], [NC, 'cell types read back'],
+    ...both(NC, 'cell types'), ...both(4 * NC, 'velocity'), [2 * NC, 'texture'], ...both(4 * NC, 'finest multigrid level'), ...both(4 * NC, 'coarser multigrid levels'),
+    ...both(NF, 'first guess on the faces'), ...both(NF, 'faces'), ...both(NCOL, 'ground'), ...both(8 * NCOL, 'columns'), ...(solid ? both(NC, 'obstacles') : []),
+    ...(readback ? [[4 * NC, 'velocity read back'], [4 * NC, "velocity's copy"], [NF, 'faces read back'], [NC, 'cell types read back']] : []),
   ];
 }
 

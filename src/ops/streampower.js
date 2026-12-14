@@ -8,16 +8,17 @@ import * as SH from './shapes.js';
 import { plannedFits } from '../geo/limits.js';
 
 // What the stream-power solver allocates for N cells, buffer by buffer, in values (src/solvers/streampower.js
-// createStreamPower, readback): on the CPU the uplift, erodibility and rain it is given (copied) and the outlets (bytes); on
-// the GPU each cell's inputs, ice and sediment state, and the two halves of its outflow and their flood fill (vec4s twice),
-// the routing and the drainage twice (vec2s), the height twice, the sediment twice and what left; read back, all of those
-// once (and the height again) and the six layers it works out from them. It reads back twice: the height of the first is
-// kept.
+// createStreamPower, readback): on the CPU the uplift, erodibility and rain it is given (copied) and the outlets (bytes); each
+// cell's inputs, ice and sediment state, and the two halves of its outflow and their flood fill (vec4s twice), the routing
+// and the drainage twice (vec2s), the height twice, the sediment twice and what left, each on the GPU and in the array
+// three.js keeps of it; read back, all of those once (and the height again) and the six layers it works out from them. It
+// reads back twice: the height of the first is kept.
 function streampowerBuffers(N) {
+  const both = (v, what) => [[v, `${what} on the GPU`], [v, `${what} (the array three.js keeps of it)`]];
   const out = [[N, 'uplift'], [N, 'erodibility'], [N, 'rain'], [N / 4, 'outlets']];
-  for (const what of ['inputs', 'soil', 'ice', "ice's second buffer", 'outflow (first half)', 'outflow (second half)', 'flood fill', "flood fill's second buffer"]) out.push([4 * N, what]);
-  for (const what of ['routing', "routing's second buffer", 'drainage', "drainage's second buffer"]) out.push([2 * N, what]);
-  for (const what of ['height', "height's second buffer", 'sediment', "sediment's second buffer", 'export']) out.push([N, what]);
+  for (const what of ['inputs', 'soil', 'ice', "ice's second buffer", 'outflow (first half)', 'outflow (second half)', 'flood fill', "flood fill's second buffer"]) out.push(...both(4 * N, what));
+  for (const what of ['routing', "routing's second buffer", 'drainage', "drainage's second buffer"]) out.push(...both(2 * N, what));
+  for (const what of ['height', "height's second buffer", 'sediment', "sediment's second buffer", 'export']) out.push(...both(N, what));
   out.push([N, 'height read back'], [2 * N, 'routing read back'], [2 * N, 'drainage read back'], [4 * N, 'soil read back'], [N, 'sediment read back'], [N, 'export read back'], [4 * N, 'ice read back']);
   for (const what of ['filled surface', 'drainage area', 'ice flux', 'alluvium', 'ice depth', "height's copy", 'earlier height']) out.push([N, what]);
   out.push([N / 4, 'receivers']);

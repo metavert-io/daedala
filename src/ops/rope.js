@@ -1,7 +1,7 @@
 // rope: fixed lines and handlines between anchors in the weather (src/solvers/rope.js, on the cables solver).
 import { Geometry } from '../geo/geometry.js';
-import { createRope, groundFromHeights, ropeNodes, ROPE_MODELS, workingLimit } from '../solvers/rope.js';
-import { plannedFits, plannedWork } from '../geo/limits.js';
+import { createRope, groundFromHeights, ropeMemory, ropeNodes, ROPE_MODELS, workingLimit } from '../solvers/rope.js';
+import { nodeMemory, plannedFits, plannedWork } from '../geo/limits.js';
 
 const MODELS = Object.keys(ROPE_MODELS);
 
@@ -68,6 +68,11 @@ const rope = {
     // the work, before the rope is made (ropeWork)
     const steps = Math.round(s.seconds * s.fps), dt = 1 / s.fps, work = ropeWork(nodes, s);
     plannedWork(ctx.limits, 'rope', work.units, { where: 'rope', product: work.product, ask: 'Fewer seconds or frames per second, fewer substeps or iterations, or a longer segment' });
+    // and what the rope holds while it runs (ropeMemory: its arrays, each line's cables, the air at each node and the
+    // ground's plane cache), and each line's tensions read for the output, before it is made
+    const mem = ctx.alloc ? ctx : nodeMemory(ctx.limits, 'rope');
+    for (const [v, what] of ropeMemory(nodes, { ground: !!ground, wind: true })) mem.reserve(v, `the rope's ${what} (${nodes} nodes)`);
+    mem.reserve(nodes, `the lines' tensions read for the output (${nodes} nodes)`);
     const sim = createRope({ lines, segment: s.segment, slack: s.slack, ground, friction: s.friction, damping: s.damping, substeps: s.substeps, iterations: s.iterations, seed: s.seed });
     const env = { wind: s.wind, gust: s.gust, snowfall: s.snowfall, lwc: s.lwc, temperature: s.temperature, snowSurface: ground?.snowSurface ?? null, timeScale: s.seconds > 0 ? s.hours * 3600 / s.seconds : 0 };
     let maxSpeed = 0;

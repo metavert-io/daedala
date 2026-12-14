@@ -15,10 +15,13 @@
 //             few on sand, hardly any on silt), none inside a stone, a few showing from under the thin rims of pebbles; each
 //             with a size, and lying as water leaves them: flat faces dipping upstream, long axes across the flow.
 import { Geometry } from '../geo/geometry.js';
+import { plannedFits } from '../geo/limits.js';
 import { pickField, codeHelpers } from './code.js';
 import { meshQuery, curveQuery } from '../geo/query.js';
 
 const range2 = (lo, hi, doc, min = 0) => ({ type: 'vec2', default: [lo, hi], min, doc });
+// the layers the bed adds to the ground's field (a value a cell each)
+const STREAMBED_LAYERS = ['depth', 'speed', 'ux', 'uz', 'level', 'margin', 'top', 'covered', 'near', 'girth', 'crown', 'tx', 'tz', 'grain', 'moves', 'dz', 'density'];
 
 /** The largest grain (metres) that water of depth h (m) running at u (m/s) can move: Manning's bed shear against Shields. */
 export function movableGrain(u, h, { manning = 0.035, shields = 0.047, density = 2650 } = {}) {
@@ -74,6 +77,10 @@ const streambed = {
     const [, W] = pickField(ctx, flowGeo);
     for (const l of ['height', 'water', 'u', 'v']) if (!W.layers.has(l)) ctx.fail('missing_layer', `The flow needs the layer '${l}' (the shallow op's result).`, { hint: `Layers here: ${[...W.layers.keys()].join(', ')}.` });
     const [wx, wz] = W.dims, wn = wx * wz, wdx = W.dx, wox = W.origin[0], woz = W.origin[2], wh = W.layer('water'), wb = W.layer('height'), wu = W.layer('u'), wv = W.layer('v');
+    // (what the ground's field comes out with, the layers it has and the ones the bed adds, held to the node's limits before
+    // any is made)
+    const adds = STREAMBED_LAYERS.filter(k => !F.layers.has(k)).length;
+    plannedFits(ctx.limits, { values: (F.layers.size + adds) * n }, `streambed (${F.layers.size + adds} layers of ${nx} x ${nz} cells)`);
     const wet = new Uint8Array(wn); for (let k = 0; k < wn; k++) wet[k] = wh[k] > 0.003 || wb[k] + wh[k] < s.level - 0.003 ? 1 : 0;
     let level = new Float32Array(wn).fill(NaN); for (let k = 0; k < wn; k++) if (wet[k]) level[k] = wb[k] + wh[k];
     for (let pass = 0; pass < 5; pass++) {

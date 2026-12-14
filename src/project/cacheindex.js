@@ -10,9 +10,9 @@
 // the cache under its cap (cacheCap, below; src/project/track.js).
 // The cache folder and the index are used only where they stay in their project (confine.js): a cache folder or index that
 // leads out of it, through a link, is neither listed, written nor pruned (a DaedalaError).
-import { existsSync, lstatSync, readdirSync, statSync, mkdirSync } from 'node:fs';
+import { existsSync, lstatSync, readdirSync, statSync } from 'node:fs';
 import { basename, join, dirname } from 'node:path';
-import { fileIn, readPlainFile, removePlainFile, statePath, statePathOrNull, stateRootOf } from './confine.js';
+import { fileIn, makeFolder, readPlainFile, removePlainFile, statePath, statePathOrNull, stateRootOf } from './confine.js';
 import { writeFileExclusive } from '../cache/writer.js';
 
 const TOUCH_EVERY = 10 * 60 * 1000;
@@ -49,8 +49,7 @@ export function readIndex(file) {
 }
 function writeIndex(file, idx) {
   const root = rootOfIndex(file);
-  const dir = statePath(dirname(file), 'The cache index\'s folder', { root });
-  mkdirSync(dir, { recursive: true });
+  const dir = makeFolder(statePath(dirname(file), 'The cache index\'s folder', { root }), { what: 'The cache index\'s folder', code: 'bad_cache_index' });
   // (in the folder statePath returned, at its own name, never followed: a link there is replaced by the rename that writes
   // it, never written through; written by an exclusive temporary file checked once made)
   writeFileExclusive(fileIn(dir, basename(file), { what: 'The cache index', real: true }), JSON.stringify(idx), { real: true });

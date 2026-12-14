@@ -19,7 +19,7 @@
 import { Geometry } from '../geo/geometry.js';
 import { pickField } from './code.js';
 import { fbm3 } from '../rand.js';
-import { plannedFits } from '../geo/limits.js';
+import { GEO_LIMITS, overLimit, plannedFits } from '../geo/limits.js';
 import * as SH from './shapes.js';
 
 const RAD = Math.PI / 180;
@@ -151,6 +151,9 @@ const rockface = {
       }
     }
     // ---- surface nets
+    // (its points and triangles held to the node's limits as each is made, the points to GEO_LIMITS.builder too: they are
+    // built in plain arrays, and a rough or deeply cut face can put a point in nearly every cell of the box)
+    const maxP = Math.min(ctx.limits?.points ?? GEO_LIMITS.points, GEO_LIMITS.builder), maxT = ctx.limits?.prims ?? GEO_LIMITS.prims;
     const at = (i, j, k) => d[(k * ny + j) * nx + i];
     const vmap = new Map(), P = [];
     const corners = [[0, 0, 0], [1, 0, 0], [0, 1, 0], [1, 1, 0], [0, 0, 1], [1, 0, 1], [0, 1, 1], [1, 1, 1]];
@@ -160,10 +163,15 @@ const rockface = {
       const val = corners.map(([a, b, c]) => at(i + a, j + b, k + c));
       let sx = 0, sy = 0, sz = 0, m = 0;
       for (const [a, b] of edges) { const va = val[a], vb = val[b]; if ((va < 0) === (vb < 0)) continue; const t = va / (va - vb), A = corners[a], B = corners[b]; sx += A[0] + (B[0] - A[0]) * t; sy += A[1] + (B[1] - A[1]) * t; sz += A[2] + (B[2] - A[2]) * t; m++; }
-      v = P.length / 3; P.push(bx0 + (i + sx / m) * dx, by0 + (j + sy / m) * dx, bz0 + (k + sz / m) * dx); vmap.set(key, v); return v;
+      v = P.length / 3;
+      if (v >= maxP) overLimit(`rockface would make more than the ${maxP} points a node may have (GEO_LIMITS.points, and GEO_LIMITS.builder: they are built in plain arrays), its surface crossing that many of the box's ${NC} cells`, 'A larger dx, less rough or a shallower sink, or a smaller box.');
+      P.push(bx0 + (i + sx / m) * dx, by0 + (j + sy / m) * dx, bz0 + (k + sz / m) * dx); vmap.set(key, v); return v;
     };
     const tris = [];
-    const quad = (a, b, c, e, flip) => { if (flip) tris.push([a, c, b], [a, e, c]); else tris.push([a, b, c], [a, c, e]); };
+    const quad = (a, b, c, e, flip) => {
+      if (tris.length + 2 > maxT) overLimit(`rockface would make more than the ${maxT} triangles a node may have (GEO_LIMITS.prims)`, 'A larger dx, less rough or a shallower sink, or a smaller box.');
+      if (flip) tris.push([a, c, b], [a, e, c]); else tris.push([a, b, c], [a, c, e]);
+    };
     for (let k = 1; k < nz - 1; k++) for (let j = 1; j < ny - 1; j++) for (let i = 1; i < nx - 1; i++) {
       const v0 = at(i, j, k), in0 = v0 < 0;
       // the x edge to (i+1): the four cells round it are (i, j-1..j, k-1..k)
@@ -195,7 +203,10 @@ const rockface = {
       for (let k = 0; k < s.smooth; k++) { pass(0.5); pass(-0.53); }
       for (let i = 0; i < Q.length; i++) P[i] = Q[i];
     }
-    const np = P.length / 3, N = new Float32Array(np * 3), ledge = new Float32Array(np), over = new Float32Array(np), crack = new Float32Array(np), bedA = new Float32Array(np), steep = new Float32Array(np);
+    // (the points' eleven numbers each, the triangles' corners and the field's faceSink layer, before they are made)
+    const np = P.length / 3;
+    plannedFits(ctx.limits, { points: np, prims: tris.length, vertices: 3 * tris.length, values: 11 * np + fnx * fnz }, `rockface (${np} points, ${tris.length} triangles)`);
+    const N = new Float32Array(np * 3), ledge = new Float32Array(np), over = new Float32Array(np), crack = new Float32Array(np), bedA = new Float32Array(np), steep = new Float32Array(np);
     const tri3 = (x, y, z) => { const fx = Math.max(0, Math.min(nx - 1.0001, (x - bx0) / dx)), fy = Math.max(0, Math.min(ny - 1.0001, (y - by0) / dx)), fz = Math.max(0, Math.min(nz - 1.0001, (z - bz0) / dx)), i = Math.floor(fx), j = Math.floor(fy), k = Math.floor(fz), u = fx - i, v = fy - j, w = fz - k;
       const l = (jj, kk) => at(i, jj, kk) * (1 - u) + at(i + 1, jj, kk) * u; return (l(j, k) * (1 - v) + l(j + 1, k) * v) * (1 - w) + (l(j, k + 1) * (1 - v) + l(j + 1, k + 1) * v) * w; };
     for (let q = 0; q < np; q++) {

@@ -28,6 +28,8 @@
 //     rule), courant, dtMax, shed: [deg0, deg1] (accumulation shed off beds steeper than these, as avalanches do) })
 //   -> { H, bed, step(dt), run(years, { tol, minYears }), surface(), velocity(), strain(smooth), stats, budget }
 //   strainField(...), crevasseLines(...), bergschrund(...): what the op makes from a solved glacier.
+import { GEO_LIMITS, overLimit, workCounter } from '../geo/limits.js';
+
 export const RHO = 917, GRAV = 9.81, SPY = 31556926;
 
 export function createGlacier(o) {
@@ -252,8 +254,16 @@ export function rng(seed) { let t = (seed >>> 0) + 0x6d2b79f5; return () => { t 
 // (the opening: from nothing at the threshold to maxWidth at twice it) and depth (Nye's) taper toward the ends.
 // Kinds: 'icefall' where the bed is steeper than icefallSlope, 'marginal' within marginBand of the ice's edge and oblique to
 // the flow, 'splaying' along the flow, 'transverse' across it.
-export function crevasseLines(g, F, { threshold = 120e3, spacing = 0, minSpacing = 14, maxSpacing = 60, maxWidth = 4, minWidth = 0.25, minLength = 12, maxLength = 400, minIce = 8, seed = 1, icefallSlope = 22, marginBand = 70, origin = [0, 0], step = 0 } = {}) {
+// With limits (a node's: the op's), the lines' points are held to them as they are traced, and to GEO_LIMITS.builder (they
+// grow in plain arrays): no line traces more than twice the points a node may have (it keeps every second), and the lines
+// kept no more than it may have in all; and the cells looked at round each seed and traced point for the spacing are held
+// to the node's work (WORK_LIMITS.crevasses: a spacing far wider than minSpacing looks at its square). A page or a test
+// passes none.
+export function crevasseLines(g, F, { threshold = 120e3, spacing = 0, minSpacing = 14, maxSpacing = 60, maxWidth = 4, minWidth = 0.25, minLength = 12, maxLength = 400, minIce = 8, seed = 1, icefallSlope = 22, marginBand = 70, origin = [0, 0], step = 0 } = {}, limits = null) {
   const { nx, nz, dx } = g, N = nx * nz, H = g.H, bed = g.bed, [ox, oz] = origin, rand = rng(seed * 9973 + 7);
+  const maxP = limits ? Math.min(limits.points ?? GEO_LIMITS.points, GEO_LIMITS.builder) : Infinity;
+  let held = 0;
+  const tooMany = (n, what) => overLimit(`glacier's crevasse lines would make more than the ${maxP} points a node may have (GEO_LIMITS.points, and GEO_LIMITS.builder: they are traced in plain arrays): ${n} in ${what}`, 'A higher threshold, a larger step or spacing, or a shorter maxLength.');
   const S = Float64Array.from(bed, (b, c) => b + H[c]), h = step || dx * 0.5;
   // distance to the ice's edge (cells, 8-neighbour chamfer)
   const edge = new Float64Array(N).fill(1e9);
@@ -280,8 +290,10 @@ export function crevasseLines(g, F, { threshold = 120e3, spacing = 0, minSpacing
   seeds.sort((a, b) => b[2] - a[2]);
   // occupancy: points of the lines so far, hashed by a cell of minSpacing / 2
   const cell = minSpacing / 2, occ = new Map(), key = (x, z) => Math.floor(x / cell) * 1000003 + Math.floor(z / cell);
+  const looks = limits ? workCounter(limits, 'crevasses', { where: "glacier's crevasse lines", product: 'cells looked at for their spacing', ask: 'A minSpacing nearer spacing and maxSpacing, or a higher threshold' }) : null;
   const clear = (x, z, r, own) => {
     const R = Math.ceil(r / cell);
+    looks?.add((2 * R + 1) ** 2);
     for (let a = -R; a <= R; a++) for (let b = -R; b <= R; b++) { const l = occ.get(key(x + a * cell, z + b * cell)); if (!l) continue; for (const p of l) if (p[2] !== own && Math.hypot(p[0] - x, p[1] - z) < r) return false; }
     return true;
   };
@@ -291,6 +303,7 @@ export function crevasseLines(g, F, { threshold = 120e3, spacing = 0, minSpacing
     const id = lines.length, d0 = bil(F.depth, sx, sz);
     // (the seed's own place, between cell centres, must be past the threshold too)
     if (bil(F.sigma1, sx, sz) < threshold || !clear(sx, sz, spacingAt(d0), -1)) continue;
+    let traced = 1;
     const half = dir => {
       const pts = []; let x = sx, z = sz, tx = 0, tz = 0, L = 0;
       const a0 = axisAt(x, z); tx = -Math.sin(a0) * dir; tz = Math.cos(a0) * dir;
@@ -301,7 +314,9 @@ export function crevasseLines(g, F, { threshold = 120e3, spacing = 0, minSpacing
         if (nx2 < dx || nz2 < dx || nx2 > (nx - 1) * dx || nz2 > (nz - 1) * dx) break;
         if (bil(F.sigma1, nx2, nz2) < threshold || bil(H, nx2, nz2) < minIce) break;
         if (!clear(nx2, nz2, spacingAt(bil(F.depth, nx2, nz2)) * 0.5, id)) break;
-        x = nx2; z = nz2; tx = vx; tz = vz; L += h; pts.push([x, z]);
+        x = nx2; z = nz2; tx = vx; tz = vz; L += h;
+        if (++traced > 2 * maxP + 2) tooMany(traced, 'one line as it is traced');
+        pts.push([x, z]);
       }
       return pts;
     };
@@ -311,6 +326,7 @@ export function crevasseLines(g, F, { threshold = 120e3, spacing = 0, minSpacing
     if (len < minLength) continue;
     // resample to about two points a cell's width... keep every second traced point
     const keep = pts.filter((_, j) => j % 2 === 0 || j === pts.length - 1);
+    if ((held += keep.length) > maxP) tooMany(held, 'the lines kept so far');
     let acc = 0; const out = [];
     keep.forEach((p, j) => {
       if (j) acc += Math.hypot(p[0] - keep[j - 1][0], p[1] - keep[j - 1][1]);

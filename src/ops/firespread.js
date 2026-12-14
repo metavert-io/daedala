@@ -4,7 +4,7 @@
 import { fail } from '../errors.js';
 import { pickField } from './code.js';
 import { createSpread, fuelModel, FUEL_MODELS } from '../solvers/firespread.js';
-import { loopGuard, plannedFits } from '../geo/limits.js';
+import { loopGuard, plannedFits, workCounter } from '../geo/limits.js';
 
 // the longest fire time a run takes (s): a year, so every step of its clock moves it on
 const FIRE_MAX_SECONDS = 365 * 86400;
@@ -13,7 +13,8 @@ const FIRE_MAX_SECONDS = 365 * 86400;
 // (when the field has none), its slope two ways, the canopy's thresholds (four layers), the spread's terms (six), the
 // state, arrival, intensity, flame, crown, residence, severity and rate of spread, the tentative and scheduled arrivals
 // (Float64) and where each came from (Int32); the bytes (fuel, canopy, no fuel, doused, state, crown, schedule, direction);
-// and its two heaps of (time, cell), counted at a cell each and doubled as they grow.
+// and its two heaps of (time, cell), counted at a cell each and doubled as they grow (past that, the model counts their
+// growth itself, on the node's account).
 function spreadArrays(n, ground) {
   const out = ground ? [] : [[n, 'ground']];
   for (const what of ['slope x', 'slope z', 'critical flame', 'critical rate', 'critical intensity', 'wind reduction', 'spread terms (K1)', 'spread terms (E)', 'heading x', 'heading z', 'spread terms (HPA)', 'residence terms', 'arrival', 'intensity', 'flame', 'residence', 'severity', 'rate of spread', 'cells each arrival came from']) out.push([n, what]);
@@ -77,7 +78,7 @@ const firespread = {
       }),
     },
     spotting: { type: 'bool', default: false, doc: 'Embers from torching and crowning cells start spot fires down the wind (Albini, Schroeder).' },
-    brands: { type: 'number', default: 0.25, min: 0, doc: 'Firebrands per torching cell, on average (twice for a crowning one).' },
+    brands: { type: 'number', default: 0.25, min: 0, doc: 'Firebrands per torching cell, on average (twice for a crowning one). The brands sent in all are held to a budget (WORK_LIMITS.firebrands).' },
     stencil: { type: 'enum', values: [8, 16, 32], default: 16, doc: 'Neighbours each cell spreads to directly.' },
     reach: { type: 'int', default: 8, min: 0, max: 32, doc: 'Cells a straight line of spread may run from an earlier cell (any angle); 0: the stencil alone.' },
     crownResidence: { type: 'number', default: 60, min: 0, doc: 'Seconds a torching or crowning cell keeps burning.' },
@@ -124,6 +125,9 @@ const firespread = {
       moisture: s.moisture, wind: { speed: s.wind.speed, toward: s.wind.toward * Math.PI / 180 },
       windReduction: s.windReduction >= 0 ? s.windReduction : undefined, windLimit: s.windLimit === 'none' ? false : s.windLimit,
       stencil: s.stencil, reach: s.reach, brands: s.brands, crownResidence: s.crownResidence, airTemperature: s.airTemperature, seed: s.seed,
+      // (no list of what happened: nothing here reads it; the heaps' growth past spreadArrays' count is counted on the node's
+      // account as it comes)
+      events: false, mem: ctx,
     });
     const lights = s.ignitions.slice();
     if (pts) {
@@ -141,11 +145,14 @@ const firespread = {
     if (s.spotting) {
       const step = Math.min(Math.max(s.seconds / 600, 1), 10);
       const guard = loopGuard('firespread: steps of the fire clock', Math.ceil(s.seconds / step) + 2);
+      // (each torching cell's brands counted before they are made, and each spotted as it is made: none are kept)
+      const sent = workCounter(ctx.limits, 'firebrands', { where: 'firespread', product: 'firebrands', ask: 'Fewer brands per torching cell, or less fire time' });
+      const spot = b => { brandsSent++; sim.spot(b.to[0], b.to[1], b.land); }, count = n => sent.add(n);
       for (let t = 0; t < s.seconds;) {
         guard();
         t = Math.min(t + step, s.seconds);
         sim.advance(t);
-        for (const b of sim.firebrands()) { brandsSent++; sim.spot(b.to[0], b.to[1], b.land); }
+        sim.firebrands(spot, count);
       }
     } else sim.advance(s.seconds);
 

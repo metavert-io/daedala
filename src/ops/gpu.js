@@ -1,9 +1,32 @@
 // kernel: your own per-element code on the GPU, written in three.js TSL. The same code runs headless here and in a page.
 import { parseAttrSpec } from './modify.js';
 import { settle } from '../host/gpu.js';
+import { nodeMemory, plannedFits } from '../geo/limits.js';
 import * as SH from './shapes.js';
 
 const KINDS = { f32: { 1: 'float', 2: 'vec2', 3: 'vec4', 4: 'vec4' }, i32: { 1: 'int' }, u32: { 1: 'uint' } };
+
+// What a kernel holds while it runs, counted from its input and settings before the GPU is asked for: every bound
+// attribute's copy (a vec3's padded to four) and its GPU buffer, a read the more times it is listed; the largest written
+// attribute read back (each in turn); and the attributes it adds, with the input's, held to the node's limits. What is not
+// a kernel's attribute (missing, of a type it does not take, a bad spec) is left for cook to refuse, as before.
+function planKernel(ctx, src, s) {
+  const n = src.pointCount, words = size => n * (size === 3 ? 4 : size), bound = [];
+  let values = 0, added = 0, back = 0;
+  for (const t of [src.points, src.verts, src.prims]) for (const a of t.map.values()) values += a.data.length;
+  for (const r of s.reads) { if (r in s.writes) continue; const a = src.points.map.get(r); if (a && KINDS[a.type]?.[a.size]) bound.push([r, a.size]); }
+  for (const [w, spec] of Object.entries(s.writes)) {
+    let t; try { t = parseAttrSpec(spec, w, ctx.node, 'kernel'); } catch { continue; }
+    const a = src.points.map.get(w);
+    if ((a && (a.type !== t.type || a.size !== t.size)) || !KINDS[t.type]?.[t.size]) continue;
+    if (!a) added += n * t.size;
+    bound.push([w, t.size]); back = Math.max(back, words(t.size));
+  }
+  plannedFits(ctx.limits, { values: values + added }, `kernel (${n} points: ${added} values added to its ${values})`);
+  const mem = ctx.alloc ? ctx : nodeMemory(ctx.limits, 'kernel');
+  for (const [name, size] of bound) mem.reserve(2 * words(size), `'${name}' on the GPU and its copy for it (${n} points x ${size === 3 ? 4 : size})`);
+  if (back) mem.reserve(back, `the kernel's written attributes read back (${n} points, the largest)`);
+}
 
 const kernel = {
   name: 'kernel', version: 1, category: 'code',
@@ -19,6 +42,7 @@ const kernel = {
   example: "g.kernel('wave', grid, { writes: { P: 'f32x3' }, uniforms: { k: 2 }, code: (T, a) => { a.P.y.assign(T.sin(a.P.x.mul(a.u.k)).mul(0.3)) } })",
   pitfalls: ['TSL builds a shader: use T.sin, .mul, .add, .assign, not JavaScript operators on attributes.', 'Vectors of 3 are stored as 4 on the GPU; that is invisible to your code.'],
   cook: async (ctx, [src], s) => {
+    if (src.pointCount) planKernel(ctx, src, s);
     const gpu = await ctx.gpu(), T = await import('three/tsl'), THREE = gpu.THREE;
     const g = src.clone(), n = g.pointCount;
     if (!n) return g;

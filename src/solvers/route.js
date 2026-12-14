@@ -18,13 +18,18 @@
 //      traverses, anchored at both ends and every 15 to 30 m, with a sling where the rope would cross a rock edge; a
 //      handline over the bergschrund; wands across the glacier (closer at snowbridges); cairns along the moraine path.
 //
-// planRoute(ground, { waypoints: [[x, z], ...] (start first, summit last), ...settings }) -> { samples, sections, pitches,
-//   anchors, lines, moves, grades, report }
+// planRoute(ground, { waypoints: [[x, z], ...] (start first, summit last), ...settings, limits?, mem? }) -> { samples,
+//   sections, pitches, anchors, lines, moves, grades, report }. A caller that does not trust its settings (an op) gives its
+//   node's limits, which hold the legs' searches to a work budget (WORK_LIMITS.routeLegs: the cells of every leg's box), and
+//   its memory account ({ reserve(words, what) }: geo/limits.js nodeMemory), which the line, its dense copy and the samples
+//   (one every step metres of its length, with the anchors and lines that follow them) are counted against before they are
+//   made. A page gives neither.
 // makeGround({ nx, nz, dx, origin: [x, z] (first cell's centre), height, layers: { surface, glacier, crevasse, bridge,
 //   schrund, serac, cornice, blocked (water, private ground: never entered), icefall (1 in the icefall's zone), snowDepth, ledge,
 //   weakness } }) -> ground
 
 import { anchorFrame, ropePoint, throughPoint, toWorld } from '../geo/gear.js';
+import { plannedWork } from '../geo/limits.js';
 
 export const SURFACE = { rock: 0, ice: 1, firn: 2, snow: 3, glacier: 4, moraine: 5 };
 export const SURFACE_NAMES = ['rock', 'ice', 'firn', 'snow', 'glacier ice', 'moraine'];
@@ -185,11 +190,22 @@ export function segmentCells(fx, fz, tx, tz, ok) {
   return true;
 }
 
+// the box a leg's search keeps to: round its two ends, margin metres wider each way, within the grid: [i0, i1, j0, j1]
+function legBox(G, from, to, o) {
+  const [si, sj] = G.cell(from[0], from[1]), [ti, tj] = G.cell(to[0], to[1]), pad = Math.round(o.margin / G.dx);
+  return [Math.max(0, Math.min(si, ti) - pad), Math.min(G.nx - 1, Math.max(si, ti) + pad), Math.max(0, Math.min(sj, tj) - pad), Math.min(G.nz - 1, Math.max(sj, tj) + pad)];
+}
+
+// What a route holds on the heap, in 4-byte words: a cell of its line (the cell, its [x, z]); a point of the line's dense
+// copy ([x, y, z]); a sample (its record of the ground there, about 25 numbers and four small arrays, and its share of the
+// anchors, lines, moves and the packed detail that follow it: measured, some 800 bytes)
+const ROUTE_WORDS = Object.freeze({ cell: 20, dense: 20, sample: 256 });
+
 // A* over the grid between two points, inside a box; returns the cells' (x, z) or null
 function leg(G, C, from, to, o) {
   const { nx, nz, dx, x0, z0, H } = G;
   const [si, sj] = G.cell(from[0], from[1]), [ti, tj] = G.cell(to[0], to[1]);
-  const pad = Math.round(o.margin / dx), i0 = Math.max(0, Math.min(si, ti) - pad), i1 = Math.min(nx - 1, Math.max(si, ti) + pad), j0 = Math.max(0, Math.min(sj, tj) - pad), j1 = Math.min(nz - 1, Math.max(sj, tj) + pad);
+  const [i0, i1, j0, j1] = legBox(G, from, to, o);
   const N = nx * nz, dist = new Float64Array(N).fill(Infinity), parent = new Int32Array(N).fill(-1), done = new Uint8Array(N);
   const s = sj * nx + si, t = tj * nx + ti;
   // the ends are always enterable (a waypoint on a bridge or a ledge)
@@ -225,6 +241,8 @@ function leg(G, C, from, to, o) {
     }
   }
   if (!Number.isFinite(dist[t])) return null;
+  // (the line's cells, counted before they are listed: up to every cell of the box, round a maze of seracs)
+  if (o.mem) { let n = 0; for (let k = t; k >= 0; k = parent[k]) n++; o.mem.reserve(n * ROUTE_WORDS.cell, "the route's line (a leg's cells)"); }
   const cells = []; for (let k = t; k >= 0; k = parent[k]) cells.push(k); cells.reverse();
   return { cells, cost: dist[t] };
 }
@@ -258,6 +276,11 @@ export function planRoute(G, opts) {
   const o = { ...DEFAULTS, ...opts };
   const wp = o.waypoints;
   if (!wp || wp.length < 2) throw new Error('planRoute needs waypoints: the start, any via points, the summit');
+  // (the legs' searches, each over its box: held to the work budget before any starts)
+  if (o.limits) {
+    let cells = 0; for (let k = 0; k + 1 < wp.length; k++) { const [i0, i1, j0, j1] = legBox(G, wp[k], wp[k + 1], o); cells += (i1 - i0 + 1) * (j1 - j0 + 1); }
+    plannedWork(o.limits, 'routeLegs', cells, { where: 'route', product: `cells searched (${wp.length - 1} legs, each over its box of the ${G.nx} x ${G.nz} grid)`, ask: 'Fewer waypoints, a smaller margin or a coarser field' });
+  }
   const C = cellCosts(G, o);
   // 1. the line, leg by leg
   let xz = [], cost = 0;
@@ -270,13 +293,19 @@ export function planRoute(G, opts) {
     xz.push(...(k ? pts.slice(1) : pts));
   }
   smoothLine(G, C, xz, o.smooth);
-  // 2. samples every step metres of 3D arc
+  // 2. samples every step metres of 3D arc (a dense copy of the line first, a few points a cell: counted before it is made)
+  if (o.mem) { let n = 1; for (let k = 0; k + 1 < xz.length; k++) n += Math.max(1, Math.ceil(Math.hypot(xz[k + 1][0] - xz[k][0], xz[k + 1][1] - xz[k][1]) / (G.dx * 0.25))); o.mem.reserve(n * ROUTE_WORDS.dense, "the route's line (its dense copy)"); }
   const dense = [];
   for (let k = 0; k + 1 < xz.length; k++) {
     const a = xz[k], b = xz[k + 1], n = Math.max(1, Math.ceil(Math.hypot(b[0] - a[0], b[1] - a[1]) / (G.dx * 0.25)));
     for (let s = 0; s < n; s++) { const x = a[0] + (b[0] - a[0]) * s / n, z = a[1] + (b[1] - a[1]) * s / n; dense.push([x, G.heightAt(x, z), z]); }
   }
   { const e = xz[xz.length - 1]; dense.push([e[0], G.heightAt(e[0], e[1]), e[1]]); }
+  // (one sample every step metres of the line's 3D length, and what follows them: counted before any is made)
+  if (o.mem) {
+    let L3 = 0; for (let k = 1; k < dense.length; k++) { const a = dense[k - 1], b = dense[k]; L3 += Math.hypot(b[0] - a[0], b[1] - a[1], b[2] - a[2]); }
+    o.mem.reserve((Math.floor(L3 / o.step) + 3) * ROUTE_WORDS.sample, `the route's samples (one every ${o.step} m of its ${+L3.toPrecision(4)} m), its anchors and lines`);
+  }
   const P = [dense[0]]; let acc = 0;
   for (let k = 1; k < dense.length; k++) {
     const a = dense[k - 1], b = dense[k], L = Math.hypot(b[0] - a[0], b[1] - a[1], b[2] - a[2]);

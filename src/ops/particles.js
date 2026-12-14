@@ -3,7 +3,7 @@
 import { Geometry } from '../geo/geometry.js';
 import { fail } from '../errors.js';
 import { trapGpuErrors } from '../host/gpu.js';
-import { plannedFits } from '../geo/limits.js';
+import { nodeMemory, plannedFits } from '../geo/limits.js';
 import * as SH from './shapes.js';
 
 const vec = (v, n) => Array.isArray(v) && v.length === n && v.every(Number.isFinite);
@@ -29,6 +29,25 @@ const checkEmitter = (e, k, op, node) => {
   if (e.rate !== undefined && !(typeof e.rate === 'number' && e.rate >= 0 && e.rate <= PARTICLES_MAX_RATE)) bad(`rate must be a number from 0 to ${PARTICLES_MAX_RATE} a second.`);
   return { at: e.at, spread: e.spread ?? [0, 0, 0], velocity: e.velocity ?? [0, 0, 0], velocitySpread: e.velocitySpread ?? [0, 0, 0], life: e.life ?? [2, 2], rate: e.rate ?? 0, burst: e.burst ?? 0, time: e.time ?? 0, until: e.until ?? Infinity, kind: e.kind ?? 0, onGround: !!e.onGround, size: e.size ?? [0.001, 0.001] };
 };
+// What the particle solver allocates for a pool of n, buffer by buffer, in values (src/solvers/particles.js createParticles
+// as the op makes it, readback), and what the op holds after it: per particle its place and velocity (vec4s), its kind and
+// size, with an sdf its hardest strike, and its gas for merging (on the GPU only when merging): each on the GPU and in the
+// array three.js keeps of it; a ground's heights (copied, ground cells of them), and a solid's distances on the GPU (sdf
+// cells: three.js keeps the input's own array). Read back: the pool's four (five) buffers and the copies sliced from them.
+// Then the living particles (at most the pool) in eleven (twelve) plain arrays, two values an element, and in the result's
+// typed arrays. (The stats, the pops and the merging's hash are fixed in size.)
+function particlesBuffers(n, { ground = 0, sdf = 0, merge = false } = {}) {
+  const both = (v, what) => [[v, `${what} on the GPU`], [v, `${what} (the array three.js keeps of it)`]];
+  const pool = [[4 * n, 'places'], [4 * n, 'velocities'], [n, 'kinds'], [n, 'sizes'], ...(sdf ? [[n, 'strikes']] : [])];
+  const living = [[3 * n, 'places'], [3 * n, 'velocities'], ...['ages', 'lives', 'kinds', 'sizes', 'radii', ...(sdf ? ['strikes'] : [])].map(k => [n, k])];
+  return [
+    ...pool.flatMap(([v, k]) => both(v, `particles' ${k}`)), ...(merge ? both(n, "bubbles' gas") : [[n, "bubbles' gas (the array three.js keeps of it)"]]),
+    ...(ground ? both(ground, "ground's heights") : []), ...(sdf ? [[sdf, "solid's distances on the GPU"]] : []),
+    ...pool.flatMap(([v, k]) => [[v, `particles' ${k} read back`], [v, `the copy of the particles' ${k} read back`]]),
+    ...living.flatMap(([v, k]) => [[2 * v, `living particles' ${k} (a plain array)`], [v, `living particles' ${k}`]]),
+  ];
+}
+
 // the particles the emitters add over a run, at most (each frame at most a poolful an emitter)
 const plannedEmissions = s => {
   const frames = Math.round(s.seconds * s.fps);
@@ -80,6 +99,10 @@ const particles = {
     if (inputs.length && !hf && !vol) fail('missing_layer', 'The inputs have no height field with a height layer (ground) and no volume with an sdf layer (solid).');
     // (the pool, read back whole at the end, and the output's points and attributes: held to the node's limits first)
     plannedFits(ctx.limits, { points: s.count, values: s.count * 12 }, `particles (a pool of ${s.count})`);
+    // (and what the pool holds while it cooks, on the GPU, in the arrays three.js keeps and read back, and the living
+    // particles' arrays after it: particlesBuffers, counted with the rest of the node's memory before the GPU is asked for)
+    const mem = ctx.alloc ? ctx : nodeMemory(ctx.limits, 'particles');
+    for (const [v, what] of particlesBuffers(s.count, { ground: hf ? hf.layer('height').length : 0, sdf: vol ? vol.layer('sdf').length : 0, merge: s.merge && s.mode === 'bubble' })) mem.reserve(v, `the particle solver's ${what} (a pool of ${s.count})`);
     const gpu = await ctx.gpu();
     const { createParticles } = await import('../solvers/particles.js');
     const T = await import('three/tsl');

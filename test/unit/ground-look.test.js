@@ -159,3 +159,21 @@ test('pebbleGeometry cuts: flat faces (an angular clast), and none asked, the pe
   assert.ok(flatShare(cut) > flatShare(plain) + 0.15, `triangles on flat faces: ${flatShare(cut).toFixed(2)} cut, ${flatShare(plain).toFixed(2)} plain`);
   assert.throws(() => pebbleGeometry(1, { cuts: 99 }), /cuts/);
 });
+
+test('paletteFrom value and greySaturation; a dome\'s foot rounded and run into its lip (no groove)', () => {
+  const sand = [0xb5, 0xa0, 0x83], lum = c => 0.2126 * (c[0] / 255) ** 2.2 + 0.7152 * (c[1] / 255) ** 2.2 + 0.0722 * (c[2] / 255) ** 2.2;
+  const A = paletteFrom(sand), B = paletteFrom(sand, { value: 0.8 }), C = paletteFrom(sand, { greySaturation: [0.5, 0.6] });
+  assert.deepEqual(paletteFrom(sand, { value: 1, greySaturation: [0.2, 0.3] }), A, 'the defaults as before');
+  for (let i = 0; i < A.length; i++) { if (A[i].varnish === 0.05) assert.deepEqual(B[i], A[i], 'the pale kind unscaled'); else assert.ok(lum(B[i].to) < 0.85 * lum(A[i].to), 'darker'); }
+  const sat = c => (Math.max(...c) - Math.min(...c)) / Math.max(...c), grey = k => k.find(x => x.speckle);
+  assert.ok(sat(grey(C).to) > sat(grey(A).to) + 0.05, 'warmer greys');
+  // between a lipped dome and its own lip (the same rank either side), no texel lower than both: no groove at its foot
+  const t = tile({ profile: 'dome', bury: [0.4, 0], lip: { share: 0.3, width: 0.4 } }), N = t.size;
+  let steps = 0, grooves = 0;
+  for (let j = 0; j < N; j++) for (let i = 1; i < N - 1; i++) for (const sd of [1, -1]) {
+    const o = j * N + i, A = o - sd, C = o + sd;
+    if (t.albedo[A * 4 + 3] !== 255 || t.albedo[o * 4 + 3] !== 0 || t.data[A * 4 + 1] !== t.data[o * 4 + 1] || t.data[C * 4 + 1] !== t.data[o * 4 + 1]) continue;
+    steps++; if (t.data[o * 4] + 2 < Math.min(t.data[A * 4], t.data[C * 4])) grooves++;
+  }
+  assert.ok(steps > 500 && grooves <= 0.002 * steps, `${grooves} grooves in ${steps} steps from a stone onto its lip`);
+});

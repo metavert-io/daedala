@@ -782,7 +782,8 @@ Use these instead of guessing what happened:
   `facets: 1`, high `wear`; `rounded` for the water-worn share) with `bury`, a thin `lip` only `from` 1.5 cm, `occlusion`
   (and `stones.occlusion` in `pavedGround`), `paletteFrom(the sand's colour)` with a `coat` of varnish on about a third
   rather than black stones, `jitter`, a wider `radius` range with `grit` below it (`follow: 0.85`, or a thinned stone
-  leaves a ring of grit), and a light `cluster`; then thin by the ground in `density` (reliefMaps' `exposure`: more on
+  leaves a ring of grit), a light `cluster`, a `rim` of 4 or more texels and `shadow.bias` (about 1 mm) in
+  `pavedGround` (a stone's steep foot otherwise stipples under the march and its shadow); then thin by the ground in `density` (reliefMaps' `exposure`: more on
   crests, fewer in hollows) and keep a third on trodden ground, pressed flush, bare only in the lanes. Bigger clasts as
   `scatterLitter` meshes (`pebbleGeometry` with `cuts`).
 - **Rivers and lakes:** `daedala/nodes/water`: `flowNormal` carries a `rippleTexture` downstream (two-phase flow map,

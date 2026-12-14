@@ -6,9 +6,9 @@
 //    packed density (1550 kg/m^3 for quartz sand: 1430 to 1670). Before 2026-12-14 the pressure a grain's arrival built was
 //    kept although its neighbours were apart, and the cloud stood as a sparse foam at about 15 % of it (a heap poured into a
 //    bucket filled the bucket).
-// (The angle of repose is checked in test/unit/mpm-bodies.test.js, with the boundary a machine's sand runs with: a squat
-// heap's flank stands at 30 to 37 degrees there. Through the mpm op's own boundary, without mirror walls, the same slump
-// stands flatter, at about 27 degrees.)
+// (The angle of repose is checked in test/unit/mpm-bodies.test.js, with the solids a machine's sand runs with: sand poured
+// onto a plate in these 6 mm cells, its friction 1.0, heaps with its flank at 30 to 35 degrees; at the default 0.62 the same
+// heap stands at 10 to 15, and a slumped squat cylinder at about 20.)
 import { graph } from 'daedala';
 
 export default graph('sand-packing', g => {

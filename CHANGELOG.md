@@ -24,6 +24,14 @@ may change the stable interface described in the README, and a patch version (0.
   enter, with Coulomb friction, that take the push of what they stop (a bucket of sand at rest is pushed down by its
   weight); a silo drains at a steady rate that follows Beverloo's law. The MPM solver's custom boundary now also gets the
   node's mass.
+- `daedala/solvers/mpm-bodies`: walls as thin as they are drawn. Given the grid's cell size (`dx`), a plate under two and a
+  half cells thick holds the material at the nodes within half a cell of its faces, and `collide` (passed to `createMPM`)
+  keeps every particle on the side of each body it came from, a `margin` off it (0.4 dx). The momentum it takes goes to the
+  body as the grid's does. A bucket of plate half a cell thick holds every grain of the sand poured into it and is pushed
+  down by its weight within 2 %; through the grid alone every grain fell through it. Pushes are rounded by a dither, so a
+  body's many small pushes add up. `createMPM` takes `friction: { sand }` (a material's own Drucker-Prager coefficient), and
+  the machine op's sand regions take `grainFriction` and `margin`. Sand poured onto a plate in 6 mm cells heaps at 32 degrees
+  with friction 1.0 (10 to 14 degrees at the default 0.62, which still matches Lube's granular collapses at a metre's scale).
 - `daedala/solvers/cloth`: `reactions`, the force the cloth pulls each pinned point with (its weight and the wind on it
   included), and `setPin` to move a pinned point, the sheet following. In `machine`, cloths pin to bodies and pull on them,
   and `pleats` make a sheet that hangs gathered.

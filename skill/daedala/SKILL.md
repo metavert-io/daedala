@@ -101,12 +101,16 @@ with `daedala guide 5`). This skill is the short version; where they differ, the
 - **Checking a machine's water and sand stayed put:** a region's `keep: [{ body, box } or { body, cyl: { r: [r0, r1], y: [y0, y1] } }]`
   says where it belongs; assert `detail.machine.regions.<name>.outsideMax <= 0.02` and a measure's
   `detail.machine.measures.<name>.fraction >= 0.97` (the share of it all that ends where it should).
-- **Sand that pushes on what holds it:** `daedala/solvers/mpm-bodies`' `createMpmColliders({ maxBodies, particleMass, floor })`
+- **Sand that pushes on what holds it:** `daedala/solvers/mpm-bodies`' `createMpmColliders({ maxBodies, particleMass, floor, dx })`
   gives the material point method rounded boxes that sand, snow or mud cannot enter (Coulomb friction on their faces) and that
-  take the push of what they stop: pass `boundary: col.boundary, ghostWalls: true` to `createMPM`, then each frame
-  `setBodies([...])`, `clear(renderer)`, `step`, and `await readForces(renderer, dt)` (a force and a torque per body: a bucket
-  of sand at rest gives its weight). Make walls at least two cells thick. A hole drains at Beverloo's rate with an empty
-  annulus two or three cells wide, so make holes several cells across.
+  take the push of what they stop: pass `boundary: col.boundary, collide: col.collide, ghostWalls: true` to `createMPM`, then
+  each frame `setBodies([...])`, `clear(renderer)`, `step`, and `await readForces(renderer, dt)` (a force and a torque per body:
+  a bucket of sand at rest gives its weight). Given `dx`, walls may be as thin as they are drawn (half a cell: a 3 mm copper
+  bucket at dx 6 mm): every grain is kept on its own side of every wall, `margin` (0.4 dx) off it. A hole drains at Beverloo's
+  rate with an empty annulus two or three cells wide, so make holes several cells across.
+- **Heaps of sand at their angle of repose:** a machine's sand region holds sand in walls as thin as they are drawn; for heaps
+  only a few cells tall to stand at 30 to 35 degrees, give the region `grainFriction: 1.0` (the default 0.62 matches large
+  granular collapses, but heaps come out flat at a bench's scale).
 - **Where water has been:** `shallow` with `record: true` adds `wetTime` (s) and `runLength` (m) layers: long wet and slow
   is where silt and grime settle; long runs are clean, washed channels.
 - **Seaweed and other strands:** `strands` grows a chain from each root point (attributes `dir`, `length`) that floats up

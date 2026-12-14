@@ -26,9 +26,11 @@ may change the stable interface described in the README, and a patch version (0.
 - `character/motion`: the performer walks with `character/gait`, sits and stands with `character/seat` (preparing in the
   last second seated; a turn to a chair finishes while backing into it), lives with `character/idle` in every wait over
   six seconds, keeps its balance over its feet (anticipating each lift), keeps its limbs out of its body when given
-  `capsules` (hand targets moved onto the surface, elbows and knees swivelled smoothly), places carefully into a
-  `hazard` (far-end grip, low approach, release from outside the hot zone, a flinch back), and leads every look with the
-  eyes (a gaze that the head follows). `ik.lookAt` takes an `eyePoint`.
+  `capsules` (hand targets moved onto the surface, elbows and knees swivelled smoothly from where they were a frame
+  ago), places carefully into a `hazard` (far-end grip, low approach, release from outside the hot zone, a flinch back;
+  `hazard.mode(piece)` may ask for `'drop'`, let go a few centimetres over its place where the heat allows, or
+  `'none'`), moves a hand that a new action would start elsewhere over a third of a second instead of a jump, and leads
+  every look with the eyes (a gaze that the head follows). `ik.lookAt` takes an `eyePoint`.
 - `character/face`: a face that lives, as seeded functions of time: blinks (about fifteen a minute, a fast close and a
   slower open, some double, some half), speech in syllables (open, wide, round and closed shapes at about four and a half
   a second, in phrases), smiles and brow raises while talking or listening, squints against light, smoke or heat, yawns,

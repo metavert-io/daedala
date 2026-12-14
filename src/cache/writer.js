@@ -7,18 +7,32 @@
 // root) before anything is made or removed in it, and only a cache's own files are removed from it (cache.json and its
 // chunks, never a folder or anything else); every file is written by an exclusive temporary file and a rename, so nothing
 // is ever written through a link, a pipe or a device that stands where a file goes.
-import { mkdirSync, writeFileSync, renameSync, rmSync, readdirSync, lstatSync } from 'node:fs';
-import { join } from 'node:path';
+import { closeSync, fstatSync, mkdirSync, openSync, writeFileSync, renameSync, rmSync, readdirSync, lstatSync } from 'node:fs';
+import { dirname, join } from 'node:path';
 import { randomBytes } from 'node:crypto';
 import { gzipSync } from 'node:zlib';
 import { FORMAT, VERSION, encodePoints, encodeVolume } from './format.js';
-import { confine } from '../project/confine.js';
+import { confine, realish } from '../project/confine.js';
+import { DaedalaError } from '../errors.js';
 
 // Write a file by an exclusive temporary file next to it and a rename: whatever stood at the path (a link, a pipe, a device,
 // an old file) is replaced, never written through or waited on. `file` is a path its caller has confined.
-export function writeFileExclusive(file, data) {
-  const tmp = `${file}.${process.pid}.${randomBytes(6).toString('hex')}.tmp`;
-  writeFileSync(tmp, data, { flag: 'wx' });
+// real: `file` is the real path confine returned (no link on it). The temporary file is then checked once made, before a
+// byte goes in: its folder's path still has no link on it (realish gives it back unchanged) and names the file just made.
+// A folder on the path swapped for a link to somewhere else since the check is refused (why 'moved'), and the empty
+// temporary file is removed; once the data is in a file made in the checked folder, a later swap can only make the rename
+// fail, never put the data elsewhere.
+export function writeFileExclusive(file, data, { real = false } = {}) {
+  const tmp = `${file}.${process.pid}.${randomBytes(6).toString('hex')}.tmp`, fd = openSync(tmp, 'wx');
+  try {
+    if (real) {
+      let ok = false;
+      try { const st = fstatSync(fd), l = lstatSync(tmp); ok = st.ino === l.ino && st.dev === l.dev && realish(dirname(file)) === dirname(file); } catch { ok = false; }
+      if (!ok) throw new DaedalaError('bad_file', `The folder of ${file} changed while it was written (a link came onto its path), so nothing is written there.`, { hint: 'Something is changing the project\'s folders as Daedala writes: try again once it has stopped.', details: { why: 'moved' } });
+    }
+    writeFileSync(fd, data);
+  } catch (e) { closeSync(fd); rmSync(tmp, { force: true }); throw e; }
+  closeSync(fd);
   try { renameSync(tmp, file); } catch (e) { rmSync(tmp, { force: true }); throw e; }
 }
 
@@ -36,7 +50,7 @@ export function createCacheWriter(dir, o) {
     if (!pending.length) return;
     const k = chunks.length, file = `c${String(k).padStart(5, '0')}.bin.gz`, raw = Buffer.concat(pending.map(p => Buffer.from(p.bytes.buffer, p.bytes.byteOffset, p.bytes.byteLength)));
     const gz = gzipSync(raw, { level: 6 });
-    writeFileExclusive(join(dir, file), gz);
+    writeFileExclusive(join(dir, file), gz, { real: true });
     let off = 0;
     for (const p of pending) { frameIndex.push({ chunk: k, offset: off, bytes: p.bytes.byteLength, ...p.meta }); off += p.bytes.byteLength; }
     chunks.push({ file, first: frameIndex.length - pending.length, count: pending.length, bytes: gz.length });
@@ -58,7 +72,7 @@ export function createCacheWriter(dir, o) {
       flush();
       const manifest = { format: FORMAT, version: VERSION, kind: o.kind, fps: o.fps, frames: frameIndex.length, chunks, frameIndex, bytes: total, ...(o.meta ? { meta: o.meta } : {}),
         ...(o.kind === 'volume' ? { dims: o.dims, origin: o.origin, dx: o.dx, bits: o.bits ?? 8 } : { box: o.box, maxCount, attributes: attrs, velocity: o.velocity !== false }) };
-      writeFileExclusive(join(dir, 'cache.json'), JSON.stringify(manifest));
+      writeFileExclusive(join(dir, 'cache.json'), JSON.stringify(manifest), { real: true });
       return manifest;
     },
   };

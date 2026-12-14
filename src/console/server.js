@@ -43,7 +43,7 @@ const SECURITY = {
 const TYPES = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.json': 'application/json', '.svg': 'image/svg+xml', '.png': 'image/png', '.woff2': 'font/woff2', '.ico': 'image/x-icon', '.txt': 'text/plain; charset=utf-8', '.map': 'application/json' };
 
 // what a DaedalaError from a reader means as an HTTP status (anything else is the server's fault: 500)
-const ERROR_STATUS = { project_untrusted: 409, project_changed: 409, outside_project: 403, outside_root: 403, bad_cache_file: 422 };
+const ERROR_STATUS = { project_untrusted: 409, project_changed: 409, outside_project: 403, outside_root: 403, bad_cache_file: 422, over_limit: 422 };
 class HttpError extends Error { constructor(status, code, message, hint, details) { super(message); this.status = status; this.code = code; this.hint = hint; this.details = details; } }
 // A project's code runs only when it is trusted here: else 409 with the review (details.trust), which the app's dialog shows
 function trustedOr409(root, what) {
@@ -123,7 +123,7 @@ export async function startConsole({ port = 4430, listen = '127.0.0.1', allow = 
     if (!(abs === root || abs.startsWith(root + sep))) throw new HttpError(400, 'outside', 'The scene must be inside the project.');
     if (!/\.(ts|js|mjs)$/.test(abs) || !existsSync(abs)) throw new HttpError(404, 'graph_not_found', `No scene file ${scene} in ${root}.`);
     let real, realRoot;
-    try { real = realpathSync(abs); realRoot = realpathSync(root); } catch { throw new HttpError(404, 'graph_not_found', `No scene file ${scene} in ${root}.`); }
+    try { real = realpathSync.native(abs); realRoot = realpathSync.native(root); } catch { throw new HttpError(404, 'graph_not_found', `No scene file ${scene} in ${root}.`); }
     if (!real.startsWith(realRoot + sep)) throw new HttpError(400, 'outside', 'The scene must be inside the project (it is a link that leads out of it).');
     return abs;
   };
@@ -132,7 +132,7 @@ export async function startConsole({ port = 4430, listen = '127.0.0.1', allow = 
   async function runArgv(argv, { cwd, confirm = false, kind = 'run', label, isolate = false } = {}) {
     if (cwd !== undefined && cwd !== null) {
       if (typeof cwd !== 'string' || !existsSync(cwd) || !statSync(cwd).isDirectory()) throw new HttpError(400, 'bad_cwd', `cwd ${String(cwd).slice(0, 200)} is not a folder.`);
-      cwd = realpathSync(cwd);
+      cwd = realpathSync.native(cwd);
     } else cwd = undefined;
     const p = plan(argv, { cwd });
     if (p.refused) throw new HttpError(400, p.refused.code, p.refused.message, p.refused.hint);
@@ -199,7 +199,7 @@ export async function startConsole({ port = 4430, listen = '127.0.0.1', allow = 
     if (path === '/api/jobs' && m === 'POST') {
       const b = await readJson(req);
       let cwd = b.cwd;
-      if (cwd !== undefined && cwd !== null) { if (typeof cwd !== 'string' || !existsSync(cwd) || !statSync(cwd).isDirectory()) throw new HttpError(400, 'bad_cwd', 'cwd is not a folder.'); cwd = realpathSync(cwd); } else cwd = undefined;
+      if (cwd !== undefined && cwd !== null) { if (typeof cwd !== 'string' || !existsSync(cwd) || !statSync(cwd).isDirectory()) throw new HttpError(400, 'bad_cwd', 'cwd is not a folder.'); cwd = realpathSync.native(cwd); } else cwd = undefined;
       const p = plan(b.argv, { cwd });
       if (p.refused) throw new HttpError(400, p.refused.code, p.refused.message, p.refused.hint);
       if (p.needsConfirm && b.confirm !== true) throw new HttpError(409, 'needs_confirm', 'Trusting a plugin or a project lets its code run with full access to your files: the request must say confirm: true.');

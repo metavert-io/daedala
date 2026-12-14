@@ -14,7 +14,7 @@
 // (a plugin with its own copy would make Geometry a different class). Pages and scripts import a plugin's page modules as
 // 'daedala:<plugin>/solvers/<name>' (and nodes/); in Node that resolves through the active set, in Vite through
 // daedala/vite.
-import { existsSync, readdirSync, readFileSync, statSync, realpathSync } from 'node:fs';
+import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
 import { createRequire, registerHooks } from 'node:module';
 import { dirname, extname, isAbsolute, join, parse as parsePath, relative, resolve, sep } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -24,7 +24,7 @@ import { definePlugin, PLUGIN, PLUGIN_NAME } from './define.js';
 import { activeSet, getCoreSet, setActiveSet, isDefaultActive } from './set.js';
 import { assertRunnable, projectTrust, changesText, runnableProblem } from '../project/trust.js';
 import { runBox } from '../project/context.js';
-import { confine, readJsonInOrNull, realish } from '../project/confine.js';
+import { confine, namedIn, nameKey, readJsonInOrNull, realish, realPath } from '../project/confine.js';
 import { SKIP_DIRS, hashPlugin, isTrusted, readLock, readManifestPlugins, readTrust, LOCKFILE, storePathFor, storeSubdir } from './lock.js';
 
 const SELF_URL = new URL('../index.js', import.meta.url).href;
@@ -42,8 +42,10 @@ const pluginRoots = new Set();   // file URLs (ending in /) of folders holding p
 // the hash by design.
 const pinnedRoots = [];
 // what the integrity hash leaves out (lock.js SKIP_DIRS: .git, node_modules, .daedala, out, .DS_Store), one set for every check
+// (a folder's name as the file system would match it: on macOS and Windows OUT is out; confine.js namedIn)
 const UNHASHED = SKIP_DIRS;
-const unhashedPath = rel => rel.split(sep).some(s => UNHASHED.has(s));
+const unhashedPath = rel => rel.split(sep).some(s => namedIn(UNHASHED, s));
+const isNodeModules = s => nameKey(s) === 'node_modules';
 let hooked = false;
 export function installHooks() {
   if (hooked) return;
@@ -73,7 +75,7 @@ function addRoot(dir, kind) {
     if (real && !pinnedRoots.some(x => x.path === real)) pinnedRoots.push({ path: real, file: statSync(real).isFile() });
   }
 }
-const safeReal = p => { try { return realpathSync(p); } catch { return null; } };
+const safeReal = p => { try { return realPath(p); } catch { return null; } };
 // is this path (links followed as far as it exists) outside the MCP server's root?
 // (a path whose links do not resolve, a loop, is outside: refused)
 const outsideBox = (box, p) => { try { return !isInside(realish(box), realish(p)); } catch { return true; } };
@@ -85,7 +87,7 @@ let daedalaReal = null;
 const bareSpec = s => typeof s === 'string' && !/^(\.{1,2}(\/|$)|\/|[A-Za-z][A-Za-z0-9+.-]*:)/.test(s);
 function checkPinnedImport(url, parentURL, spec) {
   let file, parent;
-  try { file = realpathSync(fileURLToPath(url)); parent = realpathSync(fileURLToPath(parentURL)); } catch { return; }
+  try { file = realPath(fileURLToPath(url)); parent = realPath(fileURLToPath(parentURL)); } catch { return; }
   daedalaReal ??= safeReal(DAEDALA_ROOT) ?? DAEDALA_ROOT;
   const elsewhereOk = isInside(daedalaReal, file) || (bareSpec(spec) && file.split(sep).includes('node_modules'));
   for (const root of pinnedRoots) {
@@ -99,7 +101,7 @@ function checkPinnedImport(url, parentURL, spec) {
     // in .git, .daedala, out or .DS_Store
     if (isInside(root.path, file)) {
       const segs = relative(root.path, file).split(sep);
-      if (segs.some(s => UNHASHED.has(s) && s !== 'node_modules') || (segs.includes('node_modules') && !bareSpec(spec))) throw unhashed(file, root.path);
+      if (segs.some(s => namedIn(UNHASHED, s) && !isNodeModules(s)) || (segs.some(isNodeModules) && !bareSpec(spec))) throw unhashed(file, root.path);
       continue;
     }
     // outside its folder: a file its hash never saw (../helper.js, a path elsewhere, the rest of a repository's checkout)

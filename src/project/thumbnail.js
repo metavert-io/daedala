@@ -75,7 +75,7 @@ export function thumbnailInfo(root, manifest) {
   if (!spec || typeof spec.src !== 'string') return null;
   const warnings = [], abs = resolve(root, spec.src);
   let real = abs, inside = abs.startsWith(resolve(root) + sep);
-  try { real = realpathSync(abs); inside = real.startsWith(realpathSync(root) + sep); } catch { /* missing: checked below */ }
+  try { real = realpathSync.native(abs); inside = real.startsWith(realpathSync.native(root) + sep); } catch { /* missing: checked below */ }
   const info = { src: spec.src, alt: spec.alt, file: inside ? real : null, exists: false, format: null, width: null, height: null, bytes: null, mtime: null, warnings };
   if (!inside) { warnings.push(`the thumbnail ${spec.src} is outside the project`); return info; }
   let st = null;

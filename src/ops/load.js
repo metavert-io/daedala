@@ -7,12 +7,12 @@
 // every step of its path, its last included (project/outdir.js opFile): a link inside the project to a file inside it is
 // read; one that leads out, an absolute path elsewhere or a .. that climbs out is refused, in the cache key and the cook
 // alike, before a byte of it is read.
-import { closeSync, existsSync, readSync, realpathSync } from 'node:fs';
+import { closeSync, readSync } from 'node:fs';
 import { createHash } from 'node:crypto';
-import { dirname, resolve, isAbsolute, sep } from 'node:path';
+import { dirname, isAbsolute, sep } from 'node:path';
 import { Geometry } from '../geo/geometry.js';
 import { DaedalaError } from '../errors.js';
-import { openPlainFile } from '../project/confine.js';
+import { confine, openPlainFile } from '../project/confine.js';
 import { opFile } from '../project/outdir.js';
 
 const COMPONENTS = { 5120: Int8Array, 5121: Uint8Array, 5122: Int16Array, 5123: Uint16Array, 5125: Uint32Array, 5126: Float32Array };
@@ -35,10 +35,17 @@ const spend = (budget, n, what, fail) => {
   if (n > budget.left) fail('bad_file', `${what} would take the model past the ${GLTF_LIMITS.bytes} bytes a model and its buffers may be in all.`, { hint: 'A model this large is not one to load whole: export the part you need.' });
   budget.left -= n;
 };
-// A model file or one of its buffer files: where it really is (a scene may name a link to it), a plain file, its size
-// counted against the model's budget before a byte of it is read. Streamed into a hash (h) and/or kept (keep).
+// A model file or one of its buffer files, at the real path its check returned (opFile, bufferFile: a scene may name a link
+// to it, followed there once): that path opened as it is, never resolved again (no link at its last step), a plain file,
+// still that file once open (real: no link swapped onto its path since the check), its size counted against the model's
+// budget before a byte of it is read. Streamed into a hash (h) and/or kept (keep). Not there: 'file_not_found'.
 function readModelFile(p, what, budget, fail, { h = null, keep = true } = {}) {
-  const { fd, size } = openPlainFile(realpathSync(p), { code: 'bad_file', what });
+  let opened;
+  try { opened = openPlainFile(p, { code: 'bad_file', what, real: true }); } catch (e) {
+    if (e?.code === 'ENOENT' || e?.code === 'ENOTDIR') fail('file_not_found', `No such file: ${p}`, { hint: 'Paths are relative to the scene file\'s folder.' });
+    throw e;
+  }
+  const { fd, size } = opened;
   try {
     spend(budget, size, `${what} (${size} bytes)`, fail);
     const kept = keep ? Buffer.allocUnsafe(size) : null, buf = kept ?? Buffer.allocUnsafe(Math.min(size, 1 << 20) || 1);
@@ -74,16 +81,17 @@ function bufferFile(path, uri, i, fail) {
   if (rel === null || /^[A-Za-z][A-Za-z0-9+.-]*:/.test(rel) || isAbsolute(rel) || rel.includes('\0') || rel.split(/[\\/]/).includes('..')) {
     fail('bad_file', `Buffer ${i} of ${path} is '${String(uri).slice(0, 120)}': only data: URIs and files in the model's own folder are read.`, { hint: 'Export a .glb, or keep the .bin beside the .gltf.' });
   }
-  const dir = realpathSync(dirname(path)), p = resolve(dir, rel);
-  if (!existsSync(p)) fail('file_not_found', `Buffer ${i} of ${path} is ${p}, which does not exist.`);
-  const real = realpathSync(p);
-  if (!real.startsWith(dir + sep)) fail('bad_file', `Buffer ${i} of ${path} leads outside its folder (${real}).`, { hint: 'Keep the .bin beside the .gltf, not behind a link.' });
-  return real;
+  // (where it really is, links followed: inside the model's folder, which is a real path already, and through MCP inside
+  // the server's root; strictly inside, since a folder is not a buffer. Read by readModelFile at exactly that path.)
+  const dir = dirname(path);
+  try { return confine(dir, `${dir}${sep}${rel}`, { what: `Buffer ${i} of ${path}`, code: 'bad_file', strict: true }); } catch (e) {
+    if (e?.code === 'outside_root') throw e;
+    fail('bad_file', `Buffer ${i} of ${path} leads outside its folder: ${e.message}`, { hint: 'Keep the .bin beside the .gltf, not behind a link.' });
+  }
 }
 
 // the file's JSON and binary buffers
 function readGltf(path, fail) {
-  if (!existsSync(path)) fail('file_not_found', `No such file: ${path}`, { hint: 'Paths are relative to the scene file\'s folder.' });
   const budget = modelBudget(), bytes = readModelFile(path, 'The model file', budget, fail);
   let json, bin = null;
   if (bytes.length >= 12 && bytes.readUInt32LE(0) === 0x46546c67) {   // 'glTF': binary
@@ -193,7 +201,6 @@ const load = {
     const budget = modelBudget(), fail = (code, m) => { throw new DaedalaError(code, m); };
     let path;
     try { path = modelPath(s.file, graph); } catch (e) { if (e instanceof DaedalaError) return `refused:${e.code}:${e.message}`; throw e; }
-    if (!existsSync(path)) return 'missing';
     try {
       const bytes = readModelFile(path, 'The model file', budget, fail, { h, keep: !path.endsWith('.glb') });
       if (bytes) {
@@ -206,7 +213,7 @@ const load = {
           if (!seen.has(p)) { seen.add(p); readModelFile(p, `Buffer ${i} of the model`, budget, fail, { h, keep: false }); }
         });
       }
-    } catch (e) { if (e instanceof DaedalaError) return `refused:${e.message}`; throw e; }
+    } catch (e) { if (e instanceof DaedalaError) return e.code === 'file_not_found' ? 'missing' : `refused:${e.message}`; throw e; }
     return h.digest('hex');
   },
   cook(ctx, _inputs, s) {

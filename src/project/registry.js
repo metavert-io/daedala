@@ -23,7 +23,7 @@ import { ensureTrustMigrated } from './trust.js';
 import { seedExamples } from './examples.js';
 
 export const registryFile = () => join(daedalaHome(), 'registry.json');
-export const realDir = p => { const abs = resolve(p); try { return realpathSync(abs); } catch { return abs; } };
+export const realDir = p => { const abs = resolve(p); try { return realpathSync.native(abs); } catch { return abs; } };
 
 export function loadRegistry() {
   const file = registryFile();
@@ -111,10 +111,10 @@ function linkedBothWays(dotGit, gitDir, commonDir) {
   try {
     // this .git is a plain file (not a link), and the worktree's entry points back at exactly it
     if (!lstatSync(dotGit).isFile()) return false;
-    const cd = realpathSync(commonDir), gd = realpathSync(gitDir);
+    const cd = realpathSync.native(commonDir), gd = realpathSync.native(gitDir);
     if (!statSync(cd).isDirectory() || dirname(gd) !== join(cd, 'worktrees')) return false;
     const back = readText(join(gd, 'gitdir'));
-    return !!back && realpathSync(resolve(gd, back)) === join(realpathSync(dirname(dotGit)), '.git');
+    return !!back && realpathSync.native(resolve(gd, back)) === join(realpathSync.native(dirname(dotGit)), '.git');
   } catch { return false; }
 }
 
@@ -122,7 +122,7 @@ function linkedBothWays(dotGit, gitDir, commonDir) {
 // worktrees/ is a real folder of its git folder (not a link to another's), each entry a real folder in it, and the
 // worktree's .git file and the entry point at each other (both ways, on real paths), so a folder a project names in a
 // worktrees/<x>/gitdir file of its own is never taken for one of its worktrees. box: as gitInfo (none outside it is read).
-const samePath = (a, b) => { try { return realpathSync(a) === realpathSync(b); } catch { return false; } };
+const samePath = (a, b) => { try { return realpathSync.native(a) === realpathSync.native(b); } catch { return false; } };
 export function worktreesOf(commonDir, { box = null } = {}) {
   const out = [], wdir = join(commonDir, 'worktrees');
   try { if (!lstatSync(wdir).isDirectory()) return out; } catch { return out; }
@@ -301,7 +301,7 @@ export const defaultRoots = () => [join(homedir(), 'Projects'), join(homedir(), 
 // skipped. Symbolic links are followed only when they stay inside a root. Stops at maxDirs folders or timeMs.
 export function discoverProjects(roots = [], { depth = 5, maxDirs = 50000, timeMs = 15000 } = {}) {
   const list = (roots.length ? roots : defaultRoots()).map(r => resolve(r)).filter(r => existsSync(r));
-  const real = list.map(r => { try { return realpathSync(r); } catch { return r; } });
+  const real = list.map(r => { try { return realpathSync.native(r); } catch { return r; } });
   const inside = p => real.some(r => p === r || p.startsWith(r + sep));
   const reg = loadRegistry(), registered = new Set(reg.projects.map(p => realDir(p.dir)));
   const found = [], visited = new Set(), t0 = performance.now();
@@ -310,7 +310,7 @@ export function discoverProjects(roots = [], { depth = 5, maxDirs = 50000, timeM
     if (truncated) return;
     if (++dirs > maxDirs) { truncated = 'maxDirs'; return; }
     if (performance.now() - t0 > timeMs) { truncated = 'time'; return; }
-    let rp; try { rp = realpathSync(dir); } catch { return; }
+    let rp; try { rp = realpathSync.native(dir); } catch { return; }
     if (visited.has(rp)) return;
     visited.add(rp);
     let entries; try { entries = readdirSync(dir, { withFileTypes: true }); } catch { return; }
@@ -342,7 +342,7 @@ export function discoverProjects(roots = [], { depth = 5, maxDirs = 50000, timeM
       const p = join(dir, e.name);
       if (e.isDirectory()) visit(p, d + 1);
       else if (e.isSymbolicLink()) {
-        let t; try { t = realpathSync(p); } catch { continue; }
+        let t; try { t = realpathSync.native(p); } catch { continue; }
         if (inside(t) && statSync(t).isDirectory()) visit(p, d + 1);
       }
     }

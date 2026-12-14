@@ -5,13 +5,13 @@
 // record theirs on their own. `daedala outputs` lists them and says which are missing or changed since; with a cache key
 // in hand, `daedala history --key` gives the settings that made it.
 import { createHash } from 'node:crypto';
-import { closeSync, existsSync, mkdirSync, readSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
-import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
+import { closeSync, existsSync, mkdirSync, readSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { findProjectRoot } from './manifest.js';
 import { runContext } from './context.js';
 import { logEvent } from './log.js';
 import { expandGlobs } from './glob.js';
-import { openPlainFile, readPlainFile, statePath, stateRootOf } from './confine.js';
+import { openPlainFile, readPlainFile, realish, statePath, stateRootOf } from './confine.js';
 
 const FILE = 'outputs.json';
 export const outputsFile = state => join(state, FILE);
@@ -31,10 +31,11 @@ function writeOutputs(state, changes) {
   renameSync(tmp, f);
 }
 
-// The sha256 of a file the caller found inside its project: where it really is (links followed once), a plain file only,
-// opened without waiting (a pipe or a device is refused, never read forever).
+// The sha256 of a file the caller found inside its project: where it really is (links followed once, confine.js realish),
+// that path opened as it is (a plain file only, opened without waiting: a pipe or a device is refused, never read
+// forever) and still that file once open (real: no link swapped onto its path since).
 export function sha256File(file) {
-  const { fd } = openPlainFile(realpathSync(file), { code: 'bad_output', what: 'An output file' });
+  const { fd } = openPlainFile(realish(file), { code: 'bad_output', what: 'An output file', real: true });
   try {
     const h = createHash('sha256'), buf = Buffer.allocUnsafe(1 << 22);
     let n; while ((n = readSync(fd, buf, 0, buf.length, null)) > 0) h.update(buf.subarray(0, n));
@@ -98,13 +99,13 @@ export function recordOpOutputs(state, root, list) {
   for (const [st, ch] of Object.entries(changes)) { try { writeOutputs(st, ch); } catch { /* never break a cook */ } }
 }
 
+// where a recorded file really is when that is inside the project (realish: links followed, each name as the file
+// system holds it), else null; a name that is not a plain relative one is null too
 function inProject(rel, abs, realRoot) {
-  if (typeof rel !== 'string' || !rel || isAbsolute(rel) || /^[A-Za-z]:/.test(rel) || rel.split(/[\\/]/).includes('..')) return false;
+  if (typeof rel !== 'string' || !rel || isAbsolute(rel) || /^[A-Za-z]:/.test(rel) || rel.split(/[\\/]/).includes('..')) return null;
   let real;
-  try { real = realpathSync(abs); } catch {
-    try { real = join(realpathSync(dirname(abs)), basename(abs)); } catch { return true; }   // nothing there: 'missing' tells nothing
-  }
-  return real.startsWith(realRoot + sep);
+  try { real = realish(abs); } catch { return null; }   // (a loop of links)
+  return real.startsWith(realRoot + sep) ? real : null;
 }
 
 // Every recorded output with its state now: ok, changed (written again since, by something that did not record it), missing.
@@ -112,16 +113,16 @@ function inProject(rel, abs, realRoot) {
 // to list the files nothing has recorded.
 export function listOutputs(root, { verify = false, globs = [] } = {}) {
   const o = readOutputs(join(root, '.daedala')), files = [];
-  const realRoot = (() => { try { return realpathSync(root); } catch { return resolve(root); } })();
+  const realRoot = (() => { try { return realish(root); } catch { return resolve(root); } })();
   for (const [rel, r] of Object.entries(o.files)) {
     // a recorded file is looked at only inside the project, links followed: outputs.json comes with the project, and a
     // name like ../../.ssh/id_rsa must not have Daedala say whether that file is there, or what it hashes to
-    const abs = resolve(root, rel);
-    if (!inProject(rel, abs, realRoot)) { files.push({ file: rel, status: 'outside', ...r }); continue; }
+    const abs = resolve(root, rel), real = inProject(rel, abs, realRoot);
+    if (!real) { files.push({ file: rel, status: 'outside', ...r }); continue; }
     let status = 'ok', s = null;
-    try { s = statSync(abs); } catch { status = 'missing'; }
+    try { s = statSync(real); } catch { status = 'missing'; }
     if (s && (s.mtimeMs !== r.mtime || (r.bytes !== null && s.size !== r.bytes))) status = 'changed';
-    if (s && verify && r.sha256 && s.isFile()) status = sha256File(abs) === r.sha256 ? 'ok' : 'modified';
+    if (s && verify && r.sha256 && s.isFile()) { try { status = sha256File(real) === r.sha256 ? 'ok' : 'modified'; } catch { status = 'changed'; } }
     files.push({ file: rel, status, ...r });
   }
   files.sort((a, b) => a.file.localeCompare(b.file));

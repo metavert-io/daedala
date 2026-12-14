@@ -10,7 +10,7 @@ import { Geometry } from '../geo/geometry.js';
 import { writeImage } from './image.js';
 import { fail } from '../errors.js';
 import { writeFileExclusive } from '../cache/writer.js';
-import { scriptFile } from '../project/outdir.js';
+import { scriptFile, scriptFileReal } from '../project/outdir.js';
 
 /**
  * writeImpostor(result, file) -> { manifest, files, bytes }
@@ -31,6 +31,6 @@ export function writeImpostor(result, file) {
   const extent = det.extent ?? [det.radius, det.radius];
   const manifest = { kind: 'daedala-impostor', version: 1, frames: det.frames, size: det.size, height: det.height ?? det.size, hemi: det.hemi, W: det.W, H: det.H, cols: 1, rows: 1, slots: [{ col: 0, row: 0, center: det.center, radius: det.radius, extent }], center: det.center, radius: det.radius, extent, files };
   const json = JSON.stringify(manifest, null, 1);
-  writeFileExclusive(jsonAt, json); bytes += json.length;
+  writeFileExclusive(jsonAt, json, { real: scriptFileReal() }); bytes += json.length;
   return { manifest, files, bytes };
 }

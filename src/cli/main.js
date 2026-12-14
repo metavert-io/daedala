@@ -1,7 +1,7 @@
 // The daedala command. Every command takes --json and then prints exactly one JSON object:
 //   { "ok": true, ... }   or   { "ok": false, "error": { "code", "message", "node"?, "op"?, "hint"?, "details"? } }
 // Exit status: 0 success, 1 failure (error or failed check), 2 bad command line.
-import { mkdirSync, writeFileSync, readdirSync, statSync, lstatSync, readFileSync, existsSync, realpathSync, renameSync } from 'node:fs';
+import { mkdirSync, writeFileSync, readdirSync, statSync, lstatSync, readFileSync, existsSync, renameSync } from 'node:fs';
 import { basename, dirname, join, resolve, relative, extname, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { pluginMain } from '../plugins/cli.js';
@@ -16,7 +16,8 @@ import { thumbnailInfo } from '../project/thumbnail.js';
 import { addProject, removeProject, listProjects, discoverProjects, resolveProjectDir, tidyRegistry } from '../project/registry.js';
 import { showProject } from '../project/show.js';
 import { declaredSource, runBox, withAllowLoose, withRunContext } from '../project/context.js';
-import { confine, isInside, readJsonInOrNull, readPlainRange, realish } from '../project/confine.js';
+import { confine, isInside, isStrictlyInside, readJsonInOrNull, readPlainRange, realish } from '../project/confine.js';
+import { writeFileExclusive } from '../cache/writer.js';
 import { readLog, followLog, formatEvent, parseSince, flushLogs } from '../project/log.js';
 import { runBake } from '../project/bake.js';
 import { cacheReport, pruneCache, indexFileFor, parseSize, cacheCap, formatSize } from '../project/cacheindex.js';
@@ -219,15 +220,19 @@ async function command(args) {
         if (!at) throw new DaedalaError('bad_out', `--out ${args.out} goes through a loop of links.`);
         file = join(at, basename(String(args.out)));
       }
+      // a picture is a file: never a folder that is there (the rename over it fails), and through MCP strictly inside the
+      // server's root (never the root itself, which the temporary file written beside it would leave)
+      try { if (statSync(file).isDirectory()) throw new DaedalaError('bad_out', `--out ${file} is a folder; the picture is a file.`, { hint: 'Give a file name, e.g. --out out/picture.png.' }); } catch (e) { if (e instanceof DaedalaError) throw e; }
+      const box = runBox();
+      if (box && !isStrictlyInside(realish(box), file)) throw new DaedalaError('outside_root', `The picture (${file}) is not a file inside this MCP server's root (${box}), so it is not written.`, { hint: `Give --out a file inside ${box}.` });
       // the arguments and where the picture goes are checked first, before anything cooks or renders: bad input fails
       // the same way with a GPU or without one
       const r = await cook(g, { targets: [rest[1]] });
       const img = await render(r.values.get(rest[1]), { view, width: w, height: h, color: args.color, frame: args.frame !== undefined ? Number(args.frame) : undefined, checker: args.checker !== undefined ? Number(args.checker) : undefined });
       mkdirSync(dirname(file), { recursive: true });
-      // written beside it and renamed over it: a link already at that name is replaced, never written through
-      const tmp = join(dirname(file), `.${basename(file)}.${process.pid}.${Date.now().toString(36)}.tmp`);
-      writeFileSync(tmp, img.png, { flag: 'wx' });
-      renameSync(tmp, file);
+      // written beside it and renamed over it (a link already at that name is replaced, never written through; a failed
+      // rename leaves no temporary file), the folder checked again as it is written (real: the path realish gave)
+      writeFileExclusive(file, img.png, { real: true });
       out(args, { ok: true, file, width: img.width, height: img.height, views: img.views, color: img.range }, `${file}${img.range ? `  (${img.range.attrib} ${img.range.of}: ${img.range.min.toPrecision(4)} .. ${img.range.max.toPrecision(4)})` : ''}`);
       return 0;
     }
@@ -727,7 +732,8 @@ async function askYes(question) {
   return /^y(es)?$/i.test(answer.trim());
 }
 // (a file checked by assertRunnable first: looked into where it really is, as a plain file, its first 4 MB)
-const hasDefaultExport = f => { try { return /export\s+default\b/.test(readPlainRange(realpathSync(f), { bytes: 4 * 1024 * 1024, what: 'A scene file' }).buf.toString('utf8')); } catch { return true; } };
+// (f where it really is, the path test checked: read as it is, and still that file once open)
+const hasDefaultExport = f => { try { return /export\s+default\b/.test(readPlainRange(realish(f), { bytes: 4 * 1024 * 1024, what: 'A scene file', real: true }).buf.toString('utf8')); } catch { return true; } };
 
 // who: { source, agent, run? } for the run log (the CLI is 'cli'; the MCP server passes 'mcp' and its client's name; the
 // console 'console' and, so it can find the command's events in the log, the run id it chose)

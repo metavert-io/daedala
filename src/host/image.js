@@ -9,7 +9,7 @@ import { mkdirSync } from 'node:fs';
 import { dirname } from 'node:path';
 import { encodePNG } from './png.js';
 import { writeFileExclusive } from '../cache/writer.js';
-import { scriptFile } from '../project/outdir.js';
+import { scriptFile, scriptFileReal } from '../project/outdir.js';
 import { Geometry, Field } from '../geo/geometry.js';
 import { fail, suggest } from '../errors.js';
 
@@ -71,6 +71,6 @@ export function writeImage(source, channels, file, options = {}) {
   }
   const png = encodePNG(px, w, h), at = scriptFile(file, 'The image file');
   mkdirSync(dirname(at), { recursive: true });
-  writeFileExclusive(at, png);
+  writeFileExclusive(at, png, { real: scriptFileReal() });
   return { file, bytes: png.length, width: w, height: h };
 }

@@ -5,7 +5,7 @@
 import { mkdirSync } from 'node:fs';
 import { dirname, basename } from 'node:path';
 import { writeFileExclusive } from '../cache/writer.js';
-import { scriptFile } from '../project/outdir.js';
+import { scriptFile, scriptFileReal } from '../project/outdir.js';
 import { Geometry } from '../geo/geometry.js';
 import { textureData } from '../nodes/vat-core.js';
 import { fail } from '../errors.js';
@@ -25,10 +25,10 @@ export function writeVat(result, file) {
   for (const [k, a] of parts) { const b = Buffer.from(a.buffer, a.byteOffset, a.byteLength), pad = (4 - (b.length % 4)) % 4; buffers[k] = { offset: off, length: a.length }; chunks.push(b, Buffer.alloc(pad)); off += b.length + pad; }
   const binAt = scriptFile(`${file}.bin`, 'The VAT binary'), jsonAt = scriptFile(`${file}.json`, 'The VAT manifest');
   mkdirSync(dirname(binAt), { recursive: true });
-  const bin = Buffer.concat(chunks); writeFileExclusive(binAt, bin);
+  const bin = Buffer.concat(chunks); writeFileExclusive(binAt, bin, { real: scriptFileReal() });
   const manifest = { ...m, kind: m.kind, version: 1, generator: 'daedala-vat', bin: `${basename(file)}.bin`, buffers };
   delete manifest.field;
   mkdirSync(dirname(jsonAt), { recursive: true });
-  writeFileExclusive(jsonAt, JSON.stringify(manifest, null, 1));
+  writeFileExclusive(jsonAt, JSON.stringify(manifest, null, 1), { real: scriptFileReal() });
   return { manifest, bytes: bin.length };
 }

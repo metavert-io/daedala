@@ -8,7 +8,7 @@ import { readJsonInOrNull } from './confine.js';
 import { projectTrust } from './trust.js';
 import { fileURLToPath } from 'node:url';
 
-export const OWN_ROOT = realpathSync(fileURLToPath(new URL('../..', import.meta.url)));
+export const OWN_ROOT = realpathSync.native(fileURLToPath(new URL('../..', import.meta.url)));
 export const OWN_VERSION = JSON.parse(readFileSync(join(OWN_ROOT, 'package.json'), 'utf8')).version;
 
 const copies = new Map();
@@ -21,7 +21,7 @@ export function daedalaFor(root) {
   try { cli = readManifest(root).manifest.cli ?? null; } catch { /* no manifest, or a broken one */ }
   if (cli) return { dir: root, version: null, own: false, cli };
   let real = null;
-  try { real = realpathSync(join(root, 'node_modules', 'daedala')); } catch { /* none */ }
+  try { real = realpathSync.native(join(root, 'node_modules', 'daedala')); } catch { /* none */ }
   if (!real || !existsSync(join(real, 'bin', 'daedala.js')) || real === OWN_ROOT) return { dir: OWN_ROOT, version: OWN_VERSION, own: true };
   let c = copies.get(real);
   if (!c) { const v = readJsonInOrNull(real, 'package.json', { what: 'package.json', box: null })?.version; c = { dir: real, version: typeof v === 'string' ? v : null, own: false }; copies.set(real, c); }

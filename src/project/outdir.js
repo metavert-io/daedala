@@ -25,15 +25,19 @@ export function opOutDir(ctx, path, what = 'The output folder') {
   const { base, root } = opBase(ctx), abs = isAbsolute(String(path)) ? String(path) : resolve(base, String(path));
   return { root, dir: confine(root, abs, { what }) };
 }
-// (the path as named, its `..` left for confine to take where the walk really is, never cut out of the text first)
+// (the path as named, its `..` left for confine to take where the walk really is, never cut out of the text first; a file
+// is strictly inside: never the project folder or the MCP root itself, which a temporary file beside it would leave)
 export function opFile(ctx, path, what = 'The file') {
   const { base, root } = opBase(ctx), p = String(path), abs = isAbsolute(p) ? p : `${resolve(base)}${sep}${p}`;
-  return { root, file: confine(root, abs, { what }) };
+  return { root, file: confine(root, abs, { what, strict: true }) };
 }
 export function scriptFile(file, what = 'The file') {
   const box = runBox(), p = String(file);
-  return box ? confine(box, isAbsolute(p) ? p : `${process.cwd()}${sep}${p}`, { what, box }) : p;
+  return box ? confine(box, isAbsolute(p) ? p : `${process.cwd()}${sep}${p}`, { what, box, strict: true }) : p;
 }
+// Did scriptFile confine the paths it returns (through MCP)? They are real paths then, which the writers check again as
+// they write (cache/writer.js writeFileExclusive real); a program's own paths are used as it gave them.
+export const scriptFileReal = () => !!runBox();
 // A name that becomes one segment of a path (a region's, a cache's): letters, digits, '.', '_' and '-', not '.' or '..'.
 export const SAFE_SEGMENT = /^[A-Za-z0-9._-]+$/;
 export const isSafeSegment = s => typeof s === 'string' && s.length <= 128 && SAFE_SEGMENT.test(s) && s !== '.' && s !== '..';

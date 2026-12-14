@@ -13,11 +13,11 @@
 // review), and what Daedala writes there (.daedala, out). The loader refuses to import a module from .git, .daedala or
 // out inside a pinned plugin (load.js), and a pinned plugin may hold no symbolic link that leads out of what is hashed.
 import { createHash } from 'node:crypto';
-import { chmodSync, closeSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, readlinkSync, readSync, renameSync, rmSync, statSync, writeFileSync, realpathSync } from 'node:fs';
+import { chmodSync, closeSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, readlinkSync, readSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { DaedalaError } from '../errors.js';
 import { daedalaHome, ensureHome } from '../project/home.js';
-import { confine, openPlainFile, readJsonIn, readPlainFile } from '../project/confine.js';
+import { confine, namedIn, openPlainFile, readJsonIn, readPlainFile, realPath } from '../project/confine.js';
 
 export const LOCKFILE = 'daedala.plugins.json';
 export const LOCK_VERSION = 1;
@@ -55,9 +55,9 @@ export function hashPlugin(path, { links: linkRule = 'refuse' } = {}) {
     if (count > HASH_LIMITS.files || bytes > HASH_LIMITS.bytes) throw new DaedalaError('plugin_too_large', `${path} holds more than ${count > HASH_LIMITS.files ? `${HASH_LIMITS.files} files` : `${HASH_LIMITS.bytes >> 20} MB`}: that is not a plugin folder.`, { hint: 'Check the plugin\'s path (and subdir) in daedala.plugins.json.' });
   };
   if (st.isFile()) {
-    files[path.split(/[\\/]/).pop()] = hashFile(lst.isSymbolicLink() ? realpathSync(path) : path, tally);
+    files[path.split(/[\\/]/).pop()] = hashFile(lst.isSymbolicLink() ? realPath(path) : path, tally);
   } else {
-    const rootReal = realpathSync(path);
+    const rootReal = realPath(path);
     const walk = dir => {
       for (const e of readdirSync(dir, { withFileTypes: true }).sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0))) {
         if (SKIP_DIRS.has(e.name)) continue;
@@ -87,10 +87,11 @@ export function hashPlugin(path, { links: linkRule = 'refuse' } = {}) {
 // the hash skips?
 function linkEscapes(link, rootReal) {
   let real;
-  try { real = realpathSync(link); } catch { return true; }
+  try { real = realPath(link); } catch { return true; }
   const rel = relative(rootReal, real);
   if (!rel || rel === '..' || rel.startsWith(`..${sep}`) || isAbsolute(rel)) return !!rel;
-  return rel.split(sep).some(s => SKIP_DIRS.has(s));
+  // (into a skipped folder by any spelling of its name the file system matches: confine.js namedIn)
+  return rel.split(sep).some(s => namedIn(SKIP_DIRS, s));
 }
 const sha256hex = d => createHash('sha256').update(d).digest('hex');
 // one plain file's sha256, its size counted (tally) before it is read, read in pieces of 1 MB
@@ -222,7 +223,7 @@ export function storeSubdir(base, subdir, label = base) {
     if (st.isSymbolicLink()) throw bad('passes through a symbolic link');
   }
   let real, top;
-  try { real = realpathSync(p); top = realpathSync(base); } catch { throw bad('is not in it'); }
+  try { real = realPath(p); top = realPath(base); } catch { throw bad('is not in it'); }
   if (!(real === top || real.startsWith(top + sep))) throw bad('leads out of the repository');
   return p;
 }

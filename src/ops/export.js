@@ -146,8 +146,8 @@ export class GltfWriter {
     c0.writeUInt32LE(js.length, 0); c0.writeUInt32LE(0x4e4f534a, 4); c1.writeUInt32LE(bin.length, 0); c1.writeUInt32LE(0x004e4942, 4);
     return Buffer.concat([head, c0, js, c1, bin]);
   }
-  // (file: a path its caller has confined: the real path opFile returned)
-  write(file) { mkdirSync(dirname(file), { recursive: true }); const out = this.bytes(); writeFileExclusive(file, out); return out.length; }
+  // (file: a path its caller has confined: the real path opFile returned, checked again as it is written: real)
+  write(file) { mkdirSync(dirname(file), { recursive: true }); const out = this.bytes(); writeFileExclusive(file, out, { real: true }); return out.length; }
 }
 
 // one glTF file from a list of primitives, one node each: { mode (0 points, 1 lines, 4 triangles), attributes: { NAME: { data: Float32Array, size } }, indices?: Uint32Array, name }

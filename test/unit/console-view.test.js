@@ -6,7 +6,7 @@ import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import http from 'node:http';
-import { mkdirSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs';
+import { mkdirSync, rmSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { tempDir, trusted } from './helpers.js';
@@ -254,6 +254,16 @@ test('only dist and the declared outputs in its public folder: no way out of the
   await buildPage(india, { onOutput: () => {} }); reg.addProject(india); trusted(india);
   const hi = { cookie: await pageSession('india') };
   for (const p of ['/view/india/daedala.json', '/view/india/notes.txt', '/view/india/config', '/view/india/data/config', '/view/india/build.mjs']) assert.equal((await fetch(`${vbase}${p}`, { headers: hi })).status, 404, p);
+});
+
+test('a node_modules folder in dist is never served, whatever case the address spells it in (on macOS and Windows one folder)', async () => {
+  const h = { cookie: await pageSession('delta') };
+  put(root, { 'web/dist/node_modules/dep/index.js': 'export const secret = 1;\n' });
+  try {
+    for (const p of ['/view/delta/node_modules/dep/index.js', '/view/delta/NODE_MODULES/dep/index.js', '/view/delta/Node_Modules/dep/index.js'])
+      assert.equal((await fetch(`${vbase}${p}`, { headers: h })).status, 404, p);
+    assert.equal((await fetch(`${vbase}/view/delta/data/values.json`, { headers: h })).status, 200, 'the page\'s own files, as before');
+  } finally { rmSync(join(root, 'web/dist/node_modules'), { recursive: true, force: true }); }
 });
 
 test('a year of caching only for names with a bundler hash in assets/', async () => {

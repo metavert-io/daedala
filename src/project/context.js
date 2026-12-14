@@ -41,8 +41,14 @@ export const viaMcp = () => (als.getStore() ?? {}).source === 'mcp';
 // Who asked, as the front end declared it (never the environment): 'cli', 'mcp', 'console', or null (a program that imports
 // Daedala itself). What may run is decided on this (project/trust.js assertRunnable).
 export const declaredSource = () => (als.getStore() ?? {}).source ?? null;
-// The MCP server's root, for the run of one of its calls: nothing outside it is imported or run.
-export const runBox = () => (als.getStore() ?? {}).box ?? null;
+// The MCP server's root, for the run of one of its calls: nothing outside it is imported or run. A process an MCP call
+// starts (a bake, a page build or shot, and what they run in turn) is held to the same root: the call passes it on as
+// DAEDALA_BOX (boxEnv), which this reads when the process declared none of its own. The environment can only add a root,
+// never lift one: a run with a root of its own keeps it.
+export const BOX_ENV = 'DAEDALA_BOX';
+export const runBox = () => (als.getStore() ?? {}).box ?? (process.env[BOX_ENV] || null);
+// What a child process's environment carries for the run's MCP root (none outside one): spread into spawn's env.
+export const boxEnv = () => { const b = runBox(); return b ? { [BOX_ENV]: String(b) } : {}; };
 // --allow-loose on the command line: a file in no project may run (only from the command line).
 export const looseAllowed = () => !!(als.getStore() ?? {}).allowLoose;
 export function withAllowLoose(fn) { return als.run({ ...(als.getStore() ?? {}), allowLoose: true }, fn); }

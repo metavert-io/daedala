@@ -22,7 +22,7 @@
 // trusted: they were added on purpose before trust existed. A registry this version writes says so ("trust": 1), so a
 // trust file deleted later is never refilled from projects that were found, not trusted.
 import { createHash } from 'node:crypto';
-import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, renameSync, statSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, statSync, writeFileSync } from 'node:fs';
 import { basename, dirname, extname, join, relative, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { DaedalaError } from '../errors.js';
@@ -30,12 +30,12 @@ import { daedalaHome, ensureHome } from './home.js';
 import { MANIFEST, findProjectRoot } from './manifest.js';
 import { gitInfo, loadRegistry, registryFile, worktreesOf } from './registry.js';
 import { declaredSource, looseAllowed, runBox } from './context.js';
-import { confine, forgetLinkedState, isInside, readFileIn, readJsonInOrNull, realish } from './confine.js';
+import { confine, forgetLinkedState, isInside, nameKey, readFileIn, readJsonInOrNull, realish, realPath } from './confine.js';
 
 export const TRUST_FILE = 'projects.trust.json';
 export const projectTrustFile = () => join(daedalaHome(), TRUST_FILE);
 // Daedala's own folder: what ships with it (examples, test scenes) is trusted as part of the install
-const OWN = (() => { const p = fileURLToPath(new URL('../..', import.meta.url)).replace(/[\\/]$/, ''); try { return realpathSync(p); } catch { return p; } })();
+const OWN = (() => { const p = fileURLToPath(new URL('../..', import.meta.url)).replace(/[\\/]$/, ''); try { return realPath(p); } catch { return p; } })();
 // where a path really is, the kernel's way, a path not there yet and a dangling link included (confine.js realish); a loop
 // of links is a DaedalaError 'bad_link', which refuses whatever asked
 const real = p => realish(p);
@@ -47,8 +47,10 @@ export const isBuiltin = dir => {
   let r;
   try { r = real(dir); } catch { return false; }
   if (r === OWN) return true;
-  return SHIPPED.some(d => (r === d || r.startsWith(d + sep)) && !relative(OWN, r).split(sep).includes('node_modules'));
+  return SHIPPED.some(d => (r === d || r.startsWith(d + sep)) && !relative(OWN, r).split(sep).some(isNodeModules));
 };
+// a node_modules folder's name, as the file system would match it (confine.js nameKey: any case on macOS and Windows)
+const isNodeModules = s => nameKey(s) === 'node_modules';
 
 // The folder whose trust decides whether code at `start` (a file or a folder) may run: the deepest of
 //   - the nearest folder above it with a daedala.json,
@@ -83,7 +85,7 @@ export function trustRootOf(start) {
 // node_modules (or @scope) folder itself when it is that; null outside node_modules. What npm installed (with or without
 // its scripts) is never the enclosing project's own code.
 export function packageFloor(dir) {
-  const parts = dir.split(sep), i = parts.lastIndexOf('node_modules');
+  const parts = dir.split(sep), i = parts.findLastIndex(isNodeModules);
   if (i < 0) return null;
   let end = i + 1;
   if (parts.length > end) { end++; if (parts[end - 1].startsWith('@') && parts.length > end) end++; }
@@ -209,7 +211,14 @@ export function readProjectTrust() {
   }
   const projects = Object.create(null);
   if (t && typeof t.projects === 'object' && t.projects && !Array.isArray(t.projects)) {
-    for (const [k, v] of Object.entries(t.projects)) if (v && typeof v === 'object' && typeof v.hash === 'string') projects[k] = v;
+    // (each folder in the canonical form trust is looked up by: a folder trusted under another spelling of its name, on a
+    // volume that ignores case, is still that folder; its own record wins over another spelling's)
+    for (const [k, v] of Object.entries(t.projects)) {
+      if (!v || typeof v !== 'object' || typeof v.hash !== 'string') continue;
+      let c = k;
+      try { c = realish(k); } catch { /* a loop of links: kept as written */ }
+      if (c === k || !Object.hasOwn(projects, c)) projects[c] = v;
+    }
   }
   return { version: 1, migrated: t?.migrated ?? null, projects };
 }
@@ -264,7 +273,9 @@ export function projectTrust(dir, { store } = {}) {
   // one of a trusted project's own plugins (plugins/<name>, a folder with a package.json of its own): its project's trust
   // covers it, since the project's fingerprint lists it; not one with a daedala.json of its own (a project in its own right,
   // whose commands that fingerprint never listed)
-  if (!rec && basename(dirname(root)) === 'plugins' && !existsSync(join(root, MANIFEST))) {
+  // (the folder holding it is that project's plugins/ folder itself, as the file system resolves the name: on a volume that
+  // ignores case a folder spelt Plugins is it, on one that does not it is another folder)
+  if (!rec && nameKey(basename(dirname(root))) === 'plugins' && !existsSync(join(root, MANIFEST)) && ownPluginsFolder(dirname(root))) {
     const project = dirname(dirname(root)), pt = projectTrust(project, { store: t });
     if (pt.trusted && pt.items.some(i => i.kind === 'plugin' && i.value.startsWith(`plugins/${basename(root)}`))) return { ...base, state: 'trusted', trusted: true, at: pt.at, via: `its project (${project})` };
   }
@@ -272,6 +283,8 @@ export function projectTrust(dir, { store } = {}) {
   if (rec.hash !== f.hash) return { ...base, state: 'changed', trusted: false, at: rec.at, via, changes: fingerprintChanges(rec.items, f.items) };
   return { ...base, state: 'trusted', trusted: true, at: rec.at, via };
 }
+
+const ownPluginsFolder = dir => { try { return realish(join(dirname(dir), 'plugins')) === dir; } catch { return false; } };
 
 // The review a person reads before trusting (the CLI prints it, the console's dialog lists it).
 export function trustReview(dir, state = projectTrust(dir)) {

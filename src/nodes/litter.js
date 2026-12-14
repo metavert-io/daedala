@@ -51,8 +51,8 @@ export function pebbleGeometry(seed, { detail = 2, cuts = 0 } = {}) {
       for (const [n, d] of planes) { const t = x * n[0] + y * n[1] * 2 + z * n[2] - d; if (t > 0) { x -= t * n[0]; y -= t * n[1] / 2; z -= t * n[2]; } }
       P.setXYZ(i, x, y, z);
     }
-    // (flat faces shade flat: no shared normals across an edge)
-    const flat = g.toNonIndexed(); flat.computeVertexNormals(); return flat;
+    // (flat faces shade flat: no shared normals across an edge; the icosahedron has none to share)
+    const flat = g.index ? g.toNonIndexed() : g; flat.computeVertexNormals(); return flat;
   }
   g.computeVertexNormals(); return g;
 }

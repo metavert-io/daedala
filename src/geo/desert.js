@@ -20,6 +20,7 @@
 // Levels of detail: lod 0 is for close up (spines as needles, fine rings), lod 1 the middle distance (no needles; a fuzz
 // shell where spines make the look), lod 2 the far mesh (few sides, cards only where they make the silhouette).
 import { rng as mulberry, hash01 } from '../rand.js';
+import { GEO_LIMITS, overLimit } from './limits.js';
 
 export const PART = { skin: 0, cork: 1, bark: 2, spine: 3, fruit: 4, flower: 5, cavity: 6, felt: 7, card: 8, fuzz: 9, pad: 10, pod: 11, leaf: 12, dead: 13 };
 export const MAT = { body: 0, spine: 1, card: 2, fuzz: 3 };
@@ -72,13 +73,15 @@ export class PlantMesh {
   constructor() { this.P = []; this.T = []; this.A = Object.fromEntries(ATTRS.map(k => [k, []])); this.NF = []; }
   get n() { return this.P.length / 3; }
   vert(p, at = {}, N = null) {
+    // (checked as it grows: a plant never holds more than GEO_LIMITS.builder points)
+    if (this.P.length >= GEO_LIMITS.builder * 3) overLimit(`a desert plant's mesh: more than GEO_LIMITS.builder (${GEO_LIMITS.builder}) points`, 'Lower its height, ribs, arms or level of detail.');
     this.P.push(p[0], p[1], p[2]);
     for (const k of ATTRS) this.A[k].push(at[k] ?? DEF[k]);
     this.NF.push(N);
     return this.n - 1;
   }
-  tri(a, b, c) { this.T.push(a, b, c); }
-  quad(a, b, c, d) { this.T.push(a, b, c, a, c, d); }
+  tri(a, b, c) { if (this.T.length >= GEO_LIMITS.prims * 3) overLimit(`a desert plant's mesh: more than GEO_LIMITS.prims (${GEO_LIMITS.prims}) triangles`); this.T.push(a, b, c); }
+  quad(a, b, c, d) { if (this.T.length >= GEO_LIMITS.prims * 3) overLimit(`a desert plant's mesh: more than GEO_LIMITS.prims (${GEO_LIMITS.prims}) triangles`); this.T.push(a, b, c, a, c, d); }
   /** Rows of point indices (all the same length): quads between them; wrap closes each row into a ring. */
   strip(rows, wrap = true) {
     for (let r = 0; r + 1 < rows.length; r++) {
@@ -128,6 +131,8 @@ export function frames(pts, step) {
   let L = 0; const cum = [0];
   for (let i = 1; i < pts.length; i++) { L += len(sub(pts[i], pts[i - 1])); cum.push(L); }
   const n = Math.max(2, Math.ceil(L / step) + 1), out = [];
+  // (a ring at every step: no more of them than a mesh may have points)
+  if (!(n <= GEO_LIMITS.builder)) overLimit(`a path of ${L} m in steps of ${step} m: more than GEO_LIMITS.builder (${GEO_LIMITS.builder}) rings`);
   let k = 0;
   for (let i = 0; i < n; i++) {
     const s = L * i / (n - 1);
@@ -160,6 +165,8 @@ export function spline(C, per = 12) {
   return out;
 }
 
+// the most rings a stem's dome closes with (the plants' own domes need 12 at most)
+const DOME_RINGS = 32;
 /**
  * A stem round a path: rings every `step` m of `sides` points, its section r(s, theta) (ribs as pleats, tubercles, caps),
  * values per point from at(s, theta, crest, p). caps: [bottom, top] 'dome' | 'open' | 'flat'. Returns the ring rows.
@@ -170,8 +177,10 @@ export function stem(m, path, { step, sides, radius, ribs = 0, depth = () => 0, 
   const { st, length: L } = frames(path, step);
   const R0 = radius(L), cl = cap[1] === 'dome' ? (capLen ?? R0 * 0.9) : 0;
   const rows = [];
-  // the dome: extra rings past the path's end, closing over the top (the path is extended along its last tangent)
-  const extra = cl > 0 ? Math.max(2, Math.ceil(cl / Math.min(step, R0 * 0.35))) : 0;
+  // the dome: extra rings past the path's end, closing over the top (the path is extended along its last tangent); at
+  // most DOME_RINGS (a short stem's step is tied to its length, the dome to its radius: an all but flat plant asked for
+  // hundreds of millions)
+  const extra = cl > 0 ? Math.min(DOME_RINGS, Math.max(2, Math.ceil(cl / Math.min(step, R0 * 0.35)))) : 0;
   const ring = (c, s, rad, dep, n1, n2, t) => {
     const row = [];
     for (let j = 0; j < sides; j++) {
@@ -837,14 +846,16 @@ export const PRESETS = {
   brittlebush: { build: brittlebush, height: [0.4, 1], seed: 101 },
 };
 // What a plant may be asked for, so its mesh stays bounded (a saguaro's spines grow with its height and its ribs, its
-// arms with each other): height in metres, and a saguaro's arms, ribs and woodpecker cavities.
-export const DESERT_LIMITS = Object.freeze({ height: 25, arms: 24, ribs: 48, holes: 16 });
+// arms with each other; a plant far smaller than its kind grows parts out of proportion): height in metres (from
+// minHeight to height), and a saguaro's arms, ribs and woodpecker cavities.
+export const DESERT_LIMITS = Object.freeze({ minHeight: 0.05, height: 25, arms: 24, ribs: 48, holes: 16 });
 /** One plant: preset, its size, seed and level of detail; extra settings go to the builder. Returns { mesh, info }. */
 export function buildPlant(preset, { height, seed = 0, lod = 0, ...opts } = {}) {
   const P = typeof preset === 'string' && Object.hasOwn(PRESETS, preset) ? PRESETS[preset] : null;
   if (!P) throw new Error(`unknown desert plant '${preset}'`);
   const L = DESERT_LIMITS;
-  if (height !== undefined && !(Number.isFinite(height) && height > 0 && height <= L.height)) throw new Error(`desert plant: height must be more than 0 and at most DESERT_LIMITS.height (${L.height} m), got ${height}`);
+  if (height !== undefined && !(Number.isFinite(height) && height >= L.minHeight && height <= L.height)) throw new Error(`desert plant: height must be from DESERT_LIMITS.minHeight (${L.minHeight} m) to DESERT_LIMITS.height (${L.height} m), got ${height}`);
+  if (!(Number.isInteger(lod) && lod >= 0 && lod <= 2)) throw new Error(`desert plant: lod must be 0, 1 or 2, got ${lod}`);
   for (const [k, lo] of [['arms', 0], ['ribs', 1], ['holes', 0]]) {
     const v = opts[k];
     if (v != null && !(Number.isInteger(v) && v >= lo && v <= L[k])) throw new Error(`desert plant: ${k} must be a whole number from ${lo} to DESERT_LIMITS.${k} (${L[k]}), got ${v}`);

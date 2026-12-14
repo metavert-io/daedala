@@ -12,7 +12,7 @@ const desertplant = {
   inputs: { min: 0, max: 0 },
   settings: {
     preset: { type: 'enum', values: Object.keys(PRESETS), required: true, doc: 'The species: saguaro, teddybear, chainfruit, pricklypear, ocotillo, barrel, paloverde, mesquite, creosote, brittlebush.' },
-    height: { type: 'number', default: 0, min: 0, max: DESERT_LIMITS.height, doc: "Height in metres (0: drawn from the species' range by the seed: saguaro 3-12, teddybear 0.8-1.6, chainfruit 1.8-3.5, pricklypear 0.5-1.3, ocotillo 2.5-6, barrel 0.4-1.2, paloverde 3.5-7, mesquite 4-8, creosote 0.9-2.4, brittlebush 0.4-1)." },
+    height: { type: 'number', default: 0, min: 0, max: DESERT_LIMITS.height, doc: "Height in metres, 0.05 to 25 (0: drawn from the species' range by the seed: saguaro 3-12, teddybear 0.8-1.6, chainfruit 1.8-3.5, pricklypear 0.5-1.3, ocotillo 2.5-6, barrel 0.4-1.2, paloverde 3.5-7, mesquite 4-8, creosote 0.9-2.4, brittlebush 0.4-1)." },
     seed: { type: 'int', default: 0, doc: 'Which plant: every seed a different one. The same seed gives the same plant at every level of detail.' },
     lod: { type: 'int', default: 0, min: 0, max: 2, doc: '0 close up (spines as needles, fine rings), 1 the middle distance (no needles: a fuzz shell where spines make the look), 2 far (few sides, only what makes the silhouette).' },
     arms: { type: 'int', default: -1, min: -1, max: DESERT_LIMITS.arms, doc: 'saguaro: how many arms (-1: by its height, as its age gives them: none under 4 m).' },
@@ -30,6 +30,7 @@ const desertplant = {
   ],
   cook(ctx, _in, s) {
     const opts = { seed: s.seed, lod: s.lod };
+    if (s.height > 0 && s.height < DESERT_LIMITS.minHeight) ctx.fail('setting_range', `desertplant setting 'height' must be 0 (the species' own) or at least ${DESERT_LIMITS.minHeight} m, got ${s.height}.`);
     if (s.height > 0) opts.height = s.height;
     if (s.preset === 'saguaro') { if (s.arms >= 0) opts.arms = s.arms; if (s.ribs > 0) opts.ribs = s.ribs; if (s.holes >= 0) opts.holes = s.holes; }
     if (s.preset === 'ocotillo') opts.leafy = s.leafy;

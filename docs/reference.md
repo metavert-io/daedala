@@ -172,6 +172,13 @@ density, 0.62 of packed) instead of standing as a loose foam. Every folder these
 MCP, the server's root; a region's name is one plain name. Tracks, caches and timelines from elsewhere are checked against
 `TRACKS_LIMITS`, `CACHE_LIMITS` and `TIMELINE_LIMITS` before anything is fetched, unpacked or allocated.
 
+No node's output may be larger than `GEO_LIMITS` (`src/geo/limits.js`: 2^24 points and prims, 2^26 vertices, 2^28
+attribute values), unless its own settings ask for more (an op's `limits(settings)`: scatter's `count`); `cook(graph, {
+limits })` sets other limits for every node of a cook. The plant and twig builders stop at `GEO_LIMITS.builder` points as
+they grow, and the solvers' step loops count their steps; past any of these a cook fails with `over_limit`. Files and
+settings from elsewhere have limits of their own: `PNG_LIMITS`, `MAKEHUMAN_LIMITS`, `CLIP_LIMITS`, `CAMPFIRE_LIMITS`,
+`DESERT_LIMITS` and `DESERT_SCATTER_LIMITS`.
+
 ## Plugins
 
 Everything Daedala can do comes in through a plugin. Its own ops, solvers and nodes are the core plugin; a project adds more

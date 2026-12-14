@@ -10,7 +10,7 @@
 // factor is `between`). Nurse plants and colonies are placed by their own rules before the rest.
 //
 //   desertScatter({ area: [x0, z0, x1, z1], at(x, z) -> { water, rock, wash, slope, exclude, height }, species, seed,
-//     density, densities: { species: multiplier }, competition, between }) -> { plants: [{ species, x, z, y, size, scale, yaw, nurse, colony }], counts, stats }
+//     density, densities: { species: multiplier }, competition, between, limits }) -> { plants: [{ species, x, z, y, size, scale, yaw, nurse, colony }], counts, stats }
 //   nearestNeighbour(plants, species?, area) -> { mean, expected, R (Clark-Evans), n }
 import { rng, hash01 } from '../rand.js';
 
@@ -34,11 +34,15 @@ const NURSES = ['mesquite', 'paloverde'];
 
 // What one scatter may cost: darts thrown in all (every species, colonies and nurses included; about 0.15 per square metre
 // at full density, so some 25 square kilometres), the density multipliers (density and each of densities), and the
-// spacing factors (competition and between: 1 is roots just touching), which set how far each dart looks for neighbours.
-export const DESERT_SCATTER_LIMITS = Object.freeze({ darts: 1 << 22, multiplier: 10, spacing: 4 });
+// spacing factors (competition and between: 1 is roots just touching), which set how far each dart looks for neighbours;
+// the plants placed, and the neighbour checks in all (about one a square metre at full density, 60 at ten times it).
+// A species of your own has a root radius of at most `root` metres.
+export const DESERT_SCATTER_LIMITS = Object.freeze({ darts: 1 << 22, multiplier: 10, spacing: 4, plants: 1 << 21, checks: 1 << 28, root: 50 });
 
-export function desertScatter({ area, at, species = DESERT_SPECIES, seed = 1, density = 1, densities = {}, competition = 0.85, between = 0.5, nurse = 0.55, tries = 4 }) {
-  const LIM = DESERT_SCATTER_LIMITS, bad = msg => { throw new Error(`desertScatter: ${msg}`); };
+export function desertScatter({ area, at, species = DESERT_SPECIES, seed = 1, density = 1, densities = {}, competition = 0.85, between = 0.5, nurse = 0.55, tries = 4, limits = {} }) {
+  // (limits: a caller's own, tighter budget; never past DESERT_SCATTER_LIMITS)
+  const LIM = Object.fromEntries(Object.entries(DESERT_SCATTER_LIMITS).map(([k, v]) => [k, typeof limits?.[k] === 'number' && limits[k] >= 0 ? Math.min(v, limits[k]) : v]));
+  const bad = msg => { throw new Error(`desertScatter: ${msg}`); };
   if (!Array.isArray(area) || area.length !== 4 || !area.every(Number.isFinite) || !(area[2] > area[0] && area[3] > area[1])) bad('area must be [x0, z0, x1, z1] with x1 > x0 and z1 > z0');
   const mult = (x, what) => { if (!(typeof x === 'number' && Number.isFinite(x) && x >= 0 && x <= LIM.multiplier)) bad(`${what} must be a number from 0 to DESERT_SCATTER_LIMITS.multiplier (${LIM.multiplier}), got ${x}`); };
   mult(density, 'density');
@@ -49,8 +53,16 @@ export function desertScatter({ area, at, species = DESERT_SPECIES, seed = 1, de
   let darts = 0;
   const dart = () => { if (++darts > LIM.darts) bad(`more than DESERT_SCATTER_LIMITS.darts (${LIM.darts}) darts: lower the density or the area`); };
   const [x0, z0, x1, z1] = area, W = x1 - x0, D = z1 - z0, A = W * D;
+  if (!(Number.isFinite(W) && Number.isFinite(D) && Number.isFinite(A) && A > 0)) bad(`area [${area}] is too large to measure`);
   const names = Object.keys(species), idx = Object.fromEntries(names.map((n, i) => [n, i]));
   if (names.length > 64) bad(`${names.length} species: at most 64`);
+  const fin = (x, lo, hi) => typeof x === 'number' && Number.isFinite(x) && x >= lo && x <= hi;
+  for (const n of names) {
+    const S = species[n];
+    if (!S || typeof S !== 'object' || !fin(S.root, 0, LIM.root) || !(S.colony || fin(S.density, 0, Infinity)) || !Array.isArray(S.size) || !fin(S.size[0], 0, 1) || !fin(S.size[1], S.size[0], 1)) bad(`species ${n}: root (0 to ${LIM.root} m), density and size [min, max] (0 to 1) must be numbers`);
+    if (S.colony && !(fin(S.colony.every, 0, Infinity) && Array.isArray(S.colony.radius) && fin(S.colony.radius[0], 0, 1000) && fin(S.colony.radius[1], S.colony.radius[0], 1000) && fin(S.colony.spacing, 1e-3, 1000))) bad(`species ${n}: colony needs every, radius [min, max] and spacing`);
+  }
+  let checks = 0;
   const plants = [], cell = 4, gx = Math.ceil(W / cell), gz = Math.ceil(D / cell), grid = new Map();
   const key = (i, k) => k * gx + i;
   const env = (x, z) => { const e = at(x, z); return { water: e.water ?? 0, rock: e.rock ?? 0, wash: e.wash ?? 0, slope: e.slope ?? 0, exclude: e.exclude ?? 0, height: e.height ?? 0 }; };
@@ -58,9 +70,12 @@ export function desertScatter({ area, at, species = DESERT_SPECIES, seed = 1, de
   const maxR = Math.max(...names.map(n => species[n].root));
   // is (x, z) with root radius r clear of every plant standing (allow: a nurse rule may let it stand under a canopy)?
   const clear = (x, z, r, sp, allow = null) => {
+    // (no spacing at all: nothing can stand too close)
+    if (competition === 0 && between === 0) return true;
     const reach = (r + maxR) * Math.max(competition, between) + 0.01, i0 = Math.max(0, Math.floor((x - x0 - reach) / cell)), i1 = Math.min(gx - 1, Math.floor((x - x0 + reach) / cell));
     const k0 = Math.max(0, Math.floor((z - z0 - reach) / cell)), k1 = Math.min(gz - 1, Math.floor((z - z0 + reach) / cell));
     const near = q => {
+      if (++checks > LIM.checks) bad(`more than DESERT_SCATTER_LIMITS.checks (${LIM.checks}) neighbour checks: lower the density, the spacing or the area`);
       if (q === allow) return false;
       const need = (q.species === sp ? competition : between) * (r + radiusOf(q)), dx = q.x - x, dz = q.z - z;
       return dx * dx + dz * dz < need * need;
@@ -70,7 +85,7 @@ export function desertScatter({ area, at, species = DESERT_SPECIES, seed = 1, de
     for (let k = k0; k <= k1; k++) for (let i = i0; i <= i1; i++) for (const q of grid.get(key(i, k)) ?? []) if (near(q)) return false;
     return true;
   };
-  const put = p => { p.id = plants.length; plants.push(p); const k = key(Math.min(gx - 1, Math.floor((p.x - x0) / cell)), Math.min(gz - 1, Math.floor((p.z - z0) / cell))); if (!grid.has(k)) grid.set(k, []); grid.get(k).push(p); return p; };
+  const put = p => { if (plants.length >= LIM.plants) bad(`more than DESERT_SCATTER_LIMITS.plants (${LIM.plants}) plants: lower the density or the area`); p.id = plants.length; plants.push(p); const k = key(Math.min(gx - 1, Math.floor((p.x - x0) / cell)), Math.min(gz - 1, Math.floor((p.z - z0) / cell))); if (!grid.has(k)) grid.set(k, []); grid.get(k).push(p); return p; };
   const counts = Object.fromEntries(names.map(n => [n, 0]));
   const R = rng(Math.floor(hash01(seed, 977) * 4294967296));
   const make = (sp, x, z, e, extra = {}) => {

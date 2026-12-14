@@ -12,6 +12,7 @@
 // flower and in leaf, Japanese black pine, Phyllostachys bamboo, satsuki azalea and its flowers, Japanese cedar, Japanese
 // painted fern.
 import { rng as mulberry, hash01 } from '../rand.js';
+import { GEO_LIMITS, overLimit, loopGuard } from './limits.js';
 
 const PI = Math.PI, PHI = 0.6180339887498949;
 export const MARGIN = 0.03;     // empty border inside every cell, as a share of the cell
@@ -71,6 +72,9 @@ export class Shape {
   /** Points (array of [x, y, z]), quads (indices into those points), values per point (numbers or arrays). */
   add(pts, quads, at = {}) {
     const base = this.n;
+    // (checked as it grows: a cell never holds more than GEO_LIMITS.builder points or GEO_LIMITS.prims quads)
+    if (base + pts.length > GEO_LIMITS.builder) overLimit(`a twig cell: more than GEO_LIMITS.builder (${GEO_LIMITS.builder}) points`, 'Lower rich, or the counts and lengths in shape.');
+    if (this.q.length / 4 + quads.length > GEO_LIMITS.prims) overLimit(`a twig cell: more than GEO_LIMITS.prims (${GEO_LIMITS.prims}) quads`, 'Lower rich, or the counts and lengths in shape.');
     for (const p of pts) this.co.push(p[0], p[1], p[2]);
     for (const q of quads) this.q.push(q[0] + base, q[1] + base, q[2] + base, q[3] + base);
     for (const k in CH) { const v = at[k] ?? CH[k], a = this.at[k]; if (typeof v === 'number') for (let i = 0; i < pts.length; i++) a.push(v); else for (let i = 0; i < pts.length; i++) a.push(v[i]); }
@@ -684,8 +688,9 @@ export function cherrySpray(geo, rnd, cw, ch, v, rich = 0, bare = false, sp = CH
     if (L < 2.5) return;
     const n = Math.max(10, Math.floor(L * 1.5)), s = lin(0, 1, n), [C] = ribbon(p0, th0, rnd.uniform(-0.03, 0.04), L, s, bend, 0, 1.3);
     const at = q => [interp(q, s, C), th0 + bend * q ** 1.3];
-    const gap = (sp.gap ?? (bloom ? 1.7 : 1.2)) - 0.1 * rich, qs = [];
-    for (let q = level === 0 ? 2.6 : 1.5; q < L - 0.8; q += gap) qs.push(q);
+    // (a gap of at least 3 mm: a rich enough spray, or a shape's gap of 0, would otherwise never move on)
+    const gap = Math.max(0.3, (sp.gap ?? (bloom ? 1.7 : 1.2)) - 0.1 * rich), qs = [], guard = loopGuard('cherry: buds along a twig', GEO_LIMITS.builder);
+    for (let q = level === 0 ? 2.6 : 1.5; q < L - 0.8; q += gap) { guard(); qs.push(q); }
     const qn = qs.map(q => (q + rnd.uniform(-0.3, 0.3)) / L);
     const swell = s.map(x => qn.reduce((t, q) => t + Math.exp(-(((x - q) * L / 0.22) ** 2)), 0));
     tube(geo, C, s.map((x, i) => (r0 + (r1 - r0) * x) * (1 + 0.3 * swell[i]) * (level ? K : 1.0 + 0.5 * (K - 1))), 8, { wood: 1.0, shade: s.map((x, i) => 0.46 + 0.04 * Math.sin(x * L * 8.0) - 0.05 * swell[i]), tau: 0.0 });
@@ -883,7 +888,7 @@ export function cedarPlume(geo, rnd, cw, ch, v, rich = 0, sp = CEDAR[v % 4]) {
     while (d < L - 1.0) {
       const q = d / L, p = interp(q, s, C), side = j % 2 ? 1 : -1, Lc = ((level === 1 ? 6.5 + 7.0 * (1 - q) : 3.2 + 3.5 * (1 - q))) * rnd.uniform(0.7, 1.2);
       rope(p, interp1(q, s, ths) + side * rad(rnd.uniform(24, 52)), interp1(q, s, els) + rad(rnd.uniform(-25, 25)), Lc, level + 1, level === 2 ? lid : null);
-      d += ((level === 1 ? 1.8 : 2.0) - 0.1 * rich) * rnd.uniform(0.7, 1.3); j++;
+      d += Math.max(0.4, (level === 1 ? 1.8 : 2.0) - 0.1 * rich) * rnd.uniform(0.7, 1.3); j++;
     }
   };
   const branch = (p0, th0, L, bend, r0, r1, bare) => {
@@ -895,7 +900,7 @@ export function cedarPlume(geo, rnd, cw, ch, v, rich = 0, sp = CEDAR[v % 4]) {
       const q = d / L, p = interp(q, s, C), side = j % 2 ? 1 : -1, tq = th0 + bend * q ** 1.4, a = sp.spread[0] + (sp.spread[1] - sp.spread[0]) * q + rnd.uniform(-13, 13);
       rope(p, tq + side * rad(a), rad(rnd.uniform(-20, 20)), 26.0 * (1 - 0.45 * q ** 1.6) * rnd.uniform(0.72, 1.1), 1);
       if (d > 6.0) rope(add(p, [0, 0, 0.3]), tq - side * rad(rnd.uniform(6, 34)), rad(rnd.uniform(14, 42)), rnd.uniform(7.0, 13.0), 2);   // one lying over the branch, toward the viewer
-      d += (1.9 - 0.1 * rich) * rnd.uniform(0.72, 1.25); j++;
+      d += Math.max(0.4, 1.9 - 0.1 * rich) * rnd.uniform(0.72, 1.25); j++;
     }
     return [C[39], th0 + bend];
   };

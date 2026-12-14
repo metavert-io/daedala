@@ -44,9 +44,13 @@ export const declaredSource = () => (als.getStore() ?? {}).source ?? null;
 // The MCP server's root, for the run of one of its calls: nothing outside it is imported or run. A process an MCP call
 // starts (a bake, a page build or shot, and what they run in turn) is held to the same root: the call passes it on as
 // DAEDALA_BOX (boxEnv), which this reads when the process declared none of its own. The environment can only add a root,
-// never lift one: a run with a root of its own keeps it.
+// never lift one: a run with a root of its own keeps it, and the process's root is the one it started with (read once,
+// when Daedala is loaded: code in the process that deletes or changes DAEDALA_BOX afterwards changes nothing, for it or
+// for the processes it starts). What such code does with node:fs itself, not through Daedala, no root holds: the
+// project's code runs only once the project is trusted.
 export const BOX_ENV = 'DAEDALA_BOX';
-export const runBox = () => (als.getStore() ?? {}).box ?? (process.env[BOX_ENV] || null);
+const ENV_BOX = process.env[BOX_ENV] ? String(process.env[BOX_ENV]) : null;
+export const runBox = () => (als.getStore() ?? {}).box ?? ENV_BOX;
 // What a child process's environment carries for the run's MCP root (none outside one): spread into spawn's env.
 export const boxEnv = () => { const b = runBox(); return b ? { [BOX_ENV]: String(b) } : {}; };
 // --allow-loose on the command line: a file in no project may run (only from the command line).

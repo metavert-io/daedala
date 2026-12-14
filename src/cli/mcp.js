@@ -245,7 +245,7 @@ export async function serve({ root: given } = {}) {
         // the picture only from inside the root (the --out check keeps it there; this makes sure)
         if (params?.name === 'daedala_run' && params?.arguments?.action === 'render' && result.ok && typeof result.file === 'string' && existsSync(result.file) && insideReal(root, result.file)) {
           // the picture where it really is (checked inside the root just now), a plain file of at most 64 MB
-          try { content.push({ type: 'image', data: readPlainFile(realish(result.file), { max: 64 * 1024 * 1024, what: 'The picture', encoding: null }).toString('base64'), mimeType: 'image/png' }); } catch { /* not a picture to send */ }
+          try { content.push({ type: 'image', data: readPlainFile(realish(result.file), { max: 64 * 1024 * 1024, what: 'The picture', encoding: null, real: true }).toString('base64'), mimeType: 'image/png' }); } catch { /* not a picture to send */ }
         }
         send({ jsonrpc: '2.0', id, result: { content, isError: code !== 0 } });
       } else send({ jsonrpc: '2.0', id, error: { code: -32601, message: `Method not found: ${method}` } });

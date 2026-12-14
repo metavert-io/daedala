@@ -17,7 +17,7 @@
 //
 // hash: 16 hex of the graph's node names, keys and outputs. why 'engine': the same settings and inputs under another key,
 // that is Daedala's own code (or a file a node reads, such as load's glTF) changed.
-import { existsSync, mkdirSync, readdirSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readdirSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { createHash } from 'node:crypto';
 import { canonical } from '../hash.js';
@@ -25,6 +25,7 @@ import { registry } from '../ops/index.js';
 import { engineCodeHash } from '../graph/graph.js';
 import { runContext } from './context.js';
 import { readPlainFile, readPlainRange, statePath, statePathOrNull, stateRootOf } from './confine.js';
+import { writeFileExclusive } from '../cache/writer.js';
 
 const HISTORY = 20, VERSIONS = 10;
 // a graph's name as a file name: never '.', '..' or a dot file (graph('..', ...) would otherwise write, and prune, .daedala/)
@@ -40,12 +41,13 @@ const graphHash = (graph, keys) => {
 };
 
 function headHash(file) {
-  try { return readPlainRange(file, { bytes: 256, what: SNAP }).buf.toString('utf8').match(/"hash":"([0-9a-f]+)"/)?.[1] ?? null; } catch { return null; }
+  try { return readPlainRange(file, { bytes: 256, what: SNAP, real: true }).buf.toString('utf8').match(/"hash":"([0-9a-f]+)"/)?.[1] ?? null; } catch { return null; }
 }
-// a new file in a checked folder: the temporary name made afresh ('wx': never written through a link left there)
-const writeAtomic = (file, text) => { const tmp = `${file}.${process.pid}.tmp`; rmSync(tmp, { force: true }); writeFileSync(tmp, text, { flag: 'wx' }); renameSync(tmp, file); };
+// a new file in a checked folder (a real path snapPath returned): written by an exclusive temporary file, checked once made,
+// and a rename (cache/writer.js writeFileExclusive real)
+const writeAtomic = (file, text) => writeFileExclusive(file, text, { real: true });
 const SNAP = 'A graph snapshot', MAX = 64 * 1024 * 1024;
-const readSnap = at => JSON.parse(readPlainFile(at, { max: MAX, code: 'bad_snapshot', what: SNAP }));
+const readSnap = at => JSON.parse(readPlainFile(at, { max: MAX, code: 'bad_snapshot', what: SNAP, real: true }));
 // Where a file under <state>/graphs really is, checked; its boundary is the project holding the state folder as named
 const snapPath = (state, segs, what = SNAP) => statePath(join(state, 'graphs', ...segs), what, { root: stateRootOf(state) });
 const snapPathOrNull = (state, segs) => statePathOrNull(join(state, 'graphs', ...segs), SNAP, { root: stateRootOf(state) });

@@ -10,9 +10,10 @@
 // the cache under its cap (cacheCap, below; src/project/track.js).
 // The cache folder and the index are used only where they stay in their project (confine.js): a cache folder or index that
 // leads out of it, through a link, is neither listed, written nor pruned (a DaedalaError).
-import { existsSync, lstatSync, readdirSync, renameSync, rmSync, statSync, writeFileSync, mkdirSync } from 'node:fs';
+import { existsSync, lstatSync, readdirSync, rmSync, statSync, mkdirSync } from 'node:fs';
 import { join, dirname } from 'node:path';
 import { readPlainFile, statePath, statePathOrNull, stateRootOf } from './confine.js';
+import { writeFileExclusive } from '../cache/writer.js';
 
 const TOUCH_EVERY = 10 * 60 * 1000;
 // a cache entry's size and times, never through a link (the listing keeps plain files only; this is that file)
@@ -44,15 +45,13 @@ const rootOfIndex = file => stateRootOf(dirname(file));
 export function readIndex(file) {
   const at = statePathOrNull(file, 'The cache index', { root: rootOfIndex(file) });
   if (!at) return { version: 1, entries: {} };
-  try { const j = JSON.parse(readPlainFile(at, { max: 256 * 1024 * 1024, code: 'bad_cache_index', what: 'The cache index' })); return j && typeof j.entries === 'object' ? j : { version: 1, entries: {} }; } catch { return { version: 1, entries: {} }; }
+  try { const j = JSON.parse(readPlainFile(at, { max: 256 * 1024 * 1024, code: 'bad_cache_index', what: 'The cache index', real: true })); return j && typeof j.entries === 'object' ? j : { version: 1, entries: {} }; } catch { return { version: 1, entries: {} }; }
 }
 function writeIndex(file, idx) {
   const root = rootOfIndex(file);
   mkdirSync(statePath(dirname(file), 'The cache index\'s folder', { root }), { recursive: true });
-  const at = statePath(file, 'The cache index', { root }), tmp = `${at}.${process.pid}.tmp`;
-  rmSync(tmp, { force: true });
-  writeFileSync(tmp, JSON.stringify(idx), { flag: 'wx' });
-  renameSync(tmp, at);
+  // (the real path statePath returned, written by an exclusive temporary file checked once made, and a rename)
+  writeFileExclusive(statePath(file, 'The cache index', { root }), JSON.stringify(idx), { real: true });
 }
 
 // Collects one cook's changes; flush() merges them into the file.

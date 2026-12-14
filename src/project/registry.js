@@ -17,7 +17,7 @@ import { basename, dirname, join, relative, resolve, sep } from 'node:path';
 import { DaedalaError } from '../errors.js';
 import { daedalaHome, ensureHome } from './home.js';
 import { MANIFEST, findProjectRoot, readManifest } from './manifest.js';
-import { confine, isInside, readJsonInOrNull, readPlainFile, readPlainRange, realish } from './confine.js';
+import { confine, inRealFolder, isInside, readJsonInOrNull, readPlainFile, readPlainRange, realish } from './confine.js';
 import { runBox } from './context.js';
 import { ensureTrustMigrated } from './trust.js';
 import { seedExamples } from './examples.js';
@@ -57,7 +57,8 @@ function nameOf(dir) {
 // ------------------------------------------------------------------ git: repositories and their worktrees
 // A git pointer file (.git, HEAD, commondir, gitdir): a plain file of at most 64 kB, never a link, a pipe or a device
 // (a project can put any of them in its folder: reading one must never wait, or take in a file it leads to)
-const readText = f => { try { return readPlainFile(f, { max: 65536, code: 'bad_git_file', what: 'A git file' }).trim(); } catch { return null; } };
+// (its folders where they really are, and still those once it is open: confine.js inRealFolder, openPlainFile real)
+const readText = f => { try { return readPlainFile(inRealFolder(f), { max: 65536, code: 'bad_git_file', what: 'A git file', real: true }).trim(); } catch { return null; } };
 const branchOf = gitDir => { const h = readText(join(gitDir, 'HEAD')); if (!h) return null; const m = /^ref:\s*refs\/heads\/(.+)$/.exec(h); return m ? m[1] : `detached ${h.slice(0, 7)}`; };
 
 // The repository a folder is in: { top (the checkout's folder), rel (the folder within it), gitDir, commonDir, branch,
@@ -360,7 +361,7 @@ function sceneFiles(dir) {
       if (out.length >= 8) return;
       const p = join(d, e.name), r = rel ? `${rel}/${e.name}` : e.name;
       if (e.isFile() && SCENE_EXT.test(e.name)) {
-        try { const h = readPlainRange(p, { bytes: 512e3, what: 'A scene file' }); if (h.size < 512e3 && SCENE.test(h.buf.toString('utf8'))) out.push(r); } catch { /* unreadable */ }
+        try { const h = readPlainRange(inRealFolder(p), { bytes: 512e3, what: 'A scene file', real: true }); if (h.size < 512e3 && SCENE.test(h.buf.toString('utf8'))) out.push(r); } catch { /* unreadable */ }
       } else if (e.isDirectory() && level < 1 && !e.name.startsWith('.') && e.name !== 'node_modules') scan(p, r, level + 1);
     }
   };

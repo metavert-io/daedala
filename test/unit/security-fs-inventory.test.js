@@ -38,11 +38,9 @@ const ALLOWED = {
   'src/host/loader-hooks.js': { why: 'the module Node is loading, read for its types to be stripped: the import was decided before (assertRunnable, the plugin plan)', readFile: 1 },
 
   // ------------------------------------------------------------------ a project's state, checked through confine.js first
-  'src/project/snapshots.js': { why: 'graph snapshots: every path named from the state folder and resolved once (statePath), folders listed and files read where checked (readPlainFile), temporary files made afresh', readdirSync: 6, renameSync: 1, rmSync: 2, writeFileSync: 1 },
-  'src/project/cacheindex.js': { why: 'the cache folder and index where statePath put them; only plain files in it are listed, pruned or written', readdirSync: 1, renameSync: 1, rmSync: 3, writeFileSync: 1 },
+  'src/project/snapshots.js': { why: 'graph snapshots: every path named from the state folder and resolved once (statePath), folders listed and files read where checked (readPlainFile real), old versions removed by name; written by writeFileExclusive real', readdirSync: 6, rmSync: 1 },
+  'src/project/cacheindex.js': { why: 'the cache folder and index where statePath put them; only plain files in it are listed or pruned; the index written by writeFileExclusive real', readdirSync: 1, rmSync: 2 },
   'src/project/log.js': { why: 'the run log where statePath put it (a dangling link followed to where it leads, and checked), read with readPlainFile/readPlainRange and added to with appendPlainFile; rotation renames inside that folder', renameSync: 1, rmSync: 1 },
-  'src/project/outputs.js': { why: 'outputs.json where statePath put it (temporary file made afresh); output files hashed through openPlainFile', renameSync: 1, rmSync: 1, writeFileSync: 1 },
-  'src/project/params.js': { why: "the params file inside the project (paramsFileIn: confine), written by an exclusive temporary file and a rename", renameSync: 1, rmSync: 1, writeFileSync: 1 },
   'src/project/show.js': { why: 'the cache folder where statePath put it, its plain files only', readdirSync: 1 },
   'src/console/preview.js': { why: 'the cache folder where statePath put it, its plain files only (read with readPlainFile, at most PREVIEW_MAX)', readdirSync: 1 },
   'src/project/glob.js': { why: "a project's globs: real folders under its root only (lstat), never through a link, node_modules, .git or .daedala", readdirSync: 1 },
@@ -52,7 +50,6 @@ const ALLOWED = {
   'src/project/registry.js': { why: `${HOME}; discovery walks the roots it was given (links only inside them), a scenes folder where confine puts it, files through readPlainRange/readJsonIn; a repository's worktrees list`, readFileSync: 1, readdirSync: 3, renameSync: 1, writeFileSync: 1 },
   'src/project/examples.js': { why: `${OWN} (its examples) and ${HOME}`, readFileSync: 1, readdirSync: 1, renameSync: 1, writeFileSync: 1 },
   'src/project/copy.js': { why: OWN, readFileSync: 1 },
-  'src/project/manifest.js': { why: 'writeManifest: the command line\'s init and plugin add, by an exclusive temporary file renamed over daedala.json (readers go through readFileIn)', renameSync: 1, rmSync: 1, writeFileSync: 1 },
   'src/plugins/lock.js': { why: `hashPlugin opens each of a plugin's plain files with openPlainFile, counted against HASH_LIMITS from its size before a byte of it is read; a link inside the plugin is read as a link (its target text), never followed; the plugin itself, when it is a link, is followed only for a project's own plugin (links: 'allow'), which the loader has checked where it really is; ${HOME} (the plugin trust store); the lockfile written by an exclusive temporary file`, readFileSync: 1, readdirSync: 1, readlinkSync: 4, renameSync: 1, rmSync: 1, writeFileSync: 1 },
   'src/plugins/report.js': { why: "plugin show reads the target text of a pinned plugin whose own folder is a link, to show it: nothing behind the link is read or hashed", readlinkSync: 1 },
   'src/plugins/sources.js': { why: 'plugin add and install (never through MCP): git and npm with fixed arguments into Daedala\'s store or a private temporary folder', execFileSync: 3, renameSync: 1, rmSync: 4 },

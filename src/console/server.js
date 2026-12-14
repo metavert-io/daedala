@@ -290,7 +290,7 @@ export async function startConsole({ port = 4430, listen = '127.0.0.1', allow = 
       if (!t?.file || !t.exists || !THUMB_TYPES[t.format]) throw new HttpError(404, 'no_thumb', 'This project has no thumbnail.', 'Add "thumbnail": "thumbnail.jpg" (1280 x 720) to its daedala.json.');
       // the real path thumbnailInfo checked inside the project, opened as a plain file (never a link or a pipe put there since)
       let opened;
-      try { opened = openPlainFile(t.file, { what: 'The thumbnail' }); } catch { throw new HttpError(404, 'no_thumb', 'This project has no thumbnail.'); }
+      try { opened = openPlainFile(t.file, { what: 'The thumbnail', real: true }); } catch { throw new HttpError(404, 'no_thumb', 'This project has no thumbnail.'); }
       res.writeHead(200, { ...SECURITY, 'content-type': THUMB_TYPES[t.format], 'cache-control': 'private, max-age=300', 'content-length': opened.size });
       createReadStream(null, { fd: opened.fd, end: Math.max(0, opened.size - 1) }).on('error', () => res.destroy()).pipe(res);
       return;

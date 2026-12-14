@@ -102,6 +102,10 @@ export function realish(p) {
   }
   return canonical(cur);
 }
+// A path with its folders where they really are (realish) and its last step as named: for a reader of a file no check
+// confined (a git pointer file, a scene found by a walk), so openPlainFile's real check holds the folders and O_NOFOLLOW
+// still refuses a link at the name itself.
+export const inRealFolder = p => join(realish(dirname(resolve(String(p)))), basename(resolve(String(p))));
 export const isInside = (root, p) => { const r = relative(root, p); return r === '' || (r !== '..' && !r.startsWith(`..${sep}`) && !isAbsolute(r)); };
 // Strictly inside: in root and not root itself. A file Daedala writes is never the folder it must stay in (writing one
 // renames a temporary file beside it over it, and beside the root is outside it).
@@ -191,15 +195,19 @@ function stillAt(file, st) {
 
 // Add text to a state file (the run log) at the path confine or statePath returned: created if it is not there (mode
 // 0644, as a write would make it), never through a link at its last step (O_NOFOLLOW) and never a pipe or a device (the
-// open does not wait, and what it opened must be a plain file). code: the error's code.
-export function appendPlainFile(file, text, { code = 'bad_file', what = 'This file' } = {}) {
+// open does not wait, and what it opened must be a plain file). code: the error's code. real: `file` is the real path
+// the check returned; once open, it must still be that and name the file opened (as openPlainFile's real), before a byte
+// is written.
+export function appendPlainFile(file, text, { code = 'bad_file', what = 'This file', real = false } = {}) {
   let fd;
   try { fd = openSync(file, constants.O_WRONLY | constants.O_CREAT | constants.O_APPEND | NOFOLLOW | NONBLOCK, 0o644); } catch (e) {
     if (e?.code === 'ELOOP' || e?.code === 'EMLINK') throw new DaedalaError(code, `${what} (${file}) is a symbolic link, so it is not written.`, { hint: 'Replace the link with the file itself.', details: { why: 'link' } });
     throw e;
   }
   try {
-    if (!fstatSync(fd).isFile()) throw new DaedalaError(code, `${what} (${file}) is not a plain file, so it is not written.`, { details: { why: 'not a plain file' } });
+    const st = fstatSync(fd);
+    if (!st.isFile()) throw new DaedalaError(code, `${what} (${file}) is not a plain file, so it is not written.`, { details: { why: 'not a plain file' } });
+    if (real && !stillAt(file, st)) throw new DaedalaError(code, `${what} (${file}) changed while it was opened (a link came onto its path), so it is not written.`, { hint: 'Something is changing the project\'s folders as Daedala writes: try again once it has stopped.', details: { why: 'moved' } });
     const buf = Buffer.from(String(text), 'utf8');
     let at = 0;
     while (at < buf.length) at += writeSync(fd, buf, at, buf.length - at);

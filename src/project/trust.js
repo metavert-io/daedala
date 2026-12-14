@@ -99,9 +99,13 @@ export function packageFloor(dir) {
 //   - inside no project at all (a loose file): never through MCP or the console; on the command line only with
 //     --allow-loose (or put it in a folder you trust: `daedala project trust <dir>`).
 // via: who asks, as the front end declared it (context.js declaredSource); a program that imports Daedala itself (via
-// null) is its author's, and is not checked here. Returns the trust state, or null when nothing was checked.
+// null) is its author's, and is not checked here, unless it runs inside an MCP server's root: a process an MCP call
+// started (a bake script, a page build) declares no front end but carries the root (context.js runBox), and is held to
+// everything a call through MCP is (the root, the project's trust, no loose files). Returns the trust state, or null
+// when nothing was checked.
 export function assertRunnable(path, { via = declaredSource(), what = 'its code', box = runBox() } = {}) {
-  if (!via) return null;
+  if (!via && !box) return null;
+  via ??= 'mcp';
   // where it really is (a file not there yet, under a link to somewhere else, is there), and the root the same way
   const at = real(path), b = box ? real(box) : null;
   if (b && !isInside(b, at)) throw new DaedalaError('outside_root', `${at} is outside this MCP server's root (${box}), so it does not run.`, { hint: 'Paths through MCP, links followed, stay inside the root the user started `daedala mcp --root <dir>` with.' });

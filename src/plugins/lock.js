@@ -17,7 +17,8 @@ import { chmodSync, closeSync, existsSync, lstatSync, mkdirSync, readdirSync, re
 import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { DaedalaError } from '../errors.js';
 import { daedalaHome, ensureHome } from '../project/home.js';
-import { confine, namedIn, openPlainFile, readJsonIn, readPlainFile, realPath } from '../project/confine.js';
+import { confine, inRealFolder, namedIn, openPlainFile, readJsonIn, readPlainFile, realPath } from '../project/confine.js';
+import { writeFileExclusive } from '../cache/writer.js';
 
 export const LOCKFILE = 'daedala.plugins.json';
 export const LOCK_VERSION = 1;
@@ -55,13 +56,13 @@ export function hashPlugin(path, { links: linkRule = 'refuse' } = {}) {
     if (count > HASH_LIMITS.files || bytes > HASH_LIMITS.bytes) throw new DaedalaError('plugin_too_large', `${path} holds more than ${count > HASH_LIMITS.files ? `${HASH_LIMITS.files} files` : `${HASH_LIMITS.bytes >> 20} MB`}: that is not a plugin folder.`, { hint: 'Check the plugin\'s path (and subdir) in daedala.plugins.json.' });
   };
   if (st.isFile()) {
-    files[path.split(/[\\/]/).pop()] = hashFile(lst.isSymbolicLink() ? realPath(path) : path, tally);
+    files[path.split(/[\\/]/).pop()] = hashFile(lst.isSymbolicLink() ? realPath(path) : inRealFolder(path), tally);
   } else {
     const rootReal = realPath(path);
     const walk = dir => {
       for (const e of readdirSync(dir, { withFileTypes: true }).sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0))) {
         if (SKIP_DIRS.has(e.name)) continue;
-        const f = join(dir, e.name), rel = relative(path, f).split(sep).join('/');
+        const f = join(dir, e.name), rel = relative(rootReal, f).split(sep).join('/');
         if (e.isSymbolicLink()) {
           const target = readlinkSync(f);
           files[rel] = sha256hex(`symlink:${target}`);
@@ -70,7 +71,7 @@ export function hashPlugin(path, { links: linkRule = 'refuse' } = {}) {
         else if (e.isFile()) files[rel] = hashFile(f, tally);
       }
     };
-    walk(path);
+    walk(rootReal);
   }
   const out = links.filter(x => x.escapes);
   if (out.length && linkRule !== 'allow') {
@@ -97,7 +98,8 @@ const sha256hex = d => createHash('sha256').update(d).digest('hex');
 // one plain file's sha256, its size counted (tally) before it is read, read in pieces of 1 MB
 const CHUNK = Buffer.allocUnsafe(1 << 20);
 function hashFile(f, tally) {
-  const { fd, size } = openPlainFile(f, { code: 'plugin_unreadable', what: 'A plugin file' });
+  // (f is a real path: the plugin's real folder walked, or its one file in its real folder; still that once open)
+  const { fd, size } = openPlainFile(f, { code: 'plugin_unreadable', what: 'A plugin file', real: true });
   try {
     tally(size);
     const h = createHash('sha256');
@@ -124,7 +126,7 @@ export function readLock(root) {
   const hint = 'daedala.plugins.json is a plain file at the project\'s root (committed with the project), not a link to a file elsewhere.';
   const at = confine(root, file, { what: 'The plugin lockfile', code: 'bad_lockfile', hint });
   let lock;
-  try { lock = JSON.parse(readPlainFile(at, { max: 16 * 1024 * 1024, code: 'bad_lockfile', what: 'The plugin lockfile' })); } catch (e) {
+  try { lock = JSON.parse(readPlainFile(at, { max: 16 * 1024 * 1024, code: 'bad_lockfile', what: 'The plugin lockfile', real: true })); } catch (e) {
     if (e instanceof DaedalaError) throw e;
     throw new DaedalaError('bad_lockfile', `${file} is not valid JSON: ${e.message}`, { hint: 'Fix it by hand, or restore it from version control.' });
   }
@@ -136,7 +138,7 @@ export function readLock(root) {
 export function writeLock(root, lock) {
   const plugins = {};
   for (const k of Object.keys(lock.plugins).sort()) plugins[k] = sortKeys(lock.plugins[k]);
-  writeJSON(join(root, LOCKFILE), { lockfileVersion: LOCK_VERSION, plugins });
+  writeProjectJSON(root, LOCKFILE, { lockfileVersion: LOCK_VERSION, plugins }, 'The plugin lockfile', 'bad_lockfile');
 }
 
 // daedala.json may list the project's plugins (names, or { name, namespaced? }): read here, and kept in step by add and remove.
@@ -151,7 +153,6 @@ export function readManifestPlugins(root) {
 }
 
 export function updateManifestPlugins(root, fn) {
-  const file = join(root, 'daedala.json');
   let m;
   try { m = readOwnManifest(root); } catch { return false; }
   if (!m || typeof m !== 'object' || Array.isArray(m)) return false;
@@ -159,7 +160,7 @@ export function updateManifestPlugins(root, fn) {
   const next = fn(list);
   if (JSON.stringify(next) === JSON.stringify(list)) return false;
   if (next.length) m.plugins = next; else delete m.plugins;
-  writeJSON(file, m);
+  writeProjectJSON(root, 'daedala.json', m, "The project's daedala.json", 'bad_manifest');
   return true;
 }
 
@@ -242,7 +243,14 @@ function sortKeys(v) {
   return v;
 }
 
-// Write JSON atomically. mode: for a private file (the trust store): the file gets it, and a folder made for it 0700.
+// A project's own JSON file (its lockfile, its daedala.json): where it really is, inside the project (confine: links
+// followed, a file and never the folder), written by an exclusive temporary file checked once made and a rename
+// (cache/writer.js writeFileExclusive real).
+function writeProjectJSON(root, name, value, what, code) {
+  writeFileExclusive(confine(root, name, { what, code, strict: true }), JSON.stringify(value, null, 2) + '\n', { real: true });
+}
+// Write JSON atomically: Daedala's own files in its home. mode: for a private file (the trust store): the file gets it,
+// and a folder made for it 0700.
 export function writeJSON(file, value, { mode } = {}) {
   if (mode) ensureHome();
   mkdirSync(dirname(file), { recursive: true, ...(mode ? { mode: 0o700 } : {}) });

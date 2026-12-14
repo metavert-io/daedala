@@ -5,13 +5,14 @@
 // record theirs on their own. `daedala outputs` lists them and says which are missing or changed since; with a cache key
 // in hand, `daedala history --key` gives the settings that made it.
 import { createHash } from 'node:crypto';
-import { closeSync, existsSync, mkdirSync, readSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { closeSync, existsSync, mkdirSync, readSync, statSync } from 'node:fs';
 import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { findProjectRoot } from './manifest.js';
 import { runContext } from './context.js';
 import { logEvent } from './log.js';
 import { expandGlobs } from './glob.js';
 import { openPlainFile, readPlainFile, realish, statePath, stateRootOf } from './confine.js';
+import { writeFileExclusive } from '../cache/writer.js';
 
 const FILE = 'outputs.json';
 export const outputsFile = state => join(state, FILE);
@@ -19,16 +20,14 @@ export const outputsFile = state => join(state, FILE);
 // (a plain file only, at most 64 MB: one that is not reads as empty)
 export function readOutputs(state) {
   const f = statePath(outputsFile(state), 'The outputs record', { root: stateRootOf(state) });
-  try { const j = JSON.parse(readPlainFile(f, { max: 64 * 1024 * 1024, code: 'bad_outputs', what: 'The outputs record' })); return j && typeof j.files === 'object' ? j : { version: 1, files: {} }; } catch { return { version: 1, files: {} }; }
+  try { const j = JSON.parse(readPlainFile(f, { max: 64 * 1024 * 1024, code: 'bad_outputs', what: 'The outputs record', real: true })); return j && typeof j.files === 'object' ? j : { version: 1, files: {} }; } catch { return { version: 1, files: {} }; }
 }
 function writeOutputs(state, changes) {
   const o = readOutputs(state), root = stateRootOf(state);
   Object.assign(o.files, changes);
   mkdirSync(statePath(state, "The project's .daedala folder", { root }), { recursive: true });
-  const f = statePath(outputsFile(state), 'The outputs record', { root }), tmp = `${f}.${process.pid}.tmp`;
-  rmSync(tmp, { force: true });
-  writeFileSync(tmp, JSON.stringify(o, null, 1), { flag: 'wx' });
-  renameSync(tmp, f);
+  // (the real path statePath returned, written by an exclusive temporary file checked once made, and a rename)
+  writeFileExclusive(statePath(outputsFile(state), 'The outputs record', { root }), JSON.stringify(o, null, 1), { real: true });
 }
 
 // The sha256 of a file the caller found inside its project: where it really is (links followed once, confine.js realish),

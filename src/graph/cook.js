@@ -4,7 +4,7 @@
 // for the process and on disk under <graph folder>/.daedala/cache, so a change re-cooks only the nodes downstream of it.
 // Ops marked `sideEffect` (exports) always run. Ops marked `noDiskCache` are kept in memory only.
 import { closeSync, mkdirSync, readSync, existsSync } from 'node:fs';
-import { dirname, join } from 'node:path';
+import { dirname, join, resolve } from 'node:path';
 import { asDaedalaError, DaedalaError, fail } from '../errors.js';
 import { Geometry, encode, decode } from '../geo/geometry.js';
 import { checkGeometry, limitsFor } from '../geo/limits.js';
@@ -12,7 +12,8 @@ import { registry } from '../ops/index.js';
 import { getGpu, gpuErrorCount } from '../host/gpu.js';
 import { findProjectRoot } from '../project/manifest.js';
 import { startCook } from '../project/track.js';
-import { openPlainFile, realish, statePath } from '../project/confine.js';
+import { confine, openPlainFile, realish, statePath } from '../project/confine.js';
+import { runBox } from '../project/context.js';
 import { writeFileExclusive } from '../cache/writer.js';
 import { DGEO_LIMITS, dgeoHeader, dgeoHeaderLength, dgeoHeaderScan, dgeoShape } from '../geo/geometry.js';
 
@@ -39,8 +40,10 @@ export async function cook(graph, opts = {}) {
   // and through MCP inside the server's root (project/confine.js); a cache folder a script names itself is its own
   // (checked once: the files are read and written in the folder this returns, not through the path again)
   const cacheDir = opts.cacheDir ?? cacheDirFor(graph);
-  // (a script's own folder resolved once too, realish: the real path the cache files are then opened at, and checked at)
-  const cacheAt = opts.cacheDir ? realish(cacheDir) : statePath(cacheDir, "The project's cache");
+  // (a script's own folder resolved once too, realish: the real path the cache files are then opened at, and checked at;
+  // inside an MCP server's root, a process an MCP call started included, it must be inside the root)
+  const box = runBox();
+  const cacheAt = !opts.cacheDir ? statePath(cacheDir, "The project's cache") : box ? confine(box, resolve(cacheDir), { what: 'The cache folder', box }) : realish(cacheDir);
   const targets = opts.targets?.length ? opts.targets : graph.outputs.length ? graph.outputs : graph.leaves();
   // the run log and the registry (see src/project/track.js): never allowed to break or slow the cook
   const track = startCook(graph, { cacheDir, explicit: !!opts.cacheDir, targets, force });

@@ -54,7 +54,7 @@ export function engineOf(root) {
   };
   walk(root);
   for (const f of files.sort()) {
-    const { fd, size, mtimeMs } = openPlainFile(f, { code: 'bad_engine_file', what: 'A Daedala source file' });
+    const { fd, size, mtimeMs } = openPlainFile(f, { code: 'bad_engine_file', what: 'A Daedala source file', real: false })   // (Daedala's own files, where it is installed: no project chose them);
     try {
       if (size > ENGINE_LIMITS.file) throw tooBig(`has a ${size}-byte file (${f.slice(root.length)})`);
       if ((bytes += size) > ENGINE_LIMITS.bytes) throw tooBig(`holds more than ${ENGINE_LIMITS.bytes >> 20} MB of .js files`);

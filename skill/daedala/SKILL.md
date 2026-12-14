@@ -387,6 +387,14 @@ with `daedala guide 5`). This skill is the short version; where they differ, the
   (0..1, in `daedala/solvers/lightning`) keeps it under the cloud's centre so the tallest thing under the cell is struck. Polylines with `width` (1 on the main channel), `main`, `order`
   and `time` (when the leader got there); `count` bolts at once gives where they struck in `detail.lightning`. Pages use
   `daedala/solvers/lightning`: `createLightning({ cloud, groundAt, conductors, bounds, seed })`, `thunderDelay(m)`.
+- **The night sky:** `daedala/nodes/stars`' `createStarSky({ lat, lst, magLimit: 6.5, faint: 9, radius })` -> `object`
+  (add it to the scene), `U` and `update(camera, dt)` each frame. Real stars from the Yale Bright Star Catalogue and a
+  faint field, the Milky Way (glow, star clouds, the Great Rift and other dust) in galactic coordinates, figures (`U.lines`
+  0..1). Set `U.lst` (local sidereal time, h) and `U.lat`; frame +x east, +y up, +z south. Radiance is cd/m^2 times
+  `U.gain` (a V = 0 star 2.54e-6 lux; the Milky Way's core about 1.2e-3 cd/m^2): under the page's own exposure for a
+  twilight sky, fade the stars in with `U.gain`; `U.mw` 1.5 to 3 gives a photograph's Milky Way. It draws additively
+  after the opaque scene (the ground hides it) at `radius`, inside the camera's far plane. `starAt('Vega')` gives a
+  star's altitude and azimuth now; `altAz(raH, decDeg, lat, lst)` the same for any place.
 - **Life after a fire:** `succession` takes a height field with a `severity` layer (0..1) and the stand before the fire
   (points: species, height, alive) and runs the years after it; `at` picks the year (t = 0 the fire, 0.75 the first spring),
   `output: 'snags'` gives the dead trees with their fall year and direction. A plant may stand for many (`stems` within

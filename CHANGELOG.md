@@ -6,6 +6,16 @@ may change the stable interface described in the README, and a patch version (0.
 
 ## [Unreleased]
 
+### Added
+
+- `daedala/nodes/stars`: the night sky for a page. `createStarSky({ lat, lst, magLimit, faint })` draws the Yale Bright
+  Star Catalogue's stars where they stand for a latitude and a sidereal time (brightness from the V magnitude, colour
+  from B-V through Ballesteros' temperature and a blackbody, extinction and reddening by air mass, twinkling stronger
+  toward the horizon, nothing below it), a field of fainter stars to magnitude 9 crowding toward the galactic plane, and
+  the Milky Way in galactic coordinates (the bulge, the star clouds, the Great Rift and the Ophiuchus dark clouds, the
+  dust's reddening, the brightest nebulae), all in cd/m^2 for one exposure with a twilight sky; optional constellation
+  figures. CPU helpers: `altAz`, `galactic`, `equatorialToWorld`, `airmass`, `bvToKelvin`, `kelvinToRgb`, `findStar`.
+
 ## [0.1.1] - 2026-12-13
 
 ### Added

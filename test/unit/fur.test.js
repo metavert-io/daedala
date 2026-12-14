@@ -56,3 +56,17 @@ test('furStrands: one mesh of instanced ribbons; the level of detail a count, wi
   assert.equal(S.mesh.geometry.instanceCount, 500);
   assert.ok(S.U.widen.value > 1.5, 'the fewer strands are wider');
 });
+
+test('furBaseMaterial: the coat\'s grain under the strands (hairStreaks) in its colour and its sheen; the hair model takes a sheen from the sky', async () => {
+  const { furBaseMaterial, hairStreaks, HairLightingModel, HairNodeMaterial } = await import('../../src/nodes/fur.js');
+  const plain = furBaseMaterial(), grain = furBaseMaterial({ occlusion: 0.4, streaks: { size: 0.0007, length: 0.004, contrast: 0.4 } });
+  assert.ok(plain instanceof HairNodeMaterial && grain instanceof HairNodeMaterial);
+  assert.ok(plain.furShade.isNode && grain.furShade.isNode);
+  assert.notEqual(grain.hairSpec, plain.hairSpec, 'the grain breaks the sheen');
+  assert.ok(hairStreaks({ contrast: 0.3 }).isNode);
+  // (the sky's sheen: the model's indirect light adds to the specular as well as the diffuse)
+  const added = { d: 0, s: 0 }, acc = k => ({ addAssign: () => { added[k]++; } });
+  const { float, vec3 } = await import('three/tsl');
+  new HairLightingModel().indirect({ context: { irradiance: vec3(1, 1, 1), reflectedLight: { indirectDiffuse: acc('d'), indirectSpecular: acc('s') } }, material: { hairDepth: float(1), hairSpec: float(1) } });
+  assert.deepEqual(added, { d: 1, s: 1 });
+});

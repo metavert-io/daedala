@@ -50,6 +50,7 @@ export { furRoots };
 import {
   Fn, float, vec3, vec4, attribute, uniform, referenceBuffer, cameraPosition, cameraViewMatrix, positionViewDirection, normalView, tangentView,
   diffuseColor, varying, varyingProperty, int, cos, sin, sqrt, asin, exp, pow, clamp, mix, smoothstep, normalize, cross, dot, max, min, select, abs, vertexColor, fract,
+  floor, length, fwidth, positionGeometry, positionView,
 } from 'three/tsl';
 
 const TAU = Math.PI * 2;
@@ -94,6 +95,11 @@ export class HairLightingModel extends THREE.LightingModel {
     const { irradiance, reflectedLight } = builder.context, m = builder.material;
     const depth = m.hairDepth ?? float(1);
     reflectedLight.indirectDiffuse.addAssign(irradiance.mul(diffuseColor.rgb).mul(1 / Math.PI).mul(mix(float(0.35), float(1), depth)));
+    // the sky's sheen: the surface highlight (R, colourless) from the light all round, a soft band across the hair where
+    // the eye sees its side, not its end (what models a black coat in the sky's light, which has no colour of its own to
+    // show)
+    const T = m.hairTangent ?? tangentView, sinR = clamp(dot(T, positionViewDirection), -0.999, 0.999), side = sqrt(max(float(1).sub(sinR.mul(sinR)), 0));
+    reflectedLight.indirectSpecular.addAssign(irradiance.mul(0.022).mul(side.mul(side)).mul(mix(float(0.4), float(1), depth)).mul(m.hairSpec ?? float(1)));
   }
 }
 export class HairNodeMaterial extends THREE.MeshStandardNodeMaterial {
@@ -102,14 +108,32 @@ export class HairNodeMaterial extends THREE.MeshStandardNodeMaterial {
   setupLightingModel() { return new HairLightingModel(); }
 }
 
-// the skinned body under the fur: the coat's colour, lit as hair along the grooming (the geometry's tangent)
-export function furBaseMaterial({ occlusion = 0.45 } = {}) {
+// the coat's own grain on the skin under the strands: fine streaks lying along the grooming (the geometry's tangent, in
+// the bind pose, so they ride with the skin), each `size` across and broken every `length` along it, each a shade lighter
+// or darker; a multiplier about 1 (1 +- contrast), faded to 1 where a streak is under about two pixels (no shimmer far off)
+const hash3 = p => fract(sin(dot(p, vec3(127.1, 311.7, 74.7))).mul(43758.5453));
+export function hairStreaks({ size = 0.0007, length: segment = 0.004, contrast = 0.4 } = {}) {
+  const t = normalize(attribute('tangent', 'vec4').xyz), p = positionGeometry;
+  const a = dot(p, t), cell = floor(p.sub(t.mul(a)).div(size)), h = hash3(cell);
+  const seg = floor(a.div(segment).add(h.mul(13.7)));
+  const v = hash3(cell.add(vec3(seg.mul(1.13), seg.mul(2.71), seg.mul(0.61))));
+  const pixel = length(fwidth(positionView));
+  const k = smoothstep(size * 2.5, size * 1.1, pixel);
+  return v.sub(0.5).mul(contrast * 2).mul(k).add(1);
+}
+// the skinned body under the fur: the coat's colour, lit as hair along the grooming (the geometry's tangent); with
+// `streaks` ({ size, length, contrast }: hairStreaks), the coat's grain drawn on it, in its colour and its sheen, so
+// wherever the strands are sparse or very short the skin between them reads as more hair, not a bare surface
+// (m.furShade: the grain's multiplier, for a caller that sets its own colorNode)
+export function furBaseMaterial({ occlusion = 0.45, streaks = null } = {}) {
   const m = new HairNodeMaterial({ roughness: 1, metalness: 0 });
-  m.colorNode = vec4(vertexColor().rgb.mul(0.6), 1);
+  const shade = streaks ? hairStreaks(streaks) : float(1);
+  m.furShade = shade;
+  m.colorNode = vec4(vertexColor().rgb.mul(0.6).mul(shade), 1);
   m.hairTangent = normalize(tangentView);
   m.hairDepth = float(occlusion);
-  // (the skin under the coat is the coat's deep layer: it hardly shines)
-  m.hairSpec = float(0.25);
+  // (the skin under the coat is the coat's deep layer: it hardly shines; its grain's sheen broken with it)
+  m.hairSpec = streaks ? shade.mul(shade).mul(0.25) : float(0.25);
   return m;
 }
 

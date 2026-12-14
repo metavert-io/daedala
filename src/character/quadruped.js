@@ -806,12 +806,15 @@ export function createQuadruped(rig, spec) {
     // a dozing dog's lips and jaw twitching now and then
     if (asleep) { const { prev } = around(plan.sched.twitch, t); if (prev && prev.r3 >= 0.85 && t - prev.t < 0.4) jaw = 0.04 * Math.sin(Math.PI * (t - prev.t) / 0.2); }
     // the tongue's bones: lying in the jaw, out over the teeth and curling down when panting, up over the nose licking
-    const nT = roles.tongue.length;
+    // (spec.tongueLoll: each bone's bend fully out, root first, if given; hanging out, the tongue swings with each pant by
+    // habits.tongueSway, more toward its tip)
+    const nT = roles.tongue.length, loll = spec.tongueLoll ?? null;
     const tongueBend = roles.tongue.map((_, k) => {
       const share = k / Math.max(1, nT - 1);
-      const outB = tongueOut * (k === 0 ? -0.05 : k === nT - 1 ? 0.8 : 0.3 * share);
+      const outB = tongueOut * (loll ? (loll[k] ?? 0) : k === 0 ? -0.05 : k === nT - 1 ? 0.8 : 0.3 * share);
       const lickB = lick * (k === 0 ? -0.15 : -0.5 * share);
-      return outB + lickB;
+      const sway = pant * tongueOut * (H.tongueSway ?? 0) * (pc - 0.5) * share * (1 - lick);
+      return outB + lickB + sway;
     });
     // the ears: by mood, perked toward what it hears, a flick now and then, each ear turning on its own
     const base = H.ears?.[mood] ?? { fwd: 0, out: 0.1 };

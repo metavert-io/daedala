@@ -387,6 +387,13 @@ with `daedala guide 5`). This skill is the short version; where they differ, the
   (0..1, in `daedala/solvers/lightning`) keeps it under the cloud's centre so the tallest thing under the cell is struck. Polylines with `width` (1 on the main channel), `main`, `order`
   and `time` (when the leader got there); `count` bolts at once gives where they struck in `detail.lightning`. Pages use
   `daedala/solvers/lightning`: `createLightning({ cloud, groundAt, conductors, bounds, seed })`, `thunderDelay(m)`.
+- **Dusk and twilight:** `daedala/nodes/twilight`'s `createTwilight({ units })` -> `{ U, skyAt(dirNode), update(sunDir) }`
+  carries daedala/nodes/sky's Preetham day on through twilight to night: the zenith's light after measured values (about
+  400 cd/m^2 at sunset, 8 at civil dusk, 0.035 at nautical, 4e-4 at astronomical; `zenithLuminance(depression)`), the glow
+  over the set sun, the Earth's shadow rising in the antisolar sky as fast as the sun sinks with the belt of Venus over it,
+  and the moonless airglow. `skyAt` is radiance in cd/m^2 x `units`: use it for a dome's colour and, along a view lifted a
+  little above the horizon, for the haze's. Mind the dynamic range: a page's exposure should not let the horizon sky
+  burn out at dusk, and a night sky with stars needs its own gain (a photograph's) over the fire-lit ground.
 - **The night sky:** `daedala/nodes/stars`' `createStarSky({ lat, lst, magLimit: 6.5, faint: 9, radius })` -> `object`
   (add it to the scene), `U` and `update(camera, dt)` each frame. Real stars from the Yale Bright Star Catalogue and a
   faint field, the Milky Way (glow, star clouds, the Great Rift and other dust) in galactic coordinates, figures (`U.lines`

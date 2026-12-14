@@ -8,6 +8,12 @@ may change the stable interface described in the README, and a patch version (0.
 
 ### Added
 
+- `daedala/nodes/twilight`: the sky from afternoon through twilight to night for a page. `createTwilight({ units })`
+  gives a TSL function of a direction (`skyAt`) and uniforms that `update(sunDir)` sets: by day daedala/nodes/sky's
+  Preetham model measured against its own zenith and scaled to the zenith's real light (its aureole eased with a low
+  sun); below the sun the zenith's light after measured twilight values (`zenithLuminance`), the glow over the set sun,
+  the Earth's shadow rising about as fast as the sun sinks (`earthShadowTop`) with the belt of Venus over it until civil
+  dusk, and the airglow of a moonless night. `twilightState` and `twilightJS` are its CPU twins.
 - `daedala/nodes/stars`: the night sky for a page. `createStarSky({ lat, lst, magLimit, faint })` draws the Yale Bright
   Star Catalogue's stars where they stand for a latitude and a sidereal time (brightness from the V magnitude, colour
   from B-V through Ballesteros' temperature and a blackbody, extinction and reddening by air mass, twinkling stronger

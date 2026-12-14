@@ -21,7 +21,7 @@
 import { add, sub, scale, dot, cross, normalize, length, dist, lerp, clamp, smooth, smoother, qid, qmul, qconj, qnorm, qrot, qaxis, qslerp, qbetween, qbasis, yawQ, reject, pmul, pinv } from './math.js';
 import { fk, restPose, fromAngles, limitJoint, tailOf } from './rig.js';
 import { solveLimb, setChain, lookAt, solveDLS } from './ik.js';
-import { gripOffset, gripPose, applyGrip } from './hand.js';
+import { gripOffset, gripPose, applyGrip, handFrame } from './hand.js';
 import { planGait, gaitAt } from './gait.js';
 import * as Seat from './seat.js';
 import { breathAt, swayAt, idlePlan, idleAt } from './idle.js';
@@ -278,7 +278,8 @@ export function createPerformer(rig, { actor = 'actor', actions, ground = () => 
         if (!p) break;
         const gather = T.hold === 'one-hand' && T.hand === 'L';
         const hands = T.hand === 'both' ? ['L', 'R'] : ['R'];
-        // (standing, in front of the belly; low down, in front of the knees and a little over them, below the bowed face)
+        // (standing, in front of the belly; low down, in front of the knees and a little over them, below the bowed face:
+        // squatting, the bundle's hand comes in to it from where it rests, past its own knee)
         const low = frame.state.kind === 'crouch' || frame.state.kind === 'kneel';
         const meet = low ? add(add(kneesOf(frame), scale(fwd, 0.26)), [0, 0.1, 0]) : add(add(shoulderMid, scale(fwd, 0.3)), [0, -0.36, 0]);
         hands.forEach((h, k) => {
@@ -294,8 +295,14 @@ export function createPerformer(rig, { actor = 'actor', actions, ground = () => 
             seg.takeAt = clamp(dot(sub(C, p.pos), ax), lo, hi);
           }
           const takeAt = T.hold === 'stick' ? seg.takeAt : along;
-          const grip = gripFor(h, o, { at: along }), take = takeAt !== along ? gripFor(h, o, { at: takeAt }) : grip;
-          const tgt = pmul({ pos: p.pos, rot: p.rot }, pinv(take.offset));
+          // (a round stick lying on the ground is taken from above: of the grip's turns about the stick (it looks the
+          // same turned) and the two ways along it, the one with the palm most nearly down and the fingers pointing on
+          // away from the shoulder; chosen once, as the hand sets off)
+          const round = (o.type === 'kindling' || o.type === 'stick') && T.hold !== 'stick' && T.hand !== 'both';
+          if (round && !seg.roundTake?.[h]) (seg.roundTake ??= {})[h] = roundTake(h, p, along, frame.shoulder[h]);
+          const turn = round ? seg.roundTake[h] : null;
+          const grip = gripFor(h, o, { at: along, twist: turn?.twist ?? 0 }), take = takeAt !== along ? gripFor(h, o, { at: takeAt }) : grip;
+          const tgt = pmul({ pos: p.pos, rot: turn ? qmul(p.rot, turn.flip) : p.rot }, pinv(take.offset));
           const above = { pos: add(tgt.pos, [0, 0.12, 0]), rot: tgt.rot };
           const from = seg.handStart?.[h] ?? frame.restHand[h];
           let pose;
@@ -523,7 +530,7 @@ export function createPerformer(rig, { actor = 'actor', actions, ground = () => 
             const up = Math.sin(Math.PI * clamp(v * 1.15, 0, 1));
             const lap = add(frame.state.pelvis, add(scale(fwd, 0.28), add(scale(right, -0.12), [0, 0.12, 0])));
             const at = lerp(lap, add(mouth, add(scale(fwd, 0.035), [0, -0.01, 0])), up);
-            out.L = { pos: at, rot: handRot('L', normalize(add(scale(right, 1), [0, 0.35, 0])), scale(fwd, -1), frame), w: 1, grip: g.fingers, gripW: 1 };
+            out.L = { pos: at, rot: handRot('L', normalize(add(scale(right, 1), [0, 0.35, 0])), scale(fwd, -1), frame), w: 1, grip: g.fingers, gripW: 1, toFace: true };
           }
         }
         break;
@@ -551,6 +558,21 @@ export function createPerformer(rig, { actor = 'actor', actions, ground = () => 
     if (!gripCache.has(key)) gripCache.set(key, { offset: gripOffset(rig, h, { kind, radius: r, at, twist }), fingers: gripPose(rig, h, { kind, radius: r }) });
     return gripCache.get(key);
   }
+  // (the turn of a power grip about a round stick, and which way along it, for taking it from above: { twist, flip } with
+  // flip the stick's frame turned end for end or not; scored by the palm facing down and the fingers pointing away from
+  // the shoulder)
+  const handF = {};
+  function roundTake(h, p, at, shoulder) {
+    const F = (handF[h] ??= handFrame(rig, h)), away = normalize([p.pos[0] - shoulder[0], 0, p.pos[2] - shoulder[2]]);
+    let best = null;
+    for (const flip of [[0, 0, 0, 1], [1, 0, 0, 0]]) for (let k = 0; k < 16; k++) {
+      const twist = k * Math.PI / 8, off = gripOffset(rig, h, { kind: 'power', radius: 0.01, at, twist });
+      const rot = qmul(qmul(p.rot, flip), qconj(off.rot)), palm = qrot(rot, F.palm), fing = qrot(rot, F.along);
+      const score = -palm[1] + 0.6 * (fing[0] * away[0] + fing[2] * away[2]);
+      if (!best || score > best.score) best = { score, twist, flip };
+    }
+    return best;
+  }
   // where hands go when carrying (in the body's frame)
   function carryPose(h, hold, frame, o) {
     const fwd = fwdOf(frame.state.yaw), right = rightOf(frame.state.yaw), s = h === 'L' ? -1 : 1, sh = frame.shoulder[h];
@@ -558,9 +580,17 @@ export function createPerformer(rig, { actor = 'actor', actions, ground = () => 
     // take from it)
     // (kneeling or squatting, a bundle rests on the knee on its side (the raised knee, kneeling), held out past it)
     const knee = k => (frame.state.kind === 'kneel' && frame.state.kneeDown?.side === k ? frame.world.pos[R.sides[k === 'L' ? 'R' : 'L'].shin] : frame.world.pos[R.sides[k].shin]);
-    // (in front, between the knees and a little to its side, at the raised knee's height: the other hand takes from it
-    // without reaching across the body)
-    if (hold === 'one-hand' && (frame.state.kind === 'kneel' || frame.state.kind === 'crouch')) {
+    // (squatting, the forearm along the top of the thigh on its side and the hand just past the knee, the sticks pointing
+    // forward: out from under the face, which bows over the other hand picking from the ground between the knees)
+    if (hold === 'one-hand' && frame.state.kind === 'crouch') {
+      const kn = frame.world.pos[R.sides[h].shin], rT = CAPS ? CAPS.caps[CAPS.index.get('thigh' + h)].r / 0.9 : 0.08;
+      let p = add(add(kn, scale(fwd, 0.07)), [0, rT + 0.035, 0]);
+      if (hazard?.at && hazard.at(p, frame.t ?? 0) > (hazard.rest ?? 3)) p = add(add(frame.state.pelvis, scale(fwd, 0.3)), add(scale(right, s * 0.16), [0, 0.18, 0]));
+      return { pos: p, rot: handRot(h, normalize(add(fwd, [0, -0.2, 0])), scale(right, -s), frame) };
+    }
+    // (kneeling: in front, between the knees and a little to its side, at the raised knee's height: the other hand takes
+    // from it without reaching across the body)
+    if (hold === 'one-hand' && frame.state.kind === 'kneel') {
       const kL = frame.world.pos[R.sides.L.shin], kR = frame.world.pos[R.sides.R.shin], c = scale(add(kL, kR), 0.5);
       // (a little toward the other hand, which takes from it)
       let p = add(add([c[0], Math.max(kL[1], kR[1]) + 0.16, c[2]], scale(fwd, 0.24)), scale(right, -s * 0.04));
@@ -650,6 +680,44 @@ export function createPerformer(rig, { actor = 'actor', actions, ground = () => 
   // (the head with what it wears: a hat's brim, a cap's bill, the hair)
   const headIds = CAPS ? CAPS.caps.map((c, i) => (c.name === 'head' || c.name === 'neck' || c.group === 'worn' || c.group === 'hair' ? i : -1)).filter(i => i >= 0) : [];
   let headK = 1;
+  // (what the head must stay clear of when it turns: the hands, the arms as their own solve puts them (before they are
+  // kept out of the body: that solve follows the hands' targets and the trunk only, so the head never chases where
+  // clearing them moved the elbows), the legs; the worst overlap, m)
+  const headFixed = CAPS ? CAPS.caps.map((c, i) => (c.group === 'arm' || c.group === 'leg' ? i : -1)).filter(i => i >= 0) : [];
+  function headClearOf(world) {
+    const P = posed(CAPS, world);
+    let worst = 0;
+    for (const i of headIds) {
+      const A = P[i];
+      for (const j of headFixed) { const C = P[j], q = segSeg(A.a, A.b, C.a, C.b); worst = Math.max(worst, radiusAt(A, q.s) + radiusAt(C, q.t) - q.d); }
+    }
+    return worst;
+  }
+  // (the head and what it wears against the hands where their targets put them, and against the line each working arm
+  // takes from its shoulder to its hand, for the trunk's reach: bent to pick something up, the body stops short of bowing
+  // its face, its hat's brim, into the hand that holds a bundle under it; reaching across in front of itself, it turns and
+  // straightens until the brim is out of the arm's way. A hand's capsule from its target, the knuckles where the rest pose
+  // has them in the hand's frame; a hand meant to come to the face (eating) is left out)
+  const knuckles = {};
+  if (CAPS) { const W0 = fk(rig, restPose(rig)); for (const h of ['L', 'R']) { const S = R.sides[h], mid = S.fingers.middle?.[0] ?? -1; knuckles[h] = mid >= 0 ? qrot(qconj(W0.rot[S.hand]), sub(W0.pos[mid], W0.pos[S.hand])) : [0, 0.08, 0]; } }
+  function headOnHands(world, targets) {
+    const P = posed(CAPS, world), hr = CAPS.caps[CAPS.index.get('handL')]?.r ?? 0.024;
+    let worst = 0;
+    for (const h of ['L', 'R']) {
+      const T = targets[h];
+      if (!T?.rot || T.relaxed || T.noReach || T.toFace || (T.w ?? 1) < 1) continue;
+      const a = add(T.pos, qrot(T.rot, [0, 0.02, 0])), b = add(T.pos, qrot(T.rot, knuckles[h]));
+      const ua = CAPS.caps[CAPS.index.get('upperarm' + h)]?.r ?? 0.045, sh = world.pos[R.sides[h].upperarm];
+      // (the arm's line from a third of the way out from the shoulder, so the shoulder's own place beside the neck is
+      // not counted)
+      const s0 = lerp(sh, T.pos, 0.33);
+      for (const i of headIds) {
+        const A = P[i], q = segSeg(A.a, A.b, a, b), qa = segSeg(A.a, A.b, s0, T.pos);
+        worst = Math.max(worst, radiusAt(A, q.s) + hr + 0.01 - q.d, radiusAt(A, qa.s) + ua - qa.d);
+      }
+    }
+    return worst;
+  }
   const poleOf = (world, root, mid, end) => { const ax = normalize(sub(world.pos[end], world.pos[root])), el = sub(world.pos[mid], world.pos[root]); return normalize(sub(el, scale(ax, dot(el, ax)))); };
   function clearLimbs(pose, world, targets, s, tNow) {
     for (const kind of ['leg', 'arm']) for (const h of ['L', 'R']) {
@@ -1019,6 +1087,8 @@ export function createPerformer(rig, { actor = 'actor', actions, ground = () => 
       }
       // (bending over, the trunk never into the thighs: it leans between them or stays up)
       if (CAPS) { const P = posed(CAPS, w); let pen = 0; for (const tn of ['abdomenL', 'abdomenR', 'chestL', 'chestR']) for (const ln of ['thighL', 'thighR']) { const A = P[CAPS.index.get(tn)], B = P[CAPS.index.get(ln)]; if (A && B) { const q = segSeg(A.a, A.b, B.a, B.b); pen = Math.max(pen, radiusAt(A, q.s) + radiusAt(B, q.t) - q.d); } } res.push(Math.max(0, pen) * 8); }
+      // (nor its head, its hat's brim or its hair into a hand where the hand's target holds it)
+      if (CAPS && headIds.length) res.push(Math.max(0, headOnHands(w, targets)) * 8);
       res.push(adj[0] * 0.22, adj[1] * 0.35, adj[2] * 0.5, adj[3] * 0.2, adj[4] * 0.6, adj[5] * 0.6);
       return res;
     };
@@ -1078,34 +1148,40 @@ export function createPerformer(rig, { actor = 'actor', actions, ground = () => 
       if (T.grip) applyGrip(rig, pose, h, T.grip, T.gripW ?? 1);
       handsInfo[h] = { target: T, error: r.error };
     }
-    // the body kept out of itself: an arm (or a leg) that passes into the trunk, a thigh or the other limbs turns about
-    // the line from its shoulder (hip) to its hand (foot) until it is clear, the hand staying where it is; a hand that
-    // is itself inside is moved out onto the surface (daedala/character/collide's capsules)
-    if (capsules) world = clearLimbs(pose, world, targets, s, t);
     // the head: what to look at (the action's object, else the state's), with small saccades; the eyes jump to a new
     // target within a few frames and the head follows it more slowly (it lags the eyes by a quarter second or so, more
     // for a big turn), so a look leads every turn; the eyes blink
+    // (the head turns first, giving way to the arms as their own solve puts them and to the legs, and the limbs are kept
+    // out of the body after it, with the head where it ends up: the turn of the elbows and knees has one owner,
+    // clearLimbs, and the head never reads what clearLimbs did. Turned after the arms were cleared and limited by the
+    // cleared arms, the two pulled against each other from frame to frame: an elbow cleared of the head as it was, the
+    // head turned into it, the elbow cleared again the next frame, the other way)
     const look = extra.look;
     if (look) {
       const g = gazeStep(look, extra.lookW ?? 1, t, 1 / (extra.fps ?? 30), world);
       const eyePoint = add(g.eye, [noise1(t * 0.7, seed + 3) * 0.02, noise1(t * 0.6, seed + 4) * 0.015, 0]);
       if (!capsules || !headIds.length) lookAt(rig, pose, g.head, { weight: g.w, eyePoint });
       else {
-        // (the head turns only as far as it stays out of the arms and the knees: bent low over a pick, it looks with
-        // the eyes more; how far it may turn changes smoothly from frame to frame)
-        const keep = pose.d.map(q => q.slice()), pre = limbPen(headIds, world).depth, dt = 1 / (extra.fps ?? 30);
-        let k = Math.min(1, headK + 2 * dt);
-        for (;;) {
+        // (bent low over a pick, it looks with the eyes more; how far it may turn grows back at most 2/s, and is the
+        // furthest that fits, found by halving)
+        const keep = pose.d.map(q => q.slice()), pre = headClearOf(world), dt = 1 / (extra.fps ?? 30);
+        const fits = k => {
           lookAt(rig, pose, g.head, { weight: g.w * k, eyePoint });
-          if (k <= 0) break;
-          const d = limbPen(headIds, fk(rig, pose)).depth;
-          if (d <= Math.max(pre + 0.001, 0.003)) break;
+          const d = headClearOf(fk(rig, pose));
           for (let i = 0; i < keep.length; i++) pose.d[i] = keep[i].slice();
-          k = Math.max(0, k - 0.15);
-        }
+          return d <= Math.max(pre + 0.001, 0.003);
+        };
+        let k = Math.min(1, headK + 2 * dt);
+        if (k > 0 && !fits(k)) { let lo = 0, hi = k; for (let i = 0; i < 6; i++) { const m = (lo + hi) / 2; if (fits(m)) lo = m; else hi = m; } k = lo; }
+        lookAt(rig, pose, g.head, { weight: g.w * k, eyePoint });
         headK = k;
       }
+      world = fk(rig, pose);
     }
+    // the body kept out of itself: an arm (or a leg) that passes into the trunk, a thigh, the head or the other limbs
+    // turns about the line from its shoulder (hip) to its hand (foot) until it is clear, the hand staying where it is; a
+    // hand that is itself inside is moved out onto the surface (daedala/character/collide's capsules)
+    if (capsules) world = clearLimbs(pose, world, targets, s, t);
     face(pose, t, extra);
     world = fk(rig, pose);
     return { pose, world, targets, work, feetInfo, handsInfo, state: s };

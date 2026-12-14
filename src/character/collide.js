@@ -9,8 +9,10 @@
 //     `extra`: what is worn or grows on the body (a hat's crown and brim, a cap's bill, a ponytail): [{ name, bone (a bone
 //     name or index), a: [x, y, z], b: [x, y, z] | hang: m, back?, fwd?, r, group }] in the bone's rest frame; `hang`
 //     instead of b: the far end that far from a, straight down in the world, or with `back` (and `fwd`, the face's
-//     forward in the bone's frame) along normalize(-back f.x, -1, -back f.z) of the face's forward f (hair hanging). They are tested against the arms and the legs
-//     only (never the head, the neck, the trunk or each other).
+//     forward in the bone's frame) along normalize(-back f.x, -1, -back f.z) of the face's forward f (hair hanging); or
+//     b: { bone, at }, an end carried by another bone, at in that bone's rest frame (a ponytail from its tie on the head
+//     to where it lies on the upper back). They are tested against the arms and the legs only (never the head, the
+//     neck, the trunk or each other).
 //   posed(capsules, world) -> [{ name, a, b, r, rb }]     the capsules in the world for a pose's fk (rb: a tapered
 //     capsule's radius at b, a thigh's at the knee; radiusAt(c, u))
 //   penetrations(capsules, world, { only, limit }) -> [{ a, b, depth, normal, pa, pb }]   pairs that overlap
@@ -118,7 +120,11 @@ export function bodyCapsules(rig, { radii = {}, fit = null, percentile = 0.5, sc
   const worn = new Set();
   for (const e of extra ?? []) {
     const bi = boneOf(e.bone); if (bi < 0) continue;
-    const c = { name: e.name, a: { bone: bi, at: e.a.slice() }, b: e.hang != null ? { bone: bi, at: e.a.slice(), hang: e.hang, back: e.back ?? 0, fwd: e.fwd ?? [0, 0, 1] } : { bone: bi, at: e.b.slice() }, side: null, group: e.group ?? 'worn', r: e.r };
+    // (an end carried by another bone: `b: { bone, at }`, at in that bone's rest frame (a ponytail from its tie on the
+    // head to where it lies on the upper back))
+    const bOther = e.b && !Array.isArray(e.b) && e.b.bone != null ? boneOf(e.b.bone) : null;
+    if (bOther != null && bOther < 0) continue;
+    const c = { name: e.name, a: { bone: bi, at: e.a.slice() }, b: bOther != null ? { bone: bOther, at: e.b.at.slice() } : e.hang != null ? { bone: bi, at: e.a.slice(), hang: e.hang, back: e.back ?? 0, fwd: e.fwd ?? [0, 0, 1] } : { bone: bi, at: e.b.slice() }, side: null, group: e.group ?? 'worn', r: e.r };
     worn.add(caps.length); caps.push(c);
   }
   const idx = new Map(caps.map((c, i) => [c.name, i])), adj = new Set();

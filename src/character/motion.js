@@ -196,7 +196,8 @@ export function createPerformer(rig, { actor = 'actor', actions, ground = () => 
         const hands = T.hand === 'both' ? ['L', 'R'] : ['R'];
         const meet = add(add(shoulderMid, scale(fwd, 0.3)), [0, -0.36, 0]);
         hands.forEach((h, k) => {
-          const along = T.hand === 'both' ? (k === 0 ? -1 : 1) * (o.length ?? 0.4) * 0.28 : 0;
+          // (a roasting fork is taken near its handle's end: its local -Y)
+          const along = T.hand === 'both' ? (k === 0 ? -1 : 1) * (o.length ?? 0.4) * 0.28 : T.hold === 'stick' ? -(o.length ?? 0.9) / 2 + 0.09 : 0;
           const grip = gripFor(h, o, { at: along });
           const tgt = pmul({ pos: p.pos, rot: p.rot }, pinv(grip.offset));
           const above = { pos: add(tgt.pos, [0, 0.12, 0]), rot: tgt.rot };
@@ -303,15 +304,33 @@ export function createPerformer(rig, { actor = 'actor', actions, ground = () => 
         }
         break;
       }
-      case 'rotate-stick': case 'skewer': case 'eat': {
-        // handled by the roasting fork's own path (frame.fork)
-        if (frame.fork) {
-          const fk_ = frame.fork;
-          out.R = { pos: fk_.hand, rot: fk_.handRot, w: 1, grip: gripPose(rig, 'R', { kind: 'power', radius: 0.008 }), gripW: 1 };
+      case 'rotate-stick': case 'eat': {
+        // the roasting fork in the right hand where its pose says (extra.forkPose: its tip held over the coals, turned
+        // now and then); eating, the left hand pulls the hot dog off the tip and takes it to the mouth, bite by bite
+        const hold = holds.get(T.prop);
+        if (hold && frame.forkPose) {
+          const fk_ = pmul(frame.forkPose, pinv(hold.offset));
+          out[hold.hand] = { ...fk_, w: 1, grip: hold.grip, gripW: 1 };
+        }
+        if (a.kind === 'eat' && T.food) {
+          const food = T.food, o = objects[food] ?? { diameter: 0.023, length: 0.14 };
+          const g = gripFor('L', o, { at: 0 });
+          const mouth = frame.mouth;
+          if (u < 0.22 && frame.foodPose) {
+            if (!holds.has(food)) placedAt.set(food, frame.foodPose);
+            const tgt = pmul(frame.foodPose, pinv(g.offset));
+            out.L = { ...lerpPose(seg.handStart?.L ?? frame.restHand.L, tgt, ease(u, 0, 0.16)), w: 1, grip: g.fingers, gripW: ease(u, 0.12, 0.18), grasp: u >= 0.18 ? [food] : null };
+          } else if (mouth) {
+            // four bites: the hand up to the mouth and back down to the lap between them, the last bite finishing it
+            const k = Math.min(3, Math.floor((u - 0.22) / 0.19)), v = ((u - 0.22) - k * 0.19) / 0.19;
+            const up = Math.sin(Math.PI * clamp(v * 1.15, 0, 1));
+            const lap = add(frame.state.pelvis, add(scale(fwd, 0.28), add(scale(right, -0.12), [0, 0.12, 0])));
+            const at = lerp(lap, add(mouth, add(scale(fwd, 0.035), [0, -0.01, 0])), up);
+            out.L = { pos: at, rot: handRot('L', normalize(add(scale(right, 1), [0, 0.35, 0])), scale(fwd, -1), frame), w: 1, grip: g.fingers, gripW: 1 };
+          }
         }
         break;
-      }
-    }
+      }    }
     return out;
   }
 
@@ -371,7 +390,7 @@ export function createPerformer(rig, { actor = 'actor', actions, ground = () => 
     const S = R.sides;
     const frame = {
       state: s, chest: scale(add(world.pos[S.L.upperarm], world.pos[S.R.upperarm]), 0.5),
-      shoulder: { L: world.pos[S.L.upperarm], R: world.pos[S.R.upperarm] }, restHand: {}, handNow, fork: extra.fork, meet: extra.meet,
+      shoulder: { L: world.pos[S.L.upperarm], R: world.pos[S.R.upperarm] }, restHand: {}, handNow, forkPose: null, foodPose: null, mouth: extra.mouthAt?.(world, rig) ?? null, meet: extra.meet,
     };
     for (const h of ['L', 'R']) {
       const sgn = h === 'L' ? -1 : 1, right = rightOf(s.yaw), fwd = fwdOf(s.yaw);
@@ -384,6 +403,9 @@ export function createPerformer(rig, { actor = 'actor', actions, ground = () => 
       const rot = s.kind === 'sit' || s.kind === 'kneel' || s.kind === 'crouch' ? handRot(h, normalize(add(fwd, [0, -0.6, 0])), [0, -1, 0], frame) : handRot(h, normalize(add([0, -1, 0], scale(fwd, 0.15 + swing))), scale(right, -sgn), frame);
       frame.restHand[h] = { pos: p, rot };
     }
+    // (a fork's or a hot dog's pose may depend on the body: given as functions of the frame)
+    frame.forkPose = typeof extra.forkPose === 'function' ? extra.forkPose(frame) : extra.forkPose ?? null;
+    frame.foodPose = typeof extra.foodPose === 'function' ? extra.foodPose(frame) : extra.foodPose ?? null;
     // the hands' targets: the action's work, else carrying what they hold, else relaxed
     const work = handWork(seg, t, frame);
     const targets = {};
@@ -393,7 +415,7 @@ export function createPerformer(rig, { actor = 'actor', actions, ground = () => 
       else if (heldHere.length) {
         const hold = heldHere[0][1];
         targets[h] = { ...carryPose(h, hold.kind, frame, objects[heldHere[0][0]] ?? {}), w: 1, grip: hold.grip, gripW: 1 };
-      } else targets[h] = { ...frame.restHand[h], w: 1, grip: gripPose(rig, h, { kind: 'relaxed' }), gripW: 1 };
+      } else targets[h] = { ...frame.restHand[h], w: 1, grip: gripPose(rig, h, { kind: 'relaxed' }), gripW: 1, relaxed: true };
       // blend toward relaxed by w
       if (targets[h].w < 1) { const rh = frame.restHand[h]; targets[h] = { ...targets[h], pos: lerp(rh.pos, targets[h].pos, targets[h].w), rot: qslerp(rh.rot, targets[h].rot, targets[h].w) }; }
     }
@@ -402,7 +424,7 @@ export function createPerformer(rig, { actor = 'actor', actions, ground = () => 
     // (the pelvis may tip and shift forward and drop only when crouching or kneeling; standing, the spine bends)
     // (by posture: kneeling the hips hinge far forward over the knee; squatting they are already folded, so the back
     // bends; standing, a hinge at the hips)
-    const B_ = { kneel: [0.8, 0.32, 0.18], crouch: [0.25, 0.08, 0.06], stand: [0.4, 0.06, 0.0], sit: [0.35, 0.1, 0.0] }[s.kind] ?? [0.3, 0.05, 0];
+    const B_ = { kneel: [0.8, 0.32, 0.18], crouch: [0.25, 0.08, 0.06], stand: [0.4, 0.06, 0.0], sit: [0.55, 0.16, 0.0] }[s.kind] ?? [0.3, 0.05, 0];
     const hiB = [1.1, 0.7, 0.35, ...B_], loB = [-0.35, -0.7, -0.35, -0.1, -0.05, 0];
     // (the feet stay where they stand: a pelvis that would take a hip out of its foot's reach, or crush its knee past
     // its bend, is penalised)
@@ -427,9 +449,15 @@ export function createPerformer(rig, { actor = 'actor', actions, ground = () => 
       res.push(adj[0] * 0.22, adj[1] * 0.35, adj[2] * 0.5, adj[3] * 0.2, adj[4] * 0.6, adj[5] * 0.6);
       return res;
     };
-    const need = excess(prevSpineAdj);
-    if (need[0] > 0 || need[1] > 0 || prevSpineAdj.some(v => Math.abs(v) > 1e-4)) {
-      const adj = solveDLS(prevSpineAdj, excess, { iters: 6, lo: loB, hi: hiB });
+    // (nothing to reach for: the adjustment eases back to the posture's own, at the body's pace, without a solve)
+    const reaching = ['L', 'R'].some(h => !targets[h].relaxed && (targets[h].w ?? 1) >= 1 && dist(world.pos[S[h].upperarm], targets[h].pos) > dims.arm * 0.8);
+    if (!reaching) {
+      const dt = 1 / (extra.fps ?? 30), lim = [1, 1, 1, 1, 0.3, 0.3].map(v => v * dt);
+      prevSpineAdj = prevSpineAdj.map((v, i) => v - clamp(v, -lim[i], lim[i]));
+    }
+    const need = reaching ? excess(prevSpineAdj) : [0, 0];
+    if (reaching && (need[0] > 0 || need[1] > 0 || prevSpineAdj.some(v => Math.abs(v) > 1e-4))) {
+      const adj = solveDLS(prevSpineAdj, excess, { iters: 4, lo: loB, hi: hiB });
       // (no faster than a body bends: about 2 rad/s, 0.6 m/s)
       const dt = 1 / (extra.fps ?? 30), lim = [2, 2, 2, 2, 0.6, 0.6].map(v => v * dt);
       prevSpineAdj = adj.map((v, i) => prevSpineAdj[i] + clamp(v - prevSpineAdj[i], -lim[i], lim[i]));

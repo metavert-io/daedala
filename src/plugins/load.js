@@ -24,6 +24,8 @@ import { definePlugin, PLUGIN, PLUGIN_NAME } from './define.js';
 import { activeSet, getCoreSet, setActiveSet, isDefaultActive } from './set.js';
 import { assertRunnable, projectTrust, changesText, runnableProblem } from '../project/trust.js';
 import { runBox } from '../project/context.js';
+import { loadingNow, inSealedLoad } from '../project/loading.js';
+import { LATEST_EDITION } from '../project/edition.js';
 import { confine, namedIn, nameKey, readJsonInOrNull, realish, realPath } from '../project/confine.js';
 import { SKIP_DIRS, hashPlugin, isTrusted, readLock, readManifestPlugins, readTrust, LOCKFILE, storePathFor, storeSubdir } from './lock.js';
 
@@ -52,6 +54,10 @@ export function installHooks() {
   hooked = true;
   registerHooks({
     resolve(spec, ctx, next) {
+      // (the set of the load resolving this import, when one is: these hooks run in the import's own async context)
+      // A page module named this way is one the set declares, inside its own plugin's folder and, for a pinned plugin,
+      // a file its hash covers (confinedResolver, when the set was made): a pinned plugin importing one reaches what the
+      // project chose to run, as a scene does, and its own imports are checked against its own plugin (checkPinnedImport)
       if (spec.startsWith('daedala:')) {
         const m = activeSet()?.module(spec.slice(8));
         if (m) return { url: pathToFileURL(m.file).href, shortCircuit: true, format: undefined };
@@ -363,8 +369,15 @@ export function entryError(e, root) {
 // ------------------------------------------------------------------ loading
 // The plugin set for the project holding `start` (a folder or a file). strict: any plugin that cannot load is an error
 // (what scenes get); otherwise it is recorded in set.problems and left out (what list, show, find and doctor want).
-export async function loadPluginSet(start, opts = {}) { return build(pluginRootOf(start), opts, importAsync); }
-export function loadPluginSetSync(start, opts = {}) { return build(pluginRootOf(start), opts, importSync); }
+// In a sealed load (project/loading.js inSealedLoad): a plugin's entry module, and what it imports or builds as it loads,
+// sees the core's plugins alone (its daedala:<plugin>/... imports, activeSet, the ops of a graph it builds, which never
+// reach for the working folder's), the newest edition, and no params file or --set values. Never the load that asked for
+// the set (a scene that loads another project's scene lends that project's plugins nothing of its own), nor the plugins
+// the process chose, nor the project the working folder is in. (The newest edition, as for a file in no project: what
+// a plugin builds as it loads belongs to none, and is built the same whichever project's set loads it first.)
+const sealed = fn => inSealedLoad({ plugins: getCoreSet(), edition: LATEST_EDITION }, fn);
+export async function loadPluginSet(start, opts = {}) { return sealed(() => build(pluginRootOf(start), opts, importAsync)); }
+export function loadPluginSetSync(start, opts = {}) { return sealed(() => build(pluginRootOf(start), opts, importSync)); }
 
 const req = createRequire(import.meta.url);
 async function importAsync(file) { return import(pathToFileURL(file).href); }
@@ -454,19 +467,21 @@ export function confinedResolver(dir, entry, name = dir, { pinned = false } = {}
 }
 
 // ------------------------------------------------------------------ activation
-// Make a project's plugins the ones graphs are built against: loadGraph does this for the scene's project. Scripts that
-// build graphs themselves (bake scripts) call `await usePlugins()` (the project holding the working folder) or
-// usePlugins(dir) first. Returns the set.
+// Make a project's plugins the ones graphs built in code are built against, for the process. Scripts that build graphs
+// themselves (bake scripts) call `await usePlugins()` (the project holding the working folder) or usePlugins(dir) first.
+// (A scene loadGraph loads is built against its own project's, held for that load only: project/loading.js.) Returns the
+// set.
 export async function usePlugins(start = process.cwd(), opts) {
   const set = await loadPluginSet(start, opts);
   setActiveSet(set);
   return set;
 }
 
-// graph() calls this when an op is unknown and nothing has chosen a project yet: the working folder's project, once.
+// graph() calls this when an op is unknown and nothing has chosen a project yet: the working folder's project, once. Never
+// inside a load: its scene's ops are its own project's, which the load holds (project/loading.js).
 let autoTried = false;
 export function autoActivate() {
-  if (autoTried || !isDefaultActive()) return false;
+  if (autoTried || !isDefaultActive() || loadingNow()?.plugins) return false;
   autoTried = true;
   const set = loadPluginSetSync(process.cwd());
   if (set === getCoreSet()) return false;

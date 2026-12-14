@@ -12,23 +12,27 @@ import { DEFAULTS, findProjectRoot, readManifest } from './manifest.js';
 import { confine, fileIn, inRealFolder, isInside, isStrictlyInside, readPlainFile, realish } from './confine.js';
 import { writeFileExclusive } from '../cache/writer.js';
 import { runBox } from './context.js';
+import { loadingNow } from './loading.js';
+import { canonicalJSON } from '../hash.js';
 
 let overrides = {};
-let loadingFile = null;
 
-// --set values for this process (the CLI sets them per command and clears them after)
+// --set values for this process (the CLI sets them per command and clears them after). A load reads them once, when it
+// starts (load-graph.js): its scene's params take those, whatever the process's are by the time it builds.
 export function setParamOverrides(o) { overrides = { ...(o ?? {}) }; }
-export const paramOverrides = () => overrides;
-// loadGraph says which scene file is being loaded, so g.param can find its project
-export function setLoadingFile(f) { const prev = loadingFile; loadingFile = f; return prev; }
-// the scene file being loaded now (null when a graph is built in code)
-export const loadingFileNow = () => loadingFile;
+export const paramOverrides = () => loadingNow()?.overrides ?? overrides;
+// the scene file the load this code runs in is loading (project/loading.js), so g.param finds its project; null when a
+// graph is built in code, outside every load
+export const loadingFileNow = () => loadingNow()?.file ?? null;
 
-// The params file a graph built now reads: the project of the scene being loaded, else of the running script, else of
-// the working folder. null outside a project.
+// The params file a graph built now reads: the project of the scene its load is loading, else of the running script, else
+// of the working folder. null outside a project.
 export function paramsFileFor(start) {
-  const from = start ?? loadingFile ?? (process.argv[1] ? dirname(resolve(process.argv[1])) : null) ?? process.cwd();
-  const root = findProjectRoot(from) ?? (start || loadingFile ? null : findProjectRoot(process.cwd()));
+  // (in the plugins' sealed load, loading.js: none, but one asked for by its folder)
+  if (!start && loadingNow()?.isolated) return null;
+  const loading = loadingFileNow();
+  const from = start ?? loading ?? (process.argv[1] ? dirname(resolve(process.argv[1])) : null) ?? process.cwd();
+  const root = findProjectRoot(from) ?? (start || loading ? null : findProjectRoot(process.cwd()));
   if (!root) return null;
   let name = DEFAULTS.params;
   try { name = readManifest(root).manifest.params; } catch { /* a broken manifest: the default name */ }
@@ -74,12 +78,13 @@ export function readParamsFile(file) {
   return values;
 }
 
-// A stamp of everything params depend on for a scene file now (the file's params and the --set values), so loadGraph
-// can tell when a scene must be built again in a long-lived process (MCP server, console).
-export function paramsStamp(sceneFile) {
+// A stamp of everything params depend on for a scene file now (the file's params and the --set values its load reads), so
+// loadGraph can tell when a scene must be built again in a long-lived process (MCP server, console). The --set values as
+// canonical JSON (keys sorted): the same values given in another order are the same stamp.
+export function paramsStamp(sceneFile, set = paramOverrides()) {
   const f = paramsFileFor(dirname(sceneFile));
   let m = 0; try { m = f ? statSync(f).mtimeMs : 0; } catch { /* none */ }
-  return createHash('sha256').update(`${f}\0${m}\0${JSON.stringify(overrides)}`).digest('hex').slice(0, 12);
+  return createHash('sha256').update(`${f}\0${m}\0${canonicalJSON(set ?? {})}`).digest('hex').slice(0, 12);
 }
 
 // 'name=value' -> [name, value]: the value read as JSON when it is (numbers, true, [1, 2], "text"), else as text.

@@ -451,9 +451,10 @@ export function clothMaterial({ map = null, normalMap = null, aoMap = null, look
       case 'leather': return tint.mul(lum.mul(1.1).add(0.35)).mul(float(0.92).add(vnoise(g.mul(1800)).mul(0.16)));
       case 'felt': {
         if (!L.matted) return tint.mul(lum.mul(0.12).add(0.88)).mul(float(0.95).add(vnoise(vec3(mu, mv, 0).mul(400)).mul(0.1)));
-        // matted fur felt: clouds of lighter and darker fibre at several sizes, a fine fuzz
-        const q = vec3(mu, mv, 7), cl = vnoise(q.mul(35)).mul(0.5).add(vnoise(q.mul(140)).mul(0.3)).add(vnoise(q.mul(600)).mul(0.2));
-        return tint.mul(float(0.82).add(cl.mul(0.32))).mul(float(0.96).add(vnoise(q.mul(2600)).mul(0.08).mul(fw(2600))));
+        // matted fur felt: clouds of lighter and darker fibre at several sizes, a fine fuzz (in the rest space, so a
+        // crown's or a brim's own uvs leave no rings or streaks in it)
+        const q = g.add(7), cl = vnoise(q.mul(35)).mul(0.5).add(vnoise(q.mul(140)).mul(0.3)).add(vnoise(q.mul(600)).mul(0.2));
+        return tint.mul(float(0.84).add(cl.mul(0.28))).mul(float(0.96).add(vnoise(q.mul(2600)).mul(0.08).mul(fade(float(2600), g))));
       }
       case 'twill': {
         const tw = tri(mu.add(mv).mul(1 / 0.0012)).mul(fw(1 / 0.0012));
@@ -470,7 +471,7 @@ export function clothMaterial({ map = null, normalMap = null, aoMap = null, look
       case 'flannel': return tri(mu.add(mv).mul(1 / 0.0011)).mul(0.00002).mul(fw(1 / 0.0011)).add(vnoise(vec3(mu, mv, 3).mul(2500)).mul(0.00002).mul(fw(2500)));
       case 'twill': return tri(mu.add(mv).mul(1 / 0.0012)).mul(0.00003).mul(fw(1 / 0.0012));
       case 'leather': return vnoise(g.mul(2200)).mul(0.00003).mul(fade(float(2200), g));
-      case 'felt': return L.matted ? vnoise(vec3(mu, mv, 3).mul(900)).mul(0.00003).mul(fw(900)).add(vnoise(vec3(mu, mv, 5).mul(90)).mul(0.00012)) : float(0);
+      case 'felt': return L.matted ? vnoise(g.mul(900).add(3)).mul(0.00003).mul(fade(float(900), g)).add(vnoise(g.mul(70).add(5)).mul(0.00008)) : float(0);
       default: return float(0);
     }
   };
@@ -733,7 +734,7 @@ class HairLightingModel extends PhysicalLightingModel {
     reflectedLight.directDiffuse.addAssign(diff.mul(lightColor).mul(diffuseColor.rgb).mul(1 / Math.PI));
     const kk = (shift, e) => { const t = T.add(N.mul(shift)).normalize(), th = t.dot(Hh); return smoothstep(-1, 0, th).mul(pow(sqrt(float(1).sub(th.mul(th)).max(0)), e)); };
     const shadow = nl.add(0.35).div(1.35).clamp();
-    const spec = vec3(kk(m.shift1Node, 80).mul(0.2)).add(diffuseColor.rgb.mul(kk(m.shift2Node, 20)).mul(0.55).mul(m.sparkleNode));
+    const spec = vec3(kk(m.shift1Node, 80).mul(0.12)).add(diffuseColor.rgb.mul(kk(m.shift2Node, 20)).mul(0.3).mul(m.sparkleNode));
     reflectedLight.directSpecular.addAssign(spec.mul(lightColor).mul(shadow).mul(m.hairSpecNode));
   }
 }
@@ -764,7 +765,7 @@ export function hairMaterial({ map, tint = [0.3, 0.22, 0.15], alphaTest = 0.45, 
       m.positionNode = hang.tie.add(rot).add(hang.sway.mul(pow(along, 1.5)));
     }
     const uvn = uv(), t = texture(map, uvn), root = along ?? t.g;
-    const c = vec3(...tint).mul(float(0.55).add(t.r.sub(0.5).mul(0.5))).mul(mix(float(0.45), float(0.95), smoothstep(0, 0.45, root)));
+    const c = vec3(...tint).mul(float(0.42).add(t.r.sub(0.5).mul(0.4))).mul(mix(float(0.5), float(1), smoothstep(0, 0.45, root)));
     // (the cut-out pass keeps only where the hairs are dense; the blended pass draws the rest, so thin hairs averaged by
     // the texture's mips fade instead of breaking into blocks)
     const a = t.a;

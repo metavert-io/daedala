@@ -342,6 +342,10 @@ export function dogGroom(p, n, tag = 0) {
       dir = add(scale(normalize(dir), 1 - k * 0.8), scale(around, k * turn * sg));
     }
   }
+  // (fewer strands where they are seldom seen: under the chest and belly, inside the legs; most hide against the ground
+  // when it lies)
+  if (n[1] < -0.55 && y < 0.45) dens *= mixf(1, 0.45, sm(-0.55, -0.85, n[1]));
+  if (y < 0.32 && !isTail && n[0] * Math.sign(x || 1) < -0.4) dens *= 0.65;
   if (tag !== 0) { len = 0; dens = 0; }
   let t = reject(dir, n);
   if (length(t) < 1e-5) t = reject([0, -1, -1], n);

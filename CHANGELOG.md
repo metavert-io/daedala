@@ -38,8 +38,9 @@ may change the stable interface described in the README, and a patch version (0.
   as far as the head and what it wears stay clear of the hands, the arms as their own solve puts them and the legs; the
   limbs are kept out of the body after the head has turned, so the two never pull against each other, and the trunk
   straightens or turns off a hand or a working arm its bowed head would be on). Squatting, a bundle held in one hand
-  rests past that hand's knee; a round stick lying on the ground is taken from above, palm down. `ik.lookAt` takes an
-  `eyePoint`.
+  rests past that hand's knee; a round stick lying on the ground is taken from above, palm down. Changing posture, the
+  hands' rest and what they carry go from the one posture's place to the other's with the body, and a resting or
+  carrying hand follows a jump in its place no faster than a hand moves. `ik.lookAt` takes an `eyePoint`.
 - `character/face`: a face that lives, as seeded functions of time: blinks (about fifteen a minute, a fast close and a
   slower open, some double, some half), speech in syllables (open, wide, round and closed shapes at about four and a half
   a second, in phrases), smiles and brow raises while talking or listening, squints against light, smoke or heat, yawns,

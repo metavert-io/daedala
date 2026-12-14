@@ -399,7 +399,8 @@ with `daedala guide 5`). This skill is the short version; where they differ, the
   another bone (`b: { bone, at }`)) passed as `capsules` keeps hand targets out of the body and turns elbows and knees
   clear, smoothly frame to frame; the head turns first and gives way to the hands, the arms (as their own solve puts
   them) and the legs, and the trunk straightens or turns off a hand or working arm its bowed head would be on, so the
-  head and the elbows never pull against each other. Check a baked clip with `clipPenetration(rig, capsules,
+  head and the elbows never pull against each other; changing posture, resting and carrying hands go from one
+  posture's place to the other's with the body. Check a baked clip with `clipPenetration(rig, capsules,
   sampler.sample, { limit, allow })` (every frame and half frame; `allow` for soft folds like the belly on the thighs;
   `overLimit` counts pairs, one per pair per sample). Heat (`character/hazard`): `hazardGrid` over a baked
   field (e.g. kW/m^2), passed as `hazard: { at, hot, limit, rest, centre, reach }`: pieces placed into the hot zone are

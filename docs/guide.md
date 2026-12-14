@@ -309,8 +309,10 @@ scene gives always wins.
   pieces and turned into boxes sector by sector, meshes as hulls), cloth collides with the bodies both ways, ropes hang as
   chains of beads that sag, wrap their pulleys, go round what is in their way and dangle when cut, liquid and sand are kept
   out of every body in their box, small fast bodies get continuous collision, and every run is audited for parts passing
-  through each other (`detail.machine.penetration`, which fails the scene's checks past 3 mm unless a pair is declared
-  `joined`). `daedala describe machine` shows each setting's default at each edition.
+  through each other (`detail.machine.penetration`, each finding with the world `point` of its deepest overlap, which fails
+  the scene's checks past 3 mm unless a pair is declared `joined`). A body a rule acts on wakes with everything attached to
+  it (`wakeOnRule`), so a part that moves only late needs no `canSleep: false`. `daedala describe machine` shows each
+  setting's default at each edition.
 
 `daedala init` writes the newest edition, and a loose scene file in no project takes it too. To move a project:
 

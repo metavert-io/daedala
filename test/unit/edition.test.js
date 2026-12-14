@@ -41,8 +41,8 @@ test('op defaults resolve through the edition; explicit settings win; the resolv
   const e1 = await settingsOf(project(undefined)), e2 = await settingsOf(project(2));
   assert.equal(e1.g.edition, 1); assert.equal(e2.g.edition, 2);
   // edition 1: the new settings are left out entirely, so its nodes' keys are what they were before editions
-  for (const k of ['collideAsDrawn', 'clothContacts', 'ropeContacts', 'contain', 'ccd', 'audit']) assert.equal(e1.run[k], undefined, k);
-  assert.deepEqual([e2.run.collideAsDrawn, e2.run.clothContacts, e2.run.ropeContacts, e2.run.contain, e2.run.ccd], [true, true, true, true, 'auto']);
+  for (const k of ['collideAsDrawn', 'clothContacts', 'ropeContacts', 'contain', 'ccd', 'audit', 'wakeOnRule']) assert.equal(e1.run[k], undefined, k);
+  assert.deepEqual([e2.run.collideAsDrawn, e2.run.clothContacts, e2.run.ropeContacts, e2.run.contain, e2.run.ccd, e2.run.wakeOnRule], [true, true, true, true, 'auto', true]);
   assert.deepEqual(e2.run.audit, { limit: 0.003 });
   assert.notEqual(e1.keys.get('run'), e2.keys.get('run'), 'a machine at edition 1 and 2 never shares a cache entry');
   assert.equal(e1.keys.get('cube'), e2.keys.get('cube'), 'an op with no edition defaults is the same node at either');

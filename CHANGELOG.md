@@ -41,6 +41,13 @@ may change the stable interface described in the README, and a patch version (0.
   failing the scene's checks past 3 mm unless declared `joined`). Rapier's ball-against-hull contacts and point projections
   go wrong for some small flat hulls, so lathes collide as boxes and hulls are measured from their own planes
   (`daedala/solvers/hull`). `daedala/solvers/cloth` takes an opt-in `contact` hook.
+- `machine`: the audit gives each finding (and `worst`) `point`, the world point of its deepest overlap, next to `pair`,
+  `depth` and `at`. At edition 2 (`wakeOnRule`), a body a rule acts on (release, fix, wake, move, impulse, load, a cut, a
+  motor or unlock on its joint), a fuse burning through a rope it hangs on, or a coupling starting with it wakes with
+  everything attached to it through joints, gears, racks and ropes, so a part that moves only late needs no
+  `canSleep: false`; edition 1 wakes only the body an action names, as before. A gear or rack that names a joint where a
+  body goes says which bodies that joint joins. A hinge motor's `speed` is documented as degrees a second (as it always
+  was), not radians.
 - `machine`: a fractured body's pieces, once broken, are kept out of each other and of what they meet by their hulls' own
   planes as well as by Rapier's contacts (at edition 2, with `collideAsDrawn`): Rapier can report two small thin hulls
   apart while they overlap, and shards settled into each other. `trackFps` records the parts' poses between frames too (a

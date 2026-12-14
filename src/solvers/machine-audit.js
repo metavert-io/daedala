@@ -8,7 +8,8 @@
 // auditRun(R, { parts: [{ name, body, kind, shapes, data (Float32Array 7 per frame) }], frames, fps, partFrames, partFps
 //   (the parts' own rate, when their tracks are recorded between frames too: trackFps), joined: Set('a|b'),
 //   cloths: [{ name, n, frames (Float32Array), exclude: Set(body), radius }], ropes: [{ name, n, data, exclude, radius }],
-//   limit, impact }) -> { ok, limit, worst, parts: [...], cloth: [...], ropes: [...] }
+//   limit, impact }) -> { ok, limit, worst, parts: [...], cloth: [...], ropes: [...] }: each row (and worst) { pair, depth,
+//   at (s), point: [x, y, z] (the world point of the deepest overlap: a point of one inside the other), from, to, fails }
 const qmul = (a, b) => [a[3] * b[0] + a[0] * b[3] + a[1] * b[2] - a[2] * b[1], a[3] * b[1] - a[0] * b[2] + a[1] * b[3] + a[2] * b[0], a[3] * b[2] + a[0] * b[1] - a[1] * b[0] + a[2] * b[3], a[3] * b[3] - a[0] * b[0] - a[1] * b[1] - a[2] * b[2]];
 const qrot = (q, v) => { const u = [q[0], q[1], q[2]], c = (a, b) => [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]], t = c(u, v).map(x => x * 2), w = c(u, t); return [v[0] + t[0] * q[3] + w[0], v[1] + t[1] * q[3] + w[1], v[2] + t[2] * q[3] + w[2]]; };
 import { shapeSdf, surfacePoints } from './shape-sdf.js';
@@ -95,7 +96,7 @@ export function auditRun(R, o) {
     }
     return (e.w = w);
   };
-  const lp = [0, 0, 0];
+  const lp = [0, 0, 0], at = [0, 0, 0];   // (into: where its deepest point was, in the world)
   const into = (a, b) => {
     let deep = 0;
     const [ux, uy, uz, uw] = a.qi, W = worldOf(b), f = a.s.f, lo = a.lo, hi = a.hi;
@@ -106,14 +107,15 @@ export function auditRun(R, o) {
       const tx = 2 * (uy * dz - uz * dy), ty = 2 * (uz * dx - ux * dz), tz = 2 * (ux * dy - uy * dx);
       lp[0] = dx + uw * tx + (uy * tz - uz * ty); lp[1] = dy + uw * ty + (uz * tx - ux * tz); lp[2] = dz + uw * tz + (ux * ty - uy * tx);
       const d = f.d(lp);
-      if (-d > deep) deep = -d;
+      if (-d > deep) { deep = -d; at[0] = X; at[1] = Y; at[2] = Z; }
     }
     return deep;
   };
   const pairKey = (a, b) => (a < b ? `${a}|${b}` : `${b}|${a}`);
   const isJoined = (A, B) => joined.has(pairKey(A.body, B.body)) || joined.has(pairKey(A.name, B.name)) || joined.has(pairKey(A.body, B.name)) || joined.has(pairKey(A.name, B.body));
   const worst = new Map();
-  const note = (map, key, depth, t) => { const w = map.get(key) ?? { depth: 0, t, first: t, last: t, frames: 0 }; if (depth > w.depth) { w.depth = depth; w.t = t; } if (depth > limit) { if (!w.over) w.first = t; w.over = true; w.last = t; w.frames++; } map.set(key, w); };
+  // (each pair's deepest overlap: how deep, when, and the point in the world where it was)
+  const note = (map, key, depth, t, point) => { const w = map.get(key) ?? { depth: 0, t, first: t, last: t, frames: 0, point: null }; if (depth > w.depth) { w.depth = depth; w.t = t; w.point = point ? point.slice() : w.point; } if (depth > limit) { if (!w.over) w.first = t; w.over = true; w.last = t; w.frames++; } map.set(key, w); };
   const lastSeen = new Map();   // pair -> 'versionA|versionB' when last compared, and what was found
   for (const t of times) {
     for (const p of parts) if (p.moving || t === 0) place(p, t);
@@ -126,19 +128,18 @@ export function auditRun(R, o) {
       if (Math.hypot(A.x[0] - B.x[0], A.x[1] - B.x[1], A.x[2] - B.x[2]) > A.reach + B.reach) continue;
       if (A.hi[0] < B.lo[0] || B.hi[0] < A.lo[0] || A.hi[1] < B.lo[1] || B.hi[1] < A.lo[1] || A.hi[2] < B.lo[2] || B.hi[2] < A.lo[2]) continue;
       const seen = `${A.version}|${B.version}`, pk = A.k * 4096 + B.k;
-      if (lastSeen.get(pk) === seen) { const w = lastSeen.get(-pk - 1); if (w > 5e-5) note(worst, `${A.name} / ${B.name}`, w, t); continue; }
+      if (lastSeen.get(pk) === seen) { const w = lastSeen.get(-pk - 1); if (w?.d > 5e-5) note(worst, `${A.name} / ${B.name}`, w.d, t, w.p); continue; }
       lastSeen.set(pk, seen);
       const box = (e, P) => !(e.hi[0] < P.lo[0] || e.lo[0] > P.hi[0] || e.hi[1] < P.lo[1] || e.lo[1] > P.hi[1] || e.hi[2] < P.lo[2] || e.lo[2] > P.hi[2]);
       const inB = e => box(e, B), inA = e => box(e, A);
       const SA = A.s.filter(inB), SB = B.s.filter(inA);
-      let deepest = 0;
+      let deepest = 0, point = null;
       for (const a of SA) for (const b of SB) {
         if (a.hi[0] < b.lo[0] || a.lo[0] > b.hi[0] || a.hi[1] < b.lo[1] || a.lo[1] > b.hi[1] || a.hi[2] < b.lo[2] || a.lo[2] > b.hi[2]) continue;
-        const d = Math.max(into(a, b), into(b, a));
-        if (d > deepest) deepest = d;
+        for (const [x, y] of [[a, b], [b, a]]) { const d = into(x, y); if (d > deepest) { deepest = d; point = at.slice(); } }
       }
-      lastSeen.set(-pk - 1, deepest);
-      if (deepest > 5e-5) note(worst, `${A.name} / ${B.name}`, deepest, t);
+      lastSeen.set(-pk - 1, { d: deepest, p: point });
+      if (deepest > 5e-5) note(worst, `${A.name} / ${B.name}`, deepest, t, point);
     }
   }
   const posed = (p, t) => { place(p, t); return { s: p.s }; };
@@ -163,7 +164,7 @@ export function auditRun(R, o) {
             const px = buf[i * 3], py = buf[i * 3 + 1], pz = buf[i * 3 + 2];
             if (px < sh.lo[0] - L.radius || px > sh.hi[0] + L.radius || py < sh.lo[1] - L.radius || py > sh.hi[1] + L.radius || pz < sh.lo[2] - L.radius || pz > sh.hi[2] + L.radius) continue;
             const d = -sh.s.f.d(qrot(sh.qi, [px - sh.c[0], py - sh.c[1], pz - sh.c[2]]));
-            if (d > 5e-5) note(out, `${kind}:${L.name} / ${p.name}`, d, t);
+            if (d > 5e-5) note(out, `${kind}:${L.name} / ${p.name}`, d, t, [px, py, pz]);
           }
         }
       }
@@ -173,13 +174,14 @@ export function auditRun(R, o) {
   const cloth = pointsIn(o.cloths ?? [], 'cloth'), ropes = pointsIn(o.ropes ?? [], 'rope');
   // (impact[1] frames of a strike: twice as many of the parts' samples (a pose and the halfway one) for each recorded frame)
   const fails = (w, per = 2 * pfps / fps) => w.depth > limit && !(w.depth <= impact[0] && w.frames <= per * impact[1] + 1);
+  const pt = p => (p ? p.map(v => +v.toFixed(5)) : null);
   const rows = (m, per) => [...m.entries()].filter(([, w]) => w.depth > limit * 0.5).sort((a, b) => b[1].depth - a[1].depth).slice(0, 40)
-    .map(([k, w]) => ({ pair: k, depth: +w.depth.toFixed(5), at: +w.t.toFixed(3), from: +w.first.toFixed(3), to: +w.last.toFixed(3), fails: fails(w, per) }));
+    .map(([k, w]) => ({ pair: k, depth: +w.depth.toFixed(5), at: +w.t.toFixed(3), point: pt(w.point), from: +w.first.toFixed(3), to: +w.last.toFixed(3), fails: fails(w, per) }));
   const bad = [...[...worst.values()].filter(w => fails(w)), ...[...cloth.values(), ...ropes.values()].filter(w => fails(w, 2))];
   const deepest = [...worst.entries(), ...cloth.entries(), ...ropes.entries()].sort((a, b) => b[1].depth - a[1].depth)[0];
   return {
     ok: bad.length === 0 ? 1 : 0, limit, impact, failing: bad.length,
-    worst: deepest ? { pair: deepest[0], depth: +deepest[1].depth.toFixed(5), at: +deepest[1].t.toFixed(3) } : null,
+    worst: deepest ? { pair: deepest[0], depth: +deepest[1].depth.toFixed(5), at: +deepest[1].t.toFixed(3), point: pt(deepest[1].point) } : null,
     parts: rows(worst), cloth: rows(cloth, 2), ropes: rows(ropes, 2), poses: times.length,
   };
 }

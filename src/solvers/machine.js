@@ -19,7 +19,8 @@
 //   stand along the body's y), material, density, mass (kg: this shape's, whatever its volume), sensor, name }] }]
 //   joints: [{ name, kind: 'hinge' | 'slider' | 'ball' | 'weld' | 'spring', a, b (a body, or omitted: the world), at: [x, y, z]
 //     (the world point the joint is at, at the start), axis: [x, y, z] (world, at the start), limits: [lo, hi] (degrees for
-//     hinges, metres for sliders, from the starting pose), motor: { speed, force } | { target, stiffness, damping },
+//     hinges, metres for sliders, from the starting pose), motor: { speed (degrees a second for a hinge, not radians; m/s for
+//     a slider), force } | { target (degrees, m), stiffness, damping },
 //     friction (N m for a hinge, N for a slider: Coulomb friction in the joint), damping (viscous, N m s per radian: a
 //     governor's fly; for springs, the spring's), rest, stiffness }]
 //   ropes: [{ name, ends: [end, end], over: [[x, y, z], ...] (fixed pulley points it runs over), length (default: as laid at
@@ -370,14 +371,19 @@ export function createMachine(R, spec, opts = {}) {
   const getRope = (name, what) => { const r = ropeByName.get(name); if (!r) fail(`${what ?? 'A rule'} names a rope '${name}' the machine does not have.`, `Ropes: ${[...ropeByName.keys()].join(', ')}.`); return r; };
 
   // gears and racks: ratios held at the velocity level each step, with the turn's drift corrected
+  // (a gear or rack names bodies; a joint's name there is a common slip, and the error says which bodies that joint joins)
+  const meshBody = (name, what) => {
+    if (!byName.has(name) && jointByName.has(name)) { const j = jointByName.get(name); fail(`${what} names '${name}', which is a joint, where a body goes: it joins ${j.A.name}${j.B ? ` and ${j.B.name}` : ' to the world'}.`, `Name the body that turns${j.B ? '' : ` ('${j.A.name}')`}; bodies: ${[...byName.keys()].slice(0, 40).join(', ')}.`); }
+    return getBody(name, what);
+  };
   const gears = (spec.gears ?? []).map(g => {
-    const A = getBody(g.a, `Gear '${g.name}'`), B = getBody(g.b, `Gear '${g.name}'`);
+    const A = meshBody(g.a, `Gear '${g.name}'`), B = meshBody(g.b, `Gear '${g.name}'`);
     const ja = joints.find(j => j.A === A && j.kind === 'hinge'), jb = joints.find(j => j.A === B && j.kind === 'hinge');
     const na = vnorm(g.axisA ?? ja?.axis ?? [0, 0, 1]), nb = vnorm(g.axisB ?? jb?.axis ?? na);
     return { name: g.name, A, B, na, nb, ratio: g.ratio ?? -1, ta: trackTurn(A, na), tb: trackTurn(B, nb), off: 0 };
   });
   const racks = (spec.racks ?? []).map(g => {
-    const A = getBody(g.gear, `Rack '${g.name}'`), B = getBody(g.rack, `Rack '${g.name}'`), jg = joints.find(j => j.A === A && j.kind === 'hinge');
+    const A = meshBody(g.gear, `Rack '${g.name}'`), B = meshBody(g.rack, `Rack '${g.name}'`), jg = joints.find(j => j.A === A && j.kind === 'hinge');
     return { name: g.name, A, B, n: vnorm(g.gearAxis ?? jg?.axis ?? [0, 0, 1]), d: vnorm(g.axis ?? [1, 0, 0]), r: g.radius ?? 0.02, sign: g.sign ?? 1, ta: trackTurn(A, vnorm(g.gearAxis ?? jg?.axis ?? [0, 0, 1])), x0: B.p0 };
   });
 
@@ -469,7 +475,34 @@ export function createMachine(R, spec, opts = {}) {
   }
   const list = x => (Array.isArray(x) ? x : [x]);
   const setKind = (e, kind) => { e.rb.setBodyType(kind === 'dynamic' ? R.RigidBodyType.Dynamic : kind === 'fixed' ? R.RigidBodyType.Fixed : R.RigidBodyType.KinematicPositionBased, true); e.kind = kind; };
+  // ---------------------------------------------------------------- waking what is acted on (spec.wakeOnRule)
+  // A body a rule acts on (or a fuse burning through a rope it hangs on, or a coupling starting with it) wakes, and with it
+  // everything attached to it through joints, motors, gears, racks and ropes: a part that only moves late in a run, asleep
+  // since the start, needs no canSleep: false.
+  function wakeAttached(start) {
+    const seen = new Set(), queue = start.filter(Boolean);
+    while (queue.length) {
+      const e = queue.pop(); if (seen.has(e)) continue; seen.add(e);
+      if (e.rb.isDynamic()) e.rb.wakeUp();
+      for (const j of joints) if (j.alive) { if (j.A === e && j.B) queue.push(j.B); if (j.B === e) queue.push(j.A); }
+      for (const g of [...gears, ...racks]) { if (g.A === e) queue.push(g.B); if (g.B === e) queue.push(g.A); }
+      for (const r of ropes) if (r.ends.some(x => x.body === e)) for (const x of r.ends) if (x.body) queue.push(x.body);
+    }
+  }
+  const actedOn = a => {
+    const out = [], J = name => { const j = getJoint(name); out.push(j.A, j.B); };
+    for (const k of ['release', 'fix', 'wake']) if (a[k]) for (const n of list(a[k])) out.push(getBody(n));
+    for (const k of ['move', 'impulse', 'load']) if (a[k]?.body) out.push(getBody(a[k].body));
+    if (a.motor) J(a.motor.joint);
+    if (a.unlock) J(a.unlock);
+    if (a.cut) for (const n of list(a.cut)) { const r = ropeByName.get(n); if (r) for (const x of r.ends) out.push(x.body); else if (jointByName.has(n)) J(n); }
+    return out;
+  };
   function act(a, rule) {
+    act0(a, rule);
+    if (spec.wakeOnRule) wakeAttached(actedOn(a));
+  }
+  function act0(a, rule) {
     if (a.release) for (const n of list(a.release)) { const e = getBody(n); setKind(e, 'dynamic'); e.rb.wakeUp(); log('release', { body: n, rule }); }
     else if (a.fix) for (const n of list(a.fix)) { setKind(getBody(n), 'fixed'); log('fix', { body: n, rule }); }
     else if (a.wake) for (const n of list(a.wake)) getBody(n).rb.wakeUp();
@@ -599,7 +632,7 @@ export function createMachine(R, spec, opts = {}) {
       if (f.state === 'cold') {
         f.T = Math.max(293, f.T + rateT * dt); f.peak = Math.max(f.peak, f.T);
         if (f.T >= f.m.ignite) { f.state = 'lit'; f.litAt = time; log('lit', { fuse: f.name, at: p }); }
-      } else if (time >= f.litAt + f.burn) { f.state = 'parted'; f.partedAt = time; cut(f.rope.name, `fuse:${f.name}`); log('parted', { fuse: f.name, at: p }); }
+      } else if (time >= f.litAt + f.burn) { f.state = 'parted'; f.partedAt = time; cut(f.rope.name, `fuse:${f.name}`); if (spec.wakeOnRule) wakeAttached(f.rope.ends.map(x => x.body)); log('parted', { fuse: f.name, at: p }); }
     }
   }
   // The air's back-pressure on the closing boards (p = rho u0^2 / 2 times a loss factor, over the board: a torque p W L^2 / 2
@@ -790,11 +823,10 @@ export function createMachine(R, spec, opts = {}) {
     }
     return moved;
   }
-  const pieceEvery = Math.max(1, Math.round(rate / 240));
   function pieceContacts() {
-    if (step % pieceEvery) return;
-    // (a few passes, each from where the last left the pieces: one wedged between two things is moved out of both)
-    for (let pass = 0; pass < 3; pass++) { const units = pieceUnits(); if (!units.length || !piecePass(units)) break; }
+    // (every step, a few passes, each from where the last left the pieces: a piece lying under another, or between two
+    // things, is moved out of both)
+    for (let pass = 0; pass < 6; pass++) { const units = pieceUnits(); if (!units.length || !piecePass(units)) break; }
   }
   function updateKinematic() {
     for (let i = kinematicMoves.length - 1; i >= 0; i--) {
@@ -911,6 +943,8 @@ export function createMachine(R, spec, opts = {}) {
     // (one load per source: a body pushed by water and pulled by cloth keeps both)
     setLoad(name, L, source = 'load') { const e = getBody(name); let m = loads.get(e); if (!m) loads.set(e, m = new Map()); if (!L) m.delete(source); else { m.set(source, L); const mag = Math.hypot(...(L.force ?? [0, 0, 0]), ...(L.torque ?? [0, 0, 0]), ...(L.forceAt ?? [0, 0, 0])); if (mag > 1e-6 && e.rb.isSleeping()) e.rb.wakeUp(); } },
     log, act: (a, why = 'call') => act(a, why),
+    // (wake these bodies and everything attached to them: what a coupling starting with them does at wakeOnRule)
+    wakeAttached: names => wakeAttached(names.map(n => getBody(n))),
     step: stepOnce,
     run(seconds, onFrame = null, fps = 60) {
       const n = Math.round(seconds * rate), every = Math.max(1, Math.round(rate / fps));

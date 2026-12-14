@@ -325,8 +325,11 @@ with `daedala guide 5`). This skill is the short version; where they differ, the
   mass, collide), and draw the page from them with `daedala/solvers/machine-drawn`'s `drawnGeometry(piece)` and
   `pieceQuat(piece)` (machine.json keeps each body's `draw`): the colliders are made from the same pieces. Cloth and ropes
   collide with the bodies; `rope:<name>` points are a chain of beads (machine.json's `ropes[].beads`, `cutBead`). Read
-  `detail.machine.penetration` after a run (the worst overlaps of parts, cloth, ropes and particles); declare parts made to
-  touch in `joined: [{ a, b, why }]`.
+  `detail.machine.penetration` after a run (the worst overlaps of parts, cloth, ropes and particles, each with `point`, the
+  world point of its deepest overlap: frame a camera on it); declare parts made to touch in `joined: [{ a, b, why }]`. A
+  body a rule acts on wakes with what is attached to it (`wakeOnRule`): leave out `canSleep: false` for parts that only
+  move late. A small part that spins fast (a shard) wants `trackFps: 2 * fps`. A hinge motor's `speed` is in degrees a
+  second, not radians.
 - **A replay of a quick moment:** `createDirector({ ..., options: { replays: [{ from, to, at, speed: 0.2, shot, focus }] } })`
   plays `from`..`to` again from another angle once the run reaches `at` (`at(r).replay` is its index there).
 - **A pour drawn as one stream:** `createLiquidSurface(renderer, player, { stretch: 0.016, thin: [0.25, 1.1, 0.4] })` (the

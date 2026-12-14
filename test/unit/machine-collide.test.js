@@ -100,6 +100,10 @@ test('a rope wraps its pulley, sags when slack and dangles in two when cut; the 
     rules: [{ name: 'go', when: { at: 0.01 }, do: [{ move: { body: 'b', by: [-0.005, 0, 0], seconds: 0.05 } }] }] });
   const bad = await run(clash({}));
   assert.equal(bad.penetration.ok, 0); assert.ok(bad.penetration.parts.some(r => r.pair === 'a / b' && r.fails), JSON.stringify(bad.penetration.parts));
+  // (where: the world point of the deepest overlap, inside both boxes, the overlap a slab from x 5 to 20 mm)
+  const row = bad.penetration.parts.find(r => r.pair === 'a / b'), [px, py, pz] = row.point ?? [];
+  assert.ok(px >= 0.005 - 1e-4 && px <= 0.02 + 1e-4 && Math.abs(py - 0.1) <= 0.02 + 1e-4 && Math.abs(pz) <= 0.02 + 1e-4, `point ${JSON.stringify(row.point)}`);
+  assert.deepEqual(bad.penetration.worst.point, row.point, 'the worst pair carries its point too');
   const ok = await run(clash({ joined: [['a', 'b']] }));
   assert.equal(ok.penetration.ok, 1, JSON.stringify(ok.penetration.parts));
 });

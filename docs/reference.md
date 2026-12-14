@@ -126,7 +126,7 @@ another edition (what `daedala project edition --set N --dry-run` uses to compar
 | Edition | What changes |
 |---|---|
 | 1 | Daedala 0.1's defaults |
-| 2 | `machine`: `collideAsDrawn`, `clothContacts`, `ropeContacts`, `contain` true, `ccd: 'auto'`, `audit: { limit: 0.003 }` |
+| 2 | `machine`: `collideAsDrawn`, `clothContacts`, `ropeContacts`, `contain`, `wakeOnRule` true, `ccd: 'auto'`, `audit: { limit: 0.003 }` |
 
 ## Environment variables
 

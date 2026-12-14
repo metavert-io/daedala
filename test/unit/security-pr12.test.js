@@ -11,8 +11,8 @@ import { join } from 'node:path';
 import { gzipSync } from 'node:zlib';
 import { graph, cook } from '../../src/index.js';
 import { createCacheWriter, writeFileExclusive } from '../../src/cache/writer.js';
-import { writeTracks } from '../../src/tracks/writer.js';
-import { loadTracks, tracksFrom } from '../../src/tracks/player.js';
+import { writeTracks, loadTracksIn } from '../../src/tracks/writer.js';
+import { loadTracks, tracksFrom, gunzipBounded } from '../../src/tracks/player.js';
 import { checkTracks, TRACKS_LIMITS } from '../../src/tracks/format.js';
 import { createTimeline, createDirector, TIMELINE_LIMITS } from '../../src/director/index.js';
 import { withRunContext } from '../../src/project/context.js';
@@ -113,6 +113,39 @@ test('a gzip bomb, a too-large binary or a too-large tracks.json is refused, not
   await assert.rejects(loadTracks(loader({ 'tracks.json': json(okManifest()), 'tracks.bin': bomb })), /unpacks to more than/);
   await assert.rejects(loadTracks(loader({ 'tracks.json': json(okManifest()), 'tracks.bin': Buffer.alloc(1 << 20) })), /more than/);
   await assert.rejects(loadTracks({ load: async () => new ArrayBuffer(TRACKS_LIMITS.json + 1) }), /more than/);
+});
+
+// Second audit of PR #12: the three ways a small tracks folder could still make a player allocate far more than its manifest
+// allows.
+test('on Node a gzip bomb stops at its limit inside zlib (maxOutputLength), never in a stream that unpacks a whole chunk first', async () => {
+  const member = gzipSync(Buffer.alloc(1 << 20)), bomb = Buffer.concat(Array.from({ length: 1024 }, () => member));
+  // on Node the stream path must not be taken at all: a stand-in DecompressionStream that refuses proves it
+  const real = globalThis.DecompressionStream;
+  globalThis.DecompressionStream = class { constructor() { throw new Error('the stream path was taken on Node'); } };
+  try {
+    const t0 = Date.now();
+    await assert.rejects(gunzipBounded(bomb, 1 << 20), /unpacks to more than/);
+    assert.ok(Date.now() - t0 < 3000, `refused in ${Date.now() - t0} ms`);
+    assert.equal((await gunzipBounded(member, 1 << 20)).byteLength, 1 << 20);
+  } finally { globalThis.DecompressionStream = real; }
+});
+
+test("loadTracksIn reads a binary only up to what its manifest needs, not the general limit", async () => {
+  const dir = tempDir();
+  writeFileSync(join(dir, 'tracks.json'), JSON.stringify({ ...okManifest(), frames: 1, parts: [{ name: 'a', first: 0, count: 1, offset: 0 }] }));
+  writeFileSync(join(dir, 'tracks.bin'), Buffer.alloc(2 << 20));
+  await assert.rejects(loadTracksIn(dir), /this file may be/);  // the read itself is capped, not just the unpacking
+  // and through a custom loader that ignores its limit, the player itself refuses what came back
+  const big = Buffer.alloc(2 << 20);
+  const tiny = json({ ...okManifest(), frames: 1, parts: [{ name: 'a', first: 0, count: 1, offset: 0 }] });
+  await assert.rejects(loadTracks({ load: async f => { const b = f === 'tracks.json' ? tiny : big; return b.buffer.slice(b.byteOffset, b.byteOffset + b.byteLength); } }), /tracks\.bin is more than/);
+});
+
+test('a manifest with gaps (an entry far out in an otherwise empty binary) is refused, and the binary cap fits the decoded cap', () => {
+  assert.throws(() => checkTracks({ ...okManifest(), frames: 1, parts: [{ name: 'a', first: 0, count: 1, offset: 1 << 20 }] }), /gaps/);
+  assert.throws(() => checkTracks({ ...okManifest(), frames: 1, parts: [{ name: 'a', first: 0, count: 1, offset: TRACKS_LIMITS.bytes - 20 }] }), /gaps/);
+  assert.ok(TRACKS_LIMITS.bytes <= Math.ceil(TRACKS_LIMITS.decoded * 20 / 28), 'packed bytes never exceed what the decoded cap allows');
+  assert.equal(checkTracks(okManifest()), 200);
 });
 
 test('checkTracks caps what entries decode to all together, the number of point sets, and checks every entry', () => {

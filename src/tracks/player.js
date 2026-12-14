@@ -10,28 +10,34 @@
 import { TRACKS_FORMAT, TRACKS_LIMITS, checkTracks, decodeRigid, decodePointFrames } from './format.js';
 export * from './format.js';
 
-// A file as stored, unpacked (when it is gzipped) to at most max bytes: a small gzip file can unpack to gigabytes, so the
-// stream is read a piece at a time and given up as soon as it passes max.
+// A file as stored, unpacked (when it is gzipped) to at most max bytes: a small gzip file can unpack to gigabytes. In Node
+// zlib stops at the limit itself (maxOutputLength). Elsewhere (pages) the packed bytes go into the decompressor 4 KiB at a
+// time, so one step can unpack to only a few MB before the running count is checked, and the output goes into one buffer
+// of max bytes (never a second copy).
+const GZ_SLICE = 4096;
 export async function gunzipBounded(buf, max) {
   const b = new Uint8Array(buf), tooBig = () => new Error(`tracks: the binary unpacks to more than the ${max} bytes its manifest says`);
   if (!(b[0] === 0x1f && b[1] === 0x8b)) { if (b.byteLength > max) throw tooBig(); return b; }
-  if (typeof DecompressionStream !== 'undefined') {
-    const reader = new Blob([b]).stream().pipeThrough(new DecompressionStream('gzip')).getReader(), parts = [];
-    let n = 0;
-    for (;;) {
-      const { done, value } = await reader.read();
-      if (done) break;
-      n += value.byteLength;
-      if (n > max) { await reader.cancel().catch(() => {}); throw tooBig(); }
-      parts.push(value);
-    }
-    const out = new Uint8Array(n);
-    let o = 0;
-    for (const p of parts) { out.set(p, o); o += p.byteLength; }
-    return out;
+  if (typeof process !== 'undefined' && process.versions?.node) {
+    const { gunzipSync } = await import('node:zlib');
+    let out;
+    try { out = gunzipSync(b, { maxOutputLength: Math.max(1, max) }); } catch (e) { if (e?.code === 'ERR_BUFFER_TOO_LARGE' || e instanceof RangeError) throw tooBig(); throw e; }
+    if (out.byteLength > max) throw tooBig();
+    return new Uint8Array(out.buffer, out.byteOffset, out.byteLength);
   }
-  const { gunzipSync } = await import('node:zlib');
-  try { return new Uint8Array(gunzipSync(b, { maxOutputLength: Math.max(1, max) })); } catch (e) { if (e?.code === 'ERR_BUFFER_TOO_LARGE' || e instanceof RangeError) throw tooBig(); throw e; }
+  let at = 0;
+  const source = new ReadableStream({
+    pull(c) { if (at >= b.byteLength) { c.close(); return; } c.enqueue(b.subarray(at, Math.min(at + GZ_SLICE, b.byteLength))); at += GZ_SLICE; },
+  }, { highWaterMark: 0 });
+  const reader = source.pipeThrough(new DecompressionStream('gzip')).getReader(), out = new Uint8Array(max);
+  let n = 0;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    if (n + value.byteLength > max) { await reader.cancel().catch(() => {}); throw tooBig(); }
+    out.set(value, n); n += value.byteLength;
+  }
+  return n === max ? out : out.subarray(0, n);
 }
 
 // A response's body, given up as soon as it passes max bytes (a server may send anything).
@@ -65,7 +71,8 @@ export async function loadTracks(src) {
   if (M?.format !== TRACKS_FORMAT) throw new Error(`not Daedala tracks (format ${JSON.stringify(M?.format)})`);
   // (the manifest checked before its binary is asked for: its name, and how many bytes it may unpack to)
   const need = checkTracks(M);
-  const stored = await load(M.file ?? 'tracks.bin', need + (1 << 16));
+  const cap = need + (1 << 16), stored = await load(M.file ?? 'tracks.bin', cap);
+  if (stored.byteLength > cap) throw new Error(`tracks: ${M.file ?? 'tracks.bin'} is more than ${cap} bytes`);
   const bin = await gunzipBounded(stored, need);
   return tracksFrom(M, bin);
 }

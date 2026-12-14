@@ -11,7 +11,8 @@
 export const TRACKS_FORMAT = 'daedala-tracks', TRACKS_VERSION = 1;
 // What a manifest may ask for (a page may load tracks from elsewhere): checked before anything is fetched or allocated. bytes:
 // the binary, unpacked; decoded: all the parts and point sets together once decoded (float32); json: tracks.json itself.
-export const TRACKS_LIMITS = { frames: 1 << 22, parts: 1 << 16, points: 1 << 22, sets: 1 << 12, bytes: 1 << 30, decoded: 1 << 29, json: 1 << 26 };
+// (bytes is the most the decoded cap allows packed: a rigid frame is 20 bytes packed and 28 decoded, a point 6 and 12)
+export const TRACKS_LIMITS = { frames: 1 << 22, parts: 1 << 16, points: 1 << 22, sets: 1 << 12, bytes: Math.ceil((1 << 29) * 20 / 28), decoded: 1 << 29, json: 1 << 26 };
 // tracks.bin's name in the manifest: one plain file in the tracks folder
 export const TRACKS_FILE = /^[A-Za-z0-9._-]+$/;
 const RIGID = 20;
@@ -79,12 +80,12 @@ export function checkTracks(M, binBytes = Infinity) {
   if (!Array.isArray(M.parts) || M.parts.length > TRACKS_LIMITS.parts) bad('parts');
   if (!Array.isArray(points) || points.length > TRACKS_LIMITS.sets) bad('points');
   const limit = Math.min(binBytes, TRACKS_LIMITS.bytes);
-  let need = 0, decoded = 0;
+  let need = 0, decoded = 0, packed = 0;
   const span = (p, what, frameBytes) => {
     if (!int(p.first, M.frames) || !int(p.count, M.frames) || p.count < 1 || p.first + p.count > M.frames || !int(p.offset, TRACKS_LIMITS.bytes)) bad(what);
     const end = p.offset + p.count * frameBytes;
     if (!(end <= limit)) bad(`${what}: past the end of the binary`);
-    need = Math.max(need, end);
+    need = Math.max(need, end); packed += p.count * frameBytes;
   };
   for (const p of M.parts) {
     if (!p || typeof p !== 'object') bad('a part that is not an object');
@@ -100,6 +101,9 @@ export function checkTracks(M, binBytes = Infinity) {
     decoded += p.count * p.n * 3 * 4;
     if (decoded > TRACKS_LIMITS.decoded) bad(`more than ${TRACKS_LIMITS.decoded} bytes once decoded`);
   }
+  // the writer packs entries end to end from 0, so the bytes they reach are never more than the bytes they hold: a manifest
+  // with gaps (an entry far out in an otherwise empty binary) would make a small file unpack to a huge one
+  if (need > packed) bad(`entries reach ${need} bytes but hold only ${packed} (gaps in the binary)`);
   return need;
 }
 export const RIGID_BYTES = RIGID;

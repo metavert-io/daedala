@@ -43,5 +43,11 @@ export function writeTracks(dir, { fps, frames, parts = [], points = [], meta = 
 }
 
 export function loadTracksIn(dir, { max = TRACKS_LIMITS.bytes } = {}) {
-  return loadTracks({ load: file => { const b = readFileIn(dir, file, { what: 'A tracks file', max: file === 'tracks.json' ? TRACKS_LIMITS.json : max, encoding: null }); if (b === null) throw new Error(`tracks: no ${file} in ${dir}`); return b.buffer.slice(b.byteOffset, b.byteOffset + b.byteLength); } });
+  // each file read only up to what the player says it may be (tracks.json's cap, then what the manifest needs), never more
+  return loadTracks({ load: (file, limit) => {
+    const cap = Math.min(file === 'tracks.json' ? TRACKS_LIMITS.json : max, limit ?? max);
+    const b = readFileIn(dir, file, { what: 'A tracks file', max: cap, encoding: null });
+    if (b === null) throw new Error(`tracks: no ${file} in ${dir}`);
+    return b.byteOffset === 0 && b.byteLength === b.buffer.byteLength ? b.buffer : b.buffer.slice(b.byteOffset, b.byteOffset + b.byteLength);
+  } });
 }

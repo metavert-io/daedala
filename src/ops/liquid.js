@@ -5,6 +5,7 @@ import { Geometry, Field } from '../geo/geometry.js';
 import { fail } from '../errors.js';
 import { meshQuery } from '../geo/query.js';
 import { trapGpuErrors } from '../host/gpu.js';
+import { GEO_LIMITS, plannedFits } from '../geo/limits.js';
 import { solidCells, sdfFromSolid } from './obstacles.js';
 import * as SH from './shapes.js';
 
@@ -120,15 +121,23 @@ const liquid = {
         const q = meshQuery(fillIn), bb = [[Infinity, Infinity, Infinity], [-Infinity, -Infinity, -Infinity]], P = fillIn.P;
         for (let i = 0; i < fillIn.pointCount; i++) for (let c = 0; c < 3; c++) { bb[0][c] = Math.min(bb[0][c], P[i * 3 + c]); bb[1][c] = Math.max(bb[1][c], P[i * 3 + c]); }
         const inside = (x, y, z) => { let n = 0, oy = y; for (let t = 0; t < 64; t++) { const h = q.intersect(x, oy, z, 0, 1e3, 0); if (!h) break; n++; oy = h.y + 1e-5; } return n % 2 === 1; };
-        const pts = [], n = bb[0].map((v, c) => Math.max(1, Math.round((bb[1][c] - v) / spacing)));
+        const n = bb[0].map((v, c) => Math.max(1, Math.round((bb[1][c] - v) / spacing)));
+        // (the points in a typed array, no more than the most particles a liquid may have; only sites inside the box are
+        // tested, the lattice still laid from the mesh's corner, so a mesh inside the box is filled as it always was)
+        const most = s.particles || 16e6, pts = new Float32Array(Math.min(most, n[0] * n[1] * n[2]) * 3);
+        let np = 0;
         // (the lattice over the mesh's bounds, every site tested: no more sites than the largest grid's lattice holds)
         if (!(n[0] * n[1] * n[2] <= 16e6 * PPC)) ctx.fail('too_big', `Filling the first input would test ${n[0] * n[1] * n[2]} lattice sites, more than ${16e6 * PPC}.`, { hint: 'Increase dx, or give a smaller mesh to fill.' });
         let seed = 7; const rnd = () => { seed = (seed * 16807) % 2147483647; return seed / 2147483647 - 0.5; };
         for (let k = 0; k < n[2]; k++) for (let j = 0; j < n[1]; j++) for (let i = 0; i < n[0]; i++) {
           const x = bb[0][0] + (i + 0.5 + rnd() * 0.5) * spacing, y = bb[0][1] + (j + 0.5 + rnd() * 0.5) * spacing, z = bb[0][2] + (k + 0.5 + rnd() * 0.5) * spacing;
-          if (inside(x, y, z) && !(sdf && sdf.distanceAt(x, y, z) < 0)) pts.push(x, y, z);
+          if (x < s.min[0] || x > s.max[0] || y < s.min[1] || y > s.max[1] || z < s.min[2] || z > s.max[2]) continue;
+          if (inside(x, y, z) && !(sdf && sdf.distanceAt(x, y, z) < 0)) {
+            if (np === most) ctx.fail('too_big', `Filling the first input makes more than ${most} particles${s.particles ? ', the capacity given' : ''}.`, { hint: 'Increase dx, or give a smaller mesh to fill.' });
+            pts.set([x, y, z], np * 3); np++;
+          }
         }
-        startP = Float32Array.from(pts);
+        startP = pts.slice(0, np * 3);
       } else {
         startP = Float32Array.from(fillIn.P);
         if (fillIn.points.has('v')) startV = Float32Array.from(fillIn.points.data('v', { type: 'f32', size: 3 }));
@@ -144,13 +153,17 @@ const liquid = {
     // held to it, and the automatic one stays within what one storage buffer may hold, 128 MB of the particles' affine
     // vectors)
     const hard = need;
+    // (what the box must hold: the fills and jets and, at sea, the water it is filled with to the sea's level; need adds room
+    // to spare for the water coming and going)
+    let fillNeed = hard;
     if (Object.keys(s.sea).length) {
       const lv = s.sea.level ?? 0, crest = s.sea.waves ? s.sea.waves.height : 1.5 * (s.sea.ocean?.swell?.height ?? 0) + 0.5, [nx, ny, nz] = dims, top = Math.min(s.max[1], lv + crest);
       let open = 0; for (let k = 0; k < nz; k++) for (let j = 0; j < ny && s.min[1] + (j + 0.5) * s.dx < top; j++) for (let i = 0; i < nx; i++) if (!(solid[i + nx * (j + ny * k)] > 0.5)) open++;
       need += open * PPC * 1.3;
+      fillNeed = hard + open * PPC;
     }
-    let NP = s.particles || Math.min(16e6, Math.max(4096, Math.ceil(Object.keys(s.sea).length ? Math.min(need * 1.25 + 1024, Math.max(hard * 1.25 + 1024, 2.7e6)) : need * 1.25 + 1024)));
-    if ((s.particles ? hard : need) > NP) ctx.fail('setting_range', `The fills and jets need about ${Math.round(need)} particles; the capacity is ${NP}.`, { hint: 'Raise particles, or 0 for automatic.' });
+    let NP = s.particles || Math.min(16e6, Math.max(4096, Math.ceil(need * 1.25 + 1024)));
+    if ((s.particles ? hard : fillNeed) > NP) ctx.fail('setting_range', `The fills and jets need about ${Math.round(s.particles ? hard : fillNeed)} particles; the capacity is ${NP}.`, { hint: s.particles ? 'Raise particles, or 0 for automatic.' : 'Increase dx, or fill less.' });
 
     // bodies: each connected part of the third input, a rounded box in the liquid and a convex body in Rapier
     let world = null, bodyList = [];
@@ -189,18 +202,24 @@ const liquid = {
     }
 
     const gpu = await ctx.gpu();
-    const { createLiquid, liquidCapacity } = await import('../solvers/liquid.js');
+    const { createLiquid, liquidCapacity, liquidValues } = await import('../solvers/liquid.js');
     // (within what the GPU may hold, before anything is allocated: a capacity given or needed past it is refused; the
     // automatic one, its room to spare past it, is held to it)
     const capGpu = liquidCapacity(gpu.device), NF = (NX + 1) * NY * NZ + NX * (NY + 1) * NZ + NX * NY * (NZ + 1);
     if (NF > capGpu.faces) ctx.fail('too_big', `The grid's ${NX} x ${NY} x ${NZ} cells have ${NF} faces; this GPU holds at most ${capGpu.faces} in one buffer (${capGpu.bytes} bytes).`, { hint: 'Increase dx or shrink the box.' });
+    // (and what the particles and the grid hold together within the node's values: the automatic capacity is held to what
+    // is left of them after the grid)
+    const lim = ctx.limits ?? GEO_LIMITS, gridValues = liquidValues({ particles: 0, nx: NX, ny: NY, nz: NZ });
+    if (s.particles || gridValues > lim.values) plannedFits(lim, { values: liquidValues({ particles: s.particles || 0, nx: NX, ny: NY, nz: NZ }) }, "the liquid's particles and grid");
+    else NP = Math.min(NP, Math.floor((lim.values - gridValues) / 21));
+    if (!s.particles && fillNeed > NP) plannedFits(lim, { values: liquidValues({ particles: Math.ceil(fillNeed), nx: NX, ny: NY, nz: NZ }) }, "the liquid's particles and grid");
     if (NP > capGpu.particles) {
-      if (s.particles || hard > capGpu.particles) ctx.fail('too_big', `${s.particles ? `A capacity of ${s.particles} particles` : `The fills and jets need about ${Math.round(hard)} particles, which`} is more than this GPU holds: at most ${capGpu.particles} (${capGpu.bytes} bytes in one buffer, 48 a particle).`, { hint: s.particles ? `Lower particles to ${capGpu.particles} or less, or 0 for automatic.` : 'Increase dx, or fill less.' });
+      if (s.particles || fillNeed > capGpu.particles) ctx.fail('too_big', `${s.particles ? `A capacity of ${s.particles} particles` : `The fills and jets need about ${Math.round(hard)} particles, which`} is more than this GPU holds: at most ${capGpu.particles} (${capGpu.bytes} bytes in one buffer, 48 a particle).`, { hint: s.particles ? `Lower particles to ${capGpu.particles} or less, or 0 for automatic.` : 'Increase dx, or fill less.' });
       NP = capGpu.particles;
     }
     const seaOn = !!Object.keys(s.sea).length, seaSides = seaOn ? (s.sea.sides ?? ['x0', 'x1', 'z0', 'z1']) : [];
     const sides = Object.fromEntries(SIDE_NAMES.map(k => [k, seaSides.includes(k) ? 'flow' : s.sides[k] ?? (k === 'y1' ? 'open' : 'wall')]));
-    const sim = createLiquid(gpu.renderer, { nx: NX, ny: NY, nz: NZ, dx, origin: s.min, particles: NP, perCell: PPC, gravity: s.gravity, density: s.density, transfer: s.transfer, flip: s.flip, pressure: s.pressure, iterations: s.iterations, tolerance: s.tolerance, cycles: s.cycles, viscosity: s.viscosity, correction: s.correction, solid, sdf, sides, maxBodies: bodyList.length, bodyDrag: s.bodyDrag, cfl: s.cfl, minSubsteps: s.substeps, maxSubsteps: Math.max(s.substeps, s.maxSubsteps) });
+    const sim = createLiquid(gpu.renderer, { nx: NX, ny: NY, nz: NZ, dx, origin: s.min, particles: NP, maxValues: lim.values, perCell: PPC, gravity: s.gravity, density: s.density, transfer: s.transfer, flip: s.flip, pressure: s.pressure, iterations: s.iterations, tolerance: s.tolerance, cycles: s.cycles, viscosity: s.viscosity, correction: s.correction, solid, sdf, sides, maxBodies: bodyList.length, bodyDrag: s.bodyDrag, cfl: s.cfl, minSubsteps: s.substeps, maxSubsteps: Math.max(s.substeps, s.maxSubsteps) });
     // the sea: a wave source, the coupling, and what is measured against it
     let seaSrc = null, seaCp = null, seaM = null, groundOf = null, seaFlux = null;
     // (at sea: run this long before the first frame kept, so the box has settled into the waves; the sea's clock then reads
@@ -248,6 +267,8 @@ const liquid = {
       const jets = s.jets.map(j => sim.addJet({ centre: j.at, velocity: j.velocity, radius: j.radius, on: false }));
       await gpu.device.queue.onSubmittedWorkDone();
       volume0 = (await sim.stats()).volume;
+      // (the flux from here, should the run end before measuring begins)
+      if (seaCp) seaM.fluxStart = await seaCp.flux();
       const measure = async t => {
         const [{ pos, vel }, g2, s2] = await Promise.all([sim.readback(), sim.readGrid(), sim.stats()]);
         let vmax = 0; const lo = [Infinity, Infinity, Infinity], hi = [-Infinity, -Infinity, -Infinity];
@@ -440,7 +461,7 @@ const liquid = {
       const tA = S.length ? S[0].t : 0, tB = S.length ? S[S.length - 1].t : 0, first = span(tA, tA + per), last = span(tB - per, tB + 1e-6);
       // (the volumes since measuring began: what came in and went out, and what the box gained; from the particles' counts,
       // so that a box that kept count has net and gained the same number, imbalance 0: fluxBetween)
-      const f1 = await seaCp.flux(), f0 = seaM.flux0 ?? { counts: { inflow: 0, added: 0, removed: 0, left: 0 }, alive: 0 };
+      const f1 = await seaCp.flux(), f0 = seaM.flux0 ?? seaM.fluxStart;
       const fl = seaFlux(f0, f1, Vp), net = fl.net;
       const r = v => +v.toFixed(4);
       return {

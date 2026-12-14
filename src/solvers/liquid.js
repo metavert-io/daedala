@@ -34,6 +34,7 @@ import {
   atomicStore, atomicMax, storageBarrier, floor, round, clamp, max, min, abs, select, length, normalize, dot, cross, hash, sqrt, mix,
   floatBitsToUint, uint,
 } from 'three/tsl';
+import { GEO_LIMITS } from '../geo/limits.js';
 
 const FP = 65536;            // fixed point for the grid's sums (headroom: a face's sums stay below 2^31 / 32)
 const FPF = 64;              // fixed point for forces (N) and torques (N m) on bodies
@@ -51,6 +52,14 @@ const AIR = 0, LIQUID = 1, SOLID = 2;
 export function liquidCapacity(device) {
   const L = device?.limits ?? {}, B = Math.min(L.maxStorageBufferBindingSize ?? 2 ** 27, L.maxBufferSize ?? 2 ** 28);
   return { particles: Math.floor(B / 48), faces: Math.floor(B / 16), bytes: B };
+}
+
+// The numbers one liquid holds in all (each once on the CPU and once on the GPU): 21 a particle (position, velocity, the
+// affine vectors, the free list), about 14 a face (velocities, sums) and 24 a cell (density, type, solid, pressure, the
+// multigrid's levels). One buffer within the device's limit is not enough on a device that allows large ones.
+export function liquidValues({ particles, nx, ny, nz }) {
+  const NC = nx * ny * nz, NF = (nx + 1) * ny * nz + nx * (ny + 1) * nz + nx * ny * (nz + 1);
+  return particles * 21 + NF * 14 + NC * 24;
 }
 
 export function createLiquid(renderer, o) {
@@ -71,6 +80,9 @@ export function createLiquid(renderer, o) {
   const cap = liquidCapacity(renderer?.backend?.device);
   if (!(NP <= cap.particles)) throw new Error(`createLiquid: a capacity of ${NP} particles; this device holds at most ${cap.particles} (${cap.bytes} bytes in one storage buffer, 48 a particle)`);
   if (!(NF <= cap.faces)) throw new Error(`createLiquid: a grid of ${NX} x ${NY} x ${NZ} cells has ${NF} faces; this device holds at most ${cap.faces} (${cap.bytes} bytes in one storage buffer, 16 a face)`);
+  // (and all of it within o.maxValues, GEO_LIMITS.values unless given: about 1 GiB of float32)
+  const want = liquidValues({ particles: NP, nx: NX, ny: NY, nz: NZ }), maxValues = o.maxValues ?? GEO_LIMITS.values;
+  if (!(want <= maxValues)) throw new Error(`createLiquid: ${NP} particles and a ${NX} x ${NY} x ${NZ} grid hold ${want} values; at most ${maxValues} (maxValues)`);
   const apic = (o.transfer ?? 'apic') === 'apic';
   const MAXB = o.maxBodies ?? 0;
   const hasSdf = !!o.sdf;
@@ -919,7 +931,8 @@ export function createLiquid(renderer, o) {
 
   // ---- reading back
   async function readback() {
-    const get = async b => new Float32Array(await renderer.getArrayBufferAsync(b.value));
+    // (before any pass has run the particles are only on the CPU: set by setParticles, nothing on the GPU to read)
+    const get = async b => (touched ? new Float32Array(await renderer.getArrayBufferAsync(b.value)) : Float32Array.from(b.value.array));
     const [pos, vel] = await Promise.all([get(pPos), get(pVel)]);
     return { pos, vel };
   }

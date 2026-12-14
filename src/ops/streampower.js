@@ -5,6 +5,24 @@ import { fail } from '../errors.js';
 import { settle, trapGpuErrors } from '../host/gpu.js';
 import { DIRS } from '../solvers/streampower.js';
 import * as SH from './shapes.js';
+import { plannedFits } from '../geo/limits.js';
+
+// What the stream-power solver allocates for N cells, buffer by buffer, in values (src/solvers/streampower.js
+// createStreamPower, readback): on the CPU the uplift, erodibility and rain it is given (copied) and the outlets (bytes); on
+// the GPU each cell's inputs, ice and sediment state, and the two halves of its outflow and their flood fill (vec4s twice),
+// the routing and the drainage twice (vec2s), the height twice, the sediment twice and what left; read back, all of those
+// once (and the height again) and the six layers it works out from them. It reads back twice: the height of the first is
+// kept.
+function streampowerBuffers(N) {
+  const out = [[N, 'uplift'], [N, 'erodibility'], [N, 'rain'], [N / 4, 'outlets']];
+  for (const what of ['inputs', 'soil', 'ice', "ice's second buffer", 'outflow (first half)', 'outflow (second half)', 'flood fill', "flood fill's second buffer"]) out.push([4 * N, what]);
+  for (const what of ['routing', "routing's second buffer", 'drainage', "drainage's second buffer"]) out.push([2 * N, what]);
+  for (const what of ['height', "height's second buffer", 'sediment', "sediment's second buffer", 'export']) out.push([N, what]);
+  out.push([N, 'height read back'], [2 * N, 'routing read back'], [2 * N, 'drainage read back'], [4 * N, 'soil read back'], [N, 'sediment read back'], [N, 'export read back'], [4 * N, 'ice read back']);
+  for (const what of ['filled surface', 'drainage area', 'ice flux', 'alluvium', 'ice depth', "height's copy", 'earlier height']) out.push([N, what]);
+  out.push([N / 4, 'receivers']);
+  return out;
+}
 
 // Channel diagnostics from a routed surface: drainage area A (m^2), receivers (D8 codes, 8 outlet, -1 none), heights.
 //   slopeArea: least squares of log S = log ks - theta log A over cells with A >= minArea (S to the receiver, S > 0)
@@ -77,11 +95,21 @@ const streampower = {
     const [, f] = pickField(ctx, g, s.field);
     if (!f.layers.has('height')) ctx.fail('missing_layer', "streampower needs the field's 'height' layer.");
     const layer = (what, name) => (f.layers.has(name) ? f.layer(name) : ctx.fail('missing_layer', `${what} names the layer '${name}', which the field does not have.`, { hint: `Layers here: ${[...f.layers.keys()].join(', ')}.` }));
-    const [nx, nz] = f.dims, N = nx * nz, dx = f.dx, area = dx * dx, h0 = Float32Array.from(f.layer('height'));
-    const uplift = f.layers.has(s.upliftLayer) ? Float32Array.from(f.layer(s.upliftLayer)) : new Float32Array(N).fill(s.uplift);
+    const [nx, nz] = f.dims, N = nx * nz, dx = f.dx, area = dx * dx;
+    // what the field comes out with (the layers it has and the ones the run adds) and what the cook holds while it runs (the
+    // solver's buffers on the GPU and read back; the start's height, uplift and outlets; the layers worked out after; the
+    // channels' statistics: each cell's receiver and donors (Int32), its longest path upstream (Float64), a queue and two
+    // lists of pairs in plain arrays), before any is made or the GPU is asked for
+    const adds = ['height', 'area', 'discharge', 'filled', 'lake', 'alluvium', 'erosion', 'ice', 'iceflux'].filter(k => !f.layers.has(k)).length;
+    plannedFits(ctx.limits, { values: (f.layers.size + adds) * N }, `streampower (${f.layers.size + adds} layers of ${nx} x ${nz} cells)`);
+    for (const [v, what] of streampowerBuffers(N)) ctx.reserve(v, `the stream-power solver's ${what} (${nx} x ${nz} cells)`);
+    for (const [v, what] of [[N, 'receivers'], [N, 'donors'], [2 * N, 'longest paths'], [2 * N, 'queue (plain)'], [6 * N, 'slope-area pairs (plain)'], [6 * N, 'length-area pairs (plain)']]) ctx.reserve(v, `the channels' ${what}`);
+    const cellLayer = (what, Type = Float32Array) => ctx.alloc(Type, N, `streampower's ${what}`);
+    const h0 = cellLayer('starting height'); h0.set(f.layer('height'));
+    const uplift = cellLayer('uplift'); if (f.layers.has(s.upliftLayer)) uplift.set(f.layer(s.upliftLayer)); else uplift.fill(s.uplift);
     let outlet = null;
-    if (s.outlets === 'layer') outlet = Uint8Array.from(layer('outletLayer', s.outletLayer || '(none)'), v => (v > 0.5 ? 1 : 0));
-    else if (s.outlets === 'sea') outlet = new Uint8Array(N);
+    if (s.outlets === 'layer') { const L = layer('outletLayer', s.outletLayer || '(none)'); outlet = cellLayer('outlets', Uint8Array); for (let i = 0; i < N; i++) outlet[i] = L[i] > 0.5 ? 1 : 0; }
+    else if (s.outlets === 'sea') outlet = cellLayer('outlets', Uint8Array);
     const gpu = await ctx.gpu();
     const { createStreamPower } = await import('../solvers/streampower.js');
     const sp = createStreamPower(gpu.renderer, { nx, nz, dx, height: h0, uplift, outlet, erodibility: s.erodibilityLayer ? layer('erodibilityLayer', s.erodibilityLayer) : null, rain: s.rainLayer ? layer('rainLayer', s.rainLayer) : null, sea: s.seaLevel, K: s.K, m: s.m, G: s.G, kd: s.kd, kdSea: s.kdSea, talus: s.talus, Acrit: s.Acrit, lateral: Object.keys(s.lateral).length ? s.lateral : undefined, ice: Object.keys(s.ice).length ? s.ice : undefined });
@@ -96,7 +124,7 @@ const streampower = {
     });
     const isOutlet = i => (outlet ? outlet[i] : (i % nx === 0 || i % nx === nx - 1 || i < nx || i >= N - nx));
     let v0 = 0, v1 = 0, upl = 0, change = 0, umean = 0, uc = 0;
-    const erosion = new Float32Array(N), lake = new Float32Array(N), discharge = new Float32Array(N);
+    const erosion = cellLayer('erosion layer'), lake = cellLayer('lake layer'), discharge = cellLayer('discharge layer');
     for (let i = 0; i < N; i++) {
       if (!Number.isFinite(r.height[i])) ctx.fail('sim_diverged', `The landscape became ${r.height[i]} at cell ${i}.`, { hint: 'Lower K or dt.' });
       v0 += h0[i]; v1 += r.height[i];

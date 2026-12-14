@@ -54,12 +54,23 @@ const rigid = {
     const R = await getRapier();
     const n = src.pointCount, P = src.P;
     if (!n) return src.clone();
+    if (s.bakeFps && s.fps % s.bakeFps) ctx.fail('setting_range', `bakeFps (${s.bakeFps}) must divide fps (${s.fps}).`);
+    // what the node comes out with (the input's attributes, the points' v, and the frames it records, every point's position
+    // in each) and what it holds while it cooks (the pieces: each point's piece and the pieces' points about their centres,
+    // in plain arrays and typed ones; their colliders, a hull's points copied and in the physics engine, with a body each;
+    // the frames as they are made and once more joined into one), before any is made or the world is started
+    const steps = Math.round(s.seconds * s.fps), every = s.bakeFps ? s.fps / s.bakeFps : 0, nf = every ? Math.floor(steps / every) + 1 : 0;
+    let held = 0; for (const t of [src.points, src.verts, src.prims]) for (const a of t.map.values()) held += a.data.length;
+    plannedFits(ctx.limits, { values: held + (src.points.has('v') ? 0 : 3 * n) + (nf ? nf * n * 3 + nf : 0) }, `rigid (${n} points${nf ? `, ${nf} frames of them` : ''})`);
+    if (nf) { ctx.reserve(nf * n * 3, `the frames (${nf} of ${n} points)`); ctx.reserve(nf * n * 3, 'the frames joined'); }
+    if (!s.piece) ctx.reserve(2 * n, "the connected parts' arrays");
+    ctx.reserve(2 * n, "the points' pieces (plain arrays)");
+    for (const what of ["the pieces' points about their centres", "the hulls' points", "the hulls' points in the physics engine"]) ctx.reserve(3 * n, what);
     let pid;
     if (s.piece) {
       if (!src.points.has(s.piece)) ctx.fail('missing_attribute', `rigid groups points into pieces by '${s.piece}', which the input does not have.`, { hint: `Point attributes here: ${src.points.names().join(', ')}. Leave piece empty to use each connected part.` });
       pid = src.points.data(s.piece);
     } else pid = connectedParts(src);
-    if (s.bakeFps && s.fps % s.bakeFps) ctx.fail('setting_range', `bakeFps (${s.bakeFps}) must divide fps (${s.fps}).`);
 
     // pieces: their points, centroid and size
     const groups = new Map();
@@ -74,11 +85,17 @@ const rigid = {
       return { idx, c: [cx, cy, cz], local, r };
     });
     const sizes = pieces.map(p => 2 * p.r).sort((a, b) => a - b), size = s.size || sizes[Math.floor(sizes.length / 2)] || 1;
+    // (a body, a collider and their bookkeeping in the physics engine for each piece: some 64 values)
+    ctx.reserve(64 * pieces.length, `the pieces' bodies (${pieces.length} pieces)`);
 
     // the world (src/solvers/rigid.js, shared with pages): static colliders, then the pieces, glued as the glue attribute says
     const world = createRigidWorld(R, { gravity: s.gravity, size, dt: 1 / (s.fps * s.substeps), friction: s.friction, restitution: s.restitution, linearDamping: s.linearDamping, angularDamping: s.angularDamping, gap: s.gap, glueStrength: s.glue && s.glueStrength > 0 ? s.glueStrength : 0 });
     if (statics?.primCount) {
-      const { tri } = triangulate(statics), V = Float32Array.from(statics.P), I = new Uint32Array(tri.length);
+      // (the colliders' triangles, their points and corners, here and in the physics engine)
+      const { tri } = triangulate(statics);
+      ctx.reserve(tri.length * 4 / 3, "the colliders' triangles");
+      for (const what of ['', ' in the physics engine']) { ctx.reserve(3 * statics.pointCount, `the colliders' points${what}`); ctx.reserve(tri.length, `the colliders' corners${what}`); }
+      const V = Float32Array.from(statics.P), I = new Uint32Array(tri.length);
       for (let k = 0; k < tri.length; k++) I[k] = statics.vertPoint[tri[k]];
       try { world.addStatic(V, I); } catch (e) { ctx.fail('bad_geometry', e.message); }
     }
@@ -138,9 +155,7 @@ const rigid = {
         });
       });
     };
-    const steps = Math.round(s.seconds * s.fps), every = s.bakeFps ? s.fps / s.bakeFps : 0, frames = [], times = [];
-    // (the frames it records, every point's position in each, held to the node's limits before the run)
-    if (every) { const nf = Math.floor(steps / every) + 1; plannedFits(ctx.limits, { values: nf * (n) * 3 + nf }, `rigid (${nf} frames of ${n} points)`); }
+    const frames = [], times = [];
     if (every) { frames.push(Float32Array.from(P)); times.push(0); }
     for (let k = 1; k <= steps; k++) {
       for (let j = 0; j < s.substeps; j++) world.step();

@@ -4,6 +4,17 @@
 import { Geometry } from '../geo/geometry.js';
 import { pickField, sampler } from './code.js';
 import { createLightning, strikeDistance } from '../solvers/lightning.js';
+import { plannedFits } from '../geo/limits.js';
+
+// What one bolt holds while it is solved, buffer by buffer, in values (src/solvers/lightning.js createLightning and its
+// grower, for a lattice of nx x ny x nz sites): the potential (Float64) and kind (a byte) of every site and the ground per
+// column; the leader's sites, at most one a step and at most its maxSteps (40 ny + 4000) steps: five plain arrays and a map
+// entry each, fourteen values a site at 8 bytes an element; the candidates next to them, at most 26 a site and at most every
+// site of the lattice: their typed arrays, which double as they grow, and a map entry, twenty values each.
+function boltBuffers(nx, ny, nz) {
+  const sites = nx * ny * nz, steps = 40 * ny + 4000;
+  return [[2 * sites, 'potential'], [sites / 4, "sites' kinds"], [nx * nz, 'ground'], [14 * steps, "leader's sites"], [20 * Math.min(sites, 26 * steps), "leader's candidates"]];
+}
 
 const lightning = {
   name: 'lightning', version: 1, category: 'simulate',
@@ -53,6 +64,9 @@ const lightning = {
     const y0 = Math.floor((low - s.cell) / s.cell) * s.cell;
     const cells = Math.ceil((x1 - x0) / s.cell + 1) * Math.ceil((z1 - z0) / s.cell + 1) * Math.ceil((s.cloudHeight - y0) / s.cell + 1);
     if (cells > 32e6) ctx.fail('too_big', `The box would have ${(cells / 1e6).toFixed(1)} million cells.`, { hint: 'Use a larger cell, a smaller extent or a lower cloudHeight.' });
+    // what a bolt holds while it is solved (one at a time), on the solver's lattice, before the first is made
+    const lattice = [x1 - x0, s.cloudHeight - y0, z1 - z0].map(d => Math.floor(d / s.cell + 1e-9) + 1);
+    for (const [v, what] of boltBuffers(...lattice)) ctx.reserve(v, `a bolt's ${what} (a lattice of ${lattice.join(' x ')} sites)`);
 
     // grounded objects
     const conductors = [];
@@ -78,6 +92,10 @@ const lightning = {
         r = createLightning({ cloud: { y: s.cloudHeight, center: s.center, radius: s.radius }, groundAt, conductors, bounds: { min: [x0, y0, z0], max: [x1, s.cloudHeight, z1] }, cell: s.cell, eta: s.eta, threshold: s.threshold, current: s.current, segment: s.segment, seed: s.seed + b });
       } catch (e) { ctx.fail('lightning_failed', e.message); }
       const base = P.length / 3, n = r.points.length / 3, cn = r.strike.conductor >= 0 ? conductors[r.strike.conductor].index : -1;
+      // (the bolts' points so far with this one's, ten numbers each, held to the node's limits before they are kept: in plain
+      // arrays until the end, eight bytes a number, with one corner each in the polylines)
+      plannedFits(ctx.limits, { points: base + n, values: 10 * (base + n) }, `lightning (${base + n} points in ${b + 1} bolts)`);
+      ctx.reserve(22 * n, `bolt ${b}'s points (plain arrays)`);
       for (let i = 0; i < n; i++) {
         P.push(r.points[i * 3], r.points[i * 3 + 1], r.points[i * 3 + 2]);
         width.push(r.width[i]); main.push(r.main[i]); order.push(r.order[i]); parent.push(r.parent[i] >= 0 ? r.parent[i] + base : -1); time.push(r.time[i]); bolt.push(b);
@@ -96,6 +114,10 @@ const lightning = {
       if (cn >= 0) struck[cn]++;
       if (!first) first = { r, cn };
     }
+    // (and the polylines, with three numbers each, before the result is made from them)
+    let corners = 0; for (const ids of polys) corners += ids.length;
+    plannedFits(ctx.limits, { prims: polys.length, vertices: corners, values: 10 * (P.length / 3) + 3 * polys.length }, `lightning (${polys.length} polylines)`);
+    ctx.reserve(10 * (P.length / 3) + 3 * polys.length, "the result's attributes"); ctx.reserve(corners + 2 * polys.length, "the result's polylines");
     const g = Geometry.fromPositions(Float32Array.from(P));
     g.points.set('width', 'f32', 1, Float32Array.from(width));
     g.points.set('main', 'i32', 1, Int32Array.from(main));

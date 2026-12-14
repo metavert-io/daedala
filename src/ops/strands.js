@@ -3,7 +3,7 @@
 import { Geometry } from '../geo/geometry.js';
 import { fail } from '../errors.js';
 import { trapGpuErrors } from '../host/gpu.js';
-import { plannedFits, plannedWork } from '../geo/limits.js';
+import { nodeMemory, plannedFits, plannedWork } from '../geo/limits.js';
 
 // what one frame's read back from the GPU costs, in terms of the record's search (geo/limits.js WORK_LIMITS.strandsRecord)
 const RECORD_READ = 1 << 15;
@@ -21,6 +21,13 @@ export function tipSearch(frames, fps) {
 export function recordWork(frames, fps) {
   const q = tipSearch(frames, fps);
   return { units: q.terms + RECORD_READ * frames, product: `terms (${q.half} frames x ${q.freqs} frequencies in its search, and ${frames} frames read back x ${RECORD_READ})` };
+}
+// The work a run does (geo/limits.js WORK_LIMITS.strands), in node steps: every node of every strand, each substep of every
+// frame and the two steps after them that measure how it moves; a small bed counts as STEP_FLOOR nodes (each substep is a
+// dispatch on the GPU, which takes about as long as a pass over that many nodes, however few it moves). { units, product }
+const STEP_FLOOR = 1 << 16;
+export function strandsWork(nodes, frames, substeps) {
+  return { units: Math.max(nodes, STEP_FLOOR) * (frames * substeps + 2), product: `node steps (${nodes} nodes${nodes < STEP_FLOOR ? `, counted as ${STEP_FLOOR},` : ''} x (${frames} frames x ${substeps} substeps + 2))` };
 }
 
 const strands = {
@@ -64,12 +71,17 @@ const strands = {
   cook: async (ctx, [src, groundGeo, solid], s) => {
     const n = src.pointCount; if (!n) ctx.fail('nothing_to_simulate', 'No root points.');
     // what it makes, counted before anything is made or the GPU is asked for: a chain of `nodes` from every root (P and
-    // strand each, one polyline a root). (record's series, the tips' mean every frame, is at most seconds x fps: 3.6 million.)
+    // strand each, one polyline a root)
     const M = s.nodes, steps = Math.round(s.seconds * s.fps);
     plannedFits(ctx.limits, { points: n * M, prims: n, vertices: n * M, values: 4 * n * M }, `strands (${n} roots of ${M} nodes)`);
     // record: the series' search for its period, over the second half of the frames (tipSearch: the terms it sums), and
     // the frames read back from the GPU to make the series (RECORD_READ terms' worth each), counted before the run
     if (s.record) { const work = recordWork(steps, s.fps); plannedWork(ctx.limits, 'strandsRecord', work.units, { where: 'strands\' record', product: work.product, ask: 'Fewer seconds or frames per second, or record: false' }); }
+    // the run: every node, each substep (strandsWork), held to its budget before the GPU is asked for
+    const work = strandsWork(n * M, steps, s.substeps);
+    plannedWork(ctx.limits, 'strands', work.units, { where: 'strands', product: work.product, ask: 'Fewer roots or nodes, fewer seconds or frames per second, or fewer substeps' });
+    // record's series, the tips' mean every frame (three numbers), in a typed array counted with what the node holds
+    const series = s.record ? (ctx.alloc ? ctx : nodeMemory(ctx.limits, 'strands')).alloc(Float32Array, 3 * steps, "record's series (the tips' mean every frame)") : null;
     const P = src.P, dirA = src.points.has('dir') ? src.points.data('dir') : null, lenA = src.points.has('length') ? src.points.data('length') : null;
     const dirs = new Float32Array(n * 3), lengths = new Float32Array(n);
     for (let i = 0; i < n; i++) { if (dirA) dirs.set([dirA[i * 3], dirA[i * 3 + 1], dirA[i * 3 + 2]], i * 3); else dirs[i * 3 + 1] = 1; lengths[i] = lenA ? lenA[i] : s.length; }
@@ -97,11 +109,10 @@ const strands = {
       level: () => lv, flow: () => T.vec3(...s.flow), wind: () => T.vec3(...s.wind), ground });
     const h = 1 / (s.fps * s.substeps);
     let out, speed = 0, accel = 0;
-    const series = [];
     await trapGpuErrors(gpu, 'the strand solver', async () => {
       for (let k = 0; k < steps; k++) {
         for (let j = 0; j < s.substeps; j++) { lv.value = levelAt((k * s.substeps + j + 1) * h); sim.step(h); }
-        if (s.record) { sim.recordTips(); series.push(Array.from(new Float32Array(await gpu.renderer.getArrayBufferAsync(sim.tips.value)).slice(0, 3))); }
+        if (s.record) { sim.recordTips(); series.set(new Float32Array(await gpu.renderer.getArrayBufferAsync(sim.tips.value)).subarray(0, 3), 3 * k); }
         else if (k % 30 === 29) await gpu.device.queue.onSubmittedWorkDone();
       }
       out = await sim.readback();
@@ -118,12 +129,14 @@ const strands = {
     const g = Geometry.fromPositions(pts); g.setPolys(polys, false); g.points.set('strand', 'i32', 1, strand);
     let tipRise = 0; for (let i = 0; i < n; i++) tipRise += pts[(i * M + M - 1) * 3 + 1] - P[i * 3 + 1];
     g.detail.strands = { strands: n, nodes: M, seconds: steps / s.fps, meanTipRise: tipRise / n, meanSpeed: speed, meanAccel: accel };
-    if (s.record && series.length > 8) {
+    if (s.record && steps > 8) {
       // over the second half: each axis's mean and spread, and the period of the axis that swings most (a direct Fourier sum)
-      const half = series.slice(Math.floor(series.length / 2)), m = [0, 1, 2].map(c => half.reduce((a, v) => a + v[c], 0) / half.length);
-      const sd = [0, 1, 2].map(c => Math.sqrt(half.reduce((a, v) => a + (v[c] - m[c]) ** 2, 0) / half.length)), c = sd.indexOf(Math.max(...sd)), dur = half.length / s.fps;
+      const h0 = Math.floor(steps / 2), nh = steps - h0, at = (t, c) => series[(h0 + t) * 3 + c];
+      const sum = f => { let a = 0; for (let t = 0; t < nh; t++) a += f(t); return a; };
+      const m = [0, 1, 2].map(c => sum(t => at(t, c)) / nh);
+      const sd = [0, 1, 2].map(c => Math.sqrt(sum(t => (at(t, c) - m[c]) ** 2) / nh)), c = sd.indexOf(Math.max(...sd)), dur = nh / s.fps;
       let best = 0, peak = 0;
-      for (let f = 1 / dur; f <= s.fps / 4; f += 1 / (8 * dur)) { let re = 0, im = 0; half.forEach((v, t) => { const ph = 2 * Math.PI * f * t / s.fps; re += (v[c] - m[c]) * Math.cos(ph); im += (v[c] - m[c]) * Math.sin(ph); }); const a = Math.hypot(re, im); if (a > peak) { peak = a; best = f; } }
+      for (let f = 1 / dur; f <= s.fps / 4; f += 1 / (8 * dur)) { let re = 0, im = 0; for (let t = 0; t < nh; t++) { const ph = 2 * Math.PI * f * t / s.fps; re += (at(t, c) - m[c]) * Math.cos(ph); im += (at(t, c) - m[c]) * Math.sin(ph); } const a = Math.hypot(re, im); if (a > peak) { peak = a; best = f; } }
       g.detail.strands.tips = { mean: m, spread: sd, axis: 'xyz'[c], period: best > 0 ? 1 / best : null };
     }
     return g;

@@ -6,6 +6,7 @@ import { isotropic, marchingTets } from '../geo/remesh.js';
 import { nearestTo, hausdorff } from '../geo/nearest.js';
 import { smoothMesh } from '../geo/trimesh.js';
 import { cornerNormals } from '../geo/bevel.js';
+import { GEO_LIMITS, plannedFits } from '../geo/limits.js';
 import sdfOps from './sdf.js';
 
 const sdfOp = sdfOps.find(o => o.name === 'sdf');
@@ -37,10 +38,19 @@ const remesh = {
     const E = meshEdges(src), { tri } = polyTriangles(src, E);
     if (!tri.length) ctx.fail('bad_input', 'remesh needs closed polygons.');
     const P0 = Float64Array.from(src.P), T0 = Int32Array.from(tri, v => src.vertPoint[v]);
+    const limits = ctx.limits ?? GEO_LIMITS;
+    // the triangles even edges of L make of this surface, held to the node's limits before the passes start: each about an
+    // equilateral triangle of side L, 0.43 L^2 of the area (and half as many points, three corners each with a normal); the
+    // passes themselves stop at the limits (isotropic)
+    const planned = (P, T, L) => {
+      const tris = Math.ceil(surfaceArea(P, T) / (Math.sqrt(3) / 4 * L * L));
+      if (tris > 0) plannedFits(limits, { points: tris / 2, prims: tris, vertices: 3 * tris, values: 3 * tris / 2 + 9 * tris }, `remesh (about ${tris} triangles at edges of ${+L.toPrecision(4)} m)`);
+    };
     let res, L, voxel = null;
     if (s.mode === 'isotropic') {
       L = s.edgeLength > 0 ? s.edgeLength : meanEdge(P0, T0);
-      res = isotropic(P0, T0, { L, iterations: s.iterations, featureAngle: s.featureAngle });
+      if (s.iterations > 0) planned(P0, T0, L);
+      res = isotropic(P0, T0, { L, iterations: s.iterations, featureAngle: s.featureAngle, limits });
     } else {
       let mn = [Infinity, Infinity, Infinity], mx = [-Infinity, -Infinity, -Infinity];
       for (let i = 0; i < P0.length; i += 3) for (let c = 0; c < 3; c++) { mn[c] = Math.min(mn[c], P0[i + c]); mx[c] = Math.max(mx[c], P0[i + c]); }
@@ -50,12 +60,13 @@ const remesh = {
       // parity over one mesh would take a point inside two pieces for outside)
       const pieces = components(src);
       const vol = sdfOp.cook(ctx, pieces.length <= 32 ? pieces : [src], { dx, box: [mn.map(v => v - pad), mx.map(v => v + pad)], padding: -1, band: 2, sweeps: 1, sign: 'parity', normalsBand: -1, resample: 0.5, name: 'sdf' });
-      const mt = marchingTets(vol.fields.get('sdf'), 'sdf', s.offset);
+      const mt = marchingTets(vol.fields.get('sdf'), 'sdf', s.offset, limits);
       if (!mt.T.length) ctx.fail('empty_surface', 'The volume has no surface (nothing inside, or the offset shrank it away).', { hint: 'Check the input is closed, or use a smaller negative offset.' });
       const Pm = Array.from(mt.P);
       smoothMesh(Pm, Array.from(mt.T), s.smooth, 0.5);
       L = s.edgeLength > 0 ? s.edgeLength : dx;
-      res = s.iterations > 0 ? isotropic(Float64Array.from(Pm), mt.T, { L, iterations: s.iterations, featureAngle: 180 }) : { P: Float64Array.from(Pm), T: mt.T, features: new Int32Array(0), stats: {} };
+      if (s.iterations > 0) planned(Pm, mt.T, L);
+      res = s.iterations > 0 ? isotropic(Float64Array.from(Pm), mt.T, { L, iterations: s.iterations, featureAngle: 180, limits }) : { P: Float64Array.from(Pm), T: mt.T, features: new Int32Array(0), stats: {} };
       voxel = { size: dx, cells: vol.fields.get('sdf').dims, rawTriangles: mt.T.length / 3 };
     }
     // the geometry, with float point attributes from the input's nearest point
@@ -97,6 +108,16 @@ function components(g) {
   });
 }
 
+// the area of a triangle mesh
+function surfaceArea(P, T) {
+  let a = 0;
+  for (let t = 0; t < T.length; t += 3) {
+    const i = T[t] * 3, j = T[t + 1] * 3, k = T[t + 2] * 3;
+    const ux = P[j] - P[i], uy = P[j + 1] - P[i + 1], uz = P[j + 2] - P[i + 2], wx = P[k] - P[i], wy = P[k + 1] - P[i + 1], wz = P[k + 2] - P[i + 2];
+    a += Math.hypot(uy * wz - uz * wy, uz * wx - ux * wz, ux * wy - uy * wx) / 2;
+  }
+  return a;
+}
 function meanEdge(P, T) {
   let s = 0, n = 0;
   for (let t = 0; t < T.length; t += 3) for (let k = 0; k < 3; k++) { const a = T[t + k] * 3, b = T[t + (k + 1) % 3] * 3; s += Math.hypot(P[a] - P[b], P[a + 1] - P[b + 1], P[a + 2] - P[b + 2]); n++; }

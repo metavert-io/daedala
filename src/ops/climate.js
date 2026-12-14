@@ -2,6 +2,20 @@
 // dry lee), temperature from latitude and height, the snowline, and biomes (src/solvers/climate.js).
 import { pickField } from './fields.js';
 import { climate as runClimate, biomes, BIOMES } from '../solvers/climate.js';
+import { plannedFits } from '../geo/limits.js';
+
+// What the climate model holds for nx x nz cells, array by array, in values (src/solvers/climate.js climate, orographicRain
+// and biomes): the ground's transform, padded with flat ground (half the field's longer side each way) to a power of two
+// along each axis, real and imaginary parts (Float64), one transform at a time (upslope runs a second); the heights
+// relative to the sea, the rate, rain and temperature, the biomes (bytes); with upslope, the heights again, the rate before
+// clipping and the layer made from it.
+function climateArrays(nx, nz, upslope) {
+  const pow2 = n => 2 ** Math.ceil(Math.log2(n)), pad = Math.floor(Math.max(nx, nz) / 2), padded = pow2(nx + 2 * pad) * pow2(nz + 2 * pad), N = nx * nz;
+  const out = [[2 * padded, "transform's real part"], [2 * padded, "transform's imaginary part"]];
+  for (const what of ['relative heights', 'rate', 'rain', 'temperature', ...(upslope ? ['heights for upslope', 'rate for upslope', 'rainRate layer'] : [])]) out.push([N, what]);
+  out.push([N / 4, 'biomes']);
+  return out;
+}
 
 const climateOp = {
   name: 'climate', version: 1, category: 'fields',
@@ -32,16 +46,23 @@ const climateOp = {
     const [, f] = pickField(ctx, g, s.field);
     if (!f.layers.has('height')) ctx.fail('missing_layer', "climate needs the field's 'height' layer.");
     const [nx, nz] = f.dims, dx = f.dx, h = f.layer('height'), a = s.wind * Math.PI / 180;
+    // what the field comes out with (the layers it has and the ones climate adds) and what the cook holds while it works (the
+    // model's arrays: a thin field pads to a vast square; the slope, water and biome layers here), before any is made
+    const adds = ['rain', 'temperature', 'slope', 'biome', ...(s.upslope ? ['rainRate'] : [])].filter(k => !f.layers.has(k)).length;
+    plannedFits(ctx.limits, { values: (f.layers.size + adds) * nx * nz }, `climate (${f.layers.size + adds} layers of ${nx} x ${nz} cells)`);
+    for (const [v, what] of climateArrays(nx, nz, s.upslope)) ctx.reserve(v, `the climate model's ${what} (${nx} x ${nz} cells)`);
     const opts = { nx, nz, dx, height: h, wind: [Math.cos(a) * s.windSpeed, Math.sin(a) * s.windSpeed], latitude: s.latitude, seaTemp: s.seaTemp > -900 ? s.seaTemp : undefined, lapse: s.lapse, seaLevel: s.seaLevel, annual: s.annual, wetFraction: s.wetFraction, Cw: s.Cw, Hw: s.Hw, tauC: s.tauC, tauF: s.tauF, N: s.N };
     const c = runClimate(opts);
-    const slope = new Float32Array(nx * nz);
+    const slope = ctx.alloc(Float32Array, nx * nz, "climate's slope layer");
     for (let k = 0; k < nz; k++) for (let i = 0; i < nx; i++) {
       const at = (x, z) => h[Math.min(nz - 1, Math.max(0, z)) * nx + Math.min(nx - 1, Math.max(0, x))];
       slope[k * nx + i] = Math.hypot(at(i + 1, k) - at(i - 1, k), at(i, k + 1) - at(i, k - 1)) / (2 * dx);
     }
-    const water = f.layers.has('water') ? Uint8Array.from(f.layer('water'), v => (v > 0.5 ? 1 : 0)) : Uint8Array.from(h, v => (v < s.seaLevel ? 1 : 0));
+    const water = ctx.alloc(Uint8Array, nx * nz, "climate's water cells"), wl = f.layers.has('water') ? f.layer('water') : null;
+    for (let i = 0; i < water.length; i++) water[i] = wl ? (wl[i] > 0.5 ? 1 : 0) : (h[i] < s.seaLevel ? 1 : 0);
     const b = biomes({ temperature: c.temperature, rain: c.rain, slope, height: h, water, seaLevel: s.seaLevel });
-    f.setLayer('rain', c.rain); f.setLayer('temperature', c.temperature); f.setLayer('slope', slope); f.setLayer('biome', Float32Array.from(b));
+    const biome = ctx.alloc(Float32Array, nx * nz, "climate's biome layer"); biome.set(b);
+    f.setLayer('rain', c.rain); f.setLayer('temperature', c.temperature); f.setLayer('slope', slope); f.setLayer('biome', biome);
     if (s.upslope) {
       // the rate before clipping: rerun without the clip by adding a large background and taking it off again
       const { orographicRain } = runClimate.helpers;

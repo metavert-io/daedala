@@ -4,8 +4,45 @@ import { Geometry } from '../geo/geometry.js';
 import { fail } from '../errors.js';
 import { pickField, sampler } from './code.js';
 import { createSuccession, resolveSpecies, SPECIES_ORDER, SPECIES_PARAMS, ORIGINS } from '../solvers/succession.js';
+import { plannedFits } from '../geo/limits.js';
 
 const REGIONS = ['all', 'burned', 'severe', 'unburned'];
+const NB = 9;   // the light's height bands (src/solvers/succession.js)
+
+// What the model holds while it runs, array by array, in values (src/solvers/succession.js createSuccession, its years and
+// atArrays), its grids worked out as it works them out: the model's patches (cells of max(dx, the field's cell)); the herb
+// clumps, as coarse as it takes for every herb and fungus to fit a third of maxPlants; the seedlings' sites, as coarse as
+// it takes for two a site to fit what is left (woodyCap). Per patch: its environment and indices, moisture's two effects
+// and the cover for each species, the light's bands and their sums and four working layers, four layers for each herb (and
+// two more at the start and each year), a seed bank for each species that keeps one; per site and species each year's
+// young (Int32) and how many are there (a byte); the herbs' cover, height and vigor by clump, every year; the woody plants'
+// height, stems and vigor every year each lives, in plain arrays and then typed ones; their records (thirteen and a half
+// values each) and the plants at one year (twelve and a half). The woody plants alive at once are at most woodyCap, and at
+// most the stand's survivors and two a site of each species; the plants, those and every herb and fungus clump.
+// Returns { arrays: [[values, what]...], plants: the most plants alive at once }.
+function successionArrays(f, s, species, standN) {
+  const [nx, nz] = f.dims, P = Math.max(s.dx, f.dx), W = nx * f.dx, D = nz * f.dx;
+  const npx = Math.max(1, Math.ceil(W / P - 1e-9)), npz = Math.max(1, Math.ceil(D / P - 1e-9)), NP = npx * npz;
+  const NS = species.length, NH = species.filter(sp => sp.form === 'herb').length, NF = species.filter(sp => sp.form === 'fungus').length, banks = species.filter(sp => sp.seedBank > 0).length;
+  const grid = q => Math.ceil(npx / q) * Math.ceil(npz / q), most = Math.max(npx, npz);
+  let q = 1; while ((NH + NF) * grid(q) > 0.35 * s.maxPlants && q < most) q++;
+  const NCL = grid(q), woodyCap = Math.max(0, s.maxPlants - (NH + NF) * NCL);
+  let qw = 1; while (2 * grid(qw) > woodyCap && qw < most) qw++;
+  const NW = grid(qw), live = Math.min(woodyCap, standN + 2 * NW * NS), plants = Math.min(s.maxPlants, live + (NH + NF) * NCL), out = [];
+  for (const what of ['severity', 'wetness', 'area', 'clump', 'site', 'stand cell', 'canopy', 'bare ground', 'nitrogen', 'low cover', 'herb total', 'free room', 'light at the ground']) out.push([NP, `patches' ${what}`]);
+  out.push([NP / 4, "patches' regions"]);
+  for (const what of ['moisture', 'growth by moisture', 'cover']) out.push([NS * NP, `${what} by species and patch`]);
+  for (const what of ['leaf area', 'smoothed leaf area', 'working leaf area', 'occupancy']) out.push([NB * NP, `${what} by band and patch`]);
+  out.push([(NB + 1) * NP, 'leaf area above each band']);
+  for (let k = 0; k < 6 * NH; k++) out.push([NP, 'a herb layer']);
+  for (let k = 0; k < banks; k++) out.push([NP, 'a seed bank']);
+  out.push([NW * NS, "each year's young by site and species"], [NW * NS / 4, "each year's count by site and species"]);
+  for (let y = 0; y <= s.years; y++) out.push([3 * NH * NCL, "a year's herb cover by clump"]);
+  for (let y = 0; y <= s.years; y++) out.push([6 * live, "a year's woody sizes (plain arrays)"]);
+  for (let k = 0; k < 3; k++) out.push([live * (s.years + 1), "the woody plants' sizes over the years"]);
+  out.push([13.5 * Math.max(4096, live), "the woody plants' records"], [12.5 * plants, 'the plants at one year']);
+  return { arrays: out, plants };
+}
 const round = x => +(+x).toPrecision(4);
 
 const succession = {
@@ -47,6 +84,12 @@ const succession = {
     const at = s.at < 0 ? s.years : s.at;
     if (at > s.years) ctx.fail('setting_range', `at ${at} is after the run's ${s.years} years.`, { hint: 'Raise years or lower at.' });
     const species = resolveSpecies(s.species), names = species.map(sp => sp.name);
+    // what the node may come out with (the plants alive at one year, fifteen numbers each) and what the model holds while it
+    // runs (and the stand's trees, plain objects of some twenty values each), before it is made
+    const standN = stand?.pointCount ?? 0, plan = successionArrays(f, s, species, standN);
+    if (s.output === 'plants') plannedFits(ctx.limits, { points: plan.plants, values: 15 * plan.plants }, `succession (up to ${plan.plants} plants alive at once)`);
+    for (const [v, what] of plan.arrays) ctx.reserve(v, `succession's ${what}`);
+    ctx.reserve(20 * standN, "the stand's trees");
     // the stand before the fire
     const before = [];
     if (stand && stand.pointCount) {
@@ -74,6 +117,7 @@ const succession = {
     const snags = sim.snags, A = sim.atArrays(at);
     if (s.output === 'snags') {
       const list = snags.filter(sn => sn.died <= at);
+      plannedFits(ctx.limits, { points: list.length, values: 10 * list.length }, `succession (${list.length} snags)`);
       const P = new Float32Array(list.length * 3);
       list.forEach((sn, k) => { P[k * 3] = sn.x; P[k * 3 + 1] = yAt(sn.x, sn.z); P[k * 3 + 2] = sn.z; });
       g = Geometry.fromPositions(P);
@@ -82,7 +126,9 @@ const succession = {
       g.points.set('height', 'f32', 1, f32(sn => sn.height)); g.points.set('died', 'f32', 1, f32(sn => sn.died)); g.points.set('fall', 'f32', 1, f32(sn => sn.fall)); g.points.set('direction', 'f32', 1, f32(sn => sn.direction));
       g.points.set('standing', 'i32', 1, Int32Array.from(list, sn => (sn.fall > at ? 1 : 0))); g.points.set('cause', 'i32', 1, Int32Array.from(list, sn => causes.indexOf(sn.cause)));
     } else {
-      const m = A.count, P = new Float32Array(m * 3);
+      const m = A.count;
+      plannedFits(ctx.limits, { points: m, values: 15 * m }, `succession (${m} plants)`);
+      const P = new Float32Array(m * 3);
       for (let k = 0; k < m; k++) { P[k * 3] = A.x[k]; P[k * 3 + 1] = yAt(A.x[k], A.z[k]); P[k * 3 + 2] = A.z[k]; }
       g = Geometry.fromPositions(P);
       g.points.set('species', 'i32', 1, Int32Array.from(A.species));

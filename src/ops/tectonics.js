@@ -3,6 +3,7 @@
 import { pickField } from './fields.js';
 import { fail } from '../errors.js';
 import { tectonics } from '../solvers/tectonics.js';
+import { plannedFits } from '../geo/limits.js';
 
 const uplift = {
   name: 'uplift', version: 1, category: 'fields',
@@ -32,9 +33,17 @@ const uplift = {
   cook(ctx, [src], s) {
     const g = src.clone();
     const [, f] = pickField(ctx, g, s.field);
-    const [nx, nz] = f.dims;
+    const [nx, nz] = f.dims, N = nx * nz;
+    // what the field comes out with (the layers it has and the four uplift adds) and what the cook holds while it works
+    // (src/solvers/tectonics.js: the uplift, convergence and boundary layers, the plates (bytes) and the warp on a lattice of
+    // about 250 m, two values a node; the plate layer here), before any is made
+    const adds = ['uplift', 'plate', 'convergence', 'boundary'].filter(k => !f.layers.has(k)).length;
+    plannedFits(ctx.limits, { values: (f.layers.size + adds) * N }, `uplift (${f.layers.size + adds} layers of ${nx} x ${nz} cells)`);
+    const step = Math.max(1, Math.round(250 / f.dx)), lattice = (Math.ceil(nx / step) + 2) * (Math.ceil(nz / step) + 2);
+    for (const [v, what] of [[N, 'uplift'], [N, 'convergence'], [N, 'boundary'], [N / 4, 'plates'], [lattice, "warp's x"], [lattice, "warp's z"]]) ctx.reserve(v, `the uplift model's ${what} (${nx} x ${nz} cells)`);
     const r = tectonics({ nx, nz, dx: f.dx, origin: [f.origin[0], f.origin[2]], seed: s.seed, plates: s.plates, rate: s.rate, width: s.width, warp: s.warp, rift: s.rift, background: s.background, edge: s.edge, spines: s.spines });
-    f.setLayer('uplift', r.uplift); f.setLayer('plate', Float32Array.from(r.plate)); f.setLayer('convergence', r.convergence); f.setLayer('boundary', r.boundary);
+    const plate = ctx.alloc(Float32Array, N, "uplift's plate layer"); plate.set(r.plate);
+    f.setLayer('uplift', r.uplift); f.setLayer('plate', plate); f.setLayer('convergence', r.convergence); f.setLayer('boundary', r.boundary);
     let mx = -Infinity, mn = Infinity, sum = 0; for (const v of r.uplift) { mx = Math.max(mx, v); mn = Math.min(mn, v); sum += v; }
     g.detail.uplift = { max: mx, min: mn, mean: sum / r.uplift.length, plates: r.plates.length };
     return g;

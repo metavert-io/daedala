@@ -13,9 +13,24 @@ import { plannedFits } from '../geo/limits.js';
 const WIND_MAX_CELLS = 24e6;
 const cellsText = n => n < 1e12 ? `${(n / 1e6).toFixed(1)} million` : n.toPrecision(3);
 
+// What the wind solver allocates for a box of NX x NY x NZ cells, buffer by buffer, in values (src/solvers/wind.js
+// createWind, readback and residualCheck): on the GPU per cell its type, its velocity (a vec4), the texture pages draw
+// (half-float RGBA: two values) and the multigrid's levels (a vec4 a cell on the finest; each coarser level halves at least
+// one axis, so all of them together at most as much again); the faces twice (the first guess and the solved); per column
+// its ground (and the copy it is made from) and two vec4s; the obstacles' cells and their copy when there are any. Read
+// back: the velocity and the copy sliced from it, the faces and the cell types.
+function windSolverBuffers(NX, NY, NZ, solid) {
+  const NC = NX * NY * NZ, NCOL = NX * NZ, NF = (NX + 1) * NY * NZ + NX * (NY + 1) * NZ + NX * NY * (NZ + 1);
+  return [
+    [NC, 'cell types'], [4 * NC, 'velocity'], [2 * NC, 'texture'], [4 * NC, 'finest multigrid level'], [4 * NC, 'coarser multigrid levels'],
+    [NF, 'first guess on the faces'], [NF, 'faces'], [2 * NCOL, 'ground'], [8 * NCOL, 'columns'], ...(solid ? [[NC, 'obstacles'], [NC, "obstacles' copy"]] : []),
+    [4 * NC, 'velocity read back'], [4 * NC, "velocity's copy"], [NF, 'faces read back'], [NC, 'cell types read back'],
+  ];
+}
+
 // cells of the wind's box inside the obstacles (closed meshes, an sdf volume), with their own vertical spacing
-async function meshSolids(obstacles, dims, org, dx, dy) {
-  const [NX, NY, NZ] = dims, solid = new Float32Array(NX * NY * NZ);
+async function meshSolids(ctx, obstacles, dims, org, dx, dy) {
+  const [NX, NY, NZ] = dims, solid = ctx.alloc(Float32Array, NX * NY * NZ, "the wind's obstacle cells");
   if (!obstacles) return { solid, count: 0 };
   const vf = [...obstacles.fields.values()].find(f => f.kind === 'volume' && f.layers.has('sdf'));
   const sd = vf ? (await import('../solvers/sdf.js')).createSdf({ data: vf.layer('sdf'), dims: vf.dims, origin: vf.origin, dx: vf.dx }) : null;
@@ -82,14 +97,19 @@ const windOp = {
     // (and what the node comes out with: the field's layers, the ones it has and the six the wind adds, and the volume's four)
     const adds = ['windX', 'windY', 'windZ', 'speedup', 'shelter', 'sep'].filter(k => !f.layers.has(k)).length;
     plannedFits(ctx.limits, { values: (f.layers.size + adds) * hx * hz + 4 * volCells }, `wind (${f.layers.size + adds} layers of ${hx} x ${hz} cells, and a volume of ${NX} x ${NYo} x ${NZ} cells with four layers)`);
+    // and what it holds while it cooks, the box's buffers above all (a fine dy under a coarse dx is a vast box and a small
+    // volume): the solver's, the obstacles' and the ground's, the surface layers and the volume's, before any is made
+    for (const [v, what] of windSolverBuffers(NX, NY, NZ, !!obstacles)) ctx.reserve(v, `the wind solver's ${what} (a box of ${NX} x ${NY} x ${NZ} cells)`);
+    ctx.reserve(hx * hz, "the wind's shelter layer");
+    if (s.subgrid > 0) { ctx.reserve(hx * hz, "the terrain's small-scale curvature"); ctx.reserve(hx * hz, "the terrain's small-scale slope"); }
     const org = [ho[0] + W / 2 - NX * dx / 2, bottom, ho[2] + D / 2 - NZ * dx / 2];
     // the ground per column: the mean of the field over the column's square (3 x 3 samples)
-    const at = heightSampler(h, hx, hz, hdx, ho[0], ho[2]), ground = new Float32Array(NX * NZ);
+    const at = heightSampler(h, hx, hz, hdx, ho[0], ho[2]), ground = ctx.alloc(Float32Array, NX * NZ, "the wind's ground");
     for (let k = 0; k < NZ; k++) for (let i = 0; i < NX; i++) {
       let m = 0; for (let a = 0; a < 3; a++) for (let b = 0; b < 3; b++) m += at(org[0] + (i + (a + 0.5) / 3) * dx, org[2] + (k + (b + 0.5) / 3) * dx);
       ground[k * NX + i] = m / 9;
     }
-    const { solid, count: meshCells } = await meshSolids(obstacles, [NX, NY, NZ], org, dx, dy);
+    const { solid, count: meshCells } = await meshSolids(ctx, obstacles, [NX, NY, NZ], org, dx, dy);
     const gpu = await ctx.gpu();
     const { createWind } = await import('../solvers/wind.js');
     const t0 = performance.now();
@@ -101,7 +121,8 @@ const windOp = {
     for (let q = 0; q < V.length; q++) if (!Number.isFinite(V[q])) ctx.fail('sim_diverged', `The wind became ${V[q]} at cell ${Math.floor(q / 4)}.`, { hint: 'Try more cycles or a coarser dy.' });
 
     // surface layers at the height field's own cells
-    const n = hx * hz, wx = new Float32Array(n), wy = new Float32Array(n), wz = new Float32Array(n), sup = new Float32Array(n), sep = new Float32Array(n);
+    const n = hx * hz, layer = what => ctx.alloc(Float32Array, n, `the wind's ${what} layer`);
+    const wx = layer('windX'), wy = layer('windY'), wz = layer('windZ'), sup = layer('speedup'), sep = layer('sep');
     const free = s.depth > 0 ? Math.min(1, Math.log(s.probe / s.z0 + 1) / Math.log(s.depth / s.z0 + 1)) : 1;
     const sub = s.subgrid > 0 ? subgridShape(h, hx, hz, hdx, ho[0], ho[2], s.toward, dx) : null;
     const tmp = [0, 0, 0, 0];
@@ -122,7 +143,8 @@ const windOp = {
 
     // the volume, at dx in every direction (resampled up the column when dy differs; NYo counted above)
     const vol = new Field({ kind: 'volume', dims: [NX, NYo, NZ], origin: org, dx });
-    const U = new Float32Array(NX * NYo * NZ), Vv = new Float32Array(NX * NYo * NZ), Wv = new Float32Array(NX * NYo * NZ), Fl = new Float32Array(NX * NYo * NZ);
+    const vl = what => ctx.alloc(Float32Array, NX * NYo * NZ, `the wind volume's ${what} layer`);
+    const U = vl('u'), Vv = vl('v'), Wv = vl('w'), Fl = vl('flag');
     let bubble = 0;
     for (let k = 0; k < NZ; k++) for (let j = 0; j < NYo; j++) for (let i = 0; i < NX; i++) {
       const id = i + NX * (j + NYo * k);

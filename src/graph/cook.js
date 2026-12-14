@@ -7,7 +7,7 @@ import { closeSync, mkdirSync, readSync, existsSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { asDaedalaError, DaedalaError, fail } from '../errors.js';
 import { Geometry, encode, decode } from '../geo/geometry.js';
-import { checkGeometry, limitsFor } from '../geo/limits.js';
+import { checkGeometry, limitsFor, nodeMemory } from '../geo/limits.js';
 import { registry } from '../ops/index.js';
 import { getGpu, gpuErrorCount } from '../host/gpu.js';
 import { findProjectRoot } from '../project/manifest.js';
@@ -108,6 +108,10 @@ async function cookNodes(graph, { force, keepGoing, log, cacheDir, targets, trac
         keepGoing,
         limits: nodeLimits,   // what the result may hold: an op checks what it is about to allocate against them (plannedFits)
       };
+      // what the node may hold while it cooks: its typed arrays (ctx.alloc) and what a solver or the GPU will allocate for
+      // it (ctx.reserve), counted before they are made (geo/limits.js nodeMemory)
+      const mem = nodeMemory(nodeLimits, `${n.op} '${name}'`);
+      ctx.alloc = mem.alloc; ctx.reserve = mem.reserve;
       try {
         value = await op.cook(ctx, inputs, n.settings);
         if (!(value instanceof Geometry)) fail('bad_output', `${n.op} returned ${value?.constructor?.name ?? typeof value}, not Geometry.`, { hint: 'Ops must return a Geometry.' });

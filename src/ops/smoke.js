@@ -4,7 +4,7 @@ import { parse, compileElement } from '../expr.js';
 import { fail } from '../errors.js';
 import { solidCells } from './obstacles.js';
 import { trapGpuErrors } from '../host/gpu.js';
-import { plannedFits, plannedWork } from '../geo/limits.js';
+import { nodeMemory, plannedFits, plannedWork } from '../geo/limits.js';
 import * as SH from './shapes.js';
 
 // The work a smoke run does (geo/limits.js WORK_LIMITS.smoke), in cell passes: every cell, every substep of every frame,
@@ -82,6 +82,16 @@ const smoke = {
     const work = smokeWork(NC, frames, s);
     plannedWork(ctx.limits, 'smoke', work.units, { where: 'smoke', product: work.product, ask: 'Fewer seconds or frames per second, fewer substeps or iterations, or fewer cells (a larger dx or a smaller box)' });
     if (NPR) { const q = probeSearch(frames, s.fps); plannedWork(ctx.limits, 'smokeProbes', NPR * q.terms, { where: 'smoke\'s probes', product: `terms of their search (${NPR} probes x ${q.half} frames x ${q.freqs} frequencies)`, ask: 'Fewer probes, or fewer seconds or frames per second' }); }
+    // and what holds the probes' record while it cooks, counted with the rest of the node's memory before the GPU is asked
+    // for: every probe every frame on the GPU, in the array three.js keeps of it, as it is read back and copied; one probe's
+    // series at a time, in a typed array; every probe's series in detail.smoke (three plain arrays a probe)
+    let probeSeries = null;
+    if (NPR && frames) {
+      const mem = ctx.alloc ? ctx : nodeMemory(ctx.limits, 'smoke');
+      for (const what of ["the probes' record on the GPU", 'the array three.js keeps of it', 'the record read back', 'its copy']) mem.reserve(4 * NPR * frames, what);
+      probeSeries = mem.alloc(Float32Array, 3 * frames, "a probe's series");
+      for (let q = 0; q < 3 * NPR; q++) mem.reserve(2 * frames, "the probes' series in detail.smoke");
+    }
     const o = s.min, dx = s.dx, cell = (i, j, k) => [o[0] + (i + 0.5) * dx, o[1] + (j + 0.5) * dx, o[2] + (k + 0.5) * dx];
     // solids: cells under a height field's ground, and cells inside closed meshes (ray parity)
     const vf = obstacles ? [...obstacles.fields.values()].find(f => f.kind === 'volume' && f.layers.has('sdf')) : null;
@@ -170,15 +180,16 @@ const smoke = {
       // 1 / the half's duration, from two cycles per half up to a quarter of the frame rate)
       const NPR = s.probes.length, h0 = Math.floor(steps / 2), dur = (steps - h0) / s.fps;
       g.detail.smoke.probes = s.probes.map((at, q) => {
-        const series = [0, 1, 2].map(c => Array.from({ length: steps }, (_, t) => rec[(t * NPR + q) * 4 + c]));
-        const half = series.map(a => a.slice(h0)), mean = half.map(a => a.reduce((x, y) => x + y, 0) / a.length);
+        for (let c = 0; c < 3; c++) for (let t = 0; t < steps; t++) probeSeries[c * steps + t] = rec[(t * NPR + q) * 4 + c];
+        const series = [0, 1, 2].map(c => probeSeries.subarray(c * steps, (c + 1) * steps));
+        const half = series.map(a => a.subarray(h0)), mean = half.map(a => a.reduce((x, y) => x + y, 0) / a.length);
         const std = half.map((a, c) => Math.sqrt(a.reduce((x, y) => x + (y - mean[c]) ** 2, 0) / a.length)), c = std.indexOf(Math.max(...std));
         let best = 0, peak = 0;
         for (let fq = 2 / dur; fq <= s.fps / 4; fq += 1 / (4 * dur)) {
           let re = 0, im = 0; half[c].forEach((v, t) => { const ph = 2 * Math.PI * fq * t / s.fps; re += (v - mean[c]) * Math.cos(ph); im += (v - mean[c]) * Math.sin(ph); });
           const amp = Math.hypot(re, im); if (amp > peak) { peak = amp; best = fq; }
         }
-        return { at, mean, std, component: 'xyz'[c], frequency: best, series: series.map(a => a.map(v => +v.toFixed(4))) };
+        return { at, mean, std, component: 'xyz'[c], frequency: best, series: series.map(a => Array.from(a, v => +v.toFixed(4))) };
       });
     }
     return g;

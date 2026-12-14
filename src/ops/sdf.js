@@ -10,7 +10,7 @@
 import { Geometry, Field, triangulate } from '../geo/geometry.js';
 import { fail } from '../errors.js';
 import { sampler as fieldSampler } from './code.js';
-import { plannedFits } from '../geo/limits.js';
+import { nodeMemory, plannedFits } from '../geo/limits.js';
 
 // the point of triangle abc nearest p (Ericson, Real-Time Collision Detection 5.1.5): the squared distance
 function triDist2(px, py, pz, T, t) {
@@ -60,6 +60,35 @@ function triRegion(px, py, pz, T, t) {
   return 'f';
 }
 
+// The open border of triangles first..last of T (nine numbers each), its corners matched by their places to a tenth of a
+// millimetre: for each triangle's corners whether it is on the border (an end of an edge only one triangle has), and for
+// its edges ab, ac and bc whether only one triangle has it. Matched by sorting, in typed arrays made with alloc (the node's:
+// some forty values a triangle, counted). -> onBorder(t, region): region as triRegion gives it
+function openBorder(T, first, last, alloc) {
+  const nt = last - first, nc = 3 * nt;
+  // each corner's place, rounded, and the corners in order of it: corners at one place are one point
+  const Q = alloc(Float64Array, 3 * nc, "the mesh's corners' places"), ord = alloc(Int32Array, nc, "the mesh's corners in order");
+  for (let q = 0; q < nc; q++) { for (let c = 0; c < 3; c++) Q[q * 3 + c] = Math.round(T[first * 9 + q * 3 + c] * 1e4); ord[q] = q; }
+  const cmp = (a, b) => Q[a * 3] - Q[b * 3] || Q[a * 3 + 1] - Q[b * 3 + 1] || Q[a * 3 + 2] - Q[b * 3 + 2];
+  ord.sort(cmp);
+  const id = alloc(Int32Array, nc, "the mesh's corners' points");
+  let np = 0;
+  for (let r = 0; r < nc; r++) { if (r > 0 && cmp(ord[r - 1], ord[r]) !== 0) np++; id[ord[r]] = np; }
+  np++;
+  // each triangle's edges ab, ac and bc as one number (its lower point x the points + its higher), and in order, to count
+  const E = alloc(Float64Array, nc, "the mesh's edges"), S = alloc(Float64Array, nc, "the mesh's edges in order");
+  const key = (a, b) => (a < b ? a * np + b : b * np + a);
+  for (let t = 0; t < nt; t++) { const a = id[t * 3], b = id[t * 3 + 1], c = id[t * 3 + 2]; E[t * 3] = key(a, b); E[t * 3 + 1] = key(a, c); E[t * 3 + 2] = key(b, c); }
+  S.set(E); S.sort();
+  const from = (k, past) => { let lo = 0, hi = nc; while (lo < hi) { const m = (lo + hi) >> 1; if (S[m] < k || (past && S[m] === k)) lo = m + 1; else hi = m; } return lo; };
+  const edge = alloc(Uint8Array, nc, "the mesh's border edges"), onPoint = alloc(Uint8Array, np, "the mesh's border points"), ENDS = [[0, 1], [0, 2], [1, 2]];
+  for (let e = 0; e < nc; e++) if (from(E[e], true) - from(E[e], false) === 1) { const t = Math.floor(e / 3), [p, q] = ENDS[e % 3]; edge[e] = 1; onPoint[id[t * 3 + p]] = 1; onPoint[id[t * 3 + q]] = 1; }
+  const corner = alloc(Uint8Array, nc, "the mesh's border corners");
+  for (let q = 0; q < nc; q++) corner[q] = onPoint[id[q]];
+  const CORNER = { a: 0, b: 1, c: 2 }, EDGE = { ab: 0, ac: 1, bc: 2 };
+  return (t, region) => (region === 'f' ? false : region.length === 1 ? corner[(t - first) * 3 + CORNER[region]] === 1 : edge[(t - first) * 3 + EDGE[region]] === 1);
+}
+
 const sdf = {
   name: 'sdf', version: 4, category: 'fields',
   summary: 'A signed-distance volume: for each cell of a box, the distance (m) to the nearest surface of the inputs (closed meshes and height fields, their union), negative inside the solid. The shared shape boids avoid, particles and strands are kept out of, and a flow solver flows round. Pages read it with daedala/solvers/sdf (distance and normal on the CPU and in TSL).',
@@ -92,42 +121,37 @@ const sdf = {
     'Detail finer than a cell is smoothed away; distances far from the surface are good to about a cell.',
   ],
   cook(ctx, inputs, s) {
-    // triangles from every input, and how each says what is inside
-    const tris = [], solids = [];
-    const pushTri = (ax, ay, az, bx, by, bz, cx, cy, cz) => tris.push(ax, ay, az, bx, by, bz, cx, cy, cz);
+    const mem = ctx.alloc ? ctx : nodeMemory(ctx.limits, 'sdf');
+    // what every input gives and how each says what is inside, and the bounds of it all, before a triangle is built: a height
+    // field's samples (its triangles are two a cell between them), a mesh's triangles (from its polygons)
+    const parts = [], solids = [];
+    let NT = 0;
     const bmin = [Infinity, Infinity, Infinity], bmax = [-Infinity, -Infinity, -Infinity];
     const grow = (x, y, z) => { if (x < bmin[0]) bmin[0] = x; if (y < bmin[1]) bmin[1] = y; if (z < bmin[2]) bmin[2] = z; if (x > bmax[0]) bmax[0] = x; if (y > bmax[1]) bmax[1] = y; if (z > bmax[2]) bmax[2] = z; };
     for (const [q, g] of inputs.entries()) {
       const use = Array.isArray(s.use) ? (s.use[q] ?? 'auto') : s.use;
       const hf = use === 'mesh' ? null : [...g.fields.values()].find(f => f.kind === 'height' && f.layers.has('height'));
       if (hf) {
-        const first = tris.length / 9;
         const H = hf.layer('height'), [fnx, fnz] = hf.dims, at = fieldSampler(hf, { fail: () => null });
         const step = Math.max(hf.dx, s.dx * s.resample), x0 = hf.origin[0] + hf.dx / 2, z0 = hf.origin[2] + hf.dx / 2, x1 = hf.origin[0] + (fnx - 0.5) * hf.dx, z1 = hf.origin[2] + (fnz - 0.5) * hf.dx;
         const nx = Math.max(2, Math.round((x1 - x0) / step) + 1), nz = Math.max(2, Math.round((z1 - z0) / step) + 1), sx = (x1 - x0) / (nx - 1), sz = (z1 - z0) / (nz - 1);
-        const Y = new Float32Array(nx * nz);
+        const Y = mem.alloc(Float32Array, nx * nz, `a height field's samples (${nx} x ${nz})`);
         for (let k = 0; k < nz; k++) for (let i = 0; i < nx; i++) { const x = x0 + i * sx, z = z0 + k * sz; Y[k * nx + i] = at(x, z)(H); grow(x, Y[k * nx + i], z); }
-        for (let k = 0; k + 1 < nz; k++) for (let i = 0; i + 1 < nx; i++) {
-          const xa = x0 + i * sx, xb = xa + sx, za = z0 + k * sz, zb = za + sz, a = Y[k * nx + i], b = Y[k * nx + i + 1], c = Y[(k + 1) * nx + i], d = Y[(k + 1) * nx + i + 1];
-          pushTri(xa, a, za, xa, c, zb, xb, b, za); pushTri(xb, b, za, xa, c, zb, xb, d, zb);
-        }
         let lowest = Infinity; for (let i = 0; i < H.length; i++) lowest = Math.min(lowest, H[i]);
-        const last = tris.length / 9;
         bmin[1] = Math.min(bmin[1], lowest);
-        solids.push({ kind: 'height', first, last, below: (x, y, z) => { const cx = Math.min(Math.max(x, x0), x1), cz = Math.min(Math.max(z, z0), z1); return y < at(cx, cz)(H); } });
+        const first = NT; NT += 2 * (nx - 1) * (nz - 1);
+        parts.push({ Y, nx, nz, x0, z0, sx, sz });
+        solids.push({ kind: 'height', first, last: NT, below: (x, y, z) => { const cx = Math.min(Math.max(x, x0), x1), cz = Math.min(Math.max(z, z0), z1); return y < at(cx, cz)(H); } });
         if (use !== 'both') continue;
       }
       if (!g.primCount || !g.points.has('P')) ctx.fail('bad_input', `Input ${q} has neither polygons nor a height field.`, { hint: 'Give closed meshes (box, sphere, load, sweep with caps...) or a height field.' });
-      const { tri } = triangulate(g), P = g.P, first = tris.length / 9;
+      const { tri } = triangulate(g), P = g.P, first = NT;
       if (!tri.length) ctx.fail('bad_input', `Input ${q} has no closed polygons to measure.`);
-      for (let t = 0; t < tri.length; t += 3) {
-        const a = g.vertPoint[tri[t]] * 3, b = g.vertPoint[tri[t + 1]] * 3, c = g.vertPoint[tri[t + 2]] * 3;
-        pushTri(P[a], P[a + 1], P[a + 2], P[b], P[b + 1], P[b + 2], P[c], P[c + 1], P[c + 2]);
-        grow(P[a], P[a + 1], P[a + 2]); grow(P[b], P[b + 1], P[b + 2]); grow(P[c], P[c + 1], P[c + 2]);
-      }
-      solids.push({ kind: 'mesh', first, last: tris.length / 9, sign: Array.isArray(s.sign) ? (s.sign[q] ?? 'parity') : s.sign });
+      for (let t = 0; t < tri.length; t++) { const a = g.vertPoint[tri[t]] * 3; grow(P[a], P[a + 1], P[a + 2]); }
+      NT += tri.length / 3;
+      parts.push({ g, tri });
+      solids.push({ kind: 'mesh', first, last: NT, sign: Array.isArray(s.sign) ? (s.sign[q] ?? 'parity') : s.sign });
     }
-    const T = Float64Array.from(tris), NT = T.length / 9;
     // the box
     const pad = s.padding >= 0 ? s.padding : 3 * s.dx;
     const lo = s.box.length ? s.box[0] : bmin.map(v => v - pad), hi = s.box.length ? s.box[1] : bmax.map(v => v + pad);
@@ -136,11 +160,32 @@ const sdf = {
     if (!(N <= 32e6)) ctx.fail('too_big', `The volume would have ${(N / 1e6).toFixed(1)} million cells.`, { hint: 'Increase dx or give a smaller box.' });
     // (the volume it makes, one number a cell, held to the node's limits before it and the working arrays are allocated)
     plannedFits(ctx.limits, { values: N }, `sdf (a volume of ${NX} x ${NY} x ${NZ} cells)`);
+    // the triangles it measures, nine numbers each, counted with what the node holds before they are built
+    const T = mem.alloc(Float64Array, NT * 9, `the triangles it measures (${NT})`);
+    let o = 0;
+    const pushTri = (ax, ay, az, bx, by, bz, cx, cy, cz) => { T[o] = ax; T[o + 1] = ay; T[o + 2] = az; T[o + 3] = bx; T[o + 4] = by; T[o + 5] = bz; T[o + 6] = cx; T[o + 7] = cy; T[o + 8] = cz; o += 9; };
+    for (const p of parts) {
+      if (p.Y) {
+        const { Y, nx, nz, x0, z0, sx, sz } = p;
+        for (let k = 0; k + 1 < nz; k++) for (let i = 0; i + 1 < nx; i++) {
+          const xa = x0 + i * sx, xb = xa + sx, za = z0 + k * sz, zb = za + sz, a = Y[k * nx + i], b = Y[k * nx + i + 1], c = Y[(k + 1) * nx + i], d = Y[(k + 1) * nx + i + 1];
+          pushTri(xa, a, za, xa, c, zb, xb, b, za); pushTri(xb, b, za, xa, c, zb, xb, d, zb);
+        }
+      } else {
+        const { g, tri } = p, P = g.P;
+        for (let t = 0; t < tri.length; t += 3) {
+          const a = g.vertPoint[tri[t]] * 3, b = g.vertPoint[tri[t + 1]] * 3, c = g.vertPoint[tri[t + 2]] * 3;
+          pushTri(P[a], P[a + 1], P[a + 2], P[b], P[b + 1], P[b + 2], P[c], P[c + 1], P[c + 2]);
+        }
+      }
+    }
     const cxAt = i => lo[0] + (i + 0.5) * dx, cyAt = j => lo[1] + (j + 0.5) * dx, czAt = k => lo[2] + (k + 0.5) * dx;
     // each input on its own (its triangles, its inside), then their union: the least distance (so a point inside one solid is
     // inside, however near another's surface)
-    const phi = new Float32Array(N).fill(Infinity), inside = new Uint8Array(N);
-    const one = new Float32Array(N), near = new Int32Array(N), mine = new Uint8Array(N), B = s.band;
+    const A = (Type, what) => mem.alloc(Type, N, what);
+    const phi = A(Float32Array, 'the volume').fill(Infinity), inside = A(Uint8Array, 'which cells are inside');
+    const one = A(Float32Array, "each input's distances"), near = A(Int32Array, 'the nearest triangles'), mine = A(Uint8Array, "each input's inside"), B = s.band;
+    let count = null;
     for (const sol of solids) {
       one.fill(Infinity); near.fill(-1); mine.fill(0);
       // exact distances in a band round each triangle
@@ -179,17 +224,10 @@ const sdf = {
         for (let k = 0; k < NZ; k++) for (let j = 0; j < NY; j++) for (let i = 0; i < NX; i++) if (sol.below(cxAt(i), cyAt(j), czAt(k))) mine[i + NX * (j + NY * k)] = 1;
       } else if (sol.sign === 'normals') {
         const band = s.normalsBand >= 0 ? s.normalsBand : 4 * dx;
-        // the mesh's open border: edges only one triangle has (by their ends' places). Where a cell's nearest point is on the
-        // border, it lies beyond the sheet's edge, not behind the sheet: outside (above a cliff face's top, past its ends)
-        const vk = (o, v) => `${Math.round(T[o + v * 3] * 1e4)},${Math.round(T[o + v * 3 + 1] * 1e4)},${Math.round(T[o + v * 3 + 2] * 1e4)}`;
-        const ek = (a, b) => (a < b ? `${a}|${b}` : `${b}|${a}`), uses = new Map();
-        for (let t = sol.first; t < sol.last; t++) { const o = t * 9, a = vk(o, 0), b = vk(o, 1), c = vk(o, 2); for (const e of [ek(a, b), ek(a, c), ek(b, c)]) uses.set(e, (uses.get(e) ?? 0) + 1); }
-        const borderV = new Set(); for (const [e, n] of uses) if (n === 1) for (const v of e.split('|')) borderV.add(v);
-        const onBorder = (t, region) => {
-          if (region === 'f') return false;
-          const o = t * 9, v = { a: vk(o, 0), b: vk(o, 1), c: vk(o, 2) };
-          return region.length === 1 ? borderV.has(v[region]) : uses.get(ek(v[region[0]], v[region[1]])) === 1;
-        };
+        // the mesh's open border: edges only one triangle has (by their ends' places: openBorder). Where a cell's nearest point
+        // is on the border, it lies beyond the sheet's edge, not behind the sheet: outside (above a cliff face's top, past its
+        // ends)
+        const onBorder = openBorder(T, sol.first, sol.last, mem.alloc);
         for (let c = 0; c < N; c++) {
           const t = near[c]; if (t < 0 || one[c] > band) continue;
           { const i = c % NX, j = Math.floor(c / NX) % NY, k = Math.floor(c / (NX * NY)); if (onBorder(t, triRegion(cxAt(i), cyAt(j), czAt(k), T, t))) continue; }
@@ -201,7 +239,8 @@ const sdf = {
         }
       } else {
         // parity: crossings of the line through each row of cell centres along x (nudged off exact vertices and edges)
-        const count = new Int32Array(N), ey = dx * 1.234567e-5, ez = dx * 2.345678e-5;
+        count = count ? count.fill(0) : A(Int32Array, 'the crossings along x');
+        const ey = dx * 1.234567e-5, ez = dx * 2.345678e-5;
         for (let t = sol.first; t < sol.last; t++) {
           const o = t * 9, ay = T[o + 1], az = T[o + 2], by = T[o + 4], bz = T[o + 5], cy = T[o + 7], cz = T[o + 8];
           const j0 = Math.max(0, Math.ceil((Math.min(ay, by, cy) - lo[1]) / dx - 0.5)), j1 = Math.min(NY - 1, Math.floor((Math.max(ay, by, cy) - lo[1]) / dx - 0.5));

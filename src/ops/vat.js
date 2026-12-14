@@ -5,6 +5,7 @@
 // pieces keep their shape exactly and the texture is a texel pair per piece, not per point.
 import { Geometry, Field } from '../geo/geometry.js';
 import { octPack, floatToHalf, decodeRaw } from '../nodes/vat-core.js';
+import { plannedFits } from '../geo/limits.js';
 
 // connected parts: points joined by polygons (union-find); loose points are parts of their own
 function connectedParts(g) {
@@ -95,23 +96,29 @@ const vat = {
     const keep = []; for (let k = first; k <= last; k += s.every) keep.push(k);
     const F = keep.length, fps = (fr.fps ?? 30) / s.every;
     const frameP = k => FP.data.subarray(k * n * 3, (k + 1) * n * 3), FN = fr.attribs.get('N');
-    const rest = s.rest === 'points' ? Float32Array.from(src.P) : Float32Array.from(frameP(keep[0]));
-    // pieces and whether they move rigidly
+    const rest = ctx.alloc(Float32Array, n * 3, 'the rest pose'); rest.set(s.rest === 'points' ? src.P : frameP(keep[0]));
+    // pieces and whether they move rigidly (each point's piece: two arrays of connected parts, or none, then its piece's key
+    // in a plain array and its index; every piece's points in plain arrays)
+    if (!s.piece) ctx.reserve(2 * n, "the connected parts' arrays");
+    ctx.reserve(4 * n, "the points' pieces and the pieces' points (plain arrays)");
     let pid = null;
     if (s.piece) { if (!src.points.has(s.piece)) ctx.fail('missing_attribute', `vat groups points into pieces by '${s.piece}', which the input does not have.`, { hint: `Point attributes: ${src.points.names().join(', ')}.` }); pid = Array.from(src.points.data(s.piece), v => Math.round(v)); }
     else pid = Array.from(connectedParts(src));
     const ids = new Map(); for (const k of pid) if (!ids.has(k)) ids.set(k, ids.size);
-    const pieceOf = Int32Array.from(pid, k => ids.get(k)), np = ids.size;
+    const pieceOf = ctx.alloc(Int32Array, n, "the points' pieces"), np = ids.size;
+    pid.forEach((k, i) => { pieceOf[i] = ids.get(k); });
     const members = Array.from({ length: np }, () => []); for (let i = 0; i < n; i++) members[pieceOf[i]].push(i);
     let kind = s.kind, fit = null;
     if (kind !== 'soft' && np >= 1) {
-      // per piece: pivot at rest (centroid), and per frame its centroid and rotation; the worst point's miss
-      const c0 = new Float32Array(np * 3), local = members.map(() => null);
+      // per piece: pivot at rest (centroid), and per frame its centroid and rotation (Float64: two values a number, every
+      // piece in every frame kept); the worst point's miss
+      const c0 = ctx.alloc(Float32Array, np * 3, "the pieces' pivots"), local = members.map(() => null);
+      ctx.reserve(6 * n, "the pieces' points about their pivots");
+      const C = ctx.alloc(Float64Array, F * np * 3, `the pieces' centres (${np} pieces in ${F} frames)`), Q = ctx.alloc(Float64Array, F * np * 4, `the pieces' rotations (${np} pieces in ${F} frames)`);
       members.forEach((idx, p) => {
         for (const i of idx) for (let c = 0; c < 3; c++) c0[p * 3 + c] += rest[i * 3 + c] / idx.length;
         local[p] = Float64Array.from(idx.flatMap(i => [rest[i * 3] - c0[p * 3], rest[i * 3 + 1] - c0[p * 3 + 1], rest[i * 3 + 2] - c0[p * 3 + 2]]));
       });
-      const C = new Float64Array(F * np * 3), Q = new Float64Array(F * np * 4);
       let worst = 0;
       keep.forEach((k, f) => {
         const Pf = frameP(k);
@@ -133,8 +140,15 @@ const vat = {
     let W = Math.min(s.width, Math.max(1, count)); if (kind === 'rigid' && W % 2) W += 1;
     const rpf = Math.ceil(count / W), H = F * rpf;
     if (H > 8192) ctx.fail('too_big', `The texture would be ${W} x ${H} texels; pages can take 8192 at most.`, { hint: `Keep fewer frames (every: ${Math.ceil(H / 8192) * s.every}, or range) or widen it (width up to 8192).` });
+    // what the node comes out with (the input's attributes, the texture as a field of four layers, the rest pose's normals if
+    // the input has none, the pieces' attributes), held to the node's limits before the texture is made; then the texture
+    // itself, the normals worked out from the polygons (with none in the frames), the points' new attributes and the field's
+    // layers, counted as they are made
+    let held = 0; for (const t of [src.points, src.verts, src.prims]) for (const a of t.map.values()) held += a.data.length;
+    plannedFits(ctx.limits, { values: held + 4 * W * H + (src.points.has('N') ? 0 : 3 * n) + (kind === 'rigid' ? 4 * n : 0) }, `vat (a texture of ${W} x ${H} texels, four channels)`);
     const format = kind === 'rigid' ? 'u16' : s.format, Qm = format === 'u8' ? 255 : 65535;
-    const tex = new (format === 'u8' ? Uint8Array : Uint16Array)(W * H * 4);
+    const tex = ctx.alloc(format === 'u8' ? Uint8Array : Uint16Array, W * H * 4, `the texture (${W} x ${H} texels)`);
+    if (!FN) ctx.reserve(6 * n, "the normals worked out from the polygons (a frame's at a time, and the rest pose's)");
     const put = (kk, f, v) => { const x = kk % W, y = f * rpf + Math.floor(kk / W); tex.set(v, (y * W + x) * 4); };
     const lo = [Infinity, Infinity, Infinity], hi = [-Infinity, -Infinity, -Infinity], qz = (v, c) => Math.round(Math.min(1, Math.max(0, (v - lo[c]) / (hi[c] - lo[c]))) * Qm);
     if (kind === 'rigid') {
@@ -159,6 +173,11 @@ const vat = {
       });
     }
     // the result: the rest pose, the texture as a field, the manifest
+    if (!src.points.has('N')) ctx.reserve(3 * n, "the rest pose's normals");
+    if (kind === 'rigid') ctx.reserve(4 * n, "the points' pieces and pivots");
+    // (the input's frames are copied with it, then dropped)
+    ctx.reserve(fr.times?.length ?? 0, "the input's frames' times, copied");
+    for (const a of fr.attribs.values()) ctx.reserve(a.data.length, "the input's frames, copied");
     const g = src.clone(); g.frames = null;
     g.P.set(rest);
     const restN = kind === 'rigid' ? (src.points.has('N') && s.rest === 'points' ? src.points.data('N', { type: 'f32', size: 3 }) : (FN ? FN.data.subarray(keep[0] * n * 3, (keep[0] + 1) * n * 3) : pointNormals(src, rest))) : (FN ? FN.data.subarray(keep[0] * n * 3, (keep[0] + 1) * n * 3) : pointNormals(src, rest));
@@ -167,7 +186,8 @@ const vat = {
       const P2 = g.points.add('vatPiece', 'f32', 1).data, PV = g.points.add('vatPivot', 'f32', 3).data;
       for (let i = 0; i < n; i++) { P2[i] = pieceOf[i]; PV.set(fit.c0.subarray(pieceOf[i] * 3, pieceOf[i] * 3 + 3), i * 3); }
     }
-    const field = new Field({ kind: 'atlas', dims: [W, H], origin: [0, 0, 0], dx: 1 }), L = ['r', 'g', 'b', 'a'].map(k => field.addLayer(k));
+    const field = new Field({ kind: 'atlas', dims: [W, H], origin: [0, 0, 0], dx: 1 });
+    const L = ['r', 'g', 'b', 'a'].map(k => { const a = ctx.alloc(Float32Array, W * H, `the texture field's ${k} layer`); field.setLayer(k, a); return a; });
     for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) { const o = (y * W + x) * 4, i = (H - 1 - y) * W + x; for (let c = 0; c < 4; c++) L[c][i] = tex[o + c]; }
     g.fields.set(s.name, field);
     // the whole reach of the animation

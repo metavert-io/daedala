@@ -49,12 +49,44 @@ export const WORK_LIMITS = Object.freeze({
   crag: 2 ** 20,            // crag's flows: count x maxLength / step
   shallow: 1e11,            // shallow: cell substeps, max(cells, 16,384) x frames x substeps
   cables: 2 ** 32,          // cables: node passes, nodes x steps x substeps x (iterations + 3) (each substep's step, its passes)
+  strands: 2 ** 37,         // strands: node steps, max(roots x nodes, 65,536) x (frames x substeps + 2)
   strandsRecord: 2 ** 32,   // strands' record: its search's terms (half the frames x frequencies) + frames read x 32,768
   smokeProbes: 2 ** 32,     // smoke's probes: their search's terms, probes x half the frames x frequencies
   smoke: 7e11,              // smoke: cell passes, max(cells, 65,536) x frames x substeps x (iterations + 32)
 });
 // The most the cook's own limits.work may multiply them by
 export const WORK_CEILING = 64;
+
+// What one node may hold while it cooks, in values (4-byte words: a Float32 is one, a Float64 two, a Uint8 a quarter):
+// its typed arrays and its GPU buffers together, the op's own through ctx.alloc and what a solver it starts will allocate
+// through ctx.reserve, counted before they are made. No one array may be larger than the node's whole output may be
+// (limits.values), and all of them together at most MEMORY_FACTOR times that.
+export const MEMORY_FACTOR = 4;
+/**
+ * A node's memory account (cook.js gives one to every op as ctx.alloc and ctx.reserve): alloc(Type, n, what) makes a typed
+ * array of n elements once it fits (Type: Float32Array..., or Array for a plain array, counted at 8 bytes an element);
+ * reserve(n, what) counts n values a solver or the GPU is about to allocate. Throws over_limit, naming what, before
+ * anything is made. Returns { alloc, reserve, get used }.
+ */
+export function nodeMemory(limits, where = 'this op') {
+  const L = limits ?? GEO_LIMITS, cap = L.values * MEMORY_FACTOR;
+  let used = 0;
+  const take = (words, what) => {
+    if (!(words >= 0) || !Number.isFinite(words)) overLimit(`${where}: ${what} asks for ${words} values`);
+    if (!(words <= L.values)) overLimit(`${where} would allocate ${big(words)} values for ${what}, more than the ${big(L.values)} one node's output may hold (GEO_LIMITS.values)`, 'Lower the setting that asks for this much (a resolution, a count, a duration).');
+    if (!(used + words <= cap)) overLimit(`${where} would hold ${big(used + words)} values while it cooks (${what} the last of them), more than the ${big(cap)} a node may (${MEMORY_FACTOR} x GEO_LIMITS.values)`, 'Lower the settings that size its grids, particles or records.');
+    used += words;
+  };
+  return {
+    alloc(Type, n, what = 'an array') {
+      if (!Number.isInteger(n) || n < 0) overLimit(`${where}: ${what} asks for ${n} elements`);
+      take(Math.ceil(n * (Type.BYTES_PER_ELEMENT ?? 8) / 4), what);
+      return Type === Array ? new Array(n) : new Type(n);
+    },
+    reserve(n, what = "a solver's buffers") { take(Math.ceil(n), what); },
+    get used() { return used; },
+  };
+}
 // The multiplier a node's limits give: the cook's own work (a number above zero, at most WORK_CEILING), else 1
 export const workOf = limits => { const w = limits?.work; return typeof w === 'number' && w > 0 ? Math.min(w, WORK_CEILING) : 1; };
 // The budget for one kind of work under these limits

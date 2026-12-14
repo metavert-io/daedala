@@ -65,7 +65,9 @@ with `daedala guide 5`). This skill is the short version; where they differ, the
 - **Cloth:** `cloth` takes a polygon sheet (`pin` > 0 holds points), `ties` to anchors with a `strength` (N) that break,
   `wind` with `gust`, a ground, and `rain` (mm/h) that pools where the cloth faces up and pours off a free edge once that edge
   drops below the pool (detail.cloth.spilled). Pages import `daedala/solvers/cloth` (plain JS) and read `spills` each step.
-  Keep sheets coarse (a few hundred points); long-range tethers keep wet cloth from stretching. `obstacles` (boxes) keep it out
+  Keep sheets coarse (a few hundred points); long-range tethers keep wet cloth from stretching. `tension` (0.01 to 0.04)
+  shortens the rest lengths so a sheet pinned where it was laid out pulls taut (a pitched fly, a sail): without it a pinned
+  sheet only sags. `obstacles` (boxes) keep it out
   of signs, poles and crates.
   `createCloth({ ..., reactions: true })` gives `reactions`, the force the cloth pulls each pinned point with (its weight and
   the wind on it included), and `setPin(i, [x, y, z])` moves a pinned point (a sail's mast, a curtain's ring); the sheet
@@ -378,8 +380,37 @@ with `daedala guide 5`). This skill is the short version; where they differ, the
   { item } (to: 'dog': held out low at `extra.meet`), strike, shield { point }, blow { point }, stretch (both arms up over the head and down), look-at. Bake with
   `character/clip` (`clipRecorder`, `finish({ tolerance })`, `packClip`; pages `unpackClip` + `createSampler`: any time,
   any order, so a page can jump). A planted foot whose target cannot be kept is the usual sign of a posture asking too
-  much: kneel nearer, or give the reach a hip hinge. Dogs: `character/dog` (`dogSkeleton`, `dogParts` for `buildBody`,
-  `dogJoints({ posture, look, pant, wag, t })`, `poseFromJoints`). Shading: `daedala/nodes/human` (`skinMaterial`,
+  much: kneel nearer, or give the reach a hip hinge. Dogs: `character/dog`: `dogSkeleton(proportions)` (`DOG_PROPORTIONS`:
+  height, length, legs, girth, bone, chest, head, muzzle, skull, muzzleWidth, muzzleDepth, stop, neck `{ length, carriage, girth
+  }`, eyes `{ angle }`, ears `{ length, width, type: 'erect' | 'semi' | 'drop', fold }`, tail `{ length, girth, carriage, curl }`;
+  or a breed: `dogBreed('german-shepherd' | 'labrador' | 'border-collie' | 'husky' | { mix: { name: weight } }, overrides)` ->
+  `{ proportions, hair, coat, tip, targets }`, and check a dog you change with `dogMeasure(body)` against `targets`), `dogBody(skeleton,
+  { coat: (p, n, tag) => rgb })` (the pattern is the caller's, on the reference dog's points; `dogSkinColor(tag)` for the
+  bare parts, `coatNoise` for ragged edges), `dogFur(body, { count, tip })`, `createDogMotion(rig)`. Animals that walk on
+  four legs: `character/quadruped` `createQuadruped(rig, spec)` (roles, gaits `{ offsets, duty(v), freq(v), lift }`,
+  postures, transitions and their order, habits; a dog's in `dogMotionSpec`): `plan([{ t, kind: 'sit' | 'stand' | 'lie',
+  at, facing, mood }, { t, kind: 'visit', to, arrive, leave }, { t, kind: 'go', to }, { kind: 'lie', circle: 1, doze: true
+  }], { ground, seed })` once, then `pose(plan, t, { attention: t => [{ point, weight }], events: [{ t, point }] })` -> `{
+  pose, feet, face, breath, state }` at any time in any order; `footfalls` for checks. Measure planted feet on the rig's
+  own fk (what is drawn), not on the targets. Fur on any skinned creature: `daedala/nodes/fur` `furRoots(pieces, { count,
+  groom (maps per vertex or a field), color, tip, clump })` then `furStrands({ data, skeleton })` (one draw; `setCount`
+  for the level of detail, `U.pixel` from the camera each frame); the skin under it `furBaseMaterial()` with the grooming
+  in the geometry's `tangent`. Locks (clump) are what make a coat read as hair; strands as wide as a few real hairs.
+  Strands take no shadow maps by default (`shadows: false`) and a fast hair model (`shading: 'fast'`): that keeps a coat
+  near a millisecond close up; give `setCount` a count that goes with the square of the creature's size on screen. A dog's
+  face: `face.smile` from `pose` draws the mouth's corners back (move the `lipL`/`lipR` bones back by it in the page), and
+  slide the `tongue` bone out by `face.tongue`. Cuts in `buildBody` may each carry a `tag` (nostrils as nose) and a `soft` width that rounds the edge
+  they leave (lips: a sharp cut not square to the grid shows as steps). A dog's head: its lips' line is `lipLineY(z)`, its
+  ears' outline `EAR_SHAPE` (width, tip radius, wrap, fold); draw the `lipEdge` and `mouthBack` pieces with the other small
+  parts, and spread the tongue's front bones across (scale x) as it lolls, more at the tip. Draw the `flewsL`/`flewsR`
+  pieces (the upper lips over the lower; their outsides grow hair) with them too. The tongue is a flat blade
+  (`TONGUE_SHAPE`), bent by `spec.tongueLoll` and swung by `habits.tongueSway`; slide its bone out along itself by about
+  7 cm times `face.tongue` and thin its front bones (scale z by 1 / sqrt of the spread). Each piece's `thin` (0..1) is how
+  thin the tissue is: give it to a translucency term (three's `MeshSSSNodeMaterial`'s `thicknessColorNode`) for the
+  tongue's edges and the ears. Short hair needs many strands: a muzzle's 2-7 mm hair takes ~100 strands per cm2 to cover
+  its skin (dogGroom gives it the density), and `furBaseMaterial({ streaks })` draws the coat's grain on the skin between
+  them. The `muzzle` proportion changes the muzzle only, ahead of the stop. `buildBody`'s smooth union bulges where shapes
+  overlap (about blend x ln of how many): measure the surface it makes rather than reading it off the shapes' radii. Shading: `daedala/nodes/human` (`skinMaterial`,
   `clothMaterial({ looks: [{ look: 'canvas' | 'flannel' | 'denim' | 'leather' | 'felt' | 'twill', tint, pattern }],
   garment, uvScale })`, `hairMaterial`, `eyeMaterial`, `cardMaterial`, `teethMaterial`).
 - **Bodies that move like people (gait, chairs, idle life, self-collision, heat):** the performer does these itself;
@@ -524,7 +555,9 @@ with `daedala guide 5`). This skill is the short version; where they differ, the
   pieces' poses (falls, breaks), events (catch, break, fall, merge, sparks, pops) and the fire as a whole (heat release,
   flame height and lean, smoke rate and colour, lumens and colour temperature, the bed); `fire.heatAt(p)` for anything held
   near the fire, `roastHotdog` for food, `fire.lay(pieces)` for a fire tended as it burns. Lay sticks while the kindling
-  blazes, splits once the sticks do, logs on a bed of coals: a big piece on a small fire smothers it.
+  blazes, splits once the sticks do, logs on a bed of coals: a big piece on a small fire smothers it. Give it the ring's
+  stones as `solids: (x, z) => y` (the height of their top there, -Infinity off them: a heightfield sampled from the
+  stones as drawn) so a broken piece that falls toward them rests against them and not inside them.
 - **Fire in a town:** `daedala/solvers/urbanfire` spreads fire building to building over a graph of footprints (`poly`,
   `height`, `storeys`, `wall`: timber | board | brick | stone | metal | concrete | glass, `roof`: thatch | shingle | tile |
   slate | metal | flat, `use`, `sprinklers`): `createUrbanFire({ buildings, wind: { speed, toward: [x, z] }, seed })`, then
@@ -539,6 +572,14 @@ with `daedala guide 5`). This skill is the short version; where they differ, the
   (0..1, in `daedala/solvers/lightning`) keeps it under the cloud's centre so the tallest thing under the cell is struck. Polylines with `width` (1 on the main channel), `main`, `order`
   and `time` (when the leader got there); `count` bolts at once gives where they struck in `detail.lightning`. Pages use
   `daedala/solvers/lightning`: `createLightning({ cloud, groundAt, conductors, bounds, seed })`, `thunderDelay(m)`.
+- **The sun's shadow close up:** one directional shadow map over a whole scene is centimetres a texel: brims, faces,
+  hands and stones show its steps, and its depth bias lifts small things' shadows off the ground. `daedala/nodes/sunshadow`'s
+  `sunShadows(sun, { camera, splits: [5], mapSize: 4096, base: { bias: 0.5, slopeBias: 1, normalBias: 1 } })` ->
+  a node for `sun.shadow.shadowNode`: fine maps over the first metres of the view (one per split, in metres of depth) over
+  the light's own map, which the page keeps placing and sizing as before. Each extra map is one more shadow pass, costed
+  mostly by the draws that cast into it (objects with `frustumCulled = false` are drawn in every pass), so start with one;
+  `active: c => ...` skips a map with nothing under it (a camera high above the ground); `debug: true` tints each map's
+  share. Bias, slope bias and normal offset are in each map's own texels, so they need no retuning when the splits change.
 - **Dusk and twilight:** `daedala/nodes/twilight`'s `createTwilight({ units })` -> `{ U, skyAt(dirNode), update(sunDir) }`
   carries daedala/nodes/sky's Preetham day on through twilight to night: the zenith's light after measured values (about
   400 cd/m^2 at sunset, 8 at civil dusk, 0.035 at nautical, 4e-4 at astronomical; `zenithLuminance(depression)`), the glow
@@ -827,6 +868,30 @@ Use these instead of guessing what happened:
   rows and hedges over the pixel; `noise4` (one texture sample, four noises, mip-filtered with distance) instead of ALU
   noise for colour variation. Many materials in one shader: put them in array textures (`layer`), WebGPU allows 16
   textures and 16 samplers and 8 storage buffers a stage.
+- **Ground close up, with real relief:** `daedala/nodes/ground`'s `pavedGround` over a mesh in world space: make the stone
+  tile (`daedala/ground/stones`' `stoneTile`, about a second at 1024: in a worker) and the marks map
+  (`daedala/ground/marks`: `createMarks`, then `walk` each path the people take, `crouch`/`kneel`/`paw`/`dent`/`drag`/
+  `fire`...; depth by `weight` through Bekker's sinkage, or a `depth`; `time: true` with `when(t)` and timed walks
+  (`t0`, `t1`) keeps when each cell was marked: pass `timeTexture(bake.time, ...)` and the story time as `marks.time` and
+  `marks.now` and prints appear as they are made, seekably) off the main thread, then give `pavedGround` your
+  `density` (`stoneDensity`: a base, noises at several scales, masks that thin it: sand, paths, ash), `sand` colour and
+  `finish`. It costs about 1 to 1.5 ms at a close view (`uniforms.enabled` 0 turns it off); drive `uniforms.lightDir` (or
+  `lightPoint` and `pointLight` 1 for a fire at night) each frame. A random mark turned by the map's own draws keeps the map
+  the same every run. `daedala/ground/relief`'s `microRelief` (or the `microrelief` op) gives the ground its swells, coppice
+  mounds, hollows and rills, flat on the sites where things stand, and `reliefMaps` the sand, rill, crust and trample maps
+  the density and colour read; `daedala/nodes/litter`'s `scatterLitter` puts pebbles, twigs and chips near the camera as
+  meshes (they cast shadows a texture cannot). Drawn settings in these are [least, spread] (least + spread x a draw).
+  Stones that read as flat dark discs sprinkled evenly: give `stoneTile` `profile: 'dome'` (angular: a high `round`,
+  `facets: 1`, high `wear`; `rounded` for the water-worn share) with `bury`, a thin `lip` only `from` 1.5 cm, `occlusion`
+  (and `stones.occlusion` in `pavedGround`), `paletteFrom(the sand's colour)` with a `coat` of varnish on about a third
+  rather than black stones, `jitter`, a wider `radius` range with `grit` below it (`follow: 0.85`, or a thinned stone
+  leaves a ring of grit), a light `cluster`, a `rim` of 4 or more texels and `shadow.bias` (about 1 mm) in
+  `pavedGround` (a stone's steep foot otherwise stipples under the march and its shadow); then thin by the ground in `density` (reliefMaps' `exposure`: more on
+  crests, fewer in hollows) and keep a third on trodden ground, pressed flush, bare only in the lanes. Bigger clasts as
+  `scatterLitter` meshes (`pebbleGeometry` with `cuts`). A band where the relief ends, a few metres out: give
+  `pavedGround` `distant` (`ripples: true` carries the march's own ripples on, `undulate` a few millimetres of hummocks
+  where the ground is sand; the ripples' and stones' shadows carry on too). Keep the undulation to millimetres: at a low
+  sun a centimetre blotches the whole ground.
 - **Rivers and lakes:** `daedala/nodes/water`: `flowNormal` carries a `rippleTexture` downstream (two-phase flow map,
   contrast kept through the cycle; a layer's `stretch` gives a river's streaks; fade fine layers with distance by giving a
   node weight), `sceneViewZ` gives the path through the water for `createMedium({ type: 'river' })`'s `beam`/`body`, and
@@ -870,7 +935,9 @@ The solvers are browser-safe subpaths: `daedala/solvers/swe` (shallow water), `d
 
 - **Baked animation (VAT) instead of a live simulation:** the `vat` op takes any result with frames of a fixed mesh (cloth or
   rigid with `bakeFps`, code that returns frames) and bakes a vertex animation texture: `kind` 'soft' (each point's offset
-  from rest and its normal per frame; `format` 'u16' over their box, 'half', 'u8' for small sway) or 'rigid' (each piece's
+  from rest and its normal per frame; `format` 'u16' over their box, 'half', 'u8' for small sway; `normals: 'oct16'` keeps
+  the normals at 16 + 16 bits in a second texel: use it for cloth that moves a little under a light, where 8-bit normals band
+  and a page would fall back to the rest pose's) or 'rigid' (each piece's
   pivot and rotation per frame, fitted to its points: debris, fractured pieces, falling limbs; 'auto' picks). `loop`:
   'loop' (bake whole cycles), 'clamp' (a crash), 'pingpong'. `detail.vat.error.max` is the playback's distance from the
   source: assert on it. `writeVat(result, 'web/public/vat/x')`; the page: `const vat = await loadVat('vat/x.json')`, then

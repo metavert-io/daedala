@@ -78,6 +78,41 @@ may change the stable interface described in the README, and a patch version (0.
   folded hems and cut edges (`seams`), folds driven by the joints' bends (`wrinkles`), wear and dust by body region
   (`body`, `wear`, `dust`, `knees`), procedural indigo twill (`look: 'denim', procedural: true`), pockets, flaps,
   buttons, snaps, rivets, belt loops, plackets and flies (`details`), the inside drawn (`inside`); `bumpNormal`.
+- `daedala/nodes/sunshadow`: cascaded shadows for the sun. `sunShadows(light, { camera, splits, mapSize })` is a shadow
+  node (`light.shadow.shadowNode = node`) that keeps the light's own map for the far scene and adds small, sharp maps near
+  the camera, one per slice of the view by depth: each the bounding sphere of its slice (the same size however the camera
+  turns), placed on its own texel grid across the light (no crawling as the camera moves), its depth bias and normal offset
+  in its own texels with the depth bias scaled by the slope, handed over to the next map over the end of its slice and to
+  the light's own map after the last, which is snapped to its grid too and fades out at its edges. `base` gives the light's
+  own map the same slope-scaled bias; `active` skips a map that could shadow nothing. Each map is a three.js ShadowNode, so
+  a material's received shadow position and shadow work as before. Plain-JavaScript helpers (`sliceSphere`,
+  `cascadeLayout`, `lightFrame`, `snapToTexels`, `cascadeBias`) are checked against brute force: every corner of a slice in
+  its sphere and no smaller sphere on the axis, each hand-over inside the next sphere, the light's frame equal to its shadow
+  camera's, and the maps moving only by whole texels across the light as the camera moves.
+- `daedala/ground/marks`: `time`, each cell's story time when it was first marked (`when(t)` for the marks that follow,
+  `walk(path, { t0, t1 })` timing each print by its distance along the path); `bake().time`. `daedala/nodes/ground`:
+  `timeTexture`, and `pavedGround`'s `marks.time` and `marks.now`, so only the marks made by now show: prints appear as
+  they are made and go when the story is wound back. Off by default, and the map's bytes are the same with it on.
+- `daedala/solvers/campfire`: `solids: (x, z) => y`, fixed things the wood can fall against but not into (a fire ring's
+  stones, a rock), as the height of their top surface. A piece that falls rests on them: a ball of its radius along its
+  axis and out to its ends clears their surface, and where it would have to rise or lie steeper than it can it slides back
+  toward the fire's middle; a piece resting on one counts it as a support. Without solids, or with none under a falling
+  piece, every fall is exactly as before. Checked by a stick dropped half over a block: without the solid it lies through
+  the block, with it it rests on the block's edge, clear by its own radius, its other end on the ground.
+- `daedala/nodes/ground`: `pavedGround`'s `distant`, the relief past the march as shading, so nothing changes where the
+  march fades out: the wind ripples carried on with their exact slope (faded where a ripple is narrower than about two
+  pixels, the sand's ripple shade going to its mean there, so they never shimmer), an undulation of hummocks and scours
+  too small for the mesh (`undulate` says where; two octaves of 0.77 and 0.32 m at a few millimetres by default), and the
+  shadows toward the light by the march's own test on the stones as their mip level has them and on the ripples, as the
+  ripples' mean where they are too fine to draw (checked: the same mean as drawn). Off by default: without it nothing
+  changes.
+- `cloth`: `tension`, pre-tension: the rest lengths shortened by a share, so a sheet pinned where it was laid out pulls
+  taut between its holds (a tent's fly over its poles, a sail) instead of only sagging. Checked against a catenary: a strip
+  5 % longer than its span hangs to the catenary's sag, and 6 % of tension pulls it nearly straight.
+- `vat`: `normals: 'oct16'` stores a soft animation's normals at 16 + 16 bits (octahedral) in a second texel per point,
+  within a hundredth of a degree of the source's, where the 8 + 8 bits in the offset's texel miss by tenths and band on
+  smooth cloth; `daedala/nodes/vat` and `decodeRaw` read either. `detail.vat.normalError` reports the normals' error in
+  degrees, and `stride` the texels a point.
 - `machine`: a chain-reaction machine run from start to end on Rapier. Bodies of simple shapes and named materials;
   hinges, sliders, ball joints, welds and springs with limits, motors and Coulomb friction; ropes over pulleys and onto
   drums; gears and racks; fuses a flame or a focused beam heats until they light and burn through; bellows that blow a jet;
@@ -126,6 +161,44 @@ may change the stable interface described in the README, and a patch version (0.
   the Milky Way in galactic coordinates (the bulge, the star clouds, the Great Rift and the Ophiuchus dark clouds, the
   dust's reddening, the brightest nebulae), all in cd/m^2 for one exposure with a twilight sky; optional constellation
   figures. CPU helpers: `altAz`, `galactic`, `equatorialToWorld`, `airmass`, `bvToKelvin`, `kelvinToRgb`, `findStar`.
+- `daedala/nodes/ground`: `pavedGround`, ground with real relief close up: a tile of packed stones, sand grain, wind
+  ripples and the marks left on the ground, found by marching the view ray through that height field (parallax occlusion
+  in world space, refined between its last two steps, more steps near the eye) and shadowed by marching toward the key
+  light (the sun, or a fire's point after dark); normals from the same field, the marks' by central differences so their
+  outlines are curves; the stones kept by a density the caller gives (`stoneDensity`: noises at several scales, masks
+  that thin it), pressed in where the ground is trodden, faded to their mean colour at the cover kept where they are
+  smaller than a pixel; the tile's occlusion when it has one (fading with the stones that cast it); `stone(colour, S)`
+  to change the stones by place, each by its own `S.stoneHash` (stones turned over on a path); `tintChroma` for the
+  repeats' tints; `shadow.bias` against self-shadow acne at the stones' edges; the matrix's colour, ash and soot, and anything over it from the caller. With `stoneTextures`,
+  `mapTexture` and `sampleMap`. Opt-in: nothing in nodes/ground that was there before changes.
+- `daedala/ground/stones` (plain JavaScript, for a worker): `stoneTile`, a wrapping tile of packed stones: rounded convex
+  slabs of `sides` worn round by `wear`, power-law sizes laid largest first to a `cover`, standing `proud` of a fine silt
+  matrix, coloured from a `palette` of kinds (varnish darkening their tops, granite speckled), ranked so a density thins
+  the small ones first; its cover at each density (`coverTable`) and its stones' mean colour. Its look, each control off
+  unless given: `profile: 'dome'` (rounded stones with thickness, `round` from subrounded to subangular, `facets`),
+  `rounded` (a water-worn share, the rest angular), `bury` (sunk part of their thickness), `lip` (sand banked against the
+  bigger ones, thinned with them), `coat` (desert varnish on a share's exposed tops, brown to dark brown), `occlusion`
+  (dark at their feet, for `pavedGround`'s `stones.occlusion`), `grit` (the fine fraction in the matrix, partly showing,
+  following its stones' ranks), `cluster` (gathered at several scales, the clusters thinned last), `jitter` (each stone's
+  own value and saturation), `rim` (how far in a stone's foot is rounded, so the march meets no cliff); and
+  `paletteFrom`, stones drawn from a ground's own colour (its `value`, its greys' saturation).
+- `daedala/ground/marks` (plain JavaScript): `createMarks`, a map of the marks people, animals and things leave: boot
+  prints along each walk (heel and forefoot pressed in, lugs, the sand kicked back from the toe), alternating feet at a
+  stride that grows with speed, each along its heading; crouches and kneels, paw prints, where an animal lay, feet's
+  dents and scrapes, a box's footprint, a floor pressed flat, stakes in their heaps of sand, drag furrows, scuffs, a fire
+  pit's ash blown downwind and the scorch round it. A print's depth is given, or comes from a weight on its area by
+  Bekker's pressure-sinkage relation (`sinkage`, with Wong's soils in `SOILS`); `bakeMarks` makes one from data. Checked
+  against a value worked by hand (dry sand, a 10 cm plate at 10 kPa: 10.27 mm).
+- `daedala/ground/relief` (plain JavaScript) and the `microrelief` op: the small relief of ground people use: swells calm
+  at a centre and growing outward, coppice mounds trailing downwind, hollows, rills down the ground's fall, placed clear
+  of the sites and routes; on the sites the ground is the settled ground exactly. `reliefMaps` makes the windblown sand,
+  rill floor, crust, trampled and leaf-litter maps a material reads; `braidedBed` a dry wash's bed of bars and low-water
+  threads; `gradientNoise`; an `exposure` map of crests and hollows for a density. `test/physics/microrelief.ts` holds the
+  sites flat and the mounds' sand in their lee.
+- `daedala/nodes/litter`: `scatterLitter`, what lies loose near the camera as instanced meshes: pebbles (sunk by their
+  size, coloured from a stone palette), twigs and bark chips, placed by a function, a density (`keep`), exclusions and
+  sources (`aroundSources`: under shrubs, blown downwind; `annulus`), from one seeded draw; pebbles' `jitter` of
+  saturation; `pebbleGeometry`'s `cuts` (planes through it: an angular clast).
 - `desertplant`: the plants of an upland desert of the American Southwest, modelled whole by species, at three levels of
   detail from one structure per seed: saguaro (pleated ribs, an areole every 2.5 cm along each crest with its spines, arms
   by age, a corky foot, woodpecker cavities with their callused rims), teddy-bear and chain-fruit cholla (joints of
@@ -188,6 +261,85 @@ may change the stable interface described in the README, and a patch version (0.
     parts lit from behind; pores), cloth by its weave (canvas, flannel checks, denim, leather, felt, twill) over a
     garment's own folds, hair cards, eyes, brows and lashes, teeth.
 - `decodePng` and `resizeImage` (with `encodePNG`) from 'daedala': PNG in and out for bakes that read textures.
+- `daedala/character/quadruped`: a four-legged animal's motion as a function of time and a seed, so a page can show any
+  moment: a plan made once from activities (sit, stand or lie at a place facing a way; go somewhere; visit a point held
+  out and come back; lie down after turning round on the spot and doze) and any moment's pose from it. Gaits as each leg's
+  phase and duty with the stride's rate by speed (a lateral-sequence walk, a trot in diagonal pairs), the cycle advancing
+  with the distance covered and on until the last feet land; every foot planted under its hip at mid-stance and fixed
+  until it lifts, rolling onto its toes as it pushes off; routes that never turn tighter than a radius (Dubins), slower
+  round tight turns and stepping more often while turning. Postures from the trunk's pitches and where the feet go, and
+  the changes between them in the animal's own order (lying down front first, the back sloping down to the front for a
+  moment; up from a sit hind end first, the forepaws staying where they are). Habits by mood: breathing (a sigh now and
+  then asleep), panting in bouts with the jaw open and the tongue out, licking the lips, blinking, eyes shut asleep, the
+  head tilting and turning to what it is offered and to sounds, the ears perking and turning, the tail's sweep and a
+  sleeper's thump, a paw lifted and set down, a dozing animal's twitches. `dubins`, `poseFromFrames`, `frameXY`.
+- `daedala/nodes/fur`: fur for any furred creature in a page. `furRoots` samples strands over any skinned mesh by area and
+  density, with the grooming (the way the hair lies, its length, its lift, its density) and the colour from root to tip
+  given as maps per vertex or as fields, a hair mask per triangle, strands placed by hand (whiskers), longer guard hairs
+  and locks (each tip drawn toward its lock's centre, each lock a shade lighter or darker). `furStrands` draws them on the
+  GPU in one draw: ribbons turned to the camera, tapering, skinned with the body's bones, drooping with their length,
+  stirred by the wind, never thinner than a pixel (and that much fainter), so silhouettes break into hairs; a level of
+  detail is a count, the strands widened as they thin out. `HairLightingModel` lights hair as Marschner's three paths (a
+  white highlight toward the root, a coloured one toward the tip, and the light through the hair that makes a backlit coat
+  and ears glow) over a soft diffuse, dimmed deep in the coat; `furBaseMaterial` lights the skin under the fur the same
+  way along its grooming.
+- `daedala/character/dog`: the muzzle furred to the nose leather (hair from 7 mm at the stop to 2.4 mm at the leather,
+  dense enough to cover the skin); where the head's throat and the neck's top slide past each other, both grow hair.
+- `daedala/character/dog`: the flews (`flewsL`, `flewsR`, `FLEWS`): a thin flap from the corner of the mouth round under
+  the nose, hanging over the lower lip, haired outside with a black lining; the slit's corner closes in a fold.
+- `daedala/character/dog`: the lower jaw in section a U (the jaw's two bodies meeting at a small chin), its edge rising
+  toward the front, so the muzzle's depth falls from the stop to the nose; the throat under the jaw leaner.
+- `daedala/character/dog`: the tongue a flat blade (`TONGUE_SHAPE`): a lens in section, grooved down its top, narrow in
+  the jaw and between the canines, a rounded tip; lolling (`spec.tongueLoll`) it slopes onto the lower lip, drapes over
+  it and curls its end forward, swinging with each pant (`habits.tongueSway`).
+- `daedala/character/dog`: each piece's `thin` (0..1: how thin the tissue is, for light through it): the tongue's edges
+  and tip, the ears' leather toward the rim and the tip.
+- `daedala/character/dog`: the `muzzle` proportion draws the muzzle out or in ahead of the stop only, the skull and the
+  eyes in it unmoved (it used to stretch the whole head along itself).
+- `daedala/character/dog`: whisker pads, the whiskers' roots found on the skin; slimmer forearms; compact paws with arched
+  toes, clefts, short nails and a larger carpal pad; short hair down the front of the forelegs, feathering behind; ears
+  relaxed back asleep, keeping their shape; the lids' hair lying back; irregular lip papillae.
+- `daedala/character/dog`: breeds. `DOG_BREEDS` (`german-shepherd`, `labrador`, `border-collie`, `husky`): each its
+  proportions, its coat (length, pattern, colours), its ears and tail, and what it should measure (the FCI standard's
+  ratios where it gives them, anatomy's elsewhere); `dogBreed(name | { mix: { name: weight } }, overrides)` blends breeds by
+  weight (numbers, colours, the ears' fold, the tail's carriage) and takes any proportion, `hair` or `coat` key over them.
+  `dogMeasure(body)` measures a built dog from its side, front and top silhouettes and its joints (withers, trunk, chest,
+  head length, skull to muzzle, skull breadth, stop, muzzle depths, the eye's place and angle, the neck's carriage, length
+  and depth, the ears, the tail); `dogSilhouette(body, { view })` gives the outline. As measured:
+
+  | breed | withers | trunk | chest | head | skull : muzzle | ears | tail |
+  |---|---|---|---|---|---|---|---|
+  | german-shepherd | 0.60 m | 1.13 | 0.48 | 0.43 | 0.99 | erect | hanging |
+  | labrador | 0.57 m | 1.11 | 0.52 | 0.38 | 1.14 | dropped | otter, held out |
+  | border-collie | 0.52 m | 1.15 | 0.47 | 0.42 | 1.07 | semi-erect | low, swirling up |
+  | husky | 0.56 m | 1.13 | 0.51 | 0.42 | 1.0 | erect | curled over the back |
+
+  (trunk, chest and head as shares of the withers.) New proportions, each the reference's own by default: `chest` (depth),
+  `skull` (breadth behind the stop: the eyes and ears set apart with it), `muzzleWidth`, `muzzleDepth`, `stop`, `neck {
+  length, carriage (degrees), girth }`, `eyes { angle }`, `ears { width, fold (0 erect, 0.5 the tip folded forward, 1 dropped
+  beside the head) }`, `tail { length, girth (thick at the root), carriage, curl }`; `dogProportions()` fills them in.
+  `dogCoatPattern(spec)` (`COAT_DEFAULTS`): a base colour, a saddle, sable over the nape, a mask fading from the nose up the
+  bridge and round the eyes (no line), a cap with goggles, tan points, white (blaze, collar, chest, belly, socks, the tail's
+  tip, a pale face), paler undersides, all with soft edges; its `earEdge` colours the ears' edges. `dogCoatTip(spec)`. `dogMotionSpec`
+  moves a dropped ear only a little of what it moves an erect one.
+- `daedala/character/dog`: the head's stop moved back to the inner corners of the eyes (the forehead a ramp, not a bulge
+  over them), a deeper muzzle and chin tapering moderately, the throat and the neck behind the jaw filled, the ears set
+  further back; ears are built along a bent centreline (folded at the tip, or dropped and lying beside the head, the
+  leather flattening as it drops).
+- `daedala/character/quadruped`: `spec.tongueLoll` (each tongue bone's bend fully out) and `habits.tongueSway`.
+- `daedala/nodes/fur`: `furBaseMaterial({ streaks })` and `hairStreaks`: the coat's grain drawn on the skin under the
+  strands (streaks along the grooming, in its colour and its sheen, faded where finer than a couple of pixels);
+  `HairLightingModel` takes a sheen from the sky's light (a black coat has no colour of its own to show it by).
+- `daedala/solvers/body`: `cuts`, shapes carved out of the skin after the blend (a mouth's slit, an eye's socket,
+  nostrils), their walls tagged with each cut's own `tag` or `cutTag`.
+- `daedala/solvers/body`: a cut's `soft` (metres) rounds the edge it leaves over about that width (a smooth maximum), as a
+  lip's edge is round, instead of a sharp edge that the grid shows as steps where the cut is not square to it.
+
+### Fixed
+
+- `daedala/nodes/vat`: drawn as a mesh, `vatNodes`' normal is decoded in the vertex stage and passed on as a varying. Read in
+  a material's `normalNode` (as `createVatInstances` and the docs do), a soft animation's normal was decoded at each
+  fragment's interpolated point index, a different texel every few pixels: striped shading.
 
 ### Changed
 
@@ -250,6 +402,39 @@ may change the stable interface described in the README, and a patch version (0.
   density (within 8 %, `test/physics/sand-packing.ts`); before, the pressure each grain's arrival built was kept although
   its neighbours were apart, and it stood as a foam at about 15 % of it (a stream poured into a bucket filled the bucket).
   The column collapse still meets Lube et al.'s runout (2.75 m against 2.86).
+- `daedala/character/dog` is made again: a dog built from proportions (`DOG_PROPORTIONS`, `dogJointsFor`: height,
+  length, legs, girth, bone, head, muzzle, ears erect, half-folded or dropped, tail) on a reference dog of 0.58 m at the
+  withers, with a fuller skeleton (two neck bones, a jaw and a four-bone tongue, ears of two bones, eyes, upper and lower
+  lids, shoulder blades, pasterns and paws, six tail bones). `dogBody` builds the trunk and legs from shapes on the bones,
+  the head finer with its mouth cut between the lips and sockets for the eyes, paws with toes, pads, nails and dewclaws,
+  cupped ears, eyes with a cornea, lids that close, a tongue and teeth; each vertex with its tag, the coat's colour from the
+  caller's pattern (`coat(p, n, tag)` on the reference dog, so a pattern means the same on any proportions;
+  `dogCoatPlain`, `dogSkinColor`, `coatNoise`), the fur's grooming (back along the spine, down the legs, whorls at the
+  elbows and flanks; short on the face, longer in the ruff, the britches and the tail) and how much it moves with the
+  breath. `dogFur` samples its fur and whiskers with `nodes/fur`. `dogMotionSpec` and `createDogMotion` give
+  `character/quadruped` a dog's roles, gaits, postures and habits. `dogJoints`, `poseFromJoints`, `dogParts`,
+  `dogTongueParts` and `dogCoat` are gone. The face: a nose leather of its own (its plate, the wings round the nostrils, the
+  nostrils and the groove down its middle cut in, dark inside), a muzzle that is a wedge in section with flat cheek planes,
+  the mouth's corners on bones of their own (`face.smile` says how far a panting dog draws them back), gums with the teeth
+  set in them, almond eyes whose lids meet when shut (`LID_OPEN`, `LID_TRAVEL`, `LID_CORNER`), cupped ears with an occluded
+  bowl (a per-vertex `ao`). A lying dog rolls onto a hip, one hind leg out to the side and one folded under (postures' feet
+  may differ by side: `feet.hind.L`, `feet.hind.R`), its tail down along the ground and curled round (`tailCurl`); its ears
+  give and twitch awake (habits `earGive`, `earTwitchEvery`). Where pieces overlap, the coat's pattern and grooming go by
+  the body's own surface, so no seam shows. `nodes/fur`: `furStrands` takes `shadows` (default off: the strands' own
+  shading carries their self-shadowing) and `shading` ('fast', in sine space, the default; or 'full'); `hairSpec` scales a
+  hair material's highlights (the skin under the fur hardly shines); a hair seen end on does not glow. The head is
+  modelled again from a dog's anatomy: a wedge from above (the skull across the cheekbones about twice the muzzle's width
+  at the stop and three times at the nose), a clear stop under the forehead, brows over the eyes, cheekbones and a cheek
+  that runs forward into the corner of the mouth, a muzzle tapering in width and depth to the nose; the eyes set deeper,
+  the lids' outer surface no higher than the face round them, the hair round the eyes parting (short, pointing away). The
+  ears have a rounded tip (`EAR_SHAPE`: width, tip, wrap, fold), a thick base standing in a muscular cushion, the inner
+  edge rolled in low down, ridges low in the bowl, fur fringing their edges, and pale hair growing out of the lower half of
+  the bowl (inner-ear triangles grow hair now, with a finer down higher up). The mouth's slit follows a lips' line that
+  dips under the flews and rises into the corners (`lipLineY`), its edges round; the upper canine is long and curved back
+  with the lower in front of it, small incisors sit behind the lips, spaced premolars and the carnassial under the flews,
+  gums show only at the mouth's walls, the lower lip has its papillae (piece `lipEdge`), a dark wall that stretches as the
+  jaw drops closes the back of the mouth (piece `mouthBack`), and the tongue is narrow where it passes between the lower
+  canines and broad beyond them.
 
 ### Security
 

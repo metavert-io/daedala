@@ -7,7 +7,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { graph, cook, getGpu, closeGpu, writeVat } from '../../src/index.js';
-import { octPack, octUnpack, floatToHalf, halfToFloat, vatFrame, decodeRaw, textureData } from '../../src/nodes/vat-core.js';
+import { octPack, octUnpack, octPack16, octUnpack16, floatToHalf, halfToFloat, vatFrame, decodeRaw, textureData } from '../../src/nodes/vat-core.js';
 import { fitRotation } from '../../src/ops/vat.js';
 import { tempDir } from './helpers.js';
 
@@ -21,6 +21,8 @@ test('encodings: octahedral normals within their bits, half floats, frames and l
   for (let k = 0; k < 500; k++) {
     const v = [rnd() - 0.5, rnd() - 0.5, rnd() - 0.5], l = Math.hypot(...v), d = v.map(x => x / l);
     for (const [bits, tol] of [[8, 0.02], [4, 0.3]]) { const b = octUnpack(octPack(d, bits), bits); assert.ok(Math.acos(Math.min(1, d[0] * b[0] + d[1] * b[1] + d[2] * b[2])) < tol, `${bits} bits`); }
+    // (16 + 16 bits: within 2e-4 radians, about a hundredth of a degree)
+    const b16 = octUnpack16(...octPack16(d)); assert.ok(Math.acos(Math.min(1, d[0] * b16[0] + d[1] * b16[1] + d[2] * b16[2])) < 2e-4, '16 bits');
     const x = (rnd() - 0.5) * 20; assert.ok(Math.abs(halfToFloat(floatToHalf(x)) - x) <= Math.abs(x) / 1024);
   }
   const m = { frames: 10, fps: 5 };
@@ -80,6 +82,22 @@ test('soft VAT: a cloth\'s played positions match its simulation at every frame,
   assert.ok(mid < 0.12, `between stored frames the cloth is ${mid.toFixed(3)} m from the simulation`);
 });
 
+test('soft VAT with 16-bit normals: every frame\'s normals within a hundredth of a degree of the cloth\'s own, where 8 bits miss by tenths', async () => {
+  const { values } = await cook(graph('t', g => {
+    const c = banner(g);
+    g.vat('n8', c, { format: 'u16' }); g.vat('n16', c, { format: 'u16', normals: 'oct16' }); g.vat('n16h', c, { format: 'half', normals: 'oct16' });
+  }), { cacheDir: tempDir() });
+  const n8 = values.get('n8').detail.vat, n16 = values.get('n16').detail.vat, n16h = values.get('n16h').detail.vat;
+  assert.equal(n16.stride, 2); assert.equal(n16.normals, 'oct16'); assert.equal(n8.stride, 1);
+  // the texture holds a texel more a point; the positions are played exactly as before
+  assert.equal(n16.W * n16.rowsPerFrame >= 2 * n16.points, true);
+  assert.ok(Math.abs(n16.error.max - n8.error.max) < 1e-6, `positions ${n16.error.max} vs ${n8.error.max}`);
+  assert.ok(n16.normalError.max < 0.02 && n16h.normalError.max < 0.02, `16-bit normals miss by ${n16.normalError.max} / ${n16h.normalError.max} degrees`);
+  assert.ok(n8.normalError.mean > 0.05 && n8.normalError.mean > 10 * n16.normalError.mean, `8-bit normals miss by ${n8.normalError.mean} degrees on average`);
+  // the setting refuses 8-bit texels
+  await assert.rejects(cook(graph('t2', g => g.vat('bad', banner(g), { format: 'u8', normals: 'oct16' })), { cacheDir: tempDir() }), /oct16/);
+});
+
 test('rigid VAT: fractured pieces keep their shape at every time and land where the simulation put them', async () => {
   const { values } = await cook(graph('t', g => {
     const block = g.box('block', { size: [1, 1, 1], center: [0, 1.6, 0] });
@@ -117,11 +135,13 @@ test('the GPU plays what the CPU decodes (soft and rigid), and writeVat writes w
   const T = await import('three/tsl');
   const dir = tempDir();
   const { values } = await cook(graph('t', g => {
-    g.vat('soft', banner(g), { format: 'half' });
+    const b = banner(g);
+    g.vat('soft', b, { format: 'half' });
+    g.vat('soft16', b, { format: 'u16', normals: 'oct16' });
     const pieces = g.fracture('pieces', g.box('block', { size: [1, 1, 1], center: [0, 1.6, 0] }), { count: 8, seed: 2 });
     g.vat('rigid', g.rigid('fall', [pieces, g.box('ground', { size: [8, 0.2, 8], center: [0, -0.1, 0] })], { seconds: 1.5, gap: 0.002, bakeFps: 30 }), {});
   }), { cacheDir: tempDir() });
-  for (const name of ['soft', 'rigid']) {
+  for (const name of ['soft', 'soft16', 'rigid']) {
     const r = values.get(name), vat = vatMod.vatFromBake(r), n = r.pointCount;
     // a compute pass: each point's played position at a time between frames, into a buffer
     // (storage as vec4s: no question of a vec3 array's padding)
@@ -129,13 +149,20 @@ test('the GPU plays what the CPU decodes (soft and rigid), and writeVat writes w
     const t = 0.7377, out = T.instancedArray(n, 'vec4'), restB = v4(Float32Array.from(r.P)), nrmB = v4(Float32Array.from(r.points.data('N')));
     const extra = name === 'rigid' ? { piece: T.instancedArray(Float32Array.from(r.points.data('vatPiece')), 'float').element(T.instanceIndex), pivot: v4(Float32Array.from(r.points.data('vatPivot'))).element(T.instanceIndex).xyz } : {};
     const V = vatMod.vatNodes({ vat, time: T.float(t), index: T.float(T.instanceIndex), rest: restB.element(T.instanceIndex).xyz, restNormal: nrmB.element(T.instanceIndex).xyz, ...extra });
-    const kernel = T.Fn(() => { out.element(T.instanceIndex).assign(T.vec4(V.position, 1)); })().compute(n);
+    const outN = T.instancedArray(n, 'vec4');
+    const kernel = T.Fn(() => { out.element(T.instanceIndex).assign(T.vec4(V.position, 1)); outN.element(T.instanceIndex).assign(T.vec4(V.normal, 0)); })().compute(n);
     await renderer.computeAsync(kernel);
-    const gpu = new Float32Array(await renderer.getArrayBufferAsync(out.value));
-    let worst = 0;
+    const gpu = new Float32Array(await renderer.getArrayBufferAsync(out.value)), gpuN = new Float32Array(await renderer.getArrayBufferAsync(outN.value));
+    let worst = 0, worstN = 0;
     const stride = 4;
-    for (let i = 0; i < n; i++) { const c = vatMod.vatDecode(vat, i, t).P; worst = Math.max(worst, Math.hypot(gpu[i * stride] - c[0], gpu[i * stride + 1] - c[1], gpu[i * stride + 2] - c[2])); }
+    for (let i = 0; i < n; i++) {
+      const c = vatMod.vatDecode(vat, i, t); worst = Math.max(worst, Math.hypot(gpu[i * stride] - c.P[0], gpu[i * stride + 1] - c.P[1], gpu[i * stride + 2] - c.P[2]));
+      worstN = Math.max(worstN, Math.hypot(gpuN[i * stride] - c.N[0], gpuN[i * stride + 1] - c.N[1], gpuN[i * stride + 2] - c.N[2]));
+    }
     assert.ok(worst < 1e-4, `${name}: the GPU's playback is ${worst} m from the CPU's`);
+    // (drawn as a mesh, the normal is a varying: decoded per vertex, not at each fragment's interpolated point index)
+    assert.ok(vatMod.vatNodes({ vat, time: T.float(0) }).normal.isVaryingNode, `${name}: a mesh's normal is passed from the vertex stage`);
+    assert.ok(worstN < 1e-3, `${name}: the GPU's normals are ${worstN} from the CPU's`);
     // the files
     const w = writeVat(r, join(dir, name)), man = JSON.parse(readFileSync(join(dir, `${name}.json`), 'utf8')), bin = readFileSync(join(dir, `${name}.bin`));
     assert.equal(man.kind, r.detail.vat.kind); assert.equal(bin.length, w.bytes);

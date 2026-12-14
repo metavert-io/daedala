@@ -3,7 +3,8 @@
 // with no simulation and no CPU work per frame: the vertex shader reads where each point is at the frame it is showing.
 //
 // Two kinds:
-//   soft:  one texel per point per frame: its offset from the rest position (x, y, z) and its normal (octahedral, 8 + 8
+//   soft:  one texel per point per frame (two with normals 'oct16': the normal in the second, 16 + 16 bits): its offset
+//          from the rest position (x, y, z) and its normal (octahedral, 8 + 8
 //          bits) in w. 'u16': offsets quantised to 16 bits over their box; 'half': offsets as half floats (exact near
 //          zero, coarser far from it); 'u8': 8 bits over the box (small motion: sway).
 //   rigid: two texels per piece per frame: its pivot's position (16 bits over the box the pivots move in) and its rotation
@@ -21,7 +22,7 @@
 import * as THREE from 'three/webgpu';
 import { octPack, octUnpack, vatFrame, halfToFloat, floatToHalf, decodeRaw, textureData } from './vat-core.js';
 export { octPack, octUnpack, vatFrame, halfToFloat, floatToHalf, decodeRaw, textureData };
-import { Fn, float, int, uint, uvec4, ivec2, vec2, vec3, vec4, uniform, attribute, textureLoad, positionGeometry, normalGeometry, floor, fract, mod, min, max, abs, clamp, mix, normalize, select, cross, dot, unpackHalf2x16, sin, cos, transformNormalToView, time as timeNode } from 'three/tsl';
+import { Fn, float, int, uint, uvec4, ivec2, vec2, vec3, vec4, uniform, attribute, varying, textureLoad, positionGeometry, normalGeometry, floor, fract, mod, min, max, abs, clamp, mix, normalize, select, cross, dot, unpackHalf2x16, sin, cos, transformNormalToView, time as timeNode } from 'three/tsl';
 
 // ------------------------------------------------------------------ in Node or a page: the op's data as a texture and a mesh
 function build(manifest, data, mesh) {
@@ -85,6 +86,11 @@ const octDecodeNode = (w, bits) => {
   const y = float(1).sub(abs(uu)).sub(abs(vv)), su = select(uu.lessThan(0), float(-1), float(1)), sv = select(vv.lessThan(0), float(-1), float(1));
   return normalize(vec3(select(y.lessThan(0), float(1).sub(abs(vv)).mul(su), uu), y, select(y.lessThan(0), float(1).sub(abs(uu)).mul(sv), vv)));
 };
+const oct16DecodeNode = T => {
+  const uu = float(T.x).div(65535).mul(2).sub(1), vv = float(T.y).div(65535).mul(2).sub(1);
+  const y = float(1).sub(abs(uu)).sub(abs(vv)), su = select(uu.lessThan(0), float(-1), float(1)), sv = select(vv.lessThan(0), float(-1), float(1));
+  return normalize(vec3(select(y.lessThan(0), float(1).sub(abs(vv)).mul(su), uu), y, select(y.lessThan(0), float(1).sub(abs(uu)).mul(sv), vv)));
+};
 const qrotNode = (q, v) => { const t = cross(q.xyz, v).mul(2); return v.add(t.mul(q.w)).add(cross(q.xyz, t)); };
 
 /**
@@ -92,7 +98,8 @@ const qrotNode = (q, v) => { const t = cross(q.xyz, v).mul(2); return v.add(t.mu
  * loop: 'loop' | 'clamp' | 'pingpong'; interpolate: blend between stored frames (false: hold each). index / rest / restNormal
  * / piece / pivot: where the point's VAT index, rest position and normal come from (default the mesh's vatIndex,
  * position, normal, vatPiece, vatPivot attributes; give storage-buffer reads in a compute pass).
- * Returns { position, normal, frame } in the object's space.
+ * Returns { position, normal, frame } in the object's space. Drawn as a mesh (no index, rest or piece given), the normal is
+ * decoded per vertex and passed on as a varying, so it can be used in a material's normalNode or colorNode.
  */
 export function vatNodes({ vat, time, speed = 1, offset = 0, loop = null, interpolate = true, index = null, rest = null, restNormal = null, piece = null, pivot = null }) {
   const m = vat.manifest, tex = vat.texture, n = m.frames, W = m.W, rpf = m.rowsPerFrame, Q = m.format === 'u8' ? 255 : 65535;
@@ -112,18 +119,24 @@ export function vatNodes({ vat, time, speed = 1, offset = 0, loop = null, interp
   };
   const unq = T => lo.add(vec3(T.xyz).div(Q).mul(span));
   const P0 = rest ?? positionGeometry, N0 = restNormal ?? normalGeometry;
+  // (drawn as a mesh, the normal is decoded in the vertex stage and handed to the fragments: read in a material's normalNode
+  // it would otherwise be decoded at each fragment's interpolated point index, a different texel every few pixels)
+  const perVertex = n => (index == null && rest == null && piece == null ? varying(n) : n);
   if (m.kind === 'rigid') {
     const pc = float(piece ?? attribute('vatPiece', 'float')), pv = pivot ?? attribute('vatPivot', 'vec3');
     const A0 = at(pc.mul(2), f0), B0 = at(pc.mul(2).add(1), f0), A1 = at(pc.mul(2), f1), B1 = at(pc.mul(2).add(1), f1);
     const r0 = vec4(B0).div(65535).mul(2).sub(1), r1raw = vec4(B1).div(65535).mul(2).sub(1), r1 = select(dot(r0, r1raw).lessThan(0), r1raw.negate(), r1raw);
     const r = normalize(mix(r0, r1, a)).toVar(), c = mix(unq(A0), unq(A1), a);
-    return { position: c.add(qrotNode(r, P0.sub(pv))), normal: qrotNode(r, N0), frame: f0.add(a) };
+    return { position: c.add(qrotNode(r, P0.sub(pv))), normal: perVertex(qrotNode(r, N0)), frame: f0.add(a) };
   }
-  const T0 = at(float(index ?? attribute('vatIndex', 'float')), f0), T1 = at(float(index ?? attribute('vatIndex', 'float')), f1);
+  const st = m.stride ?? 1, ix = float(index ?? attribute('vatIndex', 'float')).mul(st);
+  const T0 = at(ix, f0), T1 = at(ix, f1);
   const off = T => (m.format === 'half' ? vec3(unpackHalf2x16(T.x.bitOr(T.y.shiftLeft(uint(16)))), unpackHalf2x16(T.z).x) : unq(T));
   const nb = m.format === 'u8' ? 4 : 8;
-  const o = mix(off(T0), off(T1), a), nrm = normalize(mix(octDecodeNode(T0.w, nb), octDecodeNode(T1.w, nb), a));
-  return { position: P0.add(o), normal: nrm, frame: f0.add(a) };
+  // (16-bit normals: the point's second texel holds them, octahedral, one to a channel)
+  const nOf = (T, f) => (st === 2 ? oct16DecodeNode(at(ix.add(1), f)) : octDecodeNode(T.w, nb));
+  const o = mix(off(T0), off(T1), a), nrm = normalize(mix(nOf(T0, f0), nOf(T1, f1), a));
+  return { position: P0.add(o), normal: perVertex(nrm), frame: f0.add(a) };
 }
 
 /**

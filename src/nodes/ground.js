@@ -57,6 +57,18 @@ const hashU = (ix, iz, seed) => {
   return h.bitXor(h.shiftRight(uint(16)));
 };
 const hash01 = (ix, iz, seed) => float(hashU(ix, iz, seed).bitAnd(uint(0xffffff))).div(16777216);
+// (2D gradient noise, unit gradients at the lattice, and its gradient worked out: vec3(value, d/dx, d/dy), the value
+// within about +-0.7, as mx_noise_float's; one evaluation)
+const gradNoiseD = (p, seed) => {
+  const c = floor(p), f = fract(p), ix = int(c.x), iz = int(c.y);
+  const g = (dx, dz) => { const h = hashU(ix.add(int(dx)), iz.add(int(dz)), seed); return normalize(vec2(float(h.bitAnd(uint(0xffff))), float(h.shiftRight(uint(16)))).div(65535).mul(2).sub(1).add(vec2(1e-4, 0))); };
+  const ga = g(0, 0), gb = g(1, 0), gc = g(0, 1), gd = g(1, 1);
+  const va = dot(ga, f), vb = dot(gb, f.sub(vec2(1, 0))), vc = dot(gc, f.sub(vec2(0, 1))), vd = dot(gd, f.sub(vec2(1, 1)));
+  const u = f.mul(f).mul(f).mul(f.mul(f.mul(6).sub(15)).add(10)), du = f.mul(f).mul(30).mul(f.mul(f.sub(2)).add(1)), k = va.sub(vb).sub(vc).add(vd);
+  const n = va.add(u.x.mul(vb.sub(va))).add(u.y.mul(vc.sub(va))).add(u.x.mul(u.y).mul(k));
+  const d = ga.add(gb.sub(ga).mul(u.x)).add(gc.sub(ga).mul(u.y)).add(ga.sub(gb).sub(gc).add(gd).mul(u.x.mul(u.y))).add(du.mul(vec2(u.y, u.x).mul(k).add(vec2(vb, vc)).sub(va)));
+  return vec3(n, d.x, d.y);
+};
 export const valueNoise = Fn(([p, seed]) => {
   const c = floor(p), f = fract(p), ix = int(c.x), iz = int(c.y), s = int(seed);
   const u = f.mul(f).mul(f.mul(-2).add(3));
@@ -360,47 +372,57 @@ export function pavedGround(o = {}) {
   let tiltAll = tilt.mul(nf), farShadow = null, resolved = null;
   if (DS) {
     const DF = DS.fade ?? D.distant.fade, fd = float(1).sub(smoothstep(DF[0], DF[1], dist)), beyond = smoothstep(n0, n1, dist);
-    const on = flat0 ? U.enabled.mul(float(1).sub(flat0)) : U.enabled;
-    // the ripples past the march: their height RIP x amount x r(q), r(q) = sin(q + skew sin q) / 2 + 1/2 with q = 2 pi
-    // phase, so their slope is r'(q) 2 pi grad(phase), the phase's gradient by differences a centimetre apart (it changes
-    // over metres); faded in over `near`, out over the distant fade, and where a ripple is narrower than about two pixels
-    const rippling = DS.ripples !== false, reach = beyond.mul(fd).mul(on);
-    let p0 = null, gp = null, qr = null, H = null, sr = vec2(0, 0);
-    const rq = q => sin(q.add(sin(q).mul(RP.skew))).mul(0.5).add(0.5);
-    if (rippling) {
-      const phase = q => dot(q, U.wind).div(RP.wavelength).add(mx_noise_float(vec3(q.x.mul(RP.wander), 1.3, q.y.mul(RP.wander))).mul(RP.swing));
-      p0 = phase(xz0); gp = vec2(phase(xz0.add(vec2(0.01, 0))).sub(p0), phase(xz0.add(vec2(0, 0.01))).sub(p0)).div(0.01); qr = p0.mul(6.2832);
-      const dr = cos(qr.add(sin(qr).mul(RP.skew))).mul(cos(qr).mul(RP.skew).add(1)).mul(0.5 * 6.2832);
-      resolved = float(1).sub(smoothstep(0.22, 0.55, fwidth(p0)));
-      H = (DS.ripples === true || DS.ripples == null ? ripAmt : node(DS.ripples(S0))).mul(RIP);
-      sr = gp.mul(dr).mul(H).mul(resolved).mul(reach);
-    }
-    // the undulation: hummocks and scours the mesh is too coarse for, each octave [size (m), height (m)] by its own noise,
-    // its slope by differences 3 cm apart, each faded where it would be finer than about three pixels
+    const on = flat0 ? U.enabled.mul(float(1).sub(flat0)) : U.enabled, reach = beyond.mul(fd).mul(on).toVar();
+    const rippling = DS.ripples !== false, rq = q => sin(q.add(sin(q).mul(RP.skew))).mul(0.5).add(0.5);
+    const phase = q => dot(q, U.wind).div(RP.wavelength).add(mx_noise_float(vec3(q.x.mul(RP.wander), 1.3, q.y.mul(RP.wander))).mul(RP.swing));
+    // (the ripples' phase here and how fine they are on screen, in uniform control flow: fwidth needs it)
+    const p0 = rippling ? phase(xz0).toVar() : null, H = rippling ? (DS.ripples === true || DS.ripples == null ? ripAmt : node(DS.ripples(S0))).mul(RIP).toVar() : null;
+    if (rippling) resolved = float(1).sub(smoothstep(0.22, 0.55, fwidth(p0))).toVar();
+    const Lw = normalize(mix(U.lightDir, U.lightPoint.sub(P), U.pointLight)), run = Lw.xz.div(max(Lw.y, SH.least));
+    const fieldAt = Mk ? (q => stonesAt(q).add(marksAt(q))) : stonesAt;
+    // past the march, and only where it reaches (x, z: the ripples' slope; y: the shadow left)
+    const far = Fn(() => {
+      const out = vec3(0, 1, 0).toVar();
+      If(reach.greaterThan(0.0005), () => {
+        // the ripples: height RIP x amount x r(q), r(q) = sin(q + skew sin q) / 2 + 1/2 with q = 2 pi phase, so their
+        // slope is r'(q) 2 pi grad(phase), the phase's gradient by differences a centimetre apart (it changes over
+        // metres); faded in over `near`, out over the distant fade, and where a ripple is narrower than about two pixels
+        let gp = null, qr = null, dq = null;
+        if (rippling) {
+          gp = vec2(phase(xz0.add(vec2(0.01, 0))).sub(p0), phase(xz0.add(vec2(0, 0.01))).sub(p0)).div(0.01); qr = p0.mul(6.2832);
+          const dr = cos(qr.add(sin(qr).mul(RP.skew))).mul(cos(qr).mul(RP.skew).add(1)).mul(0.5 * 6.2832), sr = gp.mul(dr).mul(H).mul(resolved).mul(reach);
+          out.x.assign(sr.x); out.z.assign(sr.y); dq = dot(gp, run).mul(6.2832);
+        }
+        // the shadows toward the key light, by the march's own test (the same rises, softness and strength) on the stones
+        // as this mip level has them and the ripples by their phase (straight over the few centimetres it looks)
+        If(Lw.y.greaterThan(SH.above), () => {
+          const F0 = fieldAt(xz0), rel = SH.rises.map(rise => fieldAt(xz0.add(run.mul(rise))).sub(F0).sub(SH.bias ? rise + SH.bias : rise));
+          const occAt = q => {
+            const r0 = q ? rq(q) : null; let occ = float(0);
+            SH.rises.forEach((rise, i) => { occ = max(occ, (q ? rel[i].add(H.mul(rq(q.add(dq.mul(rise))).sub(r0))) : rel[i]).div(rise * SH.soft[0] + SH.soft[1])); });
+            return occ.clamp(0, 1);
+          };
+          const occ = (rippling ? occAt(qr) : occAt(null)).toVar();
+          // (where the ripples are too fine to draw, the mean over a ripple, at phases fixed in it: the mean does not then
+          // follow the ripples it stands for)
+          if (rippling) If(resolved.lessThan(0.999), () => { const M = 6; let mean = float(0); for (let j = 0; j < M; j++) mean = mean.add(occAt(float(6.2832 * j / M))); occ.assign(mix(mean.div(M), occ, resolved)); });
+          out.y.assign(float(1).sub(occ.mul(SH.strength).mul(reach)));
+        });
+      });
+      return out;
+    })().toVar();
+    farShadow = far.y;
+    // the undulation: hummocks and scours the mesh is too coarse for, each octave [size (m), height (m)] a gradient noise
+    // with its slope worked out, each faded where it would be finer than about three pixels
     let su = vec2(0, 0);
     if (DS.undulate) {
       (DS.undulation ?? D.distant.undulation).forEach(([size, ht], i) => {
-        const fq = 1 / size, nz = q => mx_noise_float(vec3(q.x.mul(fq), 2.9 + 3.8 * i, q.y.mul(fq))).mul(ht);
-        const u0 = nz(xz0), g = vec2(nz(xz0.add(vec2(0.03, 0))).sub(u0), nz(xz0.add(vec2(0, 0.03))).sub(u0)).div(0.03);
-        su = su.add(g.mul(float(1).sub(smoothstep(0.3, 0.7, fp.mul(fq)))));
+        const g = gradNoiseD(xz0.div(size), 101 + i);
+        su = su.add(vec2(g.y, g.z).mul(ht / size).mul(float(1).sub(smoothstep(0.3, 0.7, fp.div(size)))));
       });
       su = su.mul(node(DS.undulate(S0))).mul(fd).mul(on);
     }
-    tiltAll = tiltAll.add(vec3(sr.x.add(su.x).negate(), 0, sr.y.add(su.y).negate()));
-    // the shadows toward the key light past the march, by its own test (the same rises, softness and strength) on the
-    // stones as this mip level has them and the ripples by their phase (straight over the few centimetres it looks);
-    // where the ripples are too fine to draw, their shadow's mean over a ripple
-    const Lw = normalize(mix(U.lightDir, U.lightPoint.sub(P), U.pointLight)), run = Lw.xz.div(max(Lw.y, SH.least)), dq = rippling ? dot(gp, run).mul(6.2832) : null;
-    const fieldAt = Mk ? (q => stonesAt(q).add(marksAt(q))) : stonesAt, F0 = fieldAt(xz0);
-    const rel = SH.rises.map(rise => fieldAt(xz0.add(run.mul(rise))).sub(F0).sub(SH.bias ? rise + SH.bias : rise));
-    const occAt = q => {
-      const r0 = q ? rq(q) : null; let occ = float(0);
-      SH.rises.forEach((rise, i) => { occ = max(occ, (q ? rel[i].add(H.mul(rq(q.add(dq.mul(rise))).sub(r0))) : rel[i]).div(rise * SH.soft[0] + SH.soft[1])); });
-      return occ.clamp(0, 1);
-    };
-    let occ;
-    if (rippling) { const M = 6; let mean = float(0); for (let j = 0; j < M; j++) mean = mean.add(occAt(qr.add(6.2832 * j / M))); occ = mix(mean.div(M), occAt(qr), resolved); } else occ = occAt(null);
-    farShadow = float(1).sub(occ.mul(SH.strength).mul(reach).mul(step(SH.above, Lw.y))).toVar();
+    tiltAll = tiltAll.add(vec3(far.x.add(su.x).negate(), 0, far.z.add(su.y).negate()));
   }
   const nW = normalize(normalWorld.add(tiltAll));
   // ---- its colour: the stone there (the albedo tile: premultiplied, so a mip level is its stones' mean) or the sand,

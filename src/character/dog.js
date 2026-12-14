@@ -72,7 +72,7 @@ const sm = (a, b, v) => { const t = clamp((v - a) / (b - a), 0, 1); return t * t
 const LEFT = {
   scapL: J(0.055, 0.555, 0.16), shoulderL: J(0.075, 0.405, 0.255), elbowL: J(0.085, 0.29, 0.155), wristL: J(0.08, 0.1, 0.165), pawL: J(0.078, 0.03, 0.19), toeL: J(0.078, 0.008, 0.238),
   hipL: J(0.075, 0.455, -0.315), stifleL: J(0.09, 0.285, -0.225), hockL: J(0.085, 0.13, -0.385), hpawL: J(0.082, 0.032, -0.355), htoeL: J(0.082, 0.008, -0.306),
-  earL: J(0.047, 0.768, 0.418), earL1: J(0.062, 0.822, 0.424), earLTip: J(0.081, 0.877, 0.43),
+  earL: J(0.047, 0.770, 0.409), earL1: J(0.062, 0.824, 0.415), earLTip: J(0.081, 0.879, 0.421),
   eyeL: J(0.0362, 0.737, 0.487), eyeLf: J(0.0492, 0.733, 0.519),
   lipL: J(0.027, 0.686, 0.478), lipLc: J(0.0245, 0.6825, 0.516),
   lidULt: J(0.0382, 0.749, 0.495), lidLLt: J(0.0382, 0.725, 0.495),
@@ -113,38 +113,100 @@ const JR = DOG_JOINTS;
 // ---- proportions: the reference dog above (0.58 m at the withers) made taller or shorter, longer in the body, higher on
 // its legs, broader, heavier boned, with a bigger head or a longer muzzle, its ears longer and erect, half-folded or
 // dropped, its tail longer
-export const DOG_PROPORTIONS = { height: 0.58, length: 1, legs: 1, girth: 1, bone: 1, head: 1, muzzle: 1, ears: { length: 1, type: 'erect' }, tail: 1 };
-const FRONT = /^(chest|neck|neck1|head|snout|jaw|chin|tongue|tongue\d|tongueTip|ear|eye|lid|scap|shoulder|elbow|wrist|paw|toe)/;
+//   chest (its depth below the spine, 1 the reference's: to the elbows), skull (its breadth behind the stop), muzzleWidth and muzzleDepth (across and deep ahead of the stop), stop (how far the
+//   forehead rises over the bridge, 1 the reference's), neck { length, carriage (degrees above the horizontal of its axis,
+//   from the base of the neck to the skull; null: the reference's), girth }, eyes { angle (degrees off the midline the eyes
+//   look; null: the reference's) }, ears { length, width, type 'erect' | 'semi' | 'drop', fold (0 erect, 0.5 the tip folded
+//   forward, 1 dropped beside the head; from the type if not given) }, tail (its length, or { length, girth, carriage
+//   (degrees lifted from the reference's hang), curl (degrees more of bend up and over, along it) })
+// Every new key's default is the reference's own (dogJointsFor({}) is DOG_JOINTS); character/dog-breeds sets them by breed.
+export const DOG_PROPORTIONS = {
+  height: 0.58, length: 1, legs: 1, girth: 1, bone: 1, chest: 1, head: 1, muzzle: 1, skull: 1, muzzleWidth: 1, muzzleDepth: 1, stop: 1,
+  neck: { length: 1, carriage: null, girth: 1 }, eyes: { angle: null }, ears: { length: 1, width: 1, type: 'erect', fold: null }, tail: 1,
+};
+// all the keys, the nested ones merged and the tail as an object
+export function dogProportions(prop = {}) {
+  const D = DOG_PROPORTIONS, t = typeof prop.tail === 'number' ? { length: prop.tail } : (prop.tail ?? {});
+  const ears = { ...D.ears, ...(prop.ears ?? {}) };
+  if (ears.fold == null) ears.fold = { erect: 0, semi: 0.5, drop: 1 }[ears.type] ?? 0;
+  return { ...D, ...prop, neck: { ...D.neck, ...(prop.neck ?? {}) }, eyes: { ...D.eyes, ...(prop.eyes ?? {}) }, ears, tail: { length: 1, girth: 1, carriage: 0, curl: 0, ...t } };
+}
+const FRONT = /^(chest|neck|neck1|head|snout|jaw|chin|tongue|tongue\d|tongueTip|ear|eye|lid|lip|scap|shoulder|elbow|wrist|paw|toe)/;
 const HIND = /^(pelvis|hip|stifle|hock|hpaw|htoe|tail)/;
-const HEADJ = /^(snout|jaw|chin|tongue|ear|eye|lid)/;
+const HEADJ = /^(snout|jaw|chin|tongue|ear|eye|lid|lip)/;
 // (the stop's place along the reference dog: ahead of it is the muzzle, which `muzzle` draws out or in)
 const STOP_Z = 0.49;
+// the neck's carriage on the reference (degrees: its axis from the base of the neck to the skull's joint)
+export const REF_NECK_CARRIAGE = Math.atan2(DOG_JOINTS.head[1] - DOG_JOINTS.neck[1], DOG_JOINTS.head[2] - DOG_JOINTS.neck[2]) * 180 / Math.PI;
+export const REF_EYE_ANGLE = Math.atan2(DOG_JOINTS.eyeLf[0] - DOG_JOINTS.eyeL[0], DOG_JOINTS.eyeLf[2] - DOG_JOINTS.eyeL[2]) * 180 / Math.PI;
+// an ear's two segments by its fold: where along it the fold is (a share of its length) and each segment's way (left ear;
+// the right mirrored): erect as the reference's; at 0.5 the upper part folded forward and down; at 1 out from the skull
+// and then hanging beside the cheek
+const EAR_D1 = normalize(sub(DOG_JOINTS.earL1, DOG_JOINTS.earL)), EAR_D2 = normalize(sub(DOG_JOINTS.earLTip, DOG_JOINTS.earL1));
+const EAR_KEYS = [
+  { f: 0, split: dist(DOG_JOINTS.earL1, DOG_JOINTS.earL) / (dist(DOG_JOINTS.earL1, DOG_JOINTS.earL) + dist(DOG_JOINTS.earLTip, DOG_JOINTS.earL1)), d1: EAR_D1, d2: EAR_D2 },
+  { f: 0.5, split: 0.62, d1: normalize([0.24, 1, 0.02]), d2: normalize([0.2, -0.45, 1]) },
+  { f: 1, split: 0.16, d1: normalize([0.95, 0.22, 0.04]), d2: normalize([0.22, -1, 0.03]) },
+];
+export function earFoldAt(fold) {
+  const f = clamp(fold, 0, 1), i = f <= 0.5 ? 0 : 1, a = EAR_KEYS[i], b = EAR_KEYS[i + 1], u = sm(0, 1, (f - a.f) / (b.f - a.f));
+  return { split: mixf(a.split, b.split, u), d1: normalize(lerp(a.d1, b.d1, u)), d2: normalize(lerp(a.d2, b.d2, u)) };
+}
+const rotZY = (p, c, a) => { const dz = p[2] - c[2], dy = p[1] - c[1], co = Math.cos(a), si = Math.sin(a); return [p[0], c[1] + dz * si + dy * co, c[2] + dz * co - dy * si]; };
 export function dogJointsFor(prop = {}) {
-  const P = { ...DOG_PROPORTIONS, ...prop, ears: { ...DOG_PROPORTIONS.ears, ...(prop.ears ?? {}) } };
+  const P = dogProportions(prop);
   const J0 = DOG_JOINTS, out = {};
   const zP = J0.pelvis[2], zC = J0.chest[2], dL = (P.length - 1) * (zC - zP), leg = 0.29, stop = STOP_Z;
   for (const [k, v] of Object.entries(J0)) {
     let [x, y, z] = v;
-    // the head: the muzzle drawn out ahead of the stop, then the whole head scaled about its joint
+    // the head: the muzzle drawn out ahead of the stop (and narrower or broader), the skull broader (the eyes and the ears
+    // set further apart with it), then the whole head scaled about its joint
     if (HEADJ.test(k) && !/^(ear|eye|lid)/.test(k) && z > stop) z = stop + (z - stop) * P.muzzle;
+    // (an eye's gaze and its lids, and an ear above its base, move with it: broader, the skull sets them apart, not wider)
+    const base = /^eye/.test(k) ? `eye${k[3]}` : /^lid/.test(k) ? `eye${k.slice(-2, -1)}` : /^ear/.test(k) ? `ear${k[3]}` : null;
+    if (base) x += J0[base][0] * (P.skull - 1);
+    else if (/^lip/.test(k)) x *= (P.skull + P.muzzleWidth) / 2;
     if (HEADJ.test(k)) { const h = J0.head; x = h[0] + (x - h[0]) * P.head; y = h[1] + (y - h[1]) * P.head; z = h[2] + (z - h[2]) * P.head; }
+    out[k] = [x, y, z];
+  }
+  // the eyes turned toward the front or the side about their centres (and their lids with them)
+  if (P.eyes.angle != null) for (const s of ['L', 'R']) {
+    const sg = s === 'L' ? 1 : -1, c = out[`eye${s}`], g = out[`eye${s}f`], now = Math.atan2((g[0] - c[0]) * sg, g[2] - c[2]) * 180 / Math.PI;
+    const a = (P.eyes.angle - now) * Math.PI / 180 * sg, co = Math.cos(a), si = Math.sin(a);
+    for (const k of [`eye${s}f`, s === 'L' ? 'lidULt' : 'lidURt', s === 'L' ? 'lidLLt' : 'lidLRt']) { const d = sub(out[k], c); out[k] = [c[0] + d[0] * co + d[2] * si, c[1] + d[1], c[2] - d[0] * si + d[2] * co]; }
+  }
+  // the ears: longer, erect, their tips folded forward, or dropped beside the head
+  const EF = earFoldAt(P.ears.fold);
+  for (const s of ['L', 'R']) {
+    const sg = s === 'L' ? 1 : -1, b = out[`ear${s}`], L = (dist(J0.earL1, J0.earL) + dist(J0.earLTip, J0.earL1)) * P.ears.length * P.head;
+    const X = d => [d[0] * sg, d[1], d[2]], m = add(b, scale(X(EF.d1), L * EF.split));
+    out[`ear${s}1`] = m; out[`ear${s}Tip`] = add(m, scale(X(EF.d2), L * (1 - EF.split)));
+  }
+  // the neck: longer or shorter, carried higher or lower (turned about its base); the head goes with it, level as it was
+  if (P.neck.length !== 1 || P.neck.carriage != null) {
+    const nb = out.neck, a = ((P.neck.carriage ?? REF_NECK_CARRIAGE) - REF_NECK_CARRIAGE) * Math.PI / 180;
+    const move = k => rotZY(add(nb, scale(sub(out[k], nb), P.neck.length)), nb, a);
+    const h0 = out.head; out.neck1 = move('neck1'); out.head = move('head');
+    const dh = sub(out.head, h0);
+    for (const k of Object.keys(out)) if (HEADJ.test(k)) out[k] = add(out[k], dh);
+  }
+  // the tail: longer or shorter from its root, lifted, and bent up along itself (curled over the back)
+  {
+    const T = ['tail0', 'tail1', 'tail2', 'tail3', 'tail4', 'tail5', 'tailTip'], lift = -P.tail.carriage * Math.PI / 180, bend = -P.tail.curl * Math.PI / 180 / (T.length - 2);
+    let p = out.tail0;
+    for (let i = 1; i < T.length; i++) {
+      const d = scale(sub(J0[T[i]], J0[T[i - 1]]), P.tail.length), a = lift + bend * (i - 1);
+      p = add(p, rotZY(d, [0, 0, 0], a)); out[T[i]] = p;
+    }
+  }
+  for (const k of Object.keys(out)) {
+    let [x, y, z] = out[k];
     // the trunk drawn out between the shoulders and the hips
     if (FRONT.test(k)) z += dL / 2; else if (HIND.test(k)) z -= dL / 2; else z += dL * ((z - zP) / (zC - zP) - 0.5);
     // the legs below the elbows and stifles longer, everything above them lifted
     y = y < leg ? y * P.legs : y + leg * (P.legs - 1);
     out[k] = [x, y, z];
   }
-  // the ears: longer, and erect, half-folded at their tips or dropped beside the head
-  for (const s of ['L', 'R']) {
-    const b = out[`ear${s}`], m = out[`ear${s}1`], t = out[`ear${s}Tip`], sg = s === 'L' ? 1 : -1;
-    let m2 = add(b, scale(sub(m, b), P.ears.length)), t2 = add(m2, scale(sub(t, m), P.ears.length));
-    if (P.ears.type === 'semi') { const seg = length(sub(t2, m2)); t2 = add(m2, scale(normalize([sg * 0.25, 0.1, 1]), seg)); }
-    if (P.ears.type === 'drop') { const l1 = length(sub(m2, b)), l2 = length(sub(t2, m2)); m2 = add(b, scale(normalize([sg * 0.9, -0.2, 0.25]), l1)); t2 = add(m2, scale(normalize([sg * 0.25, -1, 0.1]), l2)); }
-    out[`ear${s}1`] = m2; out[`ear${s}Tip`] = t2;
-  }
-  // the tail longer or shorter from its root
-  const tb = out.tail0;
-  for (const k of ['tail1', 'tail2', 'tail3', 'tail4', 'tail5', 'tailTip']) out[k] = add(tb, scale(sub(out[k], tb), P.tail));
   // and all of it to the height
   const sc = P.height / DOG_PROPORTIONS.height;
   for (const k of Object.keys(out)) out[k] = scale(out[k], sc);
@@ -154,7 +216,7 @@ export function dogSkeleton(prop = {}) {
   const joints = prop && prop.pelvis ? prop : dogJointsFor(prop);
   const idx = new Map(BONES.map((b, i) => [b[0], i]));
   return {
-    proportions: prop && prop.pelvis ? null : { ...DOG_PROPORTIONS, ...prop }, joints,
+    proportions: prop && prop.pelvis ? null : dogProportions(prop), joints,
     bones: BONES.map(([name, parent, a, b]) => {
       const head = joints[a].slice(), tail = joints[b].slice();
       // (the eyes' and lids' X: across the eye, level; everything else's: the dog's left)
@@ -183,7 +245,7 @@ export function seededRandom(seed) {
 // ---- the body as shapes on the bones
 const TAG = { coat: 0, nose: 1, eye: 2, pad: 3, tongue: 4, lip: 5, mouth: 6, nail: 7, innerEar: 8, lidRim: 9, tooth: 10 };
 export const DOG_TAGS = TAG;
-function shapesFor(skel) {
+function shapesFor(skel, PR = dogProportions()) {
   const b = n => skel.bones.findIndex(x => x.name === n), P = JR;
   const cone = (bone, a, c, r0, r1, tag = 0, weight) => ({ bone: b(bone), kind: 'cone', a, b: c, r0, r1, tag, ...(weight ? { weight } : {}) });
   const ell = (bone, c, radii, tag = 0, axes) => ({ bone: b(bone), kind: 'ellipsoid', c, radii, tag, ...(axes ? { axes } : {}) });
@@ -191,17 +253,20 @@ function shapesFor(skel) {
   const along = (bone, c, radii, dir, tag = 0) => { const y = normalize(dir), x = normalize(reject([1, 0, 0], y)); return ell(bone, c, radii, tag, [x, y, cross(x, y)]); };
   const sides = f => ['L', 'R'].flatMap(s => f(s, s === 'L' ? 1 : -1));
   const X = (p, sg) => [p[0] * sg, p[1], p[2]];
+  // (a shape of the trunk's underside made shallower or deeper by the chest's proportion, its top where it was)
+  const deep = e => { const top = e.c[1] + e.radii[1], ry = e.radii[1] * PR.chest; return { ...e, c: [e.c[0], top - ry, e.c[2]], radii: [e.radii[0], ry, e.radii[2]] }; };
   const body = [
     // the trunk: a deep chest (to the elbows), the forechest, the barrel, a tucked loin, the croup
-    ell('chest', J(0, 0.428, 0.07), [0.107, 0.148, 0.185]), ell('chest', J(0, 0.388, 0.226), [0.079, 0.092, 0.07]),
-    ell('spine2', J(0, 0.472, -0.045), [0.098, 0.088, 0.13]), ell('spine2', J(0, 0.405, -0.03), [0.088, 0.07, 0.12]),
+    deep(ell('chest', J(0, 0.428, 0.07), [0.107, 0.148, 0.185])), deep(ell('chest', J(0, 0.388, 0.226), [0.079, 0.092, 0.07])),
+    ell('spine2', J(0, 0.472, -0.045), [0.098, 0.088, 0.13]), deep(ell('spine2', J(0, 0.405, -0.03), [0.088, 0.07, 0.12])),
     ell('spine1', J(0, 0.497, -0.17), [0.083, 0.064, 0.11]), ell('root', J(0, 0.478, -0.305), [0.09, 0.076, 0.1]),
     // the neck: deep where it meets the chest, a crest along its top, the throat
-    cone('neck', J(0, 0.47, 0.21), J(0, 0.59, 0.3), 0.102, 0.08), cone('neck1', J(0, 0.59, 0.3), J(0, 0.672, 0.368), 0.08, 0.06),
+    cone('neck', J(0, 0.47, 0.21), J(0, 0.59, 0.3), 0.102, 0.08), cone('neck1', J(0, 0.59, 0.3), J(0, 0.672, 0.368), 0.084, 0.066),
     ell('neck', J(0, 0.565, 0.245), [0.062, 0.068, 0.088]), ell('neck1', J(0, 0.565, 0.315), [0.052, 0.058, 0.055]),
     // the tail, tapering (the fur makes the brush)
-    cone('tail0', P.tail0, P.tail1, 0.03, 0.026), cone('tail1', P.tail1, P.tail2, 0.026, 0.022), cone('tail2', P.tail2, P.tail3, 0.022, 0.018),
-    cone('tail3', P.tail3, P.tail4, 0.018, 0.015), cone('tail4', P.tail4, P.tail5, 0.015, 0.012), cone('tail5', P.tail5, P.tailTip, 0.012, 0.007),
+    // (`tail.girth` thickens it most at the root: an otter's tail is thick there and tapers)
+    ...[['tail0', 'tail1', 0.03, 0.026], ['tail1', 'tail2', 0.026, 0.022], ['tail2', 'tail3', 0.022, 0.018], ['tail3', 'tail4', 0.018, 0.015], ['tail4', 'tail5', 0.015, 0.012], ['tail5', 'tailTip', 0.012, 0.007]]
+      .map(([a, c, r0, r1], i) => { const g = 1 + (PR.tail.girth - 1) * (1 - i / 6); return cone(a, P[a], P[c], r0 * g, r1 * (1 + (PR.tail.girth - 1) * (1 - (i + 1) / 6))); }),
     ...sides((s, sg) => [
       // the shoulder blade and its muscles, the upper arm and the triceps behind it, the elbow's point, the forearm
       along(`scap${s}`, lerp(P[`scap${s}`], P[`shoulder${s}`], 0.45), [0.04, 0.1, 0.06], sub(P[`shoulder${s}`], P[`scap${s}`])),
@@ -227,7 +292,8 @@ function shapesFor(skel) {
     // the braincase, long and a little domed; the occiput running into the neck; the temporal muscles filling its sides
     ell('head', J(0, 0.747, 0.42), [0.044, 0.044, 0.062]), ell('head', J(0, 0.726, 0.39), [0.041, 0.043, 0.04]),
     // the forehead: between and over the eyes, falling to the stop
-    ell('head', J(0, 0.7565, 0.465), [0.031, 0.022, 0.034]),
+    // (ending at the eyes' inner corners: the stop just ahead of the eyes; `stop` how high it rises over the bridge)
+    along('head', J(0, 0.738 + 0.0125 * PR.stop, 0.452), [0.03, 0.038, 0.02], [0, -0.42, 1]),
     ...sides((s, sg) => [
       ell('head', X(J(0.0255, 0.751, 0.432), sg), [0.0265, 0.031, 0.045]),
       // the brow: the socket's upper rim, a ridge over each eye from the stop back and out
@@ -242,7 +308,7 @@ function shapesFor(skel) {
       // under the eye, where the face runs forward into the muzzle
       ell('head', X(J(0.0215, 0.7175, 0.504), sg), [0.011, 0.0175, 0.022]),
       // the base of the ear: the muscles that raise and turn it, a cushion the ear stands from
-      ell('head', X(J(0.0435, 0.7625, 0.415), sg), [0.017, 0.0125, 0.0185]),
+      ell('head', X(J(0.0435, 0.7645, 0.406), sg), [0.017, 0.0125, 0.0185]),
       // the upper lip (the flews) over the lower jaw at the side, fullest toward the corner of the mouth; at the front
       ell('head', X(J(0.0158, 0.692, 0.532), sg), [0.0102, 0.0122, 0.042]), ell('head', X(J(0.0104, 0.693, 0.585), sg), [0.0082, 0.0108, 0.022]),
       // the whisker pad: a slight swelling on the upper lip's side behind the nose, where the vibrissae grow in rows
@@ -250,19 +316,23 @@ function shapesFor(skel) {
     ]),
     // the muzzle: deep at the stop and narrower than the skull, tapering to the nose; in section a rounded wedge, the
     // bridge narrow on top of the broader upper jaw, the lips fuller below
-    cone('head', J(0, 0.7375, 0.502), J(0, 0.7258, 0.608), 0.0132, 0.0083),
-    ell('head', J(0, 0.716, 0.515), [0.0228, 0.026, 0.032]), ell('head', J(0, 0.7135, 0.556), [0.019, 0.0225, 0.034]), ell('head', J(0, 0.7118, 0.594), [0.015, 0.0178, 0.022]),
+    cone('head', J(0, 0.736, 0.494), J(0, 0.7262, 0.608), 0.0136, 0.0088),
+    ell('head', J(0, 0.716, 0.515), [0.0228, 0.026, 0.032]), ell('head', J(0, 0.7135, 0.556), [0.019, 0.0225, 0.034]), ell('head', J(0, 0.7112, 0.594), [0.0162, 0.0192, 0.024]),
     ell('head', J(0, 0.7135, 0.6195), [0.015, 0.0104, 0.0066], TAG.nose),
     // the lower jaw: shallower than the upper, its lower edge rising from the angle of the jaw to a small rounded chin
     // under the incisors (so the muzzle's depth falls from the stop to the nose, not a tube ending in a ball)
     // (in section a U: the two bodies of the jaw either side of the tongue, meeting at the chin; the floor of the mouth
     // between them behind)
-    cone('jaw', J(0, 0.6838, 0.452), J(0, 0.6815, 0.535), 0.0213, 0.0128), ell('jaw', J(0, 0.6785, 0.5885), [0.0105, 0.0072, 0.0112]),
-    ...sides((s, sg) => [cone('jaw', X(J(0.0185, 0.6762, 0.47), sg), X(J(0.0098, 0.6795, 0.582), sg), 0.0088, 0.0058)]),
+    cone('jaw', J(0, 0.6838, 0.452), J(0, 0.6815, 0.535), 0.0222, 0.0138), ell('jaw', J(0, 0.6772, 0.587), [0.0118, 0.0085, 0.0125]),
+    ...sides((s, sg) => [cone('jaw', X(J(0.0185, 0.6755, 0.47), sg), X(J(0.0102, 0.6785, 0.582), sg), 0.0094, 0.0066)]),
     // (the skin across the floor of the mouth under the tongue, between them)
     ell('jaw', J(0, 0.6748, 0.556), [0.0078, 0.0042, 0.026]),
     // (the throat under the jaw lean: the larynx and the skin over it, no dewlap)
-    ell('neck1', J(0, 0.6615, 0.407), [0.026, 0.0215, 0.042]), cone('neck1', J(0, 0.62, 0.33), J(0, 0.672, 0.368), 0.066, 0.058),
+    ell('neck1', J(0, 0.6615, 0.407), [0.026, 0.0215, 0.042]), cone('neck1', J(0, 0.62, 0.33), J(0, 0.672, 0.368), 0.068, 0.064),
+    // (behind the jaw's angle under the ear, the parotid and the muscles there: the cheek runs into the neck, no crease)
+    ...sides((s, sg) => [ell('neck1', X(J(0.03, 0.684, 0.393), sg), [0.024, 0.036, 0.032])]),
+    // (the throat filled where the jaw meets the neck: no hollow behind the jaw)
+    ell('neck1', J(0, 0.645, 0.372), [0.034, 0.03, 0.04]),
   ];
   // the mouth's slit along the lips' line (closing at the corners) and the eyes' sockets
   // (the sockets just round the eyes, inside the lids: the face's skin runs under the lids' outer surface, so the socket's
@@ -462,7 +532,7 @@ export function dogGroom(p, n, tag = 0) {
     if (T.u > 0.9) len *= 0.85;
   } else {
     // the neck: down from the head toward the shoulders and the chest; the ruff longer
-    if (z > 0.2 && y > 0.42) { dir = n[1] > 0.2 ? [0, -0.75, -1] : [0, -1, -0.25]; len = mixf(0.038, 0.064, sm(0.43, 0.56, y) * sm(0.37, 0.25, z)); lift = 0.42; }
+    if (z > 0.2 && y > 0.42) { dir = n[1] > 0.2 ? [0, -0.75, -1] : [0, -1, -0.25]; len = mixf(0.038, 0.064, sm(0.43, 0.56, y) * sm(0.37, 0.25, z)) * mixf(1, 0.72, sm(0.31, 0.4, z)); lift = mixf(0.42, 0.3, sm(0.31, 0.4, z)); }
     // the chest's front: straight down
     if (z > 0.18 && y <= 0.42 && n[2] > 0.25) { dir = [0, -1, 0.1]; len = 0.038; lift = 0.3; }
     // the belly: back toward the hind legs, shorter
@@ -508,14 +578,29 @@ export function dogGroom(p, n, tag = 0) {
 //   EAR_SHAPE: { width (the half-width at its broadest, m, on the reference), tip (the tip's radius, m), wrap (how far round
 //   the bowl the leather goes, radians each side), fold (how far the inner edge rolls in at the base, 0..1) }
 export const EAR_SHAPE = { width: 0.041, tip: 0.0085, wrap: 2.05, fold: 0.5 };
-function earMesh(skel, s, shape = EAR_SHAPE) {
-  const b = n => skel.bones.findIndex(x => x.name === n), sg = s === 'L' ? 1 : -1;
-  const base = JR[`ear${s}`], tip = JR[`ear${s}Tip`];
-  const up = normalize(sub(tip, base)), H0 = dist(tip, base) + 0.008;
-  // the ear's frame: up along it, its opening forward and a little out, across (+ on the left ear is its outer edge, on
-  // the right its inner)
+function earMesh(skel, s, shape = EAR_SHAPE, fold = 0) {
+  const b = n => skel.bones.findIndex(x => x.name === n), sg = s === 'L' ? 1 : -1, JS = skel.joints ?? JR;
+  const base = JS[`ear${s}`], mid = JS[`ear${s}1`], tip = JS[`ear${s}Tip`];
+  const d1 = normalize(sub(mid, base)), d2 = normalize(sub(tip, mid)), l1 = dist(mid, base);
+  const up = d1, H0 = l1 + dist(tip, mid) + 0.008;
+  // the ear's frame at its base: up along it, its opening forward and a little out, across (+ on the left ear is its outer
+  // edge, on the right its inner)
   const fwd = normalize(reject([sg * 0.35, 0, 1], up)), side = normalize(cross(up, fwd));
-  const NU = 30, NA = 28, A = shape.wrap, W0 = shape.width, R = shape.tip, P = [], N = [], T = [], W = [], I = [], G = [], AO = [], TH = [];
+  // (folded, its centreline bends at the fold from the first segment's way to the second's over a short radius, the frame
+  // carried round with it; dropped, the opening turns to face the head, the leather lying beside the cheek, and the cup
+  // flattens to a flap)
+  const drop = sm(0.5, 1, fold), rb = 0.006 + 0.01 * drop, flat = mixf(1, 0.3, drop);
+  const tanAt = t => normalize(lerp(d1, d2, sm(l1 - rb, l1 + rb, t)));
+  const rotTo = (a, c, v) => { const ax = cross(a, c), si = length(ax), co = dot(a, c); if (si < 1e-9) return v; const k = scale(ax, 1 / si), th = Math.atan2(si, co); return add(add(scale(v, Math.cos(th)), scale(cross(k, v), Math.sin(th))), scale(k, dot(k, v) * (1 - Math.cos(th)))); };
+  const STEPS = 240, cl = [];
+  { let p = add(base, scale(d1, -0.014)); const t0 = -0.014, t1 = H0; for (let i = 0; i <= STEPS; i++) { const t = t0 + (t1 - t0) * i / STEPS, T = tanAt(t); cl.push({ t, p, T }); p = add(p, scale(T, (t1 - t0) / STEPS)); } }
+  const frameAt = t => {
+    const i = clamp(Math.round((t + 0.014) / (H0 + 0.014) * STEPS), 0, STEPS), c = cl[i];
+    let F = rotTo(d1, c.T, fwd);
+    if (drop > 0) { const want = normalize(reject([-sg, -0.1, 0.35], c.T)); F = normalize(reject(lerp(F, want, drop * sm(-0.014, l1, t)), c.T)); }
+    return { p: add(c.p, scale(c.T, t - c.t)), T: c.T, F, S: normalize(cross(c.T, F)) };
+  };
+  const NU = 30, NA = 28, A = shape.wrap * mixf(1, 0.55, drop), W0 = shape.width, R = shape.tip, P = [], N = [], T = [], W = [], I = [], G = [], AO = [], TH = [], FR = [];
   // the outline by the distance y down from the (sharp) apex: bowed out, narrowing a little again to the base
   const outline = (y, H) => { const s0 = clamp(y / H, 0, 1); return W0 * (s0 < 0.8 ? Math.pow(s0 / 0.8, 0.8) : 1 - 0.28 * ((s0 - 0.8) / 0.2) ** 2); };
   // the rounded tip: the circle of radius R inside the outline touching both edges (its centre yc down the axis)
@@ -530,7 +615,7 @@ function earMesh(skel, s, shape = EAR_SHAPE) {
   let H = H0, cap = capOf(H); H = H0 + cap.y0; cap = capOf(H);
   const len = H - cap.y0;
   const widthAt = u => { const y = cap.y0 + (1 - u) * len; return y < cap.yt ? Math.sqrt(Math.max(0, R * R - (cap.yc - y) ** 2)) : outline(y, H); };
-  const depth = u => 0.88 - 0.5 * u;
+  const depth = u => (0.88 - 0.5 * u) * flat;
   // the leather: about a centimetre at the base in the middle, thinner toward the rim and the tip
   const thick = (u, e) => (0.0012 + 0.0098 * Math.pow(Math.max(0, 1 - u), 1.8)) * (0.3 + 0.7 * Math.cos(Math.min(1, e) * Math.PI / 2));
   const point = (u, a, inner) => {
@@ -549,7 +634,8 @@ function earMesh(skel, s, shape = EAR_SHAPE) {
       const nx = Math.sin(aa) * d, nz = -Math.cos(aa) * w, nl = Math.hypot(nx, nz) || 1, th = Math.min(thick(u, e) + ridge, 0.35 * w);
       x -= nx / nl * th; z -= nz / nl * th;
     }
-    return add(add(add(base, scale(up, u * len - 0.014)), scale(side, x)), scale(fwd, z));
+    const f = frameAt(u * len - 0.014);
+    return add(add(f.p, scale(f.S, x)), scale(f.F, z));
   };
   // (rows closer together toward the tip, where the outline turns)
   const uOf = i => 1 - Math.pow(1 - i / NU, 1.45);
@@ -561,11 +647,12 @@ function earMesh(skel, s, shape = EAR_SHAPE) {
     let nn = normalize(cross(du, da));
     // (facing out of the bowl on the back, into it inside: by the U's own normal there, as near the tip the ear's axis is
     // no guide)
-    const out = add(scale(side, Math.sin(a) * depth(u)), scale(fwd, -Math.cos(a)));
+    const fr = frameAt(u * len - 0.014), out = add(scale(fr.S, Math.sin(a) * depth(u)), scale(fr.F, -Math.cos(a)));
     if (dot(nn, out) * (surf === 0 ? 1 : -1) < 0) nn = scale(nn, -1);
-    if (!nn.every(Number.isFinite)) nn = scale(fwd, surf === 0 ? -1 : 1);
-    P.push(...p); N.push(...nn); T.push(surf === 0 ? TAG.coat : TAG.innerEar);
-    const wHi = sm(0.25, 0.6, u);
+    if (!nn.every(Number.isFinite)) nn = scale(fr.F, surf === 0 ? -1 : 1);
+    P.push(...p); N.push(...nn); T.push(surf === 0 ? TAG.coat : TAG.innerEar); FR.push(fr.T, fr.F, fr.S);
+    // (the upper bone from about the fold up: the reference's split at 0.25-0.6 of the way)
+    const dj = (l1 + 0.014) / len - UJ0, wHi = sm(0.25 + dj, 0.6 + dj, u);
     W.push([b(`ear${s}`), b(`ear${s}1`), b('head'), 0], [(1 - wHi) * (u < 0.1 ? 0.5 + u * 5 : 1), wHi, u < 0.1 ? 0.5 - u * 5 : 0, 0]);
     G.push(u, a / A);
     // (deep in the bowl, little of the sky or the fire reaches: darker toward its middle and its bottom, darkest in the
@@ -583,8 +670,10 @@ function earMesh(skel, s, shape = EAR_SHAPE) {
     const o0 = idx(0, i, j), o1 = idx(0, i + 1, j), i0 = idx(1, i, j), i1 = idx(1, i + 1, j);
     if (j === 0) I.push(o0, o1, i0, i0, o1, i1); else I.push(o0, i0, o1, i0, i1, o1);
   }
-  return { P, N, T, W, I, G, AO, TH, sg, frame: { up, fwd, side, base, len } };
+  return { P, N, T, W, I, G, AO, TH, FR, sg, frame: { up, fwd, side, base, len } };
 }
+// (where the reference's erect ear splits between its bones, as a share of the ear's length as drawn)
+const UJ0 = (() => { const l1 = dist(DOG_JOINTS.earL1, DOG_JOINTS.earL), H = l1 + dist(DOG_JOINTS.earLTip, DOG_JOINTS.earL1) + 0.008; return (l1 + 0.014) / H; })();
 
 // ---- the eyes: a ball whose front bulges as the cornea; the lids: shells over them that turn shut about the eye's
 // across axis (the upper most of the way down, the lower a little up)
@@ -742,9 +831,11 @@ function orientTriangles(P, N, I) {
 }
 // ---- the whole body
 export function dogBody(skel = dogSkeleton(), { coat = dogCoatPlain, hair = 1, detail = 1 } = {}) {
-  // (everything is built on the reference dog, then carried to this skeleton's proportions bone by bone)
-  const ref = dogSkeleton();
-  const S = shapesFor(ref), pieces = [], fine = detail >= 1 ? 1 : 1.6;
+  // (everything is built on the reference dog, then carried to this skeleton's proportions bone by bone; the reference's
+  // ears folded as this dog's, as an ear's leather is made folded, not bent after)
+  const PR = dogProportions(skel.proportions ?? {});
+  const ref = dogSkeleton(PR.ears.fold ? { ears: { fold: PR.ears.fold } } : {});
+  const S = shapesFor(ref, PR), pieces = [], fine = detail >= 1 ? 1 : 1.6;
   const hairLen = typeof hair === 'number' ? hair : { short: 0.6, medium: 1, long: 1.7 }[hair] ?? 1;
   const bi = n => skel.bones.findIndex(x => x.name === n);
   const finish = (name, B, extra = {}) => {
@@ -843,27 +934,30 @@ export function dogBody(skel = dogSkeleton(), { coat = dogCoatPlain, hair = 1, d
   }
   // the ears
   for (const s of ['L', 'R']) {
-    const E = earMesh(ref, s), n = E.P.length / 3;
-    const earBack = coat(E.frame.base, E.frame.up, TAG.coat), earInner = coat(E.frame.base, scale(E.frame.fwd, 1), TAG.innerEar) ?? C.innerEar;
+    const E = earMesh(ref, s, { ...EAR_SHAPE, width: EAR_SHAPE.width * PR.ears.width }, PR.ears.fold), n = E.P.length / 3;
+    const earEdge = coat.earEdge ?? { color: C.black, amount: 1 }, earBack = coat(E.frame.base, E.frame.up, TAG.coat), earInner = coat(E.frame.base, scale(E.frame.fwd, 1), TAG.innerEar) ?? C.innerEar;
     const B = { positions: Float32Array.from(E.P), normals: Float32Array.from(E.N), indices: orientTriangles(E.P, E.N, Uint32Array.from(E.I)), count: n, tag: Float32Array.from(E.T), skinIndex: new Uint16Array(n * 4), skinWeight: new Float32Array(n * 4) };
     E.W.forEach((w, k) => { if (k % 2 === 0) B.skinIndex.set(w, (k / 2) * 4); else B.skinWeight.set(w, ((k - 1) / 2) * 4); });
     finish(`ear${s}`, B, { tagAt: (p, nn, tg) => tg });
     // (the ear's groom. The back: short and dense from the base to the tip, longer and standing off at the edges so they
     // fringe its outline. The inside: pale hair growing from deep in the bowl and along its lower inner edge, fanning up and
     // out of it, longest low down; the upper half bare)
-    const pc = pieces[pieces.length - 1], F = E.frame, up = F.up, bowl = add(F.base, add(scale(up, -0.008), scale(F.fwd, 0.003)));
+    const pc = pieces[pieces.length - 1], F = E.frame, bowl = add(F.base, add(scale(F.up, -0.008), scale(F.fwd, 0.003)));
     pc.thin = Float32Array.from(E.TH);
     for (let v = 0; v < n; v++) {
       const inner = pc.tag[v] === TAG.innerEar, nn = [pc.normals[v * 3], pc.normals[v * 3 + 1], pc.normals[v * 3 + 2]], p = [pc.positions[v * 3], pc.positions[v * 3 + 1], pc.positions[v * 3 + 2]];
       const u = E.G[v * 2], ga = E.G[v * 2 + 1], e = Math.abs(ga), medial = ga * E.sg < 0;
+      // (the ear's own frame there: along it, out of its bowl, across it; bent with it where it folds)
+      const up = E.FR[v * 3], fwdV = E.FR[v * 3 + 1], sideV = E.FR[v * 3 + 2];
       if (inner) {
-        const fan = add(normalize(sub(p, bowl)), scale(F.fwd, 0.6));
+        const fan = add(normalize(sub(p, bowl)), scale(fwdV, 0.6));
         // (higher up, only a fine short down over the skin, thinning toward the tip)
-        const L = 0.031 * sm(0.0, 0.07, u) * sm(0.56, 0.26, u) * (medial ? 0.62 + 0.38 * sm(0.3, 0.85, e) : 0.55 + 0.2 * sm(0.5, 0.9, e));
+        // (a dropped ear's inside lies against the head: little hair there)
+        const L = 0.031 * sm(0.0, 0.07, u) * sm(0.56, 0.26, u) * (medial ? 0.62 + 0.38 * sm(0.3, 0.85, e) : 0.55 + 0.2 * sm(0.5, 0.9, e)) * (1 - 0.85 * sm(0.5, 1, PR.ears.fold));
         const down = u > 0.4 && u < 0.88 ? 0.0034 : 0;
-        pc.groom.set([...normalize(reject(L > down ? fan : add(up, scale(F.fwd, 0.3)), nn)), Math.max(L, down)], v * 4); pc.lift[v] = L > down ? 0.72 : 0.25; pc.density[v] = L > down ? 2.4 : down > 0 ? 0.9 * sm(0.9, 0.6, u) : 0;
+        pc.groom.set([...normalize(reject(L > down ? fan : add(up, scale(fwdV, 0.3)), nn)), Math.max(L, down)], v * 4); pc.lift[v] = L > down ? 0.72 : 0.25; pc.density[v] = L > down ? 2.4 : down > 0 ? 0.9 * sm(0.9, 0.6, u) : 0;
       } else {
-        const t = add(up, scale(F.side, Math.sign(ga) * 0.8 * sm(0.55, 1, e)));
+        const t = add(up, scale(sideV, Math.sign(ga) * 0.8 * sm(0.55, 1, e)));
         pc.groom.set([...normalize(reject(t, nn)), 0.0072 + 0.0045 * (1 - u) + 0.0045 * sm(0.6, 1, e)], v * 4); pc.lift[v] = 0.2 + 0.32 * sm(0.6, 1, e); pc.density[v] = 2.8;
       }
       // (the ear's colours: the caller's coat at the ear's base for its back, darker toward the edges and the tip; inside,
@@ -875,7 +969,8 @@ export function dogBody(skel = dogSkeleton(), { coat = dogCoatPlain, hair = 1, d
         pc.color.set(lerp(lerp(skin, hairC, sm(0.5, 0.25, u) * 0.6), C.black, sm(0.82, 0.98, e) * 0.8 * sm(0.08, 0.3, u)), v * 3); pc.ao[v] = ao;
       }
       // (the back darkest at the tip and along the upper edges; the base the coat's own, running into the head's)
-      else pc.color.set(lerp(earBack, C.black, clamp(sm(0.45, 0.95, e) * 0.7 * sm(0.1, 0.35, u) + sm(0.45, 0.95, u) * 0.6, 0, 1)), v * 3);
+      // (by the coat's own ear colour where it gives one: a yellow dog's ears only a little darker at their edges)
+      else pc.color.set(lerp(earBack, earEdge.color, clamp(sm(0.45, 0.95, e) * 0.7 * sm(0.1, 0.35, u) + sm(0.45, 0.95, u) * 0.6, 0, 1) * earEdge.amount), v * 3);
     }
   }
   // the eyes and lids (the lids no higher than the face round them: how far out the head's skin is from an eye's centre
@@ -1029,37 +1124,45 @@ export function dogBody(skel = dogSkeleton(), { coat = dogCoatPlain, hair = 1, d
 }
 // the moves from the reference dog's rest to another skeleton's, per bone (both made by dogSkeleton)
 function restDeform(ref, skel) {
-  const RT = createRig(ref), RN = createRig(skel), sc = (skel.proportions?.height ?? DOG_PROPORTIONS.height) / DOG_PROPORTIONS.height, pr = { ...DOG_PROPORTIONS, ...(skel.proportions ?? {}) };
+  const RT = createRig(ref), RN = createRig(skel), sc = (skel.proportions?.height ?? DOG_PROPORTIONS.height) / DOG_PROPORTIONS.height, pr = dogProportions(skel.proportions ?? {});
   const per = RT.bones.map((bt, i) => {
     const bn = RN.bones[i], name = bt.name;
     let along = bn.length / Math.max(1e-9, bt.length), across = sc;
-    if (/^(root|spine|chest|neck)/.test(name)) across = sc * pr.girth;
+    if (/^neck/.test(name)) across = sc * pr.girth * pr.neck.girth;
+    else if (/^(root|spine|chest)/.test(name)) across = sc * pr.girth;
     else if (/^(scap|humerus|fore|pastern|paw|thigh|shin|meta|hpaw)/.test(name)) across = sc * pr.bone;
-    else if (/^(head|jaw|tongue)/.test(name)) across = sc * pr.head;
+    else if (/^(head|jaw)/.test(name)) across = sc * pr.head;
+    else if (/^tongue/.test(name)) across = sc * pr.head * pr.muzzleWidth;
     else if (/^(eye|lid)/.test(name)) { across = sc * pr.head; along = across; }
-    else if (/^ear/.test(name)) across = sc * Math.sqrt(pr.ears?.length ?? 1);
+    else if (/^ear/.test(name)) across = sc * Math.sqrt(pr.ears.length);
     else if (/^tail/.test(name)) across = sc * (1 + (pr.girth - 1) * 0.5);
-    // (the head and the jaw drawn out or in along themselves only ahead of the stop, eased over a centimetre either side
-    // of it: the muzzle's length changes, the skull and the eyes in it keep theirs)
-    let ls = null, a0 = along, a1 = along;
-    if (/^(head|jaw)$/.test(name) && pr.muzzle !== 1) {
+    // (the head and the jaw: drawn out or in along themselves only ahead of the stop, eased over a centimetre either side
+    // of it, so the muzzle's length changes and the skull and the eyes in it keep theirs; across, the skull's breadth
+    // behind the stop and the muzzle's breadth and depth ahead of it)
+    let ls = null, a0 = along, a1 = along, x0 = 1, x1 = 1, z1 = 1;
+    if (/^(head|jaw)$/.test(name)) {
       const d = qrot(bt.restRot, [0, 1, 0]);
       // (from a little ahead of the stop: the eyes' fronts reach just past it, and their sockets must stay where they are)
-      ls = (STOP_Z + 0.008 - bt.head[2]) / d[2]; a0 = across; a1 = (bn.length - ls * a0) / Math.max(1e-9, bt.length - ls);
+      ls = (STOP_Z + 0.008 - bt.head[2]) / d[2];
+      if (pr.muzzle !== 1) { a0 = across; a1 = (bn.length - ls * a0) / Math.max(1e-9, bt.length - ls); }
+      x0 = pr.skull; x1 = pr.muzzleWidth; z1 = pr.muzzleDepth;
     }
     // (and not turned: the muzzle drawn in along z alone tilts the bone a little, which would swing the skull with it)
-    return { Rt: bt.restRot, Rti: qconj(bt.restRot), Rn: ls === null ? bn.restRot : bt.restRot, Th: bt.head, Nh: bn.head, S: [across, along, across], ls, a0, a1 };
+    return { Rt: bt.restRot, Rti: qconj(bt.restRot), Rn: ls === null ? bn.restRot : bt.restRot, Th: bt.head, Nh: bn.head, S: [across, along, across], ls, a0, a1, x0, x1, z1 };
   });
   const loc = (b, v) => qrot(per[b].Rti, v), W = 0.012;
-  // (along a bone: where a point at local y goes, and how much it is stretched there)
+  // (along a bone: where a point at local y goes, and how much it is stretched there; across: how much it is widened and
+  // deepened there (local x across the head, local z down it))
   const ease = d => (d >= W ? d : d <= -W ? 0 : (d + W) ** 2 / (4 * W)), easeD = d => (d >= W ? 1 : d <= -W ? 0 : (d + W) / (2 * W));
   const alongAt = (B, y) => (B.ls === null ? y * B.S[1] : y * B.a0 + (B.a1 - B.a0) * ease(y - B.ls));
-  const stretchAt = (B, p) => { if (B.ls === null || !p) return B.S[1]; return B.a0 + (B.a1 - B.a0) * easeD(loc(per.indexOf(B), sub(p, B.Th))[1] - B.ls); };
+  const yOf = (B, p) => (p ? loc(per.indexOf(B), sub(p, B.Th))[1] : 0);
+  const stretchAt = (B, y) => (B.ls === null ? B.S[1] : B.a0 + (B.a1 - B.a0) * easeD(y - B.ls));
+  const wide = (B, y) => (B.ls === null ? [B.S[0], B.S[2]] : (k => [B.S[0] * mixf(B.x0, B.x1, k), B.S[2] * mixf(1, B.z1, k)])(sm(-2 * W, 2 * W, y - B.ls)));
   return {
-    point: (p, b) => { const B = per[b], l = loc(b, sub(p, B.Th)); return add(B.Nh, qrot(B.Rn, [l[0] * B.S[0], alongAt(B, l[1]), l[2] * B.S[2]])); },
+    point: (p, b) => { const B = per[b], l = loc(b, sub(p, B.Th)), w = wide(B, l[1]); return add(B.Nh, qrot(B.Rn, [l[0] * w[0], alongAt(B, l[1]), l[2] * w[1]])); },
     // (a direction or a normal at a point p, if the bone stretches unevenly)
-    dir: (d, b, p = null) => { const B = per[b], l = loc(b, d); return qrot(B.Rn, [l[0] * B.S[0], l[1] * stretchAt(B, p), l[2] * B.S[2]]); },
-    normal: (n, b, p = null) => { const B = per[b], l = loc(b, n); return qrot(B.Rn, [l[0] / B.S[0], l[1] / stretchAt(B, p), l[2] / B.S[2]]); },
+    dir: (d, b, p = null) => { const B = per[b], l = loc(b, d), y = yOf(B, p), w = wide(B, y); return qrot(B.Rn, [l[0] * w[0], l[1] * stretchAt(B, y), l[2] * w[1]]); },
+    normal: (n, b, p = null) => { const B = per[b], l = loc(b, n), y = yOf(B, p), w = wide(B, y); return qrot(B.Rn, [l[0] / w[0], l[1] / stretchAt(B, y), l[2] / w[1]]); },
     scaleOf: b => Math.cbrt(per[b].S[0] * per[b].S[1] * per[b].S[2]),
   };
 }
@@ -1102,6 +1205,7 @@ function whiskerRoots() {
   return out;
 }
 
+export { DOG_BREEDS, dogBreed, dogCoatPattern, dogCoatTip, dogMeasure, dogSilhouette, MEASURES, COAT_DEFAULTS } from './dog-breeds.js';
 export const poseFromFrames = qPoseFromFrames;
 export const frameXY = qFrameXY;
 

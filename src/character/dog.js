@@ -303,7 +303,7 @@ export function dogGroom(p, n, tag = 0) {
   if (isHead) {
     // back from the nose over the head; down and back on the cheeks; round the eyes
     dir = [0, 0.08, -1]; len = 0.011; lift = 0.18; dens = 2.1;
-    if (z > 0.5) { len = z > 0.592 ? 0.0024 : 0.0058; lift = z > 0.592 ? 0.06 : 0.14; dens = 2.6; dir = [0, 0.15 * Math.sign(n[1] + 0.3), -1]; }
+    if (z > 0.5) { len = z > 0.598 ? 0 : z > 0.588 ? 0.0024 : 0.0058; lift = z > 0.588 ? 0.06 : 0.14; dens = 2.6; dir = [0, 0.15 * Math.sign(n[1] + 0.3), -1]; }
     else if (z > 0.465) { len = 0.0085; }
     if (ax > 0.03 && y < 0.73) { dir = [sg * 0.2, -0.45, -1]; len = z < 0.47 ? 0.018 : 0.01; }
     if (z < 0.43) { len = mixf(0.012, 0.03, sm(0.43, 0.38, z)); dir = [0, -0.3, -1]; }
@@ -705,8 +705,8 @@ export function dogMotionSpec(rig, { habits = {} } = {}) {
     anchors: { 'sit-stand': 'paws', 'stand-sit': 'paws', 'stand-lie': 'pelvis', 'lie-stand': 'pelvis' },
     // the order of a change: which part moves when (0..1 of its time)
     sequences: {
-      'stand-lie': { fore: [0, 0.5], hind: [0.42, 1], trunkBones: [[0.42, 1], [0.3, 0.9], [0.12, 0.7], [0, 0.55]], height: [0.42, 1], foreStep: [0.02, 0.48], hindStep: [0.45, 0.95], place: [0.4, 1] },
-      'lie-stand': { fore: [0, 0.5], hind: [0.38, 1], trunkBones: [[0.38, 1], [0.25, 0.85], [0.08, 0.6], [0, 0.5]], height: [0.38, 1], foreStep: [0.05, 0.5], hindStep: [0.4, 0.92], place: [0.3, 1] },
+      'stand-lie': { fore: [0, 0.5], hind: [0.42, 1], trunkBones: [[0.42, 1], [0.3, 0.9], [0.12, 0.7], [0, 0.55]], height: [0.42, 1], foreStep: [0.02, 0.48], hindStep: [0.45, 0.95], place: [0.4, 1], bow: { at: [0.02, 0.95], pitch: -0.42 } },
+      'lie-stand': { fore: [0, 0.5], hind: [0.38, 1], trunkBones: [[0.38, 1], [0.25, 0.85], [0.08, 0.6], [0, 0.5]], height: [0.38, 1], foreStep: [0.05, 0.5], hindStep: [0.4, 0.92], place: [0.3, 1], bow: { at: [0.02, 0.9], pitch: 0.35 } },
       'sit-stand': { fore: [0.2, 0.9], hind: [0, 0.8], trunkBones: [[0, 0.8], [0, 0.85], [0.05, 0.9], [0.1, 0.95]], height: [0, 0.8], hindStep: [0.55, 1], place: [0, 0.85] },
       'stand-sit': { fore: [0, 0.8], hind: [0.1, 1], trunkBones: [[0.1, 1], [0.08, 0.95], [0.05, 0.9], [0, 0.85]], height: [0.1, 1], hindStep: [0, 0.45], place: [0.1, 1] },
     },
@@ -714,11 +714,11 @@ export function dogMotionSpec(rig, { habits = {} } = {}) {
     look: { yaw: 1.35, up: 0.75, down: -0.95 },
     lidTravel: { upper: 0.62, lower: 0.22 },
     habits: {
-      breathsAwake: 24, breathsAsleep: 15, pantRate: 3.3, blinkEvery: 4.5, settle: 16,
+      breathsAwake: 24, breathsAsleep: 15, pantRate: 3.3, pantJaw: 0.24, blinkEvery: 4.5, settle: 16,
       pant: { eager: 0.7, begging: 0.85, content: 0.3, sleepy: 0 },
       lickEvery: 9, tiltEvery: 22, glanceEvery: 3, earEvery: 6, pawLiftEvery: 26, twitchEvery: 18, sighEvery: 70,
       wag: { eager: { amp: 0.3, rate: 2, bouts: 0.55 }, begging: { amp: 0.48, rate: 2.4, bouts: 0.75 }, content: { amp: 0.17, rate: 1.4, bouts: 0.35 }, sleepy: { amp: 0.04, rate: 0.8, bouts: 0.1 } },
-      ears: { eager: { fwd: 0.12, out: 0.0 }, begging: { fwd: 0.18, out: -0.05 }, content: { fwd: -0.06, out: 0.16 }, sleepy: { fwd: -0.3, out: 0.32 } },
+      ears: { eager: { fwd: 0.12, out: 0.0 }, begging: { fwd: 0.18, out: -0.05 }, content: { fwd: -0.06, out: 0.16 }, sleepy: { fwd: -0.45, out: 0.4 } }, earsAsleep: { fwd: -0.85, out: 0.7 },
       tailCarriage: { eager: 0.95, begging: 0.9, content: 1.1, sleepy: 1.2 }, tailCurl: 0.1,
       ...habits,
     },

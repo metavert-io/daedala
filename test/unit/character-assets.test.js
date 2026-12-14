@@ -1,13 +1,13 @@
 // Characters (makehuman, dog, png): MakeHuman's formats read from small hand-made files (a quad mesh with uvs and
 // groups, a target, a proxy with scaled offsets and deleted vertices, a skeleton's joints and rotation planes, weights
 // to four bones); the macro targets' weights add up as MakeHuman's sliders mix them; a proxy follows the body it is
-// fitted to; render meshes split at uv seams. The dog's skeleton poses from its postures with every bone aimed where
-// its joints are, sitting with its paws on the ground. A PNG comes back from encoding as it went in.
+// fitted to; render meshes split at uv seams. The dog's skeleton rigs (its own tests: character-dog.test.js). A PNG comes
+// back from encoding as it went in.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { parseObj, parseTarget, applyTargets, macroTargets, parseProxy, fitProxy, proxyWeights, fitSkeleton, parseWeights, renderMesh, vertexNormals, parseMaterial } from '../../src/character/makehuman.js';
 import { createRig, fk, tailOf } from '../../src/character/rig.js';
-import { dogSkeleton, dogJoints, poseFromJoints, dogParts, dogCoat, DOG_JOINTS } from '../../src/character/dog.js';
+import { dogSkeleton, DOG_JOINTS } from '../../src/character/dog.js';
 import { encodePNG, decodePng, resizeImage } from '../../src/host/png.js';
 import { dist, normalize, sub, dot, qrot } from '../../src/character/math.js';
 
@@ -106,28 +106,12 @@ test('makehuman: a skeleton\'s bones at their joints\' means, its planes\' norma
   assert.equal(rig.count, 2);
 });
 
-test('dog: every posture poses its rig with the bones aimed along their joints; sitting, the paws on the ground', () => {
+test('dog: its skeleton rigs, every parent before its child, standing on the ground', () => {
   const skel = dogSkeleton(), rig = createRig(skel);
-  assert.ok(dogParts(skel).length > 30);
-  for (const posture of [{ stand: 1 }, { sit: 1 }, { lie: 1 }, { sit: 0.5, stand: 0.5 }]) {
-    for (const t of [0, 3.3, 17]) {
-      const J = dogJoints({ posture, look: [0.5, 1, 2], t, pant: 0.8, wag: { amp: 0.5, freq: 3 } });
-      const pose = poseFromJoints(rig, J), w = fk(rig, pose);
-      for (const q of pose.d) assert.ok(q.every(Number.isFinite));
-      // each leg bone points from its joint toward the next, as the posture places them
-      for (const name of ['foreL', 'shinR', 'neck', 'tail2']) {
-        const i = rig.index.get(name), b = rig.bones[i], want = normalize(sub(J[{ foreL: 'wristL', shinR: 'hockR', neck: 'head', tail2: 'tail3' }[name]], J[{ foreL: 'elbowL', shinR: 'stifleR', neck: 'neck', tail2: 'tail2' }[name]]));
-        const got = normalize(sub(tailOf(rig, w, i), w.pos[i]));
-        assert.ok(dot(got, want) > 0.995, `${name} aimed ${Math.acos(Math.min(1, dot(got, want))) * 57.3} degrees off`);
-      }
-    }
-  }
-  const sit = poseFromJoints(rig, dogJoints({ posture: { sit: 1 } })), w = fk(rig, sit);
-  for (const p of ['pawL', 'pawR']) assert.ok(w.pos[rig.index.get(p)][1] < 0.07, `${p} at ${w.pos[rig.index.get(p)][1].toFixed(3)} m`);
-  assert.ok(w.pos[rig.index.get('head')][1] > 0.45, 'its head up');
-  // the coat: a saddle on the back, tan on the flank
-  const back = dogCoat([0, 0.62, -0.05], [0, 1, 0], 0), flank = dogCoat([0.12, 0.4, -0.05], [1, 0, 0], 0);
-  assert.ok(back[0] < 0.1 && flank[0] > 0.3, `${back} ${flank}`);
+  assert.ok(rig.count > 40);
+  skel.bones.forEach((b, i) => assert.ok(b.parent < i));
+  const w = fk(rig, { root: { pos: rig.bones[0].head, rot: [0, 0, 0, 1] }, d: rig.bones.map(() => [0, 0, 0, 1]) });
+  for (const p of ['pawL', 'pawR', 'hpawL', 'hpawR']) assert.ok(Math.abs(w.pos[rig.index.get(p)][1] - 0.031) < 0.003);
   assert.ok(DOG_JOINTS.head[1] > 0.6);
 });
 

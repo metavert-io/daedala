@@ -125,6 +125,30 @@ may change the stable interface described in the README, and a patch version (0.
     parts lit from behind; pores), cloth by its weave (canvas, flannel checks, denim, leather, felt, twill) over a
     garment's own folds, hair cards, eyes, brows and lashes, teeth.
 - `decodePng` and `resizeImage` (with `encodePNG`) from 'daedala': PNG in and out for bakes that read textures.
+- `daedala/character/quadruped`: a four-legged animal's motion as a function of time and a seed, so a page can show any
+  moment: a plan made once from activities (sit, stand or lie at a place facing a way; go somewhere; visit a point held
+  out and come back; lie down after turning round on the spot and doze) and any moment's pose from it. Gaits as each leg's
+  phase and duty with the stride's rate by speed (a lateral-sequence walk, a trot in diagonal pairs), the cycle advancing
+  with the distance covered and on until the last feet land; every foot planted under its hip at mid-stance and fixed
+  until it lifts, rolling onto its toes as it pushes off; routes that never turn tighter than a radius (Dubins), slower
+  round tight turns and stepping more often while turning. Postures from the trunk's pitches and where the feet go, and
+  the changes between them in the animal's own order (lying down front first, the back sloping down to the front for a
+  moment; up from a sit hind end first, the forepaws staying where they are). Habits by mood: breathing (a sigh now and
+  then asleep), panting in bouts with the jaw open and the tongue out, licking the lips, blinking, eyes shut asleep, the
+  head tilting and turning to what it is offered and to sounds, the ears perking and turning, the tail's sweep and a
+  sleeper's thump, a paw lifted and set down, a dozing animal's twitches. `dubins`, `poseFromFrames`, `frameXY`.
+- `daedala/nodes/fur`: fur for any furred creature in a page. `furRoots` samples strands over any skinned mesh by area and
+  density, with the grooming (the way the hair lies, its length, its lift, its density) and the colour from root to tip
+  given as maps per vertex or as fields, a hair mask per triangle, strands placed by hand (whiskers), longer guard hairs
+  and locks (each tip drawn toward its lock's centre, each lock a shade lighter or darker). `furStrands` draws them on the
+  GPU in one draw: ribbons turned to the camera, tapering, skinned with the body's bones, drooping with their length,
+  stirred by the wind, never thinner than a pixel (and that much fainter), so silhouettes break into hairs; a level of
+  detail is a count, the strands widened as they thin out. `HairLightingModel` lights hair as Marschner's three paths (a
+  white highlight toward the root, a coloured one toward the tip, and the light through the hair that makes a backlit coat
+  and ears glow) over a soft diffuse, dimmed deep in the coat; `furBaseMaterial` lights the skin under the fur the same
+  way along its grooming.
+- `daedala/solvers/body`: `cuts`, shapes carved out of the skin after the blend (a mouth's slit, an eye's socket), their
+  walls tagged `cutTag`.
 
 ### Fixed
 
@@ -139,6 +163,18 @@ may change the stable interface described in the README, and a patch version (0.
   density (within 8 %, `test/physics/sand-packing.ts`); before, the pressure each grain's arrival built was kept although
   its neighbours were apart, and it stood as a foam at about 15 % of it (a stream poured into a bucket filled the bucket).
   The column collapse still meets Lube et al.'s runout (2.75 m against 2.86).
+- `daedala/character/dog` is made again: a dog built from proportions (`DOG_PROPORTIONS`, `dogJointsFor`: height,
+  length, legs, girth, bone, head, muzzle, ears erect, half-folded or dropped, tail) on a reference dog of 0.58 m at the
+  withers, with a fuller skeleton (two neck bones, a jaw and a four-bone tongue, ears of two bones, eyes, upper and lower
+  lids, shoulder blades, pasterns and paws, six tail bones). `dogBody` builds the trunk and legs from shapes on the bones,
+  the head finer with its mouth cut between the lips and sockets for the eyes, paws with toes, pads, nails and dewclaws,
+  cupped ears, eyes with a cornea, lids that close, a tongue and teeth; each vertex with its tag, the coat's colour from the
+  caller's pattern (`coat(p, n, tag)` on the reference dog, so a pattern means the same on any proportions;
+  `dogCoatPlain`, `dogSkinColor`, `coatNoise`), the fur's grooming (back along the spine, down the legs, whorls at the
+  elbows and flanks; short on the face, longer in the ruff, the britches and the tail) and how much it moves with the
+  breath. `dogFur` samples its fur and whiskers with `nodes/fur`. `dogMotionSpec` and `createDogMotion` give
+  `character/quadruped` a dog's roles, gaits, postures and habits. `dogJoints`, `poseFromJoints`, `dogParts`,
+  `dogTongueParts` and `dogCoat` are gone.
 
 ### Security
 

@@ -463,7 +463,10 @@ export function createQuadruped(rig, spec) {
     // the order of it: which part of the body moves when (front first lying down; hind end first getting up from a sit)
     const ph = (r) => sstep(r[0], r[1], u);
     const uFore = ph(seq.fore), uHind = ph(seq.hind);
-    const pitch = A.pitch.map((x, i) => { const r = seq.trunkBones?.[i] ?? seq.fore; return mixf(x, Bp.pitch[i], ph(r)); });
+    // (and on the way, the trunk tipped: lying down the chest goes down before the hindquarters, the back sloping down to
+    // the front for a moment; getting up from lying the front rises first)
+    const bowAt = seq.bow ? Math.sin(Math.PI * clamp((u - seq.bow.at[0]) / (seq.bow.at[1] - seq.bow.at[0]), 0, 1)) * seq.bow.pitch : 0;
+    const pitch = A.pitch.map((x, i) => { const r = seq.trunkBones?.[i] ?? seq.fore; return mixf(x, Bp.pitch[i], ph(r)) + bowAt * (0.5 + 0.5 * i / Math.max(1, A.pitch.length - 1)); });
     const height = mixf(A.height, Bp.height, ph(seq.height ?? seq.hind));
     const post = { height, pitch, neck: A.neck.map((x, i) => mixf(x, Bp.neck[i], uFore)), head: mixf(A.head, Bp.head, uFore), roll: mixf(A.roll ?? 0, Bp.roll ?? 0, uHind), tailLift: mixf(A.tailLift ?? 0, Bp.tailLift ?? 0, uHind), feet: { fore: uFore < 0.5 ? A.feet.fore : Bp.feet.fore, hind: uHind < 0.5 ? A.feet.hind : Bp.feet.hind } };
     const feet = {};
@@ -783,7 +786,7 @@ export function createQuadruped(rig, spec) {
     if (sg.doze && !asleep && sg.since !== undefined) lids = Math.max(lids, sstep(0, H.settle ?? 14, t - sg.since) * 0.85);
     // the jaw: panting open (a little more on each breath out), chewing what it was given, shut asleep
     const pc = 0.5 + 0.5 * Math.sin(t * 2 * Math.PI * (H.pantRate ?? 3.2));
-    let jaw = pant * (0.3 + 0.08 * pc);
+    let jaw = pant * ((H.pantJaw ?? 0.3) + 0.08 * pc);
     let tongueOut = pant * (0.75 + 0.25 * pc), lick = 0;
     if (sg.take && t >= sg.take.t && t < sg.take.until + 3) { const x = t - sg.take.t; jaw = Math.max(jaw, x < 0.4 ? sstep(0, 0.2, x) * 0.3 : Math.max(0, Math.sin((x - 0.4) * 2 * Math.PI * 2.2)) * 0.18 * (1 - sstep(2.5, 4, x))); }
     // licking its lips: the tongue out and up over the nose, once or twice (begging, there being food)
@@ -805,7 +808,7 @@ export function createQuadruped(rig, spec) {
     const base = H.ears?.[mood] ?? { fwd: 0, out: 0.1 };
     const ears = {};
     for (const s of ['L', 'R']) {
-      let fwd = asleep ? -0.35 : base.fwd, out = asleep ? 0.35 : base.out, swivel = 0, tip = 0;
+      let fwd = asleep ? (H.earsAsleep?.fwd ?? -0.35) : base.fwd, out = asleep ? (H.earsAsleep?.out ?? 0.35) : base.out, swivel = 0, tip = 0;
       const { prev } = around(plan.sched.ear, t);
       if (prev && !asleep) {
         const x = t - prev.t, d = 1.2 + prev.r * 2;

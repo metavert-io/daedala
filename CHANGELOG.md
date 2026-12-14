@@ -250,7 +250,8 @@ may change the stable interface described in the README, and a patch version (0.
   beside the head) }`, `tail { length, girth (thick at the root), carriage, curl }`; `dogProportions()` fills them in.
   `dogCoatPattern(spec)` (`COAT_DEFAULTS`): a base colour, a saddle, sable over the nape, a mask fading from the nose up the
   bridge and round the eyes (no line), a cap with goggles, tan points, white (blaze, collar, chest, belly, socks, the tail's
-  tip, a pale face), paler undersides, all with soft edges; its `earEdge` colours the ears' edges. `dogCoatTip(spec)`.
+  tip, a pale face), paler undersides, all with soft edges; its `earEdge` colours the ears' edges. `dogCoatTip(spec)`. `dogMotionSpec`
+  moves a dropped ear only a little of what it moves an erect one.
 - `daedala/character/dog`: the head's stop moved back to the inner corners of the eyes (the forehead a ramp, not a bulge
   over them), a deeper muzzle and chin tapering moderately, the throat and the neck behind the jaw filled, the ears set
   further back; ears are built along a bent centreline (folded at the tip, or dropped and lying beside the head, the

@@ -4,7 +4,8 @@
 // tail curls over the back as asked; the coats' patterns have soft edges (a mask with no line).
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { DOG_BREEDS, DOG_JOINTS, DOG_PROPORTIONS, MEASURES, dogBreed, dogBody, dogSkeleton, dogJointsFor, dogMeasure, dogProportions, dogCoatPattern, dogSilhouette, earFoldAt } from '../../src/character/dog.js';
+import { DOG_BREEDS, DOG_JOINTS, DOG_PROPORTIONS, MEASURES, dogBreed, dogBody, dogSkeleton, dogJointsFor, dogMeasure, dogProportions, dogCoatPattern, dogSilhouette, earFoldAt, dogMotionSpec } from '../../src/character/dog.js';
+import { createRig } from '../../src/character/rig.js';
 
 const built = new Map();
 const measure = spec => { const k = JSON.stringify(spec); if (!built.has(k)) { const B = dogBreed(spec); const body = dogBody(dogSkeleton(B.proportions), { detail: 0, coat: B.coat }); built.set(k, { B, body, M: dogMeasure(body) }); } return built.get(k); };
@@ -94,4 +95,10 @@ test('silhouettes: a side outline without the tail, the head over the withers', 
   let n = 0; for (const v of S.g) n += v;
   assert.ok(n * 0.004 * 0.004 > 0.15 && n * 0.004 * 0.004 < 0.5, `area ${(n * 16e-6).toFixed(3)} m2`);
   assert.ok(S.top(M.at.crown[0]) > M.withers * 1.15, 'the head carried over the withers');
+});
+
+test('motion: a dropped ear moves only a little of what an erect one does', () => {
+  const erect = dogMotionSpec(createRig(dogSkeleton({}))).habits, drop = dogMotionSpec(createRig(dogSkeleton(dogBreed('labrador').proportions))).habits;
+  assert.equal(erect.ears.sleepy.out, 0.4); assert.equal(erect.earGive, 0.07);
+  assert.ok(Math.abs(drop.ears.sleepy.out) < 0.4 * 0.3 && drop.earGive < 0.07 * 0.3 && Math.abs(drop.earsAsleep.fwd) < 0.7 * 0.3);
 });

@@ -1226,6 +1226,9 @@ export const frameXY = qFrameXY;
 // mood, a dozing dog's twitches and sighs). Sizes scale with the dog (its pelvis' height standing).
 export function dogMotionSpec(rig, { habits = {} } = {}) {
   const k = rig.bones[rig.index.get('root')].head[1] / 0.505, S = v => v * k;
+  // (a dropped ear, its base bone lying out from the skull, hangs: it moves only a little of what an erect one does)
+  const eb = rig.bones[rig.index.get('earL')], ey = eb ? (eb.tail[1] - eb.head[1]) / Math.max(1e-9, eb.length) : 1, earMove = 1 - 0.8 * sm(0.7, 0.3, ey);
+  const earBy = (o, keys) => Object.fromEntries(Object.entries(o).map(([m, v]) => [m, Object.fromEntries(Object.entries(v).map(([q, x]) => [q, keys.includes(q) ? x * earMove : x]))]));
   const sides = f => ({ L: f('L'), R: f('R') });
   return {
     roles: {
@@ -1269,9 +1272,9 @@ export function dogMotionSpec(rig, { habits = {} } = {}) {
       pant: { eager: 0.7, begging: 0.85, content: 0.3, sleepy: 0 },
       lickEvery: 9, tiltEvery: 22, glanceEvery: 3, earEvery: 6, pawLiftEvery: 26, twitchEvery: 18, sighEvery: 70,
       wag: { eager: { amp: 0.3, rate: 2, bouts: 0.55 }, begging: { amp: 0.48, rate: 2.4, bouts: 0.75 }, content: { amp: 0.17, rate: 1.4, bouts: 0.35 }, sleepy: { amp: 0.04, rate: 0.8, bouts: 0.1 } },
-      ears: { eager: { fwd: 0.12, out: 0.0 }, begging: { fwd: 0.18, out: -0.05 }, content: { fwd: -0.06, out: 0.16 }, sleepy: { fwd: -0.45, out: 0.4 } }, earsAsleep: { fwd: -0.7, out: 0.38, tip: -0.2 },
+      ears: earBy({ eager: { fwd: 0.12, out: 0.0 }, begging: { fwd: 0.18, out: -0.05 }, content: { fwd: -0.06, out: 0.16 }, sleepy: { fwd: -0.45, out: 0.4 } }, ['fwd', 'out']), earsAsleep: earBy({ a: { fwd: -0.7, out: 0.38, tip: -0.2 } }, ['fwd', 'out', 'tip']).a,
       tailCarriage: { eager: 0.95, begging: 0.9, content: 1.1, sleepy: 1.2 }, tailCurl: 0.1,
-      earGive: 0.07, earTwitchEvery: 5, tongueSway: 0.22,
+      earGive: 0.07 * earMove, earTwitchEvery: 5, tongueSway: 0.22,
       ...habits,
     },
   };

@@ -13,6 +13,8 @@ const scatter = {
     seed: { type: 'int', default: 0 },
     densityAttrib: { type: 'string', default: '', doc: 'Optional f32 point attribute that weights where points land (0 = none there).' },
   },
+  // (the points it is asked for, past GEO_LIMITS.points when count says so)
+  limits: s => ({ points: s.count }),
   reads: ['P', '(float point attribs)'], writes: ['P', 'N', 'sourceprim'],
   example: "g.scatter('pebbles', ground, { count: 5000, seed: 7 })",
   cook(ctx, [src], s) {

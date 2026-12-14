@@ -59,6 +59,7 @@ export function parseObj(text) {
       const s = l.trim().split(/\s+/); T.push(num(s[1]), num(s[2]));
     } else if (c0 === 102 && c1 === 32) {                                                                                      // f
       const s = l.trim().split(/\s+/);
+      if (s.length < 4) bad(`line ${li + 1}: a face of ${s.length - 1} corners (at least 3)`);
       if (fv.length + s.length - 1 > L.corners) bad(`more than MAKEHUMAN_LIMITS.corners (${L.corners}) face corners`);
       for (let k = 1; k < s.length; k++) {
         const p = s[k].split('/'), v = num(p[0]), t = p[1] ? num(p[1]) : 0;
@@ -176,6 +177,8 @@ export function fitSkeleton(skel, positions, { scale = 1, offset = [0, 0, 0] } =
 }
 
 export function parseWeights(json, boneNames, count, { max = 4 } = {}) {
+  if (!(Number.isInteger(count) && count >= 0 && count <= MAKEHUMAN_LIMITS.vertices)) throw new Error(`parseWeights: count must be a whole number up to MAKEHUMAN_LIMITS.vertices (${MAKEHUMAN_LIMITS.vertices}), got ${count}`);
+  if (!(Number.isInteger(max) && max >= 1 && max <= 16)) throw new Error(`parseWeights: max must be a whole number from 1 to 16, got ${max}`);
   const W = (typeof json === 'string' ? JSON.parse(json) : json).weights;
   const lists = Array.from({ length: count }, () => []);
   const bi = new Map(boneNames.map((n, i) => [n, i]));
@@ -203,8 +206,12 @@ export function parseProxy(text) {
     if (l[0] === '#') { if (/CC0/.test(l)) out.license = out.license ?? 'CC0'; continue; }
     const s = l.split(/\s+/);
     if (mode === 'verts' && /^-?\d/.test(s[0])) {
-      if (s.length >= 9) { refs.push(num(s[0]), num(s[1]), num(s[2])); w.push(num(s[3]), num(s[4]), num(s[5])); d.push(num(s[6]), num(s[7]), num(s[8])); }
-      else { const v = num(s[0]); refs.push(v, v, v); w.push(1, 0, 0); d.push(0, 0, 0); }
+      // (no more vertices than a mesh may have, each naming base vertices that can be)
+      if (refs.length >= MAKEHUMAN_LIMITS.vertices * 3) throw new Error(`parseProxy: more than MAKEHUMAN_LIMITS.vertices (${MAKEHUMAN_LIMITS.vertices}) vertices`);
+      const three = s.length >= 9 ? [s[0], s[1], s[2]] : [s[0], s[0], s[0]];
+      for (const x of three) { const v = num(x); if (!Number.isInteger(v) || v < 0 || v >= MAKEHUMAN_LIMITS.vertices) throw new Error(`parseProxy: a vertex names base vertex ${x}, not one below MAKEHUMAN_LIMITS.vertices (${MAKEHUMAN_LIMITS.vertices})`); refs.push(v); }
+      if (s.length >= 9) { w.push(num(s[3]), num(s[4]), num(s[5])); d.push(num(s[6]), num(s[7]), num(s[8])); }
+      else { w.push(1, 0, 0); d.push(0, 0, 0); }
       continue;
     }
     if (mode === 'delete' && /^\d/.test(s[0])) {
@@ -239,7 +246,18 @@ export function parseProxy(text) {
   return out;
 }
 
+// (a proxy's base vertices, and its scale's, are checked against the base mesh it is fitted to before any is read)
+function checkRefs(proxy, nb, fn) {
+  const refs = proxy.refs;
+  for (let i = 0; i < refs.length; i++) if (!(refs[i] >= 0 && refs[i] < nb)) throw new Error(`${fn}: the proxy names base vertex ${refs[i]} of ${nb}`);
+  for (const a of ['x', 'y', 'z']) {
+    const sc = proxy.scale?.[a];
+    if (sc && !(Number.isInteger(sc[0]) && Number.isInteger(sc[1]) && sc[0] >= 0 && sc[1] >= 0 && sc[0] < nb && sc[1] < nb && Number.isFinite(sc[2]) && sc[2] !== 0)) throw new Error(`${fn}: the proxy's ${a}_scale names base vertices ${sc[0]} and ${sc[1]} of ${nb} over ${sc[2]}`);
+  }
+}
+
 export function fitProxy(proxy, base) {
+  checkRefs(proxy, Math.floor(base.length / 3), 'fitProxy');
   const n = proxy.refs.length / 3, out = new Float32Array(n * 3);
   const sc = a => (proxy.scale[a] ? Math.abs(base[proxy.scale[a][0] * 3 + 'xyz'.indexOf(a)] - base[proxy.scale[a][1] * 3 + 'xyz'.indexOf(a)]) / proxy.scale[a][2] : 1);
   const s = [sc('x'), sc('y'), sc('z')];
@@ -254,6 +272,9 @@ export function fitProxy(proxy, base) {
 }
 
 export function proxyWeights(proxy, bw) {
+  const max0 = bw.max ?? 4;
+  if (!(Number.isInteger(max0) && max0 >= 1 && max0 <= 16)) throw new Error(`proxyWeights: max must be a whole number from 1 to 16, got ${max0}`);
+  checkRefs({ refs: proxy.refs }, Math.floor(bw.weight.length / max0), 'proxyWeights');
   const n = proxy.refs.length / 3, max = bw.max ?? 4, index = new Uint16Array(n * max), weight = new Float32Array(n * max);
   const acc = new Map();
   for (let i = 0; i < n; i++) {

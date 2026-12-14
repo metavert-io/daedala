@@ -284,11 +284,26 @@ export function coupleOcean(renderer, liquid, sea, o = {}) {
       const nz = Math.round((NZ * dx) / sp);
       for (let k = 0; k < nz; k += rows) liquid.fill({ min: [o3[0], o3[1], o3[2] + k * sp], max: [o3[0] + NX * dx, top, o3[2] + Math.min(nz, k + rows) * sp] });
     },
-    // volumes (m^3) since the start: brought in by the zone, taken away by it, and gone through the open sides
-    async flux() { const [a, st] = await Promise.all([read(acc), liquid.stats()]); return { inflow: a[2] * liquid.Vp, added: a[0] * liquid.Vp, removed: a[1] * liquid.Vp, left: st.left * liquid.Vp }; },
+    // volumes (m^3) since the start: brought in by the zone, taken away by it, and gone through the open sides; and the
+    // particles they are (counts) and the particles alive, read at the same moment (for fluxBetween)
+    async flux() {
+      const [a, st] = await Promise.all([read(acc), liquid.stats()]);
+      return { inflow: a[2] * liquid.Vp, added: a[0] * liquid.Vp, removed: a[1] * liquid.Vp, left: st.left * liquid.Vp, counts: { inflow: a[2], added: a[0], removed: a[1], left: st.left }, alive: st.alive };
+    },
     ...(sea.heightAt ? { heightAt: (x, z, tt) => U.level.value + sea.heightAt(x, z, tt + U.t0.value) } : {}),
     zone: { weight, target },
   };
+}
+
+// The volumes between two of a region's flux() readings, f0 then f1 (m^3, each particle Vp): brought in, added and taken away
+// by the zone, gone through the open sides; net (in less out) and gained (what the region holds more). Each is a whole number
+// of particles times Vp, worked out from the counts, so a region that lost or made no particle but through these has net and
+// gained the very same number, and imbalance (net less gained, in particles) 0. (Summed as differences of volumes, two
+// equal counts could differ in the last bits, and a check that rounds them, to four places, could tell them apart: 80
+// particles of 0.15 m cells are 0.03375 m^3, on the rounding's edge, and came out 0.0338 against 0.0337.)
+export function fluxBetween(f0, f1, Vp) {
+  const d = k => f1.counts[k] - f0.counts[k], netN = d('inflow') + d('added') - d('removed') - d('left'), gainedN = f1.alive - f0.alive;
+  return { inflow: d('inflow') * Vp, added: d('added') * Vp, removed: d('removed') * Vp, left: d('left') * Vp, net: netN * Vp, gained: gainedN * Vp, imbalance: netN - gainedN };
 }
 
 // the start of the stretch of sea, `window` seconds long, that runs highest at (x, z) within the first `span` seconds of a

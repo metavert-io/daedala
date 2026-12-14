@@ -153,6 +153,11 @@ may change the stable interface described in the README, and a patch version (0.
   written outside the list and their slots lost for good (175 of 100 000 in a short run at capacity), and the count of
   particles alive went on counting them. A coupling's passes that take slots are now followed by `passes.fixTop` before
   any that remove particles (the helpers say so).
+- The liquid at sea reports its volumes in and out from the particles' counts (`fluxBetween`), with `flux.imbalance`: net
+  less gained in particles, 0 when every particle is accounted for. Summed as differences of volumes, net and gained of a
+  run that kept every particle could differ in their last bits and round, to four places, either side of a value on the
+  rounding's edge (80 particles of 0.15 m cells are 0.03375 m^3: 0.0338 against 0.0337), and the checks comparing them
+  (the sea physics test's slab, liquid-lab's notch and pier) failed by chance; they now ask for `imbalance == 0`.
 - The liquid at sea (`sea` in the liquid op, `coupleOcean`) comes out the same every time it runs. Two passes depended on
   the order the GPU ran their work in: the relaxation zone's side faces above the sea read the face next to them while
   that face was being written in the same pass, and the cells over the sea's level drew which particles to remove by the

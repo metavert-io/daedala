@@ -195,12 +195,13 @@ const liquid = {
     const sides = Object.fromEntries(SIDE_NAMES.map(k => [k, seaSides.includes(k) ? 'flow' : s.sides[k] ?? (k === 'y1' ? 'open' : 'wall')]));
     const sim = createLiquid(gpu.renderer, { nx: NX, ny: NY, nz: NZ, dx, origin: s.min, particles: NP, perCell: PPC, gravity: s.gravity, density: s.density, transfer: s.transfer, flip: s.flip, pressure: s.pressure, iterations: s.iterations, tolerance: s.tolerance, cycles: s.cycles, viscosity: s.viscosity, correction: s.correction, solid, sdf, sides, maxBodies: bodyList.length, bodyDrag: s.bodyDrag, cfl: s.cfl, minSubsteps: s.substeps, maxSubsteps: Math.max(s.substeps, s.maxSubsteps) });
     // the sea: a wave source, the coupling, and what is measured against it
-    let seaSrc = null, seaCp = null, seaM = null, groundOf = null;
+    let seaSrc = null, seaCp = null, seaM = null, groundOf = null, seaFlux = null;
     // (at sea: run this long before the first frame kept, so the box has settled into the waves; the sea's clock then reads
     // `time` at the first frame kept)
     const spin = seaOn ? (s.sea.spinup ?? (s.cache.dir ? 3 : 0)) : 0, spinSteps = Math.round(spin * s.fps);
     if (seaOn) {
-      const { coupleOcean, regularWaves, openSea, biggestSets } = await import('../solvers/liquid-ocean.js');
+      const { coupleOcean, regularWaves, openSea, biggestSets, fluxBetween } = await import('../solvers/liquid-ocean.js');
+      seaFlux = fluxBetween;
       const sv = s.sea, centre = [(s.min[0] + s.max[0]) / 2, (s.min[2] + s.max[2]) / 2];
       if (sv.waves) seaSrc = regularWaves({ height: sv.waves.height, period: sv.waves.period, heading: sv.waves.heading ?? 0, depth: sv.waves.depth ?? Infinity });
       else {
@@ -303,7 +304,7 @@ const liquid = {
         }
         seaM.samples.push({ t, inside: n ? m / n : m2 / Math.max(n2, 1), volume: s2.alive * Vp });
         for (const G of seaM.gauges) { const i = Math.min(NX - 1, Math.max(0, Math.floor((G.at[0] - s.min[0]) / dx))), k = Math.min(NZ - 1, Math.max(0, Math.floor((G.at[1] - s.min[2]) / dx))), h = surfAt(info, i, k); if (Number.isFinite(h)) G.h.push(h); }
-        if (!seaM.flux0) seaM.flux0 = { ...(await seaCp.flux()), volume: s2.alive * Vp };
+        if (!seaM.flux0) seaM.flux0 = await seaCp.flux();
         if (s.sea.runup) {
           if (groundOf) {
             // the highest ground the water covers, as a run-up gauge reads it: the columns where the water lying on the ground
@@ -430,9 +431,10 @@ const liquid = {
       const S = seaM.samples, per = seaM.period, lv = seaCp.U.level.value;
       const span = (a, b) => { const q = S.filter(e => e.t >= a && e.t < b); return q.length ? { inside: q.reduce((x, e) => x + e.inside, 0) / q.length, volume: q.reduce((x, e) => x + e.volume, 0) / q.length } : null; };
       const tA = S.length ? S[0].t : 0, tB = S.length ? S[S.length - 1].t : 0, first = span(tA, tA + per), last = span(tB - per, tB + 1e-6);
-      // (the volumes since measuring began: what came in and went out, and what the box gained)
-      const f1 = await seaCp.flux(), f0 = seaM.flux0 ?? { inflow: 0, added: 0, removed: 0, left: 0, volume: 0 }, vEnd = (await sim.stats()).alive * Vp;
-      const fl = Object.fromEntries(['inflow', 'added', 'removed', 'left'].map(k => [k, f1[k] - f0[k]])), net = fl.inflow + fl.added - fl.removed - fl.left;
+      // (the volumes since measuring began: what came in and went out, and what the box gained; from the particles' counts,
+      // so that a box that kept count has net and gained the same number, imbalance 0: fluxBetween)
+      const f1 = await seaCp.flux(), f0 = seaM.flux0 ?? { counts: { inflow: 0, added: 0, removed: 0, left: 0 }, alive: 0 };
+      const fl = seaFlux(f0, f1, Vp), net = fl.net;
       const r = v => +v.toFixed(4);
       return {
         period: +per.toFixed(3), time0: +seaM.t0.toFixed(2), spinup: spin, start: seaM.start ?? null, level: lv, from: +seaM.settle.toFixed(2), samples: S.length, periods: +((tB - tA) / per).toFixed(2), band: r(seaCp.band),
@@ -440,7 +442,7 @@ const liquid = {
         mean: first && last ? { first: r(first.inside), last: r(last.inside), drift: r(last.inside - first.inside), all: r(S.reduce((x, e) => x + e.inside, 0) / S.length) } : null,
         volume: first && last ? { first: r(first.volume), last: r(last.volume), drift: r(last.volume - first.volume) } : null,
         sides: Object.fromEntries(Object.entries(seaM.sideErr).map(([k, E]) => [k, { rms: r(Math.sqrt(E.e2 / Math.max(E.n, 1))), rel: r(Math.sqrt(E.e2 / Math.max(E.s2, 1e-12))), bias: r(E.sum / Math.max(E.n, 1)) }])),
-        flux: { inflow: r(fl.inflow), added: r(fl.added), removed: r(fl.removed), out: r(fl.left), net: r(net), gained: r(vEnd - f0.volume), balance: r(Math.abs(net) / Math.max(fl.inflow + fl.left, 1e-9) * 2), corrected: r((fl.added + fl.removed) / Math.max(fl.inflow + fl.left, 1e-9)) },
+        flux: { inflow: r(fl.inflow), added: r(fl.added), removed: r(fl.removed), out: r(fl.left), net: r(net), gained: r(fl.gained), imbalance: fl.imbalance, balance: r(Math.abs(net) / Math.max(fl.inflow + fl.left, 1e-9) * 2), corrected: r((fl.added + fl.removed) / Math.max(fl.inflow + fl.left, 1e-9)) },
         ...(s.sea.runup ? { runup: Number.isFinite(seaM.runup) ? r(seaM.runup - lv) : null } : {}),
         // gauges: the surface's mean (setup) and wave height there (crest to trough, averaged per period; and 2 sqrt 2 sd)
         ...(seaM.gauges.length ? Object.fromEntries(seaM.gauges.map((G, q) => {

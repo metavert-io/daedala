@@ -367,8 +367,10 @@ export function createPerformer(rig, { actor = 'actor', actions, ground = () => 
             const gp = add(fin.pos, scale(ax_, seg.far.along)), rG = Math.hypot(gp[0] - C_[0], gp[2] - C_[2]), rS = Math.hypot(frame.state.base[0] - C_[0], frame.state.base[2] - C_[2]);
             // (standing, bent at the hips with the arm out: let go from about waist height, an arm and a little in front)
             const minOut = Math.max(0, rS - (standing ? dims.arm * 0.55 + 0.27 : 0.5) - rG);
-            // (a stick into a young fire is only let go a few centimetres over its place, and settles there)
-            const R_ = seg.drop ? safeRelease({ pos: fin.pos, quat: fin.rot }, { along: seg.far.along, at: () => 0, t: 0, limit: 1, centre: C_, toward: frame.state.base, min: 0, max: 0, lift: 0.05 })
+            // (a stick into a young fire is only let go a few centimetres over its place, and settles there: when the heat
+            // there allows it, else it is tossed like the rest)
+            const D_ = seg.drop ? safeRelease({ pos: fin.pos, quat: fin.rot }, { along: seg.far.along, at: hazard.at, t: tPlace - glideT, limit: hazard.limit ?? 9, centre: C_, toward: frame.state.base, min: 0, max: 0, lift: 0.05 }) : null;
+            const R_ = D_ && D_.hazard <= (hazard.limit ?? 9) ? D_
               : safeRelease({ pos: fin.pos, quat: fin.rot }, { along: seg.far.along, at: hazard.at, t: tPlace - glideT, limit: hazard.limit ?? 9, centre: C_, toward: frame.state.base, min: minOut, max: Math.max(minOut, hazard.reach ?? 0.32), lift: standing ? Math.max(0.2, dims.pelvisH * 0.62 - (fin.pos[1] - frame.state.base[1])) : 0.06, rise: standing ? 0 : 0.25 });
             seg.rel = R_;
           }

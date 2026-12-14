@@ -478,7 +478,7 @@ export function clothMaterial({ map = null, normalMap = null, aoMap = null, look
     }
   };
   const roughOf = L => ({ flannel: 0.92, canvas: 0.88, denim: 0.9, leather: 0.52, felt: 0.95, twill: 0.86 }[L.look] ?? 0.85);
-  const sheenOf = L => ({ flannel: 0.6, felt: 0.5, canvas: 0.15, denim: 0.2, twill: 0.2, leather: 0 }[L.look] ?? 0.1);
+  const sheenOf = L => ({ flannel: 0.6, felt: 0.5, canvas: 0.15, denim: L.procedural ? 0.06 : 0.2, twill: 0.2, leather: 0 }[L.look] ?? 0.1);
   // (each per-look quantity mixed by the vertex's garment)
   const perLook = fnOf => {
     let v = fnOf(looks[0]);
@@ -588,8 +588,10 @@ export function clothMaterial({ map = null, normalMap = null, aoMap = null, look
         creases = wk.add(hc.mul(0.9));
         h = h.sub(creases.mul(0.00012).mul(is('denim')));
       }
-      const denimFade = thigh.mul(0.7).add(knee.mul(0.8)).add(seat.mul(0.3)).add(whisk.mul(0.6)).add(creases.mul(0.9)).mul(n4.mul(0.8).add(0.4)).clamp(0, 1).mul(wear).mul(is('denim'));
-      col = mix(col, col.mul(vec3(2.1, 2.0, 1.75)).add(vec3(0.03, 0.05, 0.09)), denimFade.mul(0.6));
+      // (worn indigo: the thighs' fronts paler toward their middles, the knees most, the seat; the creases' streaks)
+      const thighMid = body.hipX != null ? exp(abs(g.x).sub(body.hipX + 0.01).div(0.05).pow(2).negate()).mul(0.5).add(0.5) : float(1);
+      const denimFade = thigh.mul(0.85).mul(thighMid).add(knee.mul(1.0)).add(seat.mul(0.45)).add(whisk.mul(0.6)).add(creases.mul(1.1)).mul(n4.mul(0.8).add(0.45)).clamp(0, 1).mul(wear).mul(is('denim'));
+      col = mix(col, col.mul(vec3(2.3, 2.25, 1.9)).add(vec3(0.045, 0.07, 0.11)), denimFade.mul(0.72));
       // canvas: sun-faded across the shoulders, worn paler at the elbows
       const sun = smoothstep(0.35, 0.8, nG.y).mul(is('canvas')).mul(wear);
       col = mix(col, col.mul(1.25).add(vec3(0.03, 0.025, 0.015)), sun.mul(0.5));

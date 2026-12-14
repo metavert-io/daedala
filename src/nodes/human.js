@@ -764,11 +764,12 @@ export function hairMaterial({ map, tint = [0.3, 0.22, 0.15], alphaTest = 0.45, 
       m.positionNode = hang.tie.add(rot).add(hang.sway.mul(pow(along, 1.5)));
     }
     const uvn = uv(), t = texture(map, uvn), root = along ?? t.g;
-    const c = vec3(...tint).mul(float(0.72).add(t.r.sub(0.5).mul(0.7))).mul(mix(float(0.5), float(1.08), smoothstep(0, 0.45, root)));
-    // (thin hairs fade as the texture's mips average them away: their cover kept up where a texel is finer than a pixel)
-    const a = t.a.mul(float(1).add(fwidth(uvn.y).mul(512 * 0.6).clamp(0, 1.5)));
+    const c = vec3(...tint).mul(float(0.55).add(t.r.sub(0.5).mul(0.5))).mul(mix(float(0.45), float(0.95), smoothstep(0, 0.45, root)));
+    // (the cut-out pass keeps only where the hairs are dense; the blended pass draws the rest, so thin hairs averaged by
+    // the texture's mips fade instead of breaking into blocks)
+    const a = t.a;
     m.colorNode = vec4(c, 1); m.normalNode = normalViewGeometry;
-    if (soft) { m.transparent = true; m.depthWrite = false; m.opacityNode = a.min(1).mul(0.9); m.alphaTest = 0.03; }
+    if (soft) { m.transparent = true; m.depthWrite = false; m.opacityNode = a.mul(0.95); m.alphaTest = 0.03; }
     else { m.opacityNode = a; m.alphaTest = alphaTest; }
     m.shift1Node = float(-0.07).add(t.b.sub(0.5).mul(0.12)); m.shift2Node = float(0.12).add(t.b.sub(0.5).mul(0.16));
     m.sparkleNode = float(0.7).add(t.r.mul(0.6)); m.hairSpecNode = float(highlight);

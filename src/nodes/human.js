@@ -417,8 +417,9 @@ const THREAD = { denim: [[0.62, 0.44, 0.2], 2], canvas: [[0.42, 0.3, 0.18], 2], 
 //   details may also give normal: [x, y, z] (instead of side: on any surface) and kind 'eyelet' (an embroidered ring, a
 //     dark hole in it)
 //   shadowOffset (m): shadows looked up that far out along the surface's normal (thin, curved things such as a hat's
-//     brim otherwise shadow themselves in blotches where the light grazes them)
-export function clothMaterial({ map = null, normalMap = null, aoMap = null, looks = [{ look: 'canvas' }], garment = null, uvScale = 2, seams = null, wrinkles = null, body = null, wear = 0, dust = 0, knees = 0, details = null, inside = false, seamStyle = null, stain = null, ao = null, shadowOffset = 0 } = {}) {
+//     brim otherwise shadow themselves in blotches where the light grazes them); shadowLift 0..1: light that thin cloth
+//     lets through into its shadows (a felt brim's), which also softens a coarse shadow map's steps on it
+export function clothMaterial({ map = null, normalMap = null, aoMap = null, looks = [{ look: 'canvas' }], garment = null, uvScale = 2, seams = null, wrinkles = null, body = null, wear = 0, dust = 0, knees = 0, details = null, inside = false, seamStyle = null, stain = null, ao = null, shadowOffset = 0, shadowLift = 0 } = {}) {
   const m = new MeshPhysicalNodeMaterial();
   if (inside) m.side = DoubleSide;
   const uvn = uv();
@@ -722,6 +723,7 @@ export function clothMaterial({ map = null, normalMap = null, aoMap = null, look
   m.colorNode = vec4(col, 1);
   m.roughnessNode = rough; m.metalnessNode = metal;
   if (shadowOffset > 0) m.receivedShadowPositionNode = positionWorld.add(normalWorld.mul(shadowOffset));
+  if (shadowLift > 0) m.receivedShadowNode = Fn(([shadow]) => shadow.mul(1 - shadowLift).add(shadowLift));
   m.sheenNode = sh; m.sheenRoughnessNode = float(0.75); m.sheenColorNode = col.mul(1.3).min(vec3(1));
   const baseN = normalMap ? normalMapNode(texture(normalMap, uvn), vec2(1, -1)) : normalView;
   if (normalMap) { m.normalMap = normalMap; m.normalScale.set(1, -1); }

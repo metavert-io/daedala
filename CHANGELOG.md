@@ -27,7 +27,8 @@ may change the stable interface described in the README, and a patch version (0.
   `eyeMaterial` option `sclera`; `clothMaterial` options `seamStyle: 'designed'` (stitches at designed seams only, per
   look `thread`, `threadWidth`, `stitch`, `rowGap`, `hem`, `edgeRows`), `stain`, `ao`, a `felt` look's `matted`, denim's
   whiskers and honeycombs from `body.hipX`/`crotchY`, `details` on any surface (`normal`) including `eyelet`s, and
-  `shadowOffset` (shadows looked up out along the normal, for thin curved things like a brim).
+  `shadowOffset` (shadows looked up out along the normal, for thin curved things like a brim) and `shadowLift` (light
+  thin cloth lets into its shadows).
 
 - `character/gait`: walking driven by the gait cycle's published joint-angle curves (`GAIT_NORMS`: hip, knee, ankle,
   pelvic tilt, obliquity and rotation, shoulder and elbow, after Perry, Winter and Kadaba; `norm`), steps and cadence by

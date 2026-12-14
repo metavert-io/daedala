@@ -232,10 +232,30 @@ export function createPerformer(rig, { actor = 'actor', actions, ground = () => 
         hs.forEach((hh, k) => {
           // (a stick is held a hand's width from whichever end is nearer the one setting it: the top of one leaning in
           // from across the fire, the foot of one leaning in on this side)
-          const L_ = o.length ?? 0.3, Y = qrot(fin.rot, [0, 1, 0]), base = frame.state.base;
-          const dTop = dist(add(fin.pos, scale(Y, L_ / 2)), base), dFoot = dist(add(fin.pos, scale(Y, -L_ / 2)), base);
-          const at = T.hand === 'both' ? (k ? 1 : -1) * L_ * 0.28 : (dTop <= dFoot ? 1 : -1) * (L_ * 0.5 - 0.045);
-          const designed = gripFor(hh, o, { at });
+          // (a stick going in is held near its top end, which leans in nearest the middle: its foot is on the ground)
+          const L_ = o.length ?? 0.3;
+          const at = T.hand === 'both' ? (k ? 1 : -1) * L_ * 0.28 : L_ * 0.5 - 0.05;
+          // (the grip turned about the stick so the hand lies along the forearm's line from the shoulder: the wrist then
+          // has the least to do, and the stick ends turned exactly as it should)
+          seg.grips = seg.grips ?? {};
+          if (!seg.grips[hh]) {
+            // (each turn tried on the arm itself: the one whose hand can be turned most nearly as the stick's place
+            // needs, within the wrist's and the forearm's range)
+            let best = null;
+            for (let tw = -Math.PI; tw < Math.PI - 1e-6; tw += Math.PI / 6) {
+              const g = gripFor(hh, o, { at, twist: tw }), hand = pmul(fin, pinv(g.offset));
+              let cost;
+              if (frame.pose) {
+                const trial = { root: { pos: frame.pose.root.pos.slice(), rot: frame.pose.root.rot.slice() }, d: frame.pose.d.map(q => q.slice()) };
+                const r = solveLimb(rig, trial, hh, 'arm', { pos: hand.pos, rot: hand.rot, pole: normalize(add([0, -1, 0], scale(right, hh === 'L' ? -0.9 : 0.9))) });
+                const hr = r.world.rot[R.sides[hh].hand];
+                cost = 2 * Math.acos(Math.min(1, Math.abs(hr[0] * hand.rot[0] + hr[1] * hand.rot[1] + hr[2] * hand.rot[2] + hr[3] * hand.rot[3]))) + r.error * 10;
+              } else cost = 1 - dot(qrot(hand.rot, [0, 1, 0]), normalize(sub(hand.pos, frame.shoulder[hh])));
+              if (!best || cost < best.cost) best = { ...g, cost };
+            }
+            seg.grips[hh] = best;
+          }
+          const designed = seg.grips[hh];
           const off = hold && hold.hand === hh ? hold.offset : designed.offset;
           const tgt = pmul(fin, pinv(off));
           const above = { pos: add(tgt.pos, [0, 0.15, 0]), rot: tgt.rot };
@@ -249,11 +269,12 @@ export function createPerformer(rig, { actor = 'actor', actions, ground = () => 
             const take = pmul(cur, pinv(designed.offset));
             pose = lerpPose(now, take, ease(u, 0, 0.24));
             gw = ease(u, 0.16, 0.26); receive = u >= 0.26 ? [id] : null;
+            // (taken into the grip chosen for setting it in: what the reach to the bundle missed, the fingers take up)
           } else if (u < 0.5) pose = lerpPose(seg.mark?.[hh] ?? now, above, ease(u, t0p, 0.5));
           else if (u < 0.72) pose = lerpPose(above, tgt, ease(u, 0.5, 0.72));
           else pose = lerpPose(tgt, { pos: add(tgt.pos, [0, 0.12, 0]), rot: tgt.rot }, ease(u, 0.76, 1));
           if (u >= 0.72) gw = 1 - ease(u, 0.72, 0.8);
-          out[hh] = { ...pose, w: u < 0.9 ? 1 : 1 - ease(u, 0.9, 1), grip: (holds.get(id)?.hand === hh ? holds.get(id).grip : null) ?? designed.fingers, gripW: gw, release: u >= 0.72 ? id : null, releasePose: fin, receive };
+          out[hh] = { ...pose, w: u < 0.9 ? 1 : 1 - ease(u, 0.9, 1), grip: (holds.get(id)?.hand === hh ? holds.get(id).grip : null) ?? designed.fingers, gripW: gw, release: u >= 0.72 ? id : null, releasePose: fin, receive, receiveOffset: receive ? designed.offset : null };
         });
         break;
       }
@@ -341,10 +362,10 @@ export function createPerformer(rig, { actor = 'actor', actions, ground = () => 
   }
 
   const gripCache = new Map();
-  function gripFor(h, o, { at = 0 } = {}) {
+  function gripFor(h, o, { at = 0, twist = 0 } = {}) {
     const r = clamp((o.diameter ?? 0.03) / 2, 0.004, 0.06), kind = 'power';
-    const key = `${h}:${r.toFixed(3)}:${at.toFixed(3)}`;
-    if (!gripCache.has(key)) gripCache.set(key, { offset: gripOffset(rig, h, { kind, radius: r, at }), fingers: gripPose(rig, h, { kind, radius: r }) });
+    const key = `${h}:${r.toFixed(3)}:${at.toFixed(3)}:${twist.toFixed(3)}`;
+    if (!gripCache.has(key)) gripCache.set(key, { offset: gripOffset(rig, h, { kind, radius: r, at, twist }), fingers: gripPose(rig, h, { kind, radius: r }) });
     return gripCache.get(key);
   }
   // where hands go when carrying (in the body's frame)
@@ -398,7 +419,7 @@ export function createPerformer(rig, { actor = 'actor', actions, ground = () => 
     const S = R.sides;
     const frame = {
       state: s, chest: scale(add(world.pos[S.L.upperarm], world.pos[S.R.upperarm]), 0.5),
-      shoulder: { L: world.pos[S.L.upperarm], R: world.pos[S.R.upperarm] }, restHand: {}, handNow, forkPose: null, foodPose: null, mouth: extra.mouthAt?.(world, rig) ?? null, meet: extra.meet,
+      shoulder: { L: world.pos[S.L.upperarm], R: world.pos[S.R.upperarm] }, restHand: {}, handNow, pose, forkPose: null, foodPose: null, mouth: extra.mouthAt?.(world, rig) ?? null, meet: extra.meet,
     };
     for (const h of ['L', 'R']) {
       const sgn = h === 'L' ? -1 : 1, right = rightOf(s.yaw), fwd = fwdOf(s.yaw);
@@ -581,7 +602,7 @@ export function createPerformer(rig, { actor = 'actor', actions, ground = () => 
           holds.set(id, { hand: h, offset: pmul(pinv(handW), op), grip: W.grip, kind: seg.a.target?.hold ?? 'one-hand' });
           placedAt.delete(id);
         }
-        if (W.receive) for (const id of W.receive) { const hd = holds.get(id); if (hd && hd.hand !== h) { const op = pmul(handNowOf(F, hd.hand), hd.offset); holds.set(id, { ...hd, hand: h, offset: pmul(pinv(handW), op), grip: W.grip }); seg.mark[h] = handW; } }
+        if (W.receive) for (const id of W.receive) { const hd = holds.get(id); if (hd && hd.hand !== h) { const op = pmul(handNowOf(F, hd.hand), hd.offset); holds.set(id, { ...hd, hand: h, offset: W.receiveOffset ?? pmul(pinv(handW), op), grip: W.grip }); seg.mark[h] = handW; } }
         if (W.release && holds.has(W.release)) { holds.delete(W.release); placedAt.set(W.release, { pos: W.releasePose.pos, rot: W.releasePose.rot }); }
       }
       onFrame?.(t, F.pose, { holds: [...holds.entries()].map(([item, v]) => ({ item, hand: v.hand, offset: v.offset })), feet: F.feetInfo, hands: F.handsInfo, world: F.world, state: F.state, seg });

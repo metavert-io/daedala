@@ -25,7 +25,7 @@ may change the stable interface described in the README, and a patch version (0.
   - `daedala/character/motion`: `createPerformer(rig, { actions, objects, ground, start })`: a timeline of actions
     (walk a path with planted feet, turn on the spot in stages, crouch, kneel on one knee, sit in a chair, stand; pick a
     thing up and gather sticks from one hand into the other; carry in one hand, an armful or both hands against the body;
-    hand over; place at an exact pose; strike a match and shield it; blow; look) performed as poses: the spine and the
+    hand over; place at an exact pose, the piece taken into the grip whose turn about it the arm can reach; strike a match and shield it; blow; look) performed as poses: the spine and the
     pelvis bend and shift so the hands reach (each try solving the limbs too, so planted feet do not slide), what each
     hand holds tracked as it goes, breathing and blinking on top.
   - `daedala/character/clip`: baked animation as keyframes kept where interpolation would miss by more than a tolerance,

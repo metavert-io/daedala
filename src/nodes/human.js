@@ -323,7 +323,7 @@ export function clothMaterial({ map = null, normalMap = null, aoMap = null, look
       // (whiskers: pale streaks fanning from the front of each hip, where a seated leg creases the cloth)
       const whisk = wrinkles ? select(wrinkles.attr.x.greaterThan(4.5).and(wrinkles.attr.x.lessThan(6.5)), wrinkles.attr.y, float(0)).mul(front)
         .mul(pow(sin(wrinkles.attr.z.div(0.022).mul(2 * Math.PI).add(vnoise(g.mul(30)).mul(2))).mul(0.5).add(0.5), 6)) : float(0);
-      const denimFade = thigh.mul(0.7).add(knee.mul(0.8)).add(seat.mul(0.5)).add(whisk.mul(0.6)).mul(n4.mul(0.8).add(0.4)).clamp(0, 1).mul(wear).mul(is('denim'));
+      const denimFade = thigh.mul(0.7).add(knee.mul(0.8)).add(seat.mul(0.3)).add(whisk.mul(0.6)).mul(n4.mul(0.8).add(0.4)).clamp(0, 1).mul(wear).mul(is('denim'));
       col = mix(col, col.mul(vec3(2.1, 2.0, 1.75)).add(vec3(0.03, 0.05, 0.09)), denimFade.mul(0.6));
       // canvas: sun-faded across the shoulders, worn paler at the elbows
       const sun = smoothstep(0.35, 0.8, nG.y).mul(is('canvas')).mul(wear);
@@ -335,8 +335,8 @@ export function clothMaterial({ map = null, normalMap = null, aoMap = null, look
       // (fine: a powder settled in the weave, heaviest at the hem and the boots' soles and toes, thinning upward)
       const low = float(1).sub(smoothstep(body.ankleY - 0.06, body.ankleY + 0.2, y)).pow(1.5);
       const kneeD = exp(y.sub(body.kneeY - 0.015).div(0.05).pow(2).negate()).mul(front).mul(knees);
-      const grain = vnoise(g.mul(420)).mul(0.6).add(vnoise(g.mul(110)).mul(0.5)).sub(0.25).clamp(0, 1);
-      const d = low.mul(dust).add(kneeD).mul(grain).clamp(0, 1).mul(0.55);
+      const grain = vnoise(g.mul(420)).mul(0.25).add(vnoise(g.mul(110)).mul(0.2)).add(0.55);
+      const d = low.mul(dust).add(kneeD).mul(grain).clamp(0, 1).mul(0.5);
       col = mix(col, dustCol, d); rough = mix(rough, float(1), d); sh = sh.mul(float(1).sub(d));
       h = h.add(vnoise(g.mul(2500)).mul(0.00002).mul(d));
     }

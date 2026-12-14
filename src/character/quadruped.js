@@ -686,6 +686,12 @@ export function createQuadruped(rig, spec) {
       else d = normalize(lerp(qrot(rot[tb[k - 1]], [0, 1, 0]), d, 0.35));
       d = normalize(qrot(qaxis([0, 1, 0], sw + (post.tailCurl ?? 0) * (k + 1) * 0.5), d));
       d = normalize(add(d, scale([0, 1, 0], wag.lift * (k === 0 ? 1 : 0.3))));
+      // lying: from the croup down to the ground, then along it, curling round toward the side
+      if (lying && post.tailCurl) {
+        const back = normalize([-fwd[0], 0, -fwd[2]]), turn = (post.tailCurl) * Math.max(0, k - 0.5) * (H.tailCurlSide ?? 1);
+        const flat = qrot(qaxis([0, 1, 0], turn + sw * 0.3), back);
+        d = k === 0 ? normalize(add(scale(flat, 0.55), [0, -0.83, 0])) : normalize(add(flat, [0, (gnd(p[0], p[2]) + 0.02 - p[1]) / len[b], 0]));
+      }
       // kept above the ground: a tail on the ground lies along it (and sweeps it)
       const np = add(p, scale(d, len[b])), gy = gnd(np[0], np[2]) + 0.025 - k * 0.002;
       if (np[1] < gy) { const flat = normalize([d[0], 0, d[2]]); d = normalize(add(flat, [0, (gy - p[1]) / len[b], 0])); }

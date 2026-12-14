@@ -66,7 +66,7 @@ export class HairLightingModel extends THREE.LightingModel {
     // per cent where the lobes are; no inverse trigonometry)
     const fast = m.hairShading !== 'full';
     const thI = fast ? sinI : asin(sinI), thR = fast ? sinR : asin(sinR), thH = thI.add(thR).mul(0.5), thD = thR.sub(thI).mul(0.5);
-    const cosD = fast ? max(sqrt(max(float(1).sub(thD.mul(thD)), 0)), 0.25) : max(cos(thD), 0.25);
+    const cosD = fast ? max(sqrt(max(float(1).sub(thD.mul(thD)), 0)), 0.55) : max(cos(thD), 0.55);
     // the azimuth between the light and the eye round the strand
     const Lp = normalize(L.sub(T.mul(sinI))), Vp = normalize(V.sub(T.mul(sinR))), cosPhi = clamp(dot(Lp, Vp), -1, 1);
     // the cuticle's tilt (about -7 degrees) and the lobes' widths: rough for animal hair
@@ -85,7 +85,9 @@ export class HairLightingModel extends THREE.LightingModel {
       .add(MTT.mul(NTT).mul(1.6).mul(litBack).mul(absorbed).mul(m.hairThin ?? float(1)));
     const diffuse = base.mul(kk.mul(0.55).add(0.25)).mul(lit).mul(1 / Math.PI);
     reflectedLight.directDiffuse.addAssign(diffuse.mul(lightColor).mul(reach));
-    reflectedLight.directSpecular.addAssign(spec.mul(kk).div(cosD.mul(cosD)).mul(lightColor).mul(reach));
+    // (a hair seen end on shows little of its side: its highlights fade as the eye looks along it)
+    const side = sqrt(max(float(1).sub(sinR.mul(sinR)), 0));
+    reflectedLight.directSpecular.addAssign(spec.mul(kk).mul(side).div(cosD.mul(cosD)).mul(lightColor).mul(reach));
   }
   indirect(builder) {
     const { irradiance, reflectedLight } = builder.context, m = builder.material;

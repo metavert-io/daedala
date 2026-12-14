@@ -139,3 +139,31 @@ test('without stretch or thin, a surface draws its particles round, as before', 
   const a = createLiquidSurface(renderer, src, {}), b = createLiquidSurface(renderer, { ...src, buffers: { pos: src.buffers.pos } }, {});
   assert.equal(a.mesh.material.type, b.mesh.material.type);
 });
+
+test('colorAt and normal let a page shade the surface: its colour from the world point and its thickness', { skip: gpuReason ?? false }, async () => {
+  const THREE = await import('three/webgpu');
+  const { instancedArray, vec3, select, float } = await import('three/tsl');
+  const { createLiquidSurface } = await import('../../src/solvers/liquid-surface.js');
+  const { renderer } = await getGpu();
+  // a slab seen from above, lit by nothing but its own colour: red where x < 0, green where x > 0
+  const dx = 0.1, sp = dx / 2, pts = [];
+  for (let x = -1 + sp / 2; x < 1; x += sp) for (let z = -1 + sp / 2; z < 1; z += sp) for (let y = 0.6; y < 1; y += sp) pts.push(x, y, z, 1);
+  const src = { buffers: { pos: instancedArray(Float32Array.from(pts), 'vec4') }, NP: pts.length / 4, dx, spacing: sp };
+  let sawThick = false;
+  const surface = createLiquidSurface(renderer, src, { radius: 1.3 * dx, smooth: 4 * dx, absorption: [1e3, 1e3, 1e3],
+    colorAt: ({ W, thick }) => { sawThick = !!thick; return select(W.x.lessThan(0), vec3(1, 0, 0), vec3(0, 1, 0)); }, normal: ({ N }) => N });
+  surface.mesh.material.emissiveNode = surface.mesh.material.colorNode.rgb;
+  const scene = new THREE.Scene(); scene.add(surface.mesh);
+  const W = 200, H = 200, own = renderer.getDrawingBufferSize, rt = new THREE.RenderTarget(W, H, { depthBuffer: true });
+  renderer.getDrawingBufferSize = v => v.set(W, H);
+  let px;
+  try {
+    const cam = new THREE.PerspectiveCamera(50, 1, 0.05, 100); cam.position.set(0, 4, 0.01); cam.lookAt(0, 0, 0); cam.updateMatrixWorld();
+    surface.update(cam); renderer.setRenderTarget(rt); renderer.render(scene, cam); renderer.setRenderTarget(null);
+    px = await renderer.readRenderTargetPixelsAsync(rt, 0, 0, W, H);
+  } finally { renderer.getDrawingBufferSize = own; }
+  let red = 0, green = 0; for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) { const i = (y * W + x) * 4; if (px[i] > 100 && px[i + 1] < 60) { if (x < W / 2) red++; } else if (px[i + 1] > 100 && px[i] < 60) { if (x >= W / 2) green++; } }
+  assert.ok(sawThick, 'colorAt is given the thickness');
+  assert.ok(red > 2000 && green > 2000, `red on the left ${red}, green on the right ${green}`);
+  void float;
+});

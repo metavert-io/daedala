@@ -32,7 +32,8 @@
 //   particles stand for the water between them: a pour reads as one glassy rope, not a string of beads; needs the source's
 //   buffers.vel; 0, the default: round), stretchMax (m, the longest a particle is drawn out, 4 radii), thin: [from, to, scale]
 //   (m/s: particles moving faster than `from` drawn narrower, down to `scale` of the radius at `to`, as a falling stream is
-//   narrower than the body of water it left; none by default) })
+//   narrower than the body of water it left; none by default), normal: ({ W, N }) -> N (detail on the normal, view space),
+//   colorAt: ({ W, thick, tint }) -> vec3 (the colour at a world point, from its thickness: both for sand and the like) })
 // -> { mesh (add it to the scene), update(camera) (before rendering), targets, U, setSize(w, h) }
 import * as THREE from 'three/webgpu';
 import {
@@ -289,6 +290,9 @@ export function createLiquidSurface(renderer, liquid, o = {}) {
   }
   mat.depthNode = viewZToPerspectiveDepth(Pd.z, cameraNear, cameraFar);
   const thick = depthAndThick(ndcF).y, foam = clamp(thickTex.sample(screenUV).g.mul(U.foamBright), 0, 1);
+  // (o.normal({ W, N }) -> N: the page's own detail on the surface's normal, both in view space, W the world point: grains
+  // on a heap of sand, a ripple pattern; none by default)
+  if (o.normal) { N = o.normal({ W: cameraWorldMatrix.mul(vec4(P, 1)).xyz, N }); mat.normalNode = N; }
   // what is behind, bent by the normal and the thickness, dimmed and tinted by the water it crosses
   const behind = viewportSharedTexture(clamp(screenUV.add(N.xy.mul(vec2(1, -1)).mul(U.refraction).mul(min(thick, 1.5))), 0, 1)).rgb;
   const trans = exp(U.absorption.mul(thick).negate());
@@ -328,7 +332,10 @@ export function createLiquidSurface(renderer, liquid, o = {}) {
       // low angles)
       If(notOwn.and((sunk ? Wp.y.sub(sinkAt(Wp)) : Wp.y).lessThan(hW.sub(float(o.over.under ?? 0.06)))), () => { Discard(); });
     }
-    const tint = o.host?.color && o.fadeBoxes?.length ? (() => { const Wp = cameraWorldMatrix.mul(vec4(P, 1)).xyz; return mix(o.host.color(Wp), U.tint, edgeOf(Wp)); })() : U.tint;
+    const tint0 = o.host?.color && o.fadeBoxes?.length ? (() => { const Wp = cameraWorldMatrix.mul(vec4(P, 1)).xyz; return mix(o.host.color(Wp), U.tint, edgeOf(Wp)); })() : U.tint;
+    // (o.colorAt({ W, thick, tint }) -> the surface's colour at a world point, given its thickness (m of material through
+    // it) and the tint it would have had: a heap's grains and the darker sand where it lies packed; none by default)
+    const tint = o.colorAt ? o.colorAt({ W: cameraWorldMatrix.mul(vec4(P, 1)).xyz, thick, tint: tint0 }) : tint0;
     return vec4(mix(tint, vec3(...(o.foamColor ?? [0.9, 0.92, 0.95])), foam), 1);
   })();
   mat.emissiveNode = behind.mul(trans).mul(float(1).sub(fres)).mul(float(1).sub(foam));

@@ -938,6 +938,15 @@ export function createPerformer(rig, { actor = 'actor', actions, ground = () => 
       } else targets[h] = { ...frame.restHand[h], w: 1, grip: gripPose(rig, h, { kind: 'relaxed' }), gripW: 1, relaxed: true };
       // blend toward relaxed by w
       if (targets[h].w < 1) { const rh = frame.restHand[h]; targets[h] = { ...targets[h], pos: lerp(rh.pos, targets[h].pos, targets[h].w), rot: qslerp(rh.rot, targets[h].rot, targets[h].w) }; }
+      // (a hand that a new action would start somewhere other than where it is goes there over a third of a second,
+      // never in a jump)
+      const hs = seg.handStart?.[h];
+      if (hs && seg.startedAt != null) {
+        seg.jump = seg.jump ?? {};
+        if (seg.jump[h] == null) seg.jump[h] = t - seg.startedAt < 1e-6 && dist(hs.pos, targets[h].pos) > 0.06;
+        const k = seg.jump[h] ? smooth(clamp((t - seg.startedAt) / 0.33, 0, 1)) : 1;
+        if (k < 1) targets[h] = { ...targets[h], pos: lerp(hs.pos, targets[h].pos, k), rot: qslerp(hs.rot, targets[h].rot, k) };
+      }
     }
     // the reach: bend and turn the spine so each target is within the arm's reach (damped least squares, warm-started
     // from the last frame, pulled back toward the state's own bend)
@@ -1105,7 +1114,7 @@ export function createPerformer(rig, { actor = 'actor', actions, ground = () => 
       const t = t0 + k / fps;
       const seg = segAt(t), extra = { fps, ...extraAt(t, seg) };
       // (each action starts its hands from where they were when it began)
-      if (seg !== lastSeg) { seg.handStart = { L: handNow.L, R: handNow.R }; seg.mark = {}; lastSeg = seg; }
+      if (seg !== lastSeg) { seg.handStart = { L: handNow.L, R: handNow.R }; seg.startedAt = t; seg.jump = null; seg.mark = {}; lastSeg = seg; }
       const F = solveFrame(t, seg, extra);
       // holds: a hand that closes on something takes it (its offset from the hand as it is now), one that lets go puts it
       // down where its action says

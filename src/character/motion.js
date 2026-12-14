@@ -467,7 +467,10 @@ export function createPerformer(rig, { actor = 'actor', actions, ground = () => 
                 if (Math.hypot(g[0] - B0_[0], g[2] - B0_[2]) < reachD - 0.05) break;
                 if (hazard.at(g, tPlace - glideT) <= (hazard.limit ?? 9)) { if (Math.hypot(g[0] - B0_[0], g[2] - B0_[2]) <= reachD + 0.15) endOn.push(pose); break; }
               }
-              const tries = far ? [pointing(-0.3), ...(hazard.clear ? [...endOn, pointing(-0.12), pointing(0.1), pointing(0.35), pointing(0.7)] : [])] : [...endOn, R_.pose, ...(hazard.clear ? [pointing(-0.12), pointing(0.1), pointing(0.35), pointing(0.7)] : [])];
+              // (last, let go already lying as it will lie, from the same point: its flight a pure arc, its ends sweeping
+              // nothing as it comes down)
+              const asLies = { pos: R_.pose.pos, quat: fin.rot };
+              const tries = far ? [pointing(-0.3), ...(hazard.clear ? [...endOn, pointing(-0.12), pointing(0.1), pointing(0.35), pointing(0.7), asLies] : [])] : [...endOn, R_.pose, ...(hazard.clear ? [pointing(-0.12), pointing(0.1), pointing(0.35), pointing(0.7), asLies] : [])];
               // (each let go on a free flight that lands it on its place at tPlace (daedala/character/hazard's tossArc:
               // gravity alone, a steady turn): of the candidates in order, the first with a flight clear of what is in the
               // fire all the way down to within its own thickness of its place; of its flights, the gentlest (the least
@@ -822,11 +825,14 @@ export function createPerformer(rig, { actor = 'actor', actions, ground = () => 
     // from it without reaching across the body)
     if (hold === 'one-hand' && frame.state.kind === 'kneel') {
       const kL = frame.world.pos[R.sides.L.shin], kR = frame.world.pos[R.sides.R.shin], c = scale(add(kL, kR), 0.5);
-      // (a little toward the other hand, which takes from it)
-      let p = add(add([c[0], Math.max(kL[1], kR[1]) + 0.16, c[2]], scale(fwd, 0.24)), scale(right, -s * 0.04));
+      // (a little toward the other hand, which takes from it; on the raised knee's side, the forearm along the top of
+      // that thigh and the hand just past its knee, a little to its inside)
+      const raised = frame.state.kneeDown && frame.state.kneeDown.side !== h;
+      let p = raised ? add(add(overThigh(h, frame.world, 1, 0.035, [0, 1, 0]), scale(fwd, 0.06)), scale(right, -s * 0.04)) : add(add([c[0], Math.max(kL[1], kR[1]) + 0.16, c[2]], scale(fwd, 0.24)), scale(right, -s * 0.04));
       // (by a burning fire the bundle is kept back, over the thighs, out of the heat: in front of the belly, a little to its
       // own side, where the other hand takes from it without reaching across the body)
-      if (hazard?.at && hazard.at(p, frame.t ?? 0) > (hazard.rest ?? 3)) p = add(add(frame.state.pelvis, scale(fwd, 0.32)), add(scale(right, s * 0.05), [0, 0.2, 0]));
+      // (resting on the raised thigh when it is on this hand's side: over its own surface)
+      if (hazard?.at && hazard.at(p, frame.t ?? 0) > (hazard.rest ?? 3)) p = frame.state.kneeDown && frame.state.kneeDown.side !== h ? add(overThigh(h, frame.world, 0.62, 0.05), scale(right, -s * 0.02)) : add(add(frame.state.pelvis, scale(fwd, 0.32)), add(scale(right, s * 0.05), [0, 0.2, 0]));
       return { pos: p, rot: bundleForward(h, handRot(h, normalize(add(fwd, [0, -0.2, 0])), scale(right, -s), frame), fwd) };
     }
     if (hold === 'one-hand') return { pos: add(add(sh, [0, -dims.arm * 0.92, 0]), add(scale(fwd, 0.08), scale(right, s * 0.04))), rot: handRot(h, normalize([0, -1, 0]), scale(right, -s), frame) };
@@ -1348,8 +1354,8 @@ export function createPerformer(rig, { actor = 'actor', actions, ground = () => 
         // (by a burning fire, back from the heat: on the thigh nearer the hip)
         if (hazard?.at && hazard.at(p, t) > (hazard.rest ?? 3)) p = add(overThigh(h, world, 0.45, 0.03), scale(right, sgn * 0.02));
       } else if (s.kind === 'kneel') {
-        const hip = world.pos[S[h].thigh], kn = world.pos[S[h].shin];
-        p = add(lerp(hip, kn, 0.45), add(scale(right, sgn * 0.13), scale(fwd, 0.04)));
+        // (beside the thigh that is down, off its own outer surface)
+        p = add(overThigh(h, world, 0.45, 0.04, scale(right, sgn)), scale(fwd, 0.04));
       }
       const pole = restPole[h]; restPole[h] = null;
       const rot = s.kind === 'sit' ? handRot(h, normalize(add(normalize(sub(world.pos[S[h].shin], world.pos[S[h].thigh])), [0, -0.12, 0])), [0, -1, 0], frame) : s.kind === 'kneel' && s.kneeDown?.side === h ? handRot(h, normalize(add([0, -1, 0], scale(fwd, 0.15))), scale(right, -sgn), frame) : s.kind === 'kneel' || s.kind === 'crouch' ? handRot(h, normalize(add(fwd, [0, -0.6, 0])), [0, -1, 0], frame) : handRot(h, normalize(add([0, -1, 0], scale(fwd, 0.15 + swing))), scale(right, -sgn), frame);

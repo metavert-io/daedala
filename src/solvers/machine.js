@@ -826,7 +826,9 @@ export function createMachine(R, spec, opts = {}) {
   function pieceContacts() {
     // (every step, a few passes, each from where the last left the pieces: a piece lying under another, or between two
     // things, is moved out of both)
-    for (let pass = 0; pass < 6; pass++) { const units = pieceUnits(); if (!units.length || !piecePass(units)) break; }
+    // (a body moved by setTranslation carries its colliders only at the next step: they are brought along after each pass,
+    // or the next pass would find the same overlap where it was and move the piece again)
+    for (let pass = 0; pass < 6; pass++) { const units = pieceUnits(); if (!units.length || !piecePass(units)) break; world.propagateModifiedBodyPositionsToColliders(); }
   }
   function updateKinematic() {
     for (let i = kinematicMoves.length - 1; i >= 0; i--) {

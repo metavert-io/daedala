@@ -61,13 +61,16 @@ may change the stable interface described in the README, and a patch version (0.
     limits); `solveDLS` (damped least squares).
   - `daedala/character/hand`: where a thing sits in a hand (`gripOffset`: power, pinch, cradle) and the fingers closed
     round a cylinder until each phalanx touches it (`gripPose`), cupped, relaxed (fingers drawn together, curled more
-    toward the little finger) or open.
+    toward the little finger) or open (together and all but straight, laid flat).
   - `daedala/character/motion`: `createPerformer(rig, { actions, objects, ground, start })`: a timeline of actions
-    (walk a path with planted feet, turn on the spot in stages, crouch, kneel on one knee, sit in a chair, stand; pick a
-    thing up and gather sticks from one hand into the other; carry in one hand, an armful or both hands against the body;
-    hand over; place at an exact pose; strike a match and shield it; blow; look) performed as poses: the spine and the
-    pelvis bend and shift so the hands reach (each try solving the limbs too, so planted feet do not slide), what each
-    hand holds tracked as it goes, breathing and blinking on top.
+    (walk a path with planted feet, turn on the spot in stages, crouch, kneel on one knee, sit in a chair, stand; pick
+    a thing up and gather sticks from one hand into the other; carry in one hand, an armful or both hands against the
+    body; hand over (to a dog: held out low where its muzzle comes, `extra.meet`); place at an exact pose, the piece
+    taken into the grip whose turn about it the arm can reach, or turned in the fingers to it on the way when it was
+    carried in that hand, the elbow's swing about the line to the hand chosen so the hand turns as the piece needs;
+    strike a match and shield it; blow; look) performed as poses: the spine and the pelvis bend and shift so the hands
+    reach (each try solving the limbs too, so planted feet do not slide), what each hand holds tracked as it goes,
+    breathing and blinking on top.
   - `daedala/character/clip`: baked animation as keyframes kept where interpolation would miss by more than a tolerance,
     16-bit, packed; `createSampler` plays any time, in any order.
   - `daedala/character/makehuman`: readers for MakeHuman's CC0 assets (its base mesh, targets, skeleton, weights and

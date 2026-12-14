@@ -365,8 +365,9 @@ export function createPerformer(rig, { actor = 'actor', actions, ground = () => 
             // nearer)
             const C_ = hazard.centre ?? [0, 0, 0], standing = frame.state.kind === 'stand', ax_ = qrot(fin.rot, [0, 1, 0]);
             const gp = add(fin.pos, scale(ax_, seg.far.along)), rG = Math.hypot(gp[0] - C_[0], gp[2] - C_[2]), rS = Math.hypot(frame.state.base[0] - C_[0], frame.state.base[2] - C_[2]);
-            const minOut = Math.max(0, rS - (standing ? 0.66 : 0.5) - rG);
-            const R_ = safeRelease({ pos: fin.pos, quat: fin.rot }, { along: seg.far.along, at: hazard.at, t: tPlace - glideT, limit: hazard.limit ?? 9, centre: C_, toward: frame.state.base, min: minOut, max: Math.max(minOut, hazard.reach ?? 0.32), lift: standing ? 0.2 : 0.06 });
+            // (standing, bent at the hips with the arm out: let go from about waist height, an arm and a little in front)
+            const minOut = Math.max(0, rS - (standing ? dims.arm + 0.12 : 0.5) - rG);
+            const R_ = safeRelease({ pos: fin.pos, quat: fin.rot }, { along: seg.far.along, at: hazard.at, t: tPlace - glideT, limit: hazard.limit ?? 9, centre: C_, toward: frame.state.base, min: minOut, max: Math.max(minOut, hazard.reach ?? 0.32), lift: standing ? Math.max(0.2, dims.pelvisH * 0.62 - (fin.pos[1] - frame.state.base[1])) : 0.06, rise: standing ? 0 : 0.25 });
             seg.rel = R_;
           }
           const now = seg.handStart?.[hh] ?? frame.restHand[hh];
@@ -642,9 +643,10 @@ export function createPerformer(rig, { actor = 'actor', actions, ground = () => 
       let best = tryAt(T, A);
       // (still in: the hand moved out along the contact's normal (away from what the arm is in), then turned again; a
       // straight arm brushing a hip swings a little wider)
-      for (let k = 0; k < 2 && best && best.pen.depth > 0.003 && kind === 'arm'; k++) {
-        const n = best.pen.mine === best.pen.i ? best.pen.normal : scale(best.pen.normal, -1);
-        const T2 = { pos: add(T.pos, scale(n, best.pen.depth + 0.004)), rot: T.rot };
+      for (let k = 0; k < 4 && best && best.pen.depth > 0.003 && kind === 'arm'; k++) {
+        // (an upper arm against the trunk's side moves its hand out by more than the depth: the elbow follows by less)
+        const n = best.pen.mine === best.pen.i ? best.pen.normal : scale(best.pen.normal, -1), up = best.pen.mine === ids[0] ? 2.2 : 1.2;
+        const T2 = { pos: add(T.pos, scale(n, best.pen.depth * up + 0.004)), rot: T.rot };
         const b2 = tryAt(T2, A); if (b2 && b2.pen.depth < best.pen.depth) { best = b2; T.pos = T2.pos; } else break;
       }
       const dbg = typeof process !== 'undefined' && process.env?.DEBUG_CLEAR_AT && Math.abs(tNow - +process.env.DEBUG_CLEAR_AT) < 0.02;
@@ -737,7 +739,7 @@ export function createPerformer(rig, { actor = 'actor', actions, ground = () => 
       const lowPos = add(L0.pos, add(scale(f, 0.13 * w), scale(r, (low === 'L' ? 1 : -1) * 0.03 * w)));
       s.feet[low] = { ...L0, pos: lowPos, yaw: L0.yaw + (low === 'L' ? -0.15 : 0.15) * w, heel: 0, toeUp: 0.22 * w, planted: true };
       const over = add(lowPos, add(scale(f, 0.02), scale(r, (top === 'L' ? -1 : 1) * 0.015)));
-      s.feet[top] = { ...T0, pos: lerp(T0.pos, over, w), yaw: T0.yaw + (top === 'L' ? -0.35 : 0.35) * w, heel: 0, lift: (dims.ankleH * 0.9 + 0.035) * w, planted: w < 0.02 };
+      s.feet[top] = { ...T0, pos: lerp(T0.pos, over, w), yaw: T0.yaw + (top === 'L' ? -0.35 : 0.35) * w, heel: 0, lift: (dims.ankleH * 0.9 + 0.05) * w, planted: w < 0.02 };
     }
     if (Wt && s.kind === 'stand' && s.feet.L && s.feet.R) {
       // weight onto one leg: the pelvis over that foot, the other hip dropped, its knee easing
@@ -758,7 +760,7 @@ export function createPerformer(rig, { actor = 'actor', actions, ground = () => 
     switch (U.kind) {
       case 'lean': {
         // the elbows on the thighs, the forearms along them, the hands loose together just past the knees
-        const k = scale(add(W.pos[S.L.shin], W.pos[S.R.shin]), 0.5), p = add(add(k, scale(f, 0.09)), add([0, 0.06, 0], scale(r, sg * 0.03)));
+        const k = scale(add(W.pos[S.L.shin], W.pos[S.R.shin]), 0.5), p = add(add(k, scale(f, 0.02)), add([0, 0.09, 0], scale(r, sg * 0.03)));
         return out(p, handRot(h, normalize(add(f, [0, -0.8, 0])), scale(r, -sg), frame));
       }
       case 'clasp': {

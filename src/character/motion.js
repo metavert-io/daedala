@@ -1099,8 +1099,10 @@ export function createPerformer(rig, { actor = 'actor', actions, ground = () => 
       const dt = 1 / (extra.fps ?? 30), lim = [1, 1, 1, 1, 0.3, 0.3].map(v => v * dt);
       prevSpineAdj = prevSpineAdj.map((v, i) => v - clamp(v, -lim[i], lim[i]));
     }
+    // (and whenever the head, bowed, is on a hand or a working arm's way: the trunk straightens or turns off it)
+    const headHit = CAPS && headIds.length ? headOnHands(world, targets) : 0;
     const need = reaching ? excess(prevSpineAdj) : [0, 0];
-    if (reaching && (need[0] > 0 || need[1] > 0 || prevSpineAdj.some(v => Math.abs(v) > 1e-4))) {
+    if ((reaching && (need[0] > 0 || need[1] > 0 || prevSpineAdj.some(v => Math.abs(v) > 1e-4))) || headHit > 0.002) {
       const adj = solveDLS(prevSpineAdj, excess, { iters: 4, lo: loB, hi: hiB });
       // (no faster than a body bends: about 2 rad/s, 0.6 m/s)
       const dt = 1 / (extra.fps ?? 30), lim = [2, 2, 2, 2, 0.6, 0.6].map(v => v * dt);

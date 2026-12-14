@@ -77,6 +77,8 @@ export function riseState(from, to, u, dims) {
   for (const h of ['L', 'R']) s.feet[h] = { ...to.feet[h], planted: true, heel: 0 };
   s.phase = u < 0.3 ? 'flexion' : u < 0.42 ? 'momentum transfer' : u < 0.88 ? 'extension' : 'stabilisation';
   s.seated = u < SEAT_OFF;
+  // (the weight must be over the feet from the moment the seat is left: the performer leans the trunk to keep it there)
+  s.balanceW = smooth((u - SEAT_OFF + 0.1) / 0.1);
   return s;
 }
 // sitting down: from a stand in front of the chair, its back to it, to the sit (the feet relaxed forward)
@@ -107,6 +109,8 @@ export function sitState(from, to, u, dims, prepared) {
   s.kind = u < SEAT_ON ? 'stand' : 'sit';
   s.phase = u < 0.12 ? 'step back' : u < SEAT_ON ? 'lowering' : u < 0.9 ? 'settling back' : 'seated';
   s.seated = u >= SEAT_ON;
+  // (until the seat is taken the weight stays over the feet: over one of them while the other steps)
+  s.balanceW = 1 - smooth((u - SEAT_ON + 0.06) / 0.06);
   return s;
 }
 // the hands while rising or sitting: on the armrests' grips (or the thighs above the knees) while they help carry the

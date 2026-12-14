@@ -25,7 +25,7 @@ import { gripOffset, gripPose, applyGrip } from './hand.js';
 import { planGait, gaitAt } from './gait.js';
 import * as Seat from './seat.js';
 import { breathAt, swayAt, idlePlan, idleAt } from './idle.js';
-import { posed, segSeg } from './collide.js';
+import { posed, segSeg, massCentre, supportHull, insideHull } from './collide.js';
 
 // the most frames one run steps through (CLIP_LIMITS.frames: what a clip may hold)
 const MOTION_FRAMES = 1 << 24;
@@ -214,7 +214,7 @@ export function createPerformer(rig, { actor = 'actor', actions, ground = () => 
           const prepared = Seat.prepareRise(end, dims, chair);
           for (const h of ['L', 'R']) prepared.feet[h].pos = G(prepared.feet[h].pos);
           seg.chair = chair; seg.useArms = !!chair.grips && hash(seed * 13 + a.t0) < 0.65; seg.end = end;
-          seg.at = t => Seat.sitState(start, end, (t - a.t0) / d, dims, prepared);
+          seg.at = t => { const u = (t - a.t0) / d, st = Seat.sitState(start, end, u, dims, prepared); if (seg.useArms && smooth((u - 0.3) / 0.16) > 0.8 && u < 0.8) st.supportHands = [chair.grips.L, chair.grips.R]; return st; };
           break;
         }
         seg.end = end; seg.at = t => transitionState(start, end, (t - a.t0) / d, dims);
@@ -230,7 +230,7 @@ export function createPerformer(rig, { actor = 'actor', actions, ground = () => 
           const end = posture('stand', { base: G(mid), yaw: start.yaw, dims });
           end.feet.L = { ...prepared.feet.L }; end.feet.R = { ...prepared.feet.R };
           seg.prepared = prepared; seg.chair = start.chair; seg.useArms = !!start.chair.grips && hash(seed * 17 + a.t0) < 0.6; seg.end = end;
-          seg.at = t => Seat.riseState(prepared, end, (t - a.t0) / d, dims);
+          seg.at = t => { const u = (t - a.t0) / d, st = Seat.riseState(prepared, end, u, dims); if (seg.useArms && u < 0.5) st.supportHands = [seg.chair.grips.L, seg.chair.grips.R]; return st; };
           break;
         }
         let base = start.base;
@@ -500,8 +500,8 @@ export function createPerformer(rig, { actor = 'actor', actions, ground = () => 
     // (in front, between the knees and a little to its side, at the raised knee's height: the other hand takes from it
     // without reaching across the body)
     if (hold === 'one-hand' && (frame.state.kind === 'kneel' || frame.state.kind === 'crouch')) {
-      const kL = knee('L'), kR = knee('R'), c = scale(add(kL, kR), 0.5);
-      const p = add(add([c[0], Math.max(kL[1], kR[1]) + 0.1, c[2]], scale(fwd, 0.14)), scale(right, s * 0.07));
+      const kL = frame.world.pos[R.sides.L.shin], kR = frame.world.pos[R.sides.R.shin], c = scale(add(kL, kR), 0.5);
+      const p = add(add([c[0], Math.max(kL[1], kR[1]) + 0.08, c[2]], scale(fwd, 0.22)), scale(right, s * 0.05));
       return { pos: p, rot: handRot(h, normalize(add(fwd, [0, -0.2, 0])), scale(right, -s), frame) };
     }
     if (hold === 'one-hand') return { pos: add(add(sh, [0, -dims.arm * 0.92, 0]), add(scale(fwd, 0.08), scale(right, s * 0.04))), rot: handRot(h, normalize([0, -1, 0]), scale(right, -s), frame) };
@@ -579,36 +579,82 @@ export function createPerformer(rig, { actor = 'actor', actions, ground = () => 
     }
     return q;
   }
+  // (each limb's turn about its shoulder-to-hand line is kept from frame to frame and changes smoothly, at most a fifth of
+  // a radian a frame, easing back to none once the limb is clear)
+  const swivel = {};
   function clearLimbs(pose, world, targets, s, tNow) {
-    const dbg = typeof process !== 'undefined' && process.env?.DEBUG_CLEAR_AT && Math.abs(tNow - +process.env.DEBUG_CLEAR_AT) < 0.02;
     for (const kind of ['leg', 'arm']) for (const h of ['L', 'R']) {
       const ids = limbIds[kind + h]; if (!ids?.length) continue;
-      let pen = limbPen(ids, world); if (pen.depth < 0.002) continue;
+      const key = kind + h, prev = swivel[key] ?? 0;
+      const pen = limbPen(ids, world);
+      if (pen.depth < 0.002 && Math.abs(prev) < 0.01) { swivel[key] = 0; continue; }
       const S = R.sides[h], root = kind === 'arm' ? S.upperarm : S.thigh, end = kind === 'arm' ? S.hand : S.foot, mid = kind === 'arm' ? S.forearm : S.shin;
       const T = kind === 'arm' ? { pos: targets[h].pos, rot: targets[h].rot } : { pos: world.pos[end].slice(), rot: world.rot[end].slice() };
+      const axis0 = normalize(sub(T.pos, world.pos[root])), el0 = sub(world.pos[mid], world.pos[root]), pole0 = normalize(sub(el0, scale(axis0, dot(el0, axis0))));
+      const maxStep = 0.2, base = prev * 0.93;
       const tryAt = (Tp, angles) => {
-        const axis = normalize(sub(Tp.pos, world.pos[root])), elbow = sub(world.pos[mid], world.pos[root]), pole0 = normalize(sub(elbow, scale(axis, dot(elbow, axis))));
+        const axis = normalize(sub(Tp.pos, world.pos[root]));
         let best = null;
         for (const ang of angles) {
           const d = pose.d.slice(), wv = { pos: world.pos.slice(), rot: world.rot.slice() };
           const r = solveLimb(rig, { root: pose.root, d }, h, kind, { pos: Tp.pos, rot: Tp.rot, pole: qrot(qaxis(axis, ang), pole0) }, wv);
-          const pn = limbPen(ids, r.world), cost = pn.depth * 20 + Math.abs(ang) * 0.004 + r.error * 5;
+          const pn = limbPen(ids, r.world), cost = pn.depth * 20 + Math.abs(ang) * 0.004 + Math.abs(ang - prev) * 0.08 + r.error * 5;
           if (!best || cost < best.cost) best = { d, world: r.world, pen: pn, cost, ang };
-          if (pn.depth < 0.0015 && r.error < 0.005) break;
+          if (pn.depth < 0.0015 && r.error < 0.005 && ang === base) break;
         }
         return best;
       };
-      const A = kind === 'arm' ? [0.25, -0.25, 0.5, -0.5, 0.8, -0.8, 1.15, -1.15, 1.5, -1.5] : [0.15, -0.15, 0.3, -0.3, 0.5, -0.5];
+      const span = kind === 'arm' ? [0.05, 0.1, 0.15, 0.2] : [0.05, 0.1, 0.15];
+      const A = [base, ...span.flatMap(x => [base + x, base - x])].map(a => clamp(a, prev - maxStep, prev + maxStep)).map(a => clamp(a, kind === 'arm' ? -1.6 : -0.6, kind === 'arm' ? 1.6 : 0.6));
       let best = tryAt(T, A);
-      // (the hand or foot itself inside: moved out along the contact's normal, then turned again)
-      if (best && best.pen.depth > 0.003 && kind === 'arm' && (best.pen.mine === ids[ids.length - 1] || best.pen.mine === ids[ids.length - 2])) {
-        const T2 = { pos: add(T.pos, scale(best.pen.normal, best.pen.depth + 0.004)), rot: T.rot };
-        const b2 = tryAt(T2, [0, ...A]); if (b2 && b2.pen.depth < best.pen.depth) best = b2;
+      // (still in: the hand moved out along the contact's normal (away from what the arm is in), then turned again; a
+      // straight arm brushing a hip swings a little wider)
+      for (let k = 0; k < 2 && best && best.pen.depth > 0.003 && kind === 'arm'; k++) {
+        const n = best.pen.mine === best.pen.i ? best.pen.normal : scale(best.pen.normal, -1);
+        const T2 = { pos: add(T.pos, scale(n, best.pen.depth + 0.004)), rot: T.rot };
+        const b2 = tryAt(T2, A); if (b2 && b2.pen.depth < best.pen.depth) { best = b2; T.pos = T2.pos; } else break;
       }
-      if (dbg) console.log('clear', s.kind, JSON.stringify(targets[h].idle ?? null), kind, h, 'before', pen.depth.toFixed(3), CAPS.caps[pen.i]?.name, CAPS.caps[pen.j]?.name, 'best', best?.pen.depth.toFixed(3), CAPS.caps[best?.pen.i]?.name, CAPS.caps[best?.pen.j]?.name, 'ang', best?.ang);
-      if (best && best.pen.depth < pen.depth) { for (let i = 0; i < best.d.length; i++) pose.d[i] = best.d[i]; world = best.world; }
+      const dbg = typeof process !== 'undefined' && process.env?.DEBUG_CLEAR_AT && Math.abs(tNow - +process.env.DEBUG_CLEAR_AT) < 0.02;
+      if (dbg) console.log('clear', s.kind, JSON.stringify(targets[h].idle ?? null), kind, h, 'before', pen.depth.toFixed(3), CAPS.caps[pen.i]?.name, CAPS.caps[pen.j]?.name, 'best', best?.pen.depth.toFixed(3), CAPS.caps[best?.pen.i]?.name, CAPS.caps[best?.pen.j]?.name, 'ang', best?.ang.toFixed(2), 'prev', prev.toFixed(2));
+      if (best) { for (let i = 0; i < best.d.length; i++) pose.d[i] = best.d[i]; world = best.world; swivel[key] = best.ang; }
     }
     return world;
+  }
+
+  // ---------------------------------------------------------------------------------------------- balance
+  // a body standing on its feet keeps its centre of mass over them (and over the hands where they lean on something):
+  // when a state asks (balanceW), the trunk leans forward or back and the pelvis shifts sideways until the centre of mass
+  // (Winter's segment masses, the legs on their feet) is a few centimetres inside the support
+  function balanced(s0) {
+    const w = s0.balanceW ?? 0; if (!(w > 0)) return s0;
+    const s = cloneState(s0), pts = [];
+    for (const h of ['L', 'R']) {
+      const F = s.feet[h]; if (!F || F.planted === false || (F.lift ?? 0) > 0.004) continue;
+      const f = fwdOf(F.yaw ?? s.yaw), r = rightOf(F.yaw ?? s.yaw);
+      for (const [a, b] of [[-dims.heelBack, -0.03], [-dims.heelBack, 0.03], [dims.toeFwd * 0.85, -0.04], [dims.toeFwd * 0.85, 0.045]]) pts.push(add(add(F.pos, scale(f, a)), scale(r, b)));
+    }
+    for (const p of s.supportHands ?? []) pts.push(p);
+    if (pts.length < 2) return s0;
+    const hull = supportHull(pts), cen = scale(pts.reduce((a, b) => add(a, b), [0, 0, 0]), 1 / pts.length);
+    const f = fwdOf(s.yaw), r = rightOf(s.yaw);
+    for (let it = 0; it < 3; it++) {
+      const com = massCentre(rig, quickPose(s)), d = insideHull(hull, com), want = 0.03;
+      if (d >= want) break;
+      const dir = normalize([cen[0] - com[0], 0, cen[2] - com[2]]), e = scale(dir, (want - d) * 1.05);
+      s.pelvisPitch += clamp(dot(e, f) * 4.0, -0.15, 0.3) * w;
+      s.pelvis = add(s.pelvis, scale(r, dot(e, r) / 0.8 * w));
+    }
+    return s;
+  }
+  // the body as the state puts it (the legs on their feet, the arms hanging): for the centre of mass
+  function quickPose(s) {
+    const pose = restPose(rig);
+    pose.root.pos = s.pelvis.slice();
+    pose.root.rot = qnorm(qmul(yawQ(s.yaw + (s.pelvisYaw ?? 0)), qmul(qaxis([1, 0, 0], s.pelvisPitch), qaxis([0, 0, 1], s.pelvisRoll))));
+    setChain(rig, pose, R.spine, { flex: s.spine.flex, twist: s.spine.twist, side: s.spine.side });
+    let w = fk(rig, pose);
+    for (const h of ['L', 'R']) if (s.feet[h]) { const ft = footTarget(s.feet[h], h, s); w = solveLimb(rig, pose, h, 'leg', { pos: ft.pos, rot: ft.rot, pole: fwdOf(s.yaw) }, w).world; }
+    return w;
   }
 
   // ---------------------------------------------------------------------------------------------- idle life
@@ -729,7 +775,7 @@ export function createPerformer(rig, { actor = 'actor', actions, ground = () => 
   const handNow = { L: null, R: null };
   function solveFrame(t, seg, extra = {}) {
     const idleNow = seg.idle ? idleAt(seg.idle, t) : null;
-    const s = idleNow ? idleState(seg.at(t), idleNow, t) : seg.at(t);
+    const s = balanced(idleNow ? idleState(seg.at(t), idleNow, t) : seg.at(t));
     const pose = restPose(rig);
     // pelvis: its anchor, turned to face the state's yaw, pitched and rolled
     const yawq = yawQ(s.yaw + (s.pelvisYaw ?? 0));
@@ -758,6 +804,9 @@ export function createPerformer(rig, { actor = 'actor', actions, ground = () => 
     for (const h of ['L', 'R']) { const c = R.sides[h].clavicle; if (c >= 0) pose.d[c] = fromAngles(rig, c, { abd: br * 0.045 }); }
     let world = fk(rig, pose);
     const S = R.sides;
+    // (the legs set on their feet first, so what the hands do from the knees and thighs (resting on them, holding a bundle
+    // in front of them) sees them where they are; they are solved again once the trunk has bent to reach)
+    for (const h of ['L', 'R']) if (s.feet[h]) { const ft = footTarget(s.feet[h], h, s); world = solveLimb(rig, pose, h, 'leg', { pos: ft.pos, rot: ft.rot, pole: normalize(add(fwdOf(s.feet[h].yaw ?? s.yaw), [0, s.kneeDown?.side === h ? -1.4 : 0, 0])) }, world).world; }
     const frame = {
       state: s, world, roles: R, chest: scale(add(world.pos[S.L.upperarm], world.pos[S.R.upperarm]), 0.5),
       shoulder: { L: world.pos[S.L.upperarm], R: world.pos[S.R.upperarm] }, restHand: {}, handNow, pose, forkPose: null, foodPose: null, mouth: extra.mouthAt?.(world, rig) ?? null, meet: extra.meet,
@@ -782,9 +831,16 @@ export function createPerformer(rig, { actor = 'actor', actions, ground = () => 
         const rT = CAPS ? CAPS.caps[CAPS.index.get('thigh' + h)].r / 0.9 : 0.08;
         p = add(lerp(hip, kn, 0.74), scale(up, rT + 0.035));
       }
-      if (s.kind === 'crouch') p = add(add(s.pelvis, scale(fwd, 0.36)), add(scale(right, sgn * 0.13), [0, -0.1, 0]));
-      if (s.kind === 'kneel') p = add(add(world.pos[R.pelvis], scale(fwd, 0.3)), add(scale(right, sgn * 0.12), [0, 0.02, 0]));
-      const rot = s.kind === 'sit' ? handRot(h, normalize(add(fwd, [0, -0.3, 0])), [0, -1, 0], frame) : s.kind === 'kneel' || s.kind === 'crouch' ? handRot(h, normalize(add(fwd, [0, -0.6, 0])), [0, -1, 0], frame) : handRot(h, normalize(add([0, -1, 0], scale(fwd, 0.15 + swing))), scale(right, -sgn), frame);
+      // (squatting, the forearms on the knees, the hands just past them; kneeling, both on the raised knee)
+      // (kneeling, the hand on the raised knee's side rests on it, the other hangs beside the thigh that is down)
+      if (s.kind === 'crouch' || (s.kind === 'kneel' && s.kneeDown?.side !== h)) {
+        const kn = world.pos[S[h].shin], rT = CAPS ? CAPS.caps[CAPS.index.get('thigh' + h)].r / 0.9 : 0.08;
+        p = add(add(kn, scale(fwd, 0.06)), [0, rT + 0.03, 0]);
+      } else if (s.kind === 'kneel') {
+        const hip = world.pos[S[h].thigh], kn = world.pos[S[h].shin];
+        p = add(lerp(hip, kn, 0.45), add(scale(right, sgn * 0.13), scale(fwd, 0.04)));
+      }
+      const rot = s.kind === 'sit' ? handRot(h, normalize(add(fwd, [0, -0.3, 0])), [0, -1, 0], frame) : s.kind === 'kneel' && s.kneeDown?.side === h ? handRot(h, normalize(add([0, -1, 0], scale(fwd, 0.15))), scale(right, -sgn), frame) : s.kind === 'kneel' || s.kind === 'crouch' ? handRot(h, normalize(add(fwd, [0, -0.6, 0])), [0, -1, 0], frame) : handRot(h, normalize(add([0, -1, 0], scale(fwd, 0.15 + swing))), scale(right, -sgn), frame);
       frame.restHand[h] = { pos: p, rot };
     }
     // (a fork's or a hot dog's pose may depend on the body: given as functions of the frame)
@@ -1005,6 +1061,7 @@ function turnState(a, b, u, dims) {
   const s = blendState(a, b, smooth(u));
   s.yaw = y0 + angDiff(y1, y0) * smooth(v);
   const order = d > 0 ? ['L', 'R'] : ['R', 'L'];
+  s.balanceW = 1;
   order.forEach((foot, j) => {
     const u0 = 0.05 + j * 0.45, u1 = u0 + 0.45, w = smooth((v - u0) / (u1 - u0));
     const A = F0[foot], B = F1[foot];
@@ -1042,5 +1099,7 @@ function transitionState(a, b, u, dims) {
     s.feet[f] = { pos: lerp(A.pos, B.pos, w), yaw: lerpAng(A.yaw ?? a.yaw, B.yaw ?? b.yaw, w), heel: (A.heel ?? 0) + ((B.heel ?? 0) - (A.heel ?? 0)) * w, lift: Math.sin(Math.PI * clamp((u - u0) / (u1 - u0), 0, 1)) * 0.05, planted: w <= 0 || w >= 1, toesDown: toes };
   }
   s.kneeDown = e > 0.5 ? b.kneeDown : a.kneeDown;
+  // (a foot moving only once the weight is off it: balanced over the other, unless a knee is going down or coming up)
+  s.balanceW = a.kneeDown || b.kneeDown ? 0 : 1;
   return s;
 }

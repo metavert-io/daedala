@@ -8,6 +8,25 @@ may change the stable interface described in the README, and a patch version (0.
 
 ### Added
 
+- `character/skinmap`: coordinates on a hand's skin from a fitted skeleton (`handCoords`: along each finger from its
+  knuckle to its tip, across it, its back or palm side; the back and palm of the hand), for shading nails and creases the
+  mesh is too coarse for.
+- `character/tailor`: the seams a garment really has (`lineAlong` a limb's side, `lineAround` the trunk, `lineThrough`
+  points on the front, back or top, `smoothLine`) and the per-vertex field a material stitches from (`seamField`: signed
+  distance, how far along, the edge distance, rows on one side or each).
+- `character/headwear`: a band fitted round a head (`headBand`), a six-panel cap (`capMesh`: puffed panels, eyelets, a
+  covered button, a curved bill with rows of stitching, the opening over its strap) and a wide-brimmed felt hat
+  (`hatMesh`: crown creased, dented and pinched, a band, a bound brim curled at the sides, a sweatband, the stain line),
+  each with its parts, seams and a function to push hair under the crown.
+- `character/hair`: strand-edged hair cards (`strandAtlas`, `hairCards` grown from a scalp along a flow, `ponytail` with
+  its tie), with tangents along the strands and how far along each point is.
+- `nodes/human`: `skinMaterial` options `subsurface` (light scattered by colour, transmission by thickness, an oily second
+  lobe), `freckles`, `marks`, `beard`, `hands`, `debug`; `hairMaterial` options `tangents`, `along`, `soft`, `hang` (lit
+  along the strands with two shifted highlights, a blended edge pass, a ponytail turned to hang); `HairNodeMaterial`;
+  `eyeMaterial` option `sclera`; `clothMaterial` options `seamStyle: 'designed'` (stitches at designed seams only, per
+  look `thread`, `threadWidth`, `stitch`, `rowGap`, `hem`, `edgeRows`), `stain`, `ao`, a `felt` look's `matted`, denim's
+  whiskers and honeycombs from `body.hipX`/`crotchY`, and `details` on any surface (`normal`) including `eyelet`s.
+
 - `character/gait`: walking driven by the gait cycle's published joint-angle curves (`GAIT_NORMS`: hip, knee, ankle,
   pelvic tilt, obliquity and rotation, shoulder and elbow, after Perry, Winter and Kadaba; `norm`), steps and cadence by
   the walk ratio (`walkRatio`, `stepAt`), a short first step after an anticipatory shift of weight and a closing step

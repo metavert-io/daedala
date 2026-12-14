@@ -420,6 +420,27 @@ with `daedala guide 5`). This skill is the short version; where they differ, the
   hem and boot dust), `details` (pockets, flaps with their shadow, buttons, snaps, rivets, belt loops, a placket, a
   fly, placed in rest space), `inside` (both faces, the inside darker). `bumpNormal(height, baseNormal)` turns any
   height in metres into a normal.
+- **People at 0.3 to 0.5 m (skin, hands, hair, headwear, real seams):** `skinMaterial({ ..., subsurface: true })` switches
+  to light scattered by colour (red wraps furthest and ignores the pores, transmitted through thin parts by their `thin`),
+  pores as pits that dull the highlight, and a second sharper specular lobe where oily (forehead, nose) or wet (lips);
+  add `freckles` (0..1), `marks: [{ at, r, kind: 'mole' | 'spot' }]` (rest-space points on the skin), `beard: { amount,
+  length, colour }` (with `face`: hairs and their shadow over the jaw, chin, upper lip, cheeks below their line, under the
+  jaw, in front of the ears; the same every frame) and `hands: attribute('hand', 'vec4')` from `character/skinmap`'s
+  `handCoords(skeleton.bones, restPositions, normals)` (nails with lunulae and free edges, knuckle and palm creases,
+  tendons and veins on the backs, redder tips and palms). `debug: 'beard' | 'hands' | 'pores' | 'regions'` shows a mask.
+  `eyeMaterial({ irises, sclera: true })`: a warm grey white darker toward its edges, with vessels. Hair: grow cards with
+  `character/hair` (`strandAtlas()` for their texture, `hairCards(scalp, { where, flow, length, width })`, `ponytail({ path
+  })` with its tie), give the mesh their `tangents` (as the 'tangent' attribute) and `along`, and draw them twice:
+  `hairMaterial({ map, tangents: true, along, alphaTest: 0.72 })` then the same with `soft: true` (blended edges, no
+  sorting); a ponytail on one bone hangs with `hang: { carry, tie, axis, angle, sway }` uniforms you set each frame (see
+  the reference). Headwear: `character/headwear` `headBand(positions, { eyeL, eyeR, front, back })` then `capMesh(band)`
+  (six puffed panels, eyelets as `details`, a button, a stitched bill, the opening over its strap) or `hatMesh(band, {
+  crease, dents, pinch, brim })` (felt crown, band, bound brim, sweatband, a `stain` line), all on the head bone; push hair
+  under it with `mesh.inside(p)`. Seams: `character/tailor` lines (`lineAlong` a limb's side, `lineAround` the trunk,
+  `lineThrough` points on the front, back or top) into `seamField(...)`, then `clothMaterial({ seams: attribute('seam',
+  'vec4'), seamStyle: 'designed' })`: stitches only where the garment has seams, per look `thread`, `rowGap`, `hem`,
+  `edgeRows`; `body.hipX`/`crotchY` add denim's whiskers and honeycombs; `stain: { attr, amount }` for sweat at a band;
+  `{ look: 'felt', matted: true }` for fur felt.
 - **Buildings close up:** `daedala/city` `detailBuildings(mb)` after `buildBuildings(list, { mb: new MeshBuilder({ record: true,
   centredU: true, face: true }) })`: every wall with real openings (reveals, glass set back, frames and glazing bars by period,
   doors with steps, shopfronts with fascias, cornices, quoins, timber framing, balconies) and roofs with ridges, gutters,

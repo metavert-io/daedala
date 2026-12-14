@@ -617,18 +617,26 @@ export function createPerformer(rig, { actor = 'actor', actions, ground = () => 
     return q;
   }
   // (each limb's turn about its shoulder-to-hand line is kept from frame to frame and changes smoothly, at most a fifth of
-  // a radian a frame, easing back to none once the limb is clear)
+  // a radian a frame, easing back to none once the limb is clear; the turn is measured from where the elbow or knee
+  // actually was a frame ago (in the trunk's frame), so a solve whose own elbow jumps does not take the arm with it)
   const swivel = {};
+  const poleOf = (world, root, mid, end) => { const ax = normalize(sub(world.pos[end], world.pos[root])), el = sub(world.pos[mid], world.pos[root]); return normalize(sub(el, scale(ax, dot(el, ax)))); };
   function clearLimbs(pose, world, targets, s, tNow) {
     for (const kind of ['leg', 'arm']) for (const h of ['L', 'R']) {
       const ids = limbIds[kind + h]; if (!ids?.length) continue;
-      const key = kind + h, prev = swivel[key] ?? 0;
-      const pen = limbPen(ids, world);
-      if (pen.depth < 0.002 && Math.abs(prev) < 0.01) { swivel[key] = 0; continue; }
-      const S = R.sides[h], root = kind === 'arm' ? S.upperarm : S.thigh, end = kind === 'arm' ? S.hand : S.foot, mid = kind === 'arm' ? S.forearm : S.shin;
+      const key = kind + h, S = R.sides[h], root = kind === 'arm' ? S.upperarm : S.thigh, end = kind === 'arm' ? S.hand : S.foot, mid = kind === 'arm' ? S.forearm : S.shin;
+      const ref = kind === 'arm' ? R.spine[R.spine.length - 1] : 0;
       const T = kind === 'arm' ? { pos: targets[h].pos, rot: targets[h].rot } : { pos: world.pos[end].slice(), rot: world.rot[end].slice() };
       const axis0 = normalize(sub(T.pos, world.pos[root])), el0 = sub(world.pos[mid], world.pos[root]), pole0 = normalize(sub(el0, scale(axis0, dot(el0, axis0))));
-      const maxStep = 0.2, base = prev * 0.93;
+      // (the turn from this frame's own solve to the elbow a frame ago)
+      const mem = swivel[key], recent = mem && tNow > mem.t && tNow - mem.t < 0.1;
+      let prev = 0;
+      if (recent) { const pw = qrot(world.rot[ref], mem.pole), pp = sub(pw, scale(axis0, dot(pw, axis0))), L = length(pp); if (L > 1e-3) { const pn = scale(pp, 1 / L); prev = Math.atan2(dot(cross(pole0, pn), axis0), dot(pole0, pn)); } }
+      const remember = (w, active) => { swivel[key] = { pole: qrot(qconj(w.rot[ref]), poleOf(w, root, mid, end)), t: tNow, active }; };
+      const pen = limbPen(ids, world);
+      // (clear, and either easing back already done or the solve's own elbow still where it was: nothing to do)
+      if (pen.depth < 0.002 && (recent && mem.active ? Math.abs(prev) < 0.01 : !recent || Math.abs(prev) < 0.25)) { remember(world, false); continue; }
+      const maxStep = 0.2, base = prev * 0.93, lim = Math.max(kind === 'arm' ? 1.6 : 0.6, Math.abs(prev));
       const tryAt = (Tp, angles) => {
         const axis = normalize(sub(Tp.pos, world.pos[root]));
         let best = null;
@@ -642,7 +650,7 @@ export function createPerformer(rig, { actor = 'actor', actions, ground = () => 
         return best;
       };
       const span = kind === 'arm' ? [0.05, 0.1, 0.15, 0.2] : [0.05, 0.1, 0.15];
-      const A = [base, ...span.flatMap(x => [base + x, base - x])].map(a => clamp(a, prev - maxStep, prev + maxStep)).map(a => clamp(a, kind === 'arm' ? -1.6 : -0.6, kind === 'arm' ? 1.6 : 0.6));
+      const A = [base, ...span.flatMap(x => [base + x, base - x])].map(a => clamp(a, prev - maxStep, prev + maxStep)).map(a => clamp(a, -lim, lim));
       let best = tryAt(T, A);
       // (still in: the hand moved out along the contact's normal (away from what the arm is in), then turned again; a
       // straight arm brushing a hip swings a little wider)
@@ -654,7 +662,7 @@ export function createPerformer(rig, { actor = 'actor', actions, ground = () => 
       }
       const dbg = typeof process !== 'undefined' && process.env?.DEBUG_CLEAR_AT && Math.abs(tNow - +process.env.DEBUG_CLEAR_AT) < 0.02;
       if (dbg) console.log('clear', s.kind, JSON.stringify(targets[h].idle ?? null), kind, h, 'before', pen.depth.toFixed(3), CAPS.caps[pen.i]?.name, CAPS.caps[pen.j]?.name, 'best', best?.pen.depth.toFixed(3), CAPS.caps[best?.pen.i]?.name, CAPS.caps[best?.pen.j]?.name, 'ang', best?.ang.toFixed(2), 'prev', prev.toFixed(2));
-      if (best) { for (let i = 0; i < best.d.length; i++) pose.d[i] = best.d[i]; world = best.world; swivel[key] = best.ang; }
+      if (best) { for (let i = 0; i < best.d.length; i++) pose.d[i] = best.d[i]; world = best.world; remember(world, true); }
     }
     return world;
   }

@@ -268,7 +268,9 @@ export function coupleOcean(renderer, liquid, sea, o = {}) {
   // wave tank's relaxation zone does)
   liquid.hooks.afterForces.push(...relaxPasses());
   liquid.hooks.afterProject.push(...relaxPasses());
-  liquid.hooks.afterMove.push(...inflow, trim, top, liquid.passes.fixTop);
+  // (the free list's top back to 0 after the inflow and again after top: a pass that takes slots runs it below 0 when the list
+  // runs out, and a particle trim removed while it was below 0 would be written outside the list, its slot lost for good)
+  liquid.hooks.afterMove.push(...inflow, liquid.passes.fixTop, trim, top, liquid.passes.fixTop);
   let seed = 0;
   liquid.hooks.substep.push(() => { U.seed.value = (seed = (seed + 1) % 10007) * 0.137; });
   const read = async b => { try { return new Int32Array(await renderer.getArrayBufferAsync(b.value)); } catch { return Int32Array.from(b.value.array); } };
@@ -291,9 +293,14 @@ export function coupleOcean(renderer, liquid, sea, o = {}) {
 
 // the start of the stretch of sea, `window` seconds long, that runs highest at (x, z) within the first `span` seconds of a
 // wave source's clock (the mean square of its height over the stretch): where to start a run, or a recording for a tour, so
-// that it has the big sets in it
+// that it has the big sets in it. (At most BIGGEST_SAMPLES samples of the sea's height, refused before any is allocated: a day
+// and an hour of the sea's clock at the quarter second is 360 000.)
+export const BIGGEST_SAMPLES = 1 << 22;
 export function biggestSets(sea, x, z, { span = 600, window = 20, step = 0.25 } = {}) {
-  const n = Math.ceil((span + window) / step), h2 = new Float64Array(n);
+  const n = Math.ceil((span + window) / step);
+  if (!(span >= 0 && window >= 0 && step > 0 && n <= BIGGEST_SAMPLES)) throw new Error(`biggestSets: span ${span} s and window ${window} s at a step of ${step} s are ${n} samples; at most ${BIGGEST_SAMPLES}, span and window from 0 s, the step above 0`);
+  if (n < 1) return 0;
+  const h2 = new Float64Array(n);
   for (let i = 0; i < n; i++) h2[i] = sea.heightAt(x, z, i * step) ** 2;
   const w = Math.max(1, Math.round(window / step));
   let run = 0; for (let i = 0; i < w; i++) run += h2[i];

@@ -207,3 +207,38 @@ test('a region at sea comes out the same every time: which particles go and whic
   assert.equal(b.length, a.length, 'as many particles both times');
   assert.ok(a.every((r, i) => r === b[i]), `the particles differ: ${a.filter((r, i) => r !== b[i]).length} of ${a.length}`);
 });
+
+test('a region at sea at its capacity keeps its free list true: every particle removed is a free slot again, none lost', { skip: gpuReason ?? false }, async () => {
+  const { createLiquid } = await import('../../src/solvers/liquid.js');
+  const { regularWaves, coupleOcean } = await import('../../src/solvers/liquid-ocean.js');
+  const gpu = await getGpu();
+  // (the box holds fewer particles than the sea fills it with, so the sea's inflow runs the free list out every substep; the
+  // particles the zone then removed while the list's top was below 0 were written outside it, their slots lost for good:
+  // 175 of 100 000 in this run)
+  const NP = 100000;
+  const liquid = createLiquid(gpu.renderer, { nx: 32, ny: 24, nz: 32, dx: 0.0625, origin: [-1, 0, -1], particles: NP, iterations: 10, sides: { x0: 'flow', x1: 'flow', z0: 'flow', z1: 'flow' } });
+  const sea = coupleOcean(gpu.renderer, liquid, regularWaves({ height: 0.3, period: 2 }), { level: 1 });
+  sea.fillToSea();
+  for (let f = 0; f < 120; f++) liquid.step(1 / 60, 2);
+  const st = await liquid.stats(), { pos } = await liquid.readback();
+  const free = new Int32Array(await gpu.renderer.getArrayBufferAsync(liquid.buffers.free.value));
+  let alive = 0; for (let i = 0; i < NP; i++) if (pos[i * 4 + 3] > 0.5) alive++;
+  assert.ok(st.free >= 0, `the free list's top ${st.free}`);
+  assert.ok(st.removed > 0, 'the zone removed particles');
+  assert.equal(st.alive, alive, 'the count of particles alive is the particles marked alive');
+  const slots = new Set();
+  for (let k = 0; k < st.free; k++) { const s = free[k]; assert.ok(s >= 0 && s < NP && !slots.has(s) && !(pos[s * 4 + 3] > 0.5), `free slot ${k}: ${s}`); slots.add(s); }
+  assert.equal(alive + st.free, NP, 'every slot alive or free');
+});
+
+test('the biggest sets are searched within a bound: a search longer than the samples allowed is refused before any is made', async () => {
+  const { biggestSets, regularWaves, BIGGEST_SAMPLES } = await import('../../src/solvers/liquid-ocean.js');
+  const sea = regularWaves({ height: 1, period: 5 });
+  // (before, a search of 2e8 s allocated 800 million samples and ran for minutes; 1e12 s failed to allocate)
+  for (const span of [2e8, 1e12, Infinity, NaN, -1]) assert.throws(() => biggestSets(sea, 0, 0, { span, window: 20 }), /biggestSets/, `span ${span}`);
+  assert.throws(() => biggestSets(sea, 0, 0, { span: 600, window: 20, step: 0 }), /biggestSets/);
+  assert.ok(BIGGEST_SAMPLES >= (86400 + 3600) / 0.25, 'a day of search and an hour of run, at the quarter second');
+  assert.equal(biggestSets(sea, 0, 0, { span: 0, window: 0 }), 0);
+  const t = biggestSets(sea, 0, 0, { span: 60, window: 10 });
+  assert.ok(t >= 0 && t <= 60);
+});

@@ -219,3 +219,23 @@ test('relocate moves a region (its obstacles found again there) and clears it', 
   for (let i = 0; i < sim.NP; i++) if (pos[i * 4 + 3] > 0.5) { n++; if (pos[i * 4] < 1.5 || pos[i * 4 + 1] < 0.3) out++; }
   assert.ok(n > 100 && out === 0, `${n} particles in the moved region, ${out} outside it or under the ground`);
 });
+
+test('a capacity past what the GPU holds is refused before it is allocated, not after (16 M particles took 2.7 GB, 100 M crashed)', { skip: gpuReason ?? false }, async () => {
+  const gpu = await getGpu();
+  const { liquidCapacity, createLiquid } = await import('../../src/solvers/liquid.js');
+  const cap = liquidCapacity(gpu.device);
+  assert.ok(cap.particles >= 2796202, `${cap.particles}: at least what 128 MiB holds`);
+  const rss0 = process.memoryUsage().rss;
+  for (const particles of [cap.particles + 1, 16e6, 1e8]) {
+    const err = await rejectsWith('too_big', () => run(g => g.liquid('l', [], { ...box, seconds: 0.05, particles, fills: [{ min: [0, 0, 0], max: [0.3, 0.2, 0.4] }] })));
+    assert.match(err.message, /more than this GPU holds/);
+  }
+  assert.ok(process.memoryUsage().rss - rss0 < 500e6, 'nothing large was allocated');
+  // the solver itself, called directly, refuses as well; and a grid of more faces than one buffer holds
+  assert.throws(() => createLiquid(gpu.renderer, { nx: 8, ny: 8, nz: 8, dx: 0.1, particles: cap.particles + 1 }), /this device holds at most/);
+  assert.throws(() => createLiquid(gpu.renderer, { nx: 200, ny: 200, nz: 200, dx: 0.1, particles: 1000 }), /faces; this device holds at most/);
+  await rejectsWith('too_big', () => run(g => g.liquid('l', [], { min: [0, 0, 0], max: [10, 10, 10], dx: 0.05, seconds: 0, particles: 1000 })));
+  // within it, a capacity given works as before
+  const { values } = await run(g => g.liquid('l', [], { ...box, seconds: 0.05, particles: 200000, fills: [{ min: [0, 0, 0], max: [0.3, 0.2, 0.4] }] }));
+  assert.ok(values.get('l').pointCount > 1000);
+});

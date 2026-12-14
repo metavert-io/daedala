@@ -142,7 +142,7 @@ const liquid = {
       let open = 0; for (let k = 0; k < nz; k++) for (let j = 0; j < ny && s.min[1] + (j + 0.5) * s.dx < top; j++) for (let i = 0; i < nx; i++) if (!(solid[i + nx * (j + ny * k)] > 0.5)) open++;
       need += open * PPC * 1.3;
     }
-    const NP = s.particles || Math.min(16e6, Math.max(4096, Math.ceil(Object.keys(s.sea).length ? Math.min(need * 1.25 + 1024, Math.max(hard * 1.25 + 1024, 2.7e6)) : need * 1.25 + 1024)));
+    let NP = s.particles || Math.min(16e6, Math.max(4096, Math.ceil(Object.keys(s.sea).length ? Math.min(need * 1.25 + 1024, Math.max(hard * 1.25 + 1024, 2.7e6)) : need * 1.25 + 1024)));
     if ((s.particles ? hard : need) > NP) ctx.fail('setting_range', `The fills and jets need about ${Math.round(need)} particles; the capacity is ${NP}.`, { hint: 'Raise particles, or 0 for automatic.' });
 
     // bodies: each connected part of the third input, a rounded box in the liquid and a convex body in Rapier
@@ -182,7 +182,15 @@ const liquid = {
     }
 
     const gpu = await ctx.gpu();
-    const { createLiquid } = await import('../solvers/liquid.js');
+    const { createLiquid, liquidCapacity } = await import('../solvers/liquid.js');
+    // (within what the GPU may hold, before anything is allocated: a capacity given or needed past it is refused; the
+    // automatic one, its room to spare past it, is held to it)
+    const capGpu = liquidCapacity(gpu.device), NF = (NX + 1) * NY * NZ + NX * (NY + 1) * NZ + NX * NY * (NZ + 1);
+    if (NF > capGpu.faces) ctx.fail('too_big', `The grid's ${NX} x ${NY} x ${NZ} cells have ${NF} faces; this GPU holds at most ${capGpu.faces} in one buffer (${capGpu.bytes} bytes).`, { hint: 'Increase dx or shrink the box.' });
+    if (NP > capGpu.particles) {
+      if (s.particles || hard > capGpu.particles) ctx.fail('too_big', `${s.particles ? `A capacity of ${s.particles} particles` : `The fills and jets need about ${Math.round(hard)} particles, which`} is more than this GPU holds: at most ${capGpu.particles} (${capGpu.bytes} bytes in one buffer, 48 a particle).`, { hint: s.particles ? `Lower particles to ${capGpu.particles} or less, or 0 for automatic.` : 'Increase dx, or fill less.' });
+      NP = capGpu.particles;
+    }
     const seaOn = !!Object.keys(s.sea).length, seaSides = seaOn ? (s.sea.sides ?? ['x0', 'x1', 'z0', 'z1']) : [];
     const sides = Object.fromEntries(SIDE_NAMES.map(k => [k, seaSides.includes(k) ? 'flow' : s.sides[k] ?? (k === 'y1' ? 'open' : 'wall')]));
     const sim = createLiquid(gpu.renderer, { nx: NX, ny: NY, nz: NZ, dx, origin: s.min, particles: NP, perCell: PPC, gravity: s.gravity, density: s.density, transfer: s.transfer, flip: s.flip, pressure: s.pressure, iterations: s.iterations, tolerance: s.tolerance, cycles: s.cycles, viscosity: s.viscosity, correction: s.correction, solid, sdf, sides, maxBodies: bodyList.length, bodyDrag: s.bodyDrag, cfl: s.cfl, minSubsteps: s.substeps, maxSubsteps: Math.max(s.substeps, s.maxSubsteps) });

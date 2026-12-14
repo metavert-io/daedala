@@ -74,6 +74,7 @@
     "./solvers/firespread": "./src/solvers/firespread.js",
     "./math/dmath": "./src/math/dmath.js",
     "./solvers/urbanfire": "./src/solvers/urbanfire.js",
+    "./solvers/campfire": "./src/solvers/campfire.js",
     "./nodes/trees": "./src/nodes/trees.js",
     "./nodes/rope": "./src/nodes/rope.js",
     "./nodes/terrain": "./src/nodes/terrain.js",

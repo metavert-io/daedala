@@ -244,3 +244,128 @@ test('the hair round the eye parts: short and pointing away from it', async () =
     assert.ok((g.dir[0] * along[0] + g.dir[1] * along[1] + g.dir[2] * along[2]) / al > 0.5, 'pointing away from the eye');
   }
 });
+
+// (which side of the head's skin a point is: + outside, - inside, by the nearest vertex of the head and its normal)
+function skinSide(B) {
+  const head = B.pieces.find(p => p.name === 'head'), P = head.positions, N = head.normals, cell = 0.004, grid = new Map();
+  const key = (i, j, k) => `${i},${j},${k}`;
+  for (let v = 0; v < head.count; v++) { const k = key(...[0, 1, 2].map(a => Math.floor(P[v * 3 + a] / cell))); if (!grid.has(k)) grid.set(k, []); grid.get(k).push(v); }
+  return p => {
+    const c = p.map(x => Math.floor(x / cell)); let best = Infinity, q = -1;
+    for (let a = -2; a <= 2; a++) for (let b = -2; b <= 2; b++) for (let d = -2; d <= 2; d++) for (const v of grid.get(key(c[0] + a, c[1] + b, c[2] + d)) ?? []) { const r = Math.hypot(P[v * 3] - p[0], P[v * 3 + 1] - p[1], P[v * 3 + 2] - p[2]); if (r < best) { best = r; q = v; } }
+    if (q < 0) return { d: Infinity, side: Infinity, tag: -1 };
+    return { d: best, side: (p[0] - P[q * 3]) * N[q * 3] + (p[1] - P[q * 3 + 1]) * N[q * 3 + 1] + (p[2] - P[q * 3 + 2]) * N[q * 3 + 2], tag: head.tag[q] };
+  };
+}
+const median = a => { const s = [...a].sort((x, y) => x - y); return s[s.length >> 1]; };
+
+test('the muzzle: hair all the way to the nose leather, shortest there, dense enough to cover the skin; whiskers rooted on the skin', () => {
+  const B = body(), F = dogFur(B, { count: 200000 }), n = 110000;
+  const nose = B.pieces.find(p => p.name === 'nose'); let front = 0; for (let v = 0; v < nose.count; v++) front = Math.max(front, nose.positions[v * 3 + 2]);
+  const nearL = [], farL = []; let muzzle = 0;
+  for (let i = 0; i < n; i++) {
+    const y = F.root[i * 4 + 1], z = F.root[i * 4 + 2]; if (y < 0.6 || z < 0.5) continue;
+    muzzle++;
+    if (z > front - 0.022) nearL.push(F.shape[i * 4]); else if (z < 0.53) farL.push(F.shape[i * 4]);
+  }
+  assert.ok(nearL.length > 400, `hair within 2.2 cm of the nose's front (${nearL.length})`);
+  assert.ok(median(nearL) < 0.65 * median(farL), `shorter at the nose (${(median(nearL) * 1000).toFixed(1)} mm) than at the stop (${(median(farL) * 1000).toFixed(1)} mm)`);
+  // (strands per square centimetre of the muzzle's haired skin: each drawn strand a few real hairs, ~0.4 mm by 5 mm)
+  const head = B.pieces.find(p => p.name === 'head'), P = head.positions, I = head.indices; let area = 0;
+  for (let t = 0; t < I.length / 3; t++) {
+    if (!head.hair[t]) continue;
+    const [a, b, c] = [I[t * 3], I[t * 3 + 1], I[t * 3 + 2]]; if ((P[a * 3 + 2] + P[b * 3 + 2] + P[c * 3 + 2]) / 3 < 0.5) continue;
+    const u = [0, 1, 2].map(k => P[b * 3 + k] - P[a * 3 + k]), v = [0, 1, 2].map(k => P[c * 3 + k] - P[a * 3 + k]);
+    area += Math.hypot(u[1] * v[2] - u[2] * v[1], u[2] * v[0] - u[0] * v[2], u[0] * v[1] - u[1] * v[0]) / 2;
+  }
+  const flews = B.pieces.filter(p => /^flews/.test(p.name)).length;
+  assert.ok(muzzle / (area * 1e4) > 60, `${(muzzle / (area * 1e4)).toFixed(0)} strands per cm2 on the muzzle (flews ${flews})`);
+  // the whiskers: their roots at the skin (within the head's grain), the muzzle's on the whisker pads
+  const side = skinSide(B);
+  for (const w of B.whiskers) { const s = side(w.p); assert.ok(s.d < 0.004 && s.side < 0.0005 && s.side > -0.0025, `a whisker at ${w.p.map(x => x.toFixed(4))}: ${s.side.toFixed(4)} from the skin`); }
+});
+
+test('the lips: the flews over the lower lip from the corner round to the middle, haired outside, a black lining, hanging below the slit', async () => {
+  const { lipLineY, FLEWS } = await import('../../src/character/dog.js');
+  const B = body(), side = skinSide(B);
+  for (const s of ['L', 'R']) {
+    const F = B.pieces.find(p => p.name === `flews${s}`), P = F.positions;
+    assert.ok(F && F.count > 300, `flews${s}`);
+    assert.deepEqual([...new Set(F.tag)].sort(), [DOG_TAGS.coat, DOG_TAGS.lip].sort());
+    assert.ok(F.hair.some(h => h), 'hair on its outside');
+    let low = Infinity, mid = Infinity, inside = 0, lining = 0;
+    for (let v = 0; v < F.count; v++) {
+      const p = [P[v * 3], P[v * 3 + 1], P[v * 3 + 2]];
+      if (p[2] > 0.53 && p[2] < 0.57) low = Math.min(low, p[1] - lipLineY(p[2]));
+      mid = Math.min(mid, Math.abs(p[0]));
+      // (the lining below the slit lies on the lower lip, not in it)
+      if (F.tag[v] === DOG_TAGS.lip && p[1] < lipLineY(p[2]) - 0.003) { lining++; if (side(p).side < -0.0006) inside++; }
+    }
+    assert.ok(low < -0.0026 - FLEWS.drop * 0.6, `hanging ${(low * 1000).toFixed(1)} mm under the lips' line`);
+    assert.ok(mid < 0.002, 'round to the middle under the nose');
+    assert.ok(inside < lining * 0.05, `its lining outside the lower lip (${inside} of ${lining} in it)`);
+  }
+});
+
+test('the tongue: a flat grooved blade, thin at its edges, inside the mouth at rest; lolling, draped down and its end curling', async () => {
+  const { qrot } = await import('../../src/character/math.js');
+  const B = body(), T = B.pieces.find(p => p.name === 'tongue'), P = T.positions, side = skinSide(B);
+  // flat: near its front, far wider than thick; a groove down the middle of its top
+  let w = 0, ylo = Infinity, yhi = -Infinity, topMid = -Infinity, topOut = -Infinity;
+  for (let v = 0; v < T.count; v++) {
+    const x = Math.abs(P[v * 3]), y = P[v * 3 + 1], z = P[v * 3 + 2];
+    if (z < 0.5 || z > 0.51) continue;
+    w = Math.max(w, x); ylo = Math.min(ylo, y); yhi = Math.max(yhi, y);
+    if (x < 0.0008) topMid = Math.max(topMid, y); else if (x > 0.003 && x < 0.0045) topOut = Math.max(topOut, y);
+  }
+  assert.ok(2 * w / (yhi - ylo) > 2, `flat: ${(2 * w * 1000).toFixed(1)} mm wide, ${((yhi - ylo) * 1000).toFixed(1)} mm thick`);
+  assert.ok(topOut - topMid > 0.0004, `a groove ${((topOut - topMid) * 1000).toFixed(2)} mm deep`);
+  // thin at its edges and tip (the light through it), thick in its body
+  const thinAt = f => { const a = []; for (let v = 0; v < T.count; v++) if (f(Math.abs(P[v * 3]), P[v * 3 + 2])) a.push(T.thin[v]); return a.reduce((s, x) => s + x, 0) / a.length; };
+  assert.ok(T.thin.every(x => x >= 0 && x <= 1));
+  assert.ok(thinAt((x, z) => z < 0.5 && x > 0.008) > thinAt((x, z) => z < 0.5 && x < 0.002) + 0.2, 'thinner at its edges');
+  // in the mouth at rest: nowhere through the coat's skin
+  let out = 0; for (let v = 0; v < T.count; v++) { const s = side([P[v * 3], P[v * 3 + 1], P[v * 3 + 2]]); if (s.side > 0.0003 && s.tag === DOG_TAGS.coat) out++; }
+  assert.equal(out, 0, 'the tongue inside the mouth');
+  // panting: down from its middle, its end turned back forward; swinging with the breath
+  const { rig, Q, plan } = evening(), bi = n => rig.bones.findIndex(b => b.name === n), dir = (W, i) => qrot(W.rot[i], [0, 1, 0]);
+  const ang = (a, b) => Math.acos(Math.max(-1, Math.min(1, a[0] * b[0] + a[1] * b[1] + a[2] * b[2])));
+  let t0 = null; for (let t = 1; t < 48 && t0 === null; t += 0.05) if (Q.pose(plan, t, {}).face.tongue > 0.85) t0 = t;
+  assert.ok(t0 !== null, 'it pants while it sits eager');
+  const W = fk(rig, Q.pose(plan, t0, {}).pose), d1 = dir(W, bi('tongue1')), d2 = dir(W, bi('tongue2')), d3 = dir(W, bi('tongue3'));
+  assert.ok(ang(d1, d2) > 0.5, `draped (${ang(d1, d2).toFixed(2)} rad)`);
+  assert.ok(ang(d1, d3) < ang(d1, d2), 'its end curling back forward');
+  let lo = Infinity, hi = -Infinity; for (let k = 0; k < 30; k++) { const Wk = fk(rig, Q.pose(plan, t0 + k / 60, {}).pose), a = ang(dir(Wk, bi('tongue2')), dir(Wk, bi('tongue3'))); lo = Math.min(lo, a); hi = Math.max(hi, a); }
+  assert.ok(hi - lo > 0.02, `swinging with the breath (${(hi - lo).toFixed(3)} rad)`);
+});
+
+test('the lower jaw: the muzzle\'s depth falling from the stop to the nose, the lower jaw a U shallower than the upper', () => {
+  const B = body(), head = B.pieces.find(p => p.name === 'head'), P = head.positions;
+  const slice = z => { let top = -1, bot = 9; for (let v = 0; v < head.count; v++) { if (Math.abs(P[v * 3 + 2] - z) > 0.0025 || Math.abs(P[v * 3]) > 0.005) continue; top = Math.max(top, P[v * 3 + 1]); bot = Math.min(bot, P[v * 3 + 1]); } return { top, bot, depth: top - bot }; };
+  const stop = slice(0.505), mid = slice(0.55), nose = slice(0.6);
+  assert.ok(nose.depth / stop.depth > 0.55 && nose.depth / stop.depth < 0.75, `the depth at the nose ${(nose.depth / stop.depth * 100).toFixed(0)}% of the stop's`);
+  assert.ok(stop.depth > mid.depth && mid.depth > nose.depth, 'falling all the way');
+  assert.ok(nose.bot > stop.bot + 0.003, 'the jaw\'s lower edge rising to the chin');
+});
+
+test('the muzzle proportion: shorter ahead of the stop only, the skull and the eyes where they were', () => {
+  const a = body(), b = dogBody(dogSkeleton({ muzzle: 0.88 }), { detail: 0 });
+  const ha = a.pieces.find(p => p.name === 'head'), hb = b.pieces.find(p => p.name === 'head');
+  assert.equal(ha.count, hb.count);
+  // (the skull and round the eyes; not the corners of the mouth, whose bones the muzzle carries)
+  let skull = 0; for (let v = 0; v < ha.count; v++) if (ha.positions[v * 3 + 2] < 0.486 && ha.positions[v * 3 + 1] > 0.712) skull = Math.max(skull, dist([0, 1, 2].map(k => ha.positions[v * 3 + k]), [0, 1, 2].map(k => hb.positions[v * 3 + k])));
+  assert.ok(skull < 0.0003, `the skull moved ${(skull * 1000).toFixed(2)} mm`);
+  const front = pc => { let z = 0; for (let v = 0; v < pc.count; v++) z = Math.max(z, pc.positions[v * 3 + 2]); return z; };
+  const na = front(a.pieces.find(p => p.name === 'nose')), nb = front(b.pieces.find(p => p.name === 'nose'));
+  assert.ok(Math.abs((na - nb) - 0.12 * (na - 0.498)) < 0.004, `the nose back by ${((na - nb) * 1000).toFixed(1)} mm`);
+  assert.deepEqual(b.joints.eyeL, a.joints?.eyeL ?? DOG_JOINTS.eyeL);
+});
+
+test('thin: every piece says how thin it is; the ears\' leather thinner toward the rim and the tip', () => {
+  const B = body();
+  for (const pc of B.pieces) { assert.equal(pc.thin.length, pc.count, pc.name); assert.ok(pc.thin.every(x => x >= 0 && x <= 1), pc.name); }
+  const ear = B.pieces.find(p => p.name === 'earL');
+  const base = DOG_JOINTS.earL; let lowT = 0, lowN = 0, hiT = 0, hiN = 0;
+  for (let v = 0; v < ear.count; v++) { const h = ear.positions[v * 3 + 1] - base[1]; if (h < 0.02) { lowT += ear.thin[v]; lowN++; } else if (h > 0.08) { hiT += ear.thin[v]; hiN++; } }
+  assert.ok(hiT / hiN > lowT / lowN + 0.2, 'thin toward the tip');
+});

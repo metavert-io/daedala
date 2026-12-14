@@ -315,7 +315,7 @@ function flewsMesh(field, sg, shape = FLEWS) {
   // its path round the upper lip: along the side by slices, then round the front by angles about a point behind it
   const path = [];
   for (let z = z0; z < zc; z += 0.002) { const r = out(0, z, [sg, 0], yc(z), 0.004); if (r !== null) path.push([sg * r, z]); }
-  for (let a = 0; a <= 90; a += 3) { const th = a * Math.PI / 180, d = [sg * Math.cos(th), Math.sin(th)], r = out(0, zc, d, yc(zc + 0.02 * Math.sin(th)), 0.004); if (r !== null) path.push([d[0] * r, zc + d[1] * r]); }
+  for (let a = 0; a <= 90; a += 3) { const th = a * Math.PI / 180, d = [sg * Math.cos(th), Math.sin(th)], r = out(0, zc, d, yc(zc + 0.02 * Math.sin(th)), 0.004, 0.045); if (r !== null) path.push([d[0] * r, zc + d[1] * r]); }
   // (evenly spaced along it)
   const cum = [0]; for (let i = 1; i < path.length; i++) cum.push(cum[i - 1] + Math.hypot(path[i][0] - path[i - 1][0], path[i][1] - path[i - 1][1]));
   const L = cum[cum.length - 1], NS = 44, at = u => { const t = u * L; let i = 1; while (i < cum.length - 1 && cum[i] < t) i++; const k = (t - cum[i - 1]) / Math.max(1e-9, cum[i] - cum[i - 1]); return [path[i - 1][0] + (path[i][0] - path[i - 1][0]) * k, path[i - 1][1] + (path[i][1] - path[i - 1][1]) * k]; };
@@ -1044,7 +1044,8 @@ function restDeform(ref, skel) {
       // (from a little ahead of the stop: the eyes' fronts reach just past it, and their sockets must stay where they are)
       ls = (STOP_Z + 0.008 - bt.head[2]) / d[2]; a0 = across; a1 = (bn.length - ls * a0) / Math.max(1e-9, bt.length - ls);
     }
-    return { Rt: bt.restRot, Rti: qconj(bt.restRot), Rn: bn.restRot, Th: bt.head, Nh: bn.head, S: [across, along, across], ls, a0, a1 };
+    // (and not turned: the muzzle drawn in along z alone tilts the bone a little, which would swing the skull with it)
+    return { Rt: bt.restRot, Rti: qconj(bt.restRot), Rn: ls === null ? bn.restRot : bt.restRot, Th: bt.head, Nh: bn.head, S: [across, along, across], ls, a0, a1 };
   });
   const loc = (b, v) => qrot(per[b].Rti, v), W = 0.012;
   // (along a bone: where a point at local y goes, and how much it is stretched there)
@@ -1145,7 +1146,7 @@ export function dogMotionSpec(rig, { habits = {} } = {}) {
     },
     reach: S(0.9), circleRadius: S(0.36), turnRadius: S(0.3),
     // (the tongue lolling: lifted at its root, sloping down onto the lower lip, draped over it, its end curling forward)
-    tongueLoll: [-0.1, 0.3, 0.72, -0.26],
+    tongueLoll: [-0.1, 0.3, 0.72, -0.45],
     look: { yaw: 1.35, up: 0.75, down: -0.95 },
     lidTravel: LID_TRAVEL,
     habits: {

@@ -23,9 +23,13 @@ function qnlerp(a, b, t) {
 }
 
 export function clipRecorder(bones, fps, t0 = 0) {
+  if (!Number.isInteger(bones) || bones < 0 || bones > CLIP_LIMITS.bones) throw new Error(`clipRecorder: bones must be a whole number up to CLIP_LIMITS.bones (${CLIP_LIMITS.bones}), got ${bones}`);
   const Q = [], P = [];
   return {
-    push(quats, root) { Q.push(Float32Array.from(quats)); P.push(Float32Array.from(root)); },
+    push(quats, root) {
+      if (Q.length >= CLIP_LIMITS.frames) throw new Error(`clipRecorder: more than CLIP_LIMITS.frames (${CLIP_LIMITS.frames}) frames`);
+      Q.push(Float32Array.from(quats)); P.push(Float32Array.from(root));
+    },
     get count() { return Q.length; },
     finish({ tolerance = 0.004, tolerances = null, rootTolerance = 0.002, maxGap = 240 } = {}) {
       const n = Q.length, keys = [];
@@ -82,8 +86,11 @@ export function unpackClip(h, get) {
   if (!Number.isInteger(B) || B < 0 || B > CLIP_LIMITS.bones) bad(`bones must be a whole number up to CLIP_LIMITS.bones (${CLIP_LIMITS.bones}), got ${B}`);
   if (!Number.isInteger(h.frames) || h.frames < 1 || h.frames > CLIP_LIMITS.frames) bad(`frames must be a whole number from 1 to CLIP_LIMITS.frames (${CLIP_LIMITS.frames}), got ${h.frames}`);
   if (!(Number.isFinite(h.fps) && h.fps > 0) || !Number.isFinite(h.t0)) bad('fps must be a positive number and t0 a number');
-  const arr = name => { const a = get(name); if (!ArrayBuffer.isView(a) || a instanceof DataView) bad(`${name} is not a typed array`); return a; };
-  const start = arr('keyStart'), frames = arr('keyFrames'), quats = arr('keyQuats'), rootFrames = arr('rootFrames'), rootPos = arr('rootPos');
+  // (each array exactly as packClip makes it: a float or a BigInt array where whole numbers belong would let fractional
+  // or mixed values through the checks below)
+  const arr = (name, C) => { const a = get(name); if (!(a instanceof C)) bad(`${name} must be a ${C.name}, got ${a?.constructor?.name ?? typeof a}`); return a; };
+  const start = arr('keyStart', Uint32Array), frames = arr('keyFrames', Uint32Array), quats = arr('keyQuats', Int16Array), rootFrames = arr('rootFrames', Uint32Array), rootPos = arr('rootPos', Float32Array);
+  if (!rootPos.every(Number.isFinite)) bad('rootPos holds a value that is not a finite number');
   if (start.length < B + 1) bad(`keyStart has ${start.length} entries for ${B} bones`);
   if (quats.length < frames.length * 4) bad(`keyQuats has ${quats.length} values for ${frames.length} keys`);
   // each bone at least one key, its keys inside the arrays and in order

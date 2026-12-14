@@ -613,7 +613,7 @@ export interface CreatureSettings {
 export interface DesertplantSettings {
   /** The species: saguaro, teddybear, chainfruit, pricklypear, ocotillo, barrel, paloverde, mesquite, creosote, brittlebush. Required. */
   preset: "saguaro" | "teddybear" | "chainfruit" | "pricklypear" | "ocotillo" | "barrel" | "paloverde" | "mesquite" | "creosote" | "brittlebush";
-  /** Height in metres (0: drawn from the species' range by the seed: saguaro 3-12, teddybear 0.8-1.6, chainfruit 1.8-3.5, pricklypear 0.5-1.3, ocotillo 2.5-6, barrel 0.4-1.2, paloverde 3.5-7, mesquite 4-8, creosote 0.9-2.4, brittlebush 0.4-1). Default: 0. */
+  /** Height in metres, 0.05 to 25 (0: drawn from the species' range by the seed: saguaro 3-12, teddybear 0.8-1.6, chainfruit 1.8-3.5, pricklypear 0.5-1.3, ocotillo 2.5-6, barrel 0.4-1.2, paloverde 3.5-7, mesquite 4-8, creosote 0.9-2.4, brittlebush 0.4-1). Default: 0. */
   height?: number;
   /** Which plant: every seed a different one. The same seed gives the same plant at every level of detail. Default: 0. */
   seed?: number;
@@ -2677,13 +2677,13 @@ export interface TwigSettings {
   size?: readonly number[];
   /** Default: 0. */
   seed?: number;
-  /** Richer (more leaves, nodes, needles) above 0, sparser below. Default: 0. */
+  /** Richer (more leaves, nodes, needles) above 0, sparser below (-8 to 8). Default: 0. */
   rich?: number;
   /** Steer the coverage into the preset's range (maple 0.47-0.58, pine 0.36-0.48, azalea 0.66-0.74) by rebuilding one step richer or sparser. Default: true. */
   steer?: boolean;
   /** Your own coverage range [lo, hi] (share of the cell's texels over half covered). Default: []. */
   coverage?: readonly number[];
-  /** Overrides of the variant's table entry, e.g. maple { lean, bend, L (cm), nodes, leafy, vig, fork }, cherry { lean, bend, L, side, fork, gap }, pine { Ls, nf, L0, spread, ... }, fern { pairs, lean, bend, el0, droop }. Default: {}. */
+  /** Overrides of the variant's table entry (numbers from -1000 to 1000, lists of them, words; at most 256 values), e.g. maple { lean, bend, L (cm), nodes, leafy, vig, fork }, cherry { lean, bend, L, side, fork, gap }, pine { Ls, nf, L0, spread, ... }, fern { pairs, lean, bend, el0, droop }. Default: {}. */
   shape?: SettingsObject;
 }
 

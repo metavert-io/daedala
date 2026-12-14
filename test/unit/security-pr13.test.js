@@ -106,7 +106,7 @@ test('unpackClip: a header and arrays that do not agree are refused before anyth
   refused(() => unpackClip(packed.header, get({ keyFrames: Uint32Array.from(A.keyFrames).reverse() })), /unpackClip: bone/);
   refused(() => unpackClip(packed.header, get({ keyQuats: A.keyQuats.subarray(0, 4) })), /unpackClip: keyQuats/);
   refused(() => unpackClip(packed.header, get({ rootFrames: new Uint32Array(0) })), /unpackClip: the root/);
-  refused(() => unpackClip(packed.header, get({ keyStart: [0, 1, 2] })), /not a typed array/);
+  refused(() => unpackClip(packed.header, get({ keyStart: [0, 1, 2] })), /keyStart must be a Uint32Array/);
   // a header that claims a hundred million bones over a few bytes (before: a hundred million key objects)
   refused(() => unpackClip({ ...packed.header, bones: 1e8 }, get({})), /CLIP_LIMITS/);
   refused(() => unpackClip({ ...packed.header, bones: CLIP_LIMITS.bones + 1 }, get({})), /CLIP_LIMITS/);
@@ -222,7 +222,8 @@ test("twig: a desert spray's work does not grow with its cell; the cell is at mo
   // the creosote and the rest the same; rich is bounded for them
   const { values: v3 } = await run(g => g.twig('c', { preset: 'creosote', size: [1.5, 1.5], steer: false }));
   assert.ok(v3.get('c').pointCount > 0);
-  const { values: v4 } = await run(g => g.twig('b', { preset: 'brittlebush', rich: 1000000, steer: false }));
+  await rejectsWith('setting_range', () => run(g => g.twig('b', { preset: 'brittlebush', rich: 1000000, steer: false })));
+  const { values: v4 } = await run(g => g.twig('b', { preset: 'brittlebush', rich: 8, steer: false }));
   assert.ok(v4.get('b').pointCount < 1e6);
   await rejectsWith('setting_range', () => run(g => g.twig('p', { preset: 'paloverde', size: [3, 3] })));
 });

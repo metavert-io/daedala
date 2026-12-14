@@ -275,8 +275,8 @@ function checkValue(v, spec, key, op, nodeName) {
     case 'string': if (typeof v !== 'string') wrong('a string'); return v;
     case 'enum': if (!spec.values.includes(v)) wrong(`one of ${spec.values.map(x => JSON.stringify(x)).join(', ')}`); return v;
     case 'vec2': case 'vec3': case 'vec4': { const n = +spec.type[3]; if (!isVec(v, n)) wrong(`an array of ${n} finite numbers`); v.forEach(range); return v.slice(); }
-    case 'scale': if (typeof v === 'number' && Number.isFinite(v)) return [v, v, v]; if (!isVec(v, 3)) wrong('a number or an array of 3 numbers'); return v.slice();
-    case 'numbers': if (!Array.isArray(v) || !v.every(x => typeof x === 'number' && Number.isFinite(x))) wrong('an array of finite numbers'); return v.slice();
+    case 'scale': if (typeof v === 'number' && Number.isFinite(v)) { range(v); return [v, v, v]; } if (!isVec(v, 3)) wrong('a number or an array of 3 numbers'); v.forEach(range); return v.slice();
+    case 'numbers': if (!Array.isArray(v) || !v.every(x => typeof x === 'number' && Number.isFinite(x))) wrong('an array of finite numbers'); v.forEach(range); return v.slice();
     case 'strings': if (!Array.isArray(v) || !v.every(x => typeof x === 'string')) wrong('an array of strings'); return v.slice();
     case 'function': if (typeof v !== 'function') wrong('a function'); return v;
     case 'expr': {

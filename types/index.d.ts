@@ -95,6 +95,8 @@ export interface CookOptions {
   cacheDir?: string;
   /** Record failed assertions and go on (as `daedala test` does). */
   keepGoing?: boolean;
+  /** Limits in place of GEO_LIMITS for every node of this cook (an op's own settings may still ask for more); past them a cook fails with over_limit. */
+  limits?: { points?: number; prims?: number; vertices?: number; values?: number };
   log?: (...args: unknown[]) => void;
 }
 export declare function cook(graph: Graph, options?: CookOptions): Promise<CookResult>;

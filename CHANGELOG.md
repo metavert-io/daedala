@@ -164,6 +164,23 @@ may change the stable interface described in the README, and a patch version (0.
   all are capped; a dart looks through the plants themselves when there are fewer of them than grid cells in reach.
 - The twig op's cell is at most 2 m a side; the desert sprays are built in a cell of at most 40 cm and `rich` within
   +-8, so their branching does not grow with the cell.
+- A second round on the same: a desert plant's height is at least `DESERT_LIMITS.minHeight` (5 cm) and a stem's dome
+  closes in at most 32 rings, lod is 0 to 2; `unpackClip` needs each array to be the type `packClip` makes; a proxy has
+  at most `MAKEHUMAN_LIMITS.vertices` vertices, each naming base vertices that can be, and `fitProxy`/`proxyWeights`
+  check them (and the scale's) against the base mesh; an `.obj` face has at least three corners; `resizeImage` holds the
+  image it is given to `PNG_LIMITS` and needs its data as bytes; the twig op's `rich` is -8 to 8 and its `shape`
+  overrides plain bounded data, cherry and cedar always step on; `roastHotdog` needs a positive `every` and caps its
+  steps and samples; `desertScatter` refuses an area too large to measure and a species of its own out of bounds, caps
+  the plants and neighbour checks (and takes `limits` of its own), and checks nothing when nothing is spaced.
+- Limits for everything: no node's output may be larger than `GEO_LIMITS` (2^24 points and prims, 2^26 vertices, 2^28
+  attribute values) unless its own settings ask for more (`op.limits(settings)`; scatter's count) or the cook sets other
+  `limits`; the plant and twig builders stop at `GEO_LIMITS.builder` points as they grow; the campfire, the hot dog, the
+  performer and the clip recorder count their steps and frames; and a declared min and max is now enforced on lists of
+  numbers and scales too, as on every other numeric setting. Past any of these the error is `over_limit`.
+- `createStarSky` bounds its options (`STAR_LIMITS`): `faint` up to magnitude 12 and a faint field of at most 2^20 stars
+  (give `faintCount`, or a brighter `faint`, past that), the dome's segments 3 to 256 a side, a finite latitude, sidereal
+  time and seed, a positive radius; `noiseVolume` takes a size up to 256 and a period up to 64, checked even once it is
+  made; the faint field's sampling loop is counted.
 
 ## [0.1.1] - 2026-12-13
 

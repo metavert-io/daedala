@@ -48,6 +48,7 @@
 // -> { step(), advance(t), lay(pieces) (more fuel while it burns), t, pieces, segments (S), state, bed, events (since the last step), series(), heatAt(p),
 //   sources(), snapshot() }. runCampfire(options, { until, every }) runs it and records frames (see its own note).
 import { rng } from '../rand.js';
+import { loopGuard } from '../geo/limits.js';
 
 export const SIGMA = 5.670374419e-8;
 const RG = 8.314, G = 9.81;
@@ -65,8 +66,9 @@ export const WOOD_TYPES = Object.freeze({
 // What one fire may hold, so its work stays bounded: pieces in all (laid at the start and with lay()), each piece's
 // length and diameter (m), a tinder bundle's segments, the time it starts at (s, either side of 0) and its time step (s).
 // Every step costs about the square of the segments (a piece is at most 8, a bundle at most `bundleSegments`).
-// runCampfire records at most `recorded` values a field (frames x segments).
-export const CAMPFIRE_LIMITS = Object.freeze({ pieces: 256, length: 5, diameter: 1, bundleSegments: 16, time: 1e6, dt: [1e-3, 1], recorded: 1 << 24 });
+// runCampfire records at most `recorded` values a field (frames x segments); a fire, or a hot dog, takes at most `steps`
+// time steps in all (the op's longest run, 36000 s at 0.01 s, is 3.6 million).
+export const CAMPFIRE_LIMITS = Object.freeze({ pieces: 256, length: 5, diameter: 1, bundleSegments: 16, time: 1e6, dt: [1e-3, 1], recorded: 1 << 24, steps: 1 << 23 });
 
 /** Throws unless f is a piece a fire can lay: a known type, a length and diameter within CAMPFIRE_LIMITS, a pose. */
 export function checkPiece(f, where = 'fuel') {
@@ -217,6 +219,7 @@ export function createCampfire(o = {}) {
   let burner = null;
 
   const emit = e => { e.t = +t.toFixed(3); events.push(e); allEvents.push(e); };
+  const stepGuard = loopGuard('campfire: time steps', LIM.steps);
 
   // ---- laying a piece: cut it into segments along its axis (local +Y), in the world by its pose
   function addPiece(f) {
@@ -493,6 +496,7 @@ export function createCampfire(o = {}) {
 
   // ---- one step
   function step() {
+    stepGuard();
     events = [];
     const h = dt;
     // lay what is laid now
@@ -1150,21 +1154,30 @@ export function runCampfire(o, { until = 1500, every = 0.5, onFrame } = {}) {
 // roastHotdog({ heat: (t, [x, y, z]) => { gas, velocity, radiation (kW/m^2) }, path: [[t, x, y, z], ...], diameter: 0.024,
 //   start: 278 (K, from a cooler), ambient: 300, dt: 0.1, turned: true }) -> [[t, Tskin, Tcore, browning 0..1, char 0..1], ...]
 export function roastHotdog(o) {
-  const path = o.path, D = o.diameter ?? 0.024, R = D / 2, Ta = o.ambient ?? 300, dt = o.dt ?? 0.1;
+  const path = o.path, D = o.diameter ?? 0.024, R = D / 2, Ta = o.ambient ?? 300, dt = o.dt ?? 0.1, every = o.every ?? 1;
+  if (!Array.isArray(path) || !path.length || path.length > 1 << 16) throw new Error('roastHotdog: path must be a list of 1 to 65536 [t, x, y, z]');
+  path.forEach((p, i) => { if (!Array.isArray(p) || p.length < 4 || !p.slice(0, 4).every(Number.isFinite) || (i && p[0] < path[i - 1][0])) throw new Error(`roastHotdog: path[${i}] must be [t, x, y, z] in time order`); });
+  if (!(Number.isFinite(every) && every > 0)) throw new Error(`roastHotdog: every must be a positive number of seconds, got ${every}`);
   const rho = 1050, c = 3300, k = 0.45, e = 0.0015;
   const Cs = rho * c * e, Cc = rho * c * (R - e) / 2;   // per area (the core: its volume over the surface, R/2 - e)
   let Ts = o.start ?? 278, Tc = o.start ?? 278, wet = 0.08, brown = 0, char = 0;   // wet: kg/m^2 of water on and in the skin
   const out = [];
+  // (the path's segment found from the last one: the times only go forward)
+  let pi = 0;
   const at = tt => {
-    let i = 0; while (i < path.length - 2 && path[i + 1][0] < tt) i++;
-    const a = path[i], b = path[Math.min(i + 1, path.length - 1)], f = b[0] > a[0] ? clamp((tt - a[0]) / (b[0] - a[0]), 0, 1) : 0;
+    while (pi < path.length - 2 && path[pi + 1][0] < tt) pi++;
+    const i = pi, a = path[i], b = path[Math.min(i + 1, path.length - 1)], f = b[0] > a[0] ? clamp((tt - a[0]) / (b[0] - a[0]), 0, 1) : 0;
     return [a[1] + (b[1] - a[1]) * f, a[2] + (b[2] - a[2]) * f, a[3] + (b[3] - a[3]) * f];
   };
   const t0 = path[0][0], t1 = path[path.length - 1][0];
   if (!(Number.isFinite(dt) && dt >= CAMPFIRE_LIMITS.dt[0] && dt <= CAMPFIRE_LIMITS.dt[1])) throw new Error(`roastHotdog: dt must be from ${CAMPFIRE_LIMITS.dt[0]} to ${CAMPFIRE_LIMITS.dt[1]} s, got ${dt}`);
   if (!(Number.isFinite(t0) && Number.isFinite(t1) && Math.abs(t0) <= CAMPFIRE_LIMITS.time && t1 - t0 <= CAMPFIRE_LIMITS.time)) throw new Error(`roastHotdog: the path's times must be within CAMPFIRE_LIMITS.time (${CAMPFIRE_LIMITS.time} s)`);
+  if ((t1 - t0) / dt > CAMPFIRE_LIMITS.steps) throw new Error(`roastHotdog: ${Math.ceil((t1 - t0) / dt)} steps is more than CAMPFIRE_LIMITS.steps (${CAMPFIRE_LIMITS.steps})`);
+  if ((t1 - t0) / every + 1 > CAMPFIRE_LIMITS.recorded / 64) throw new Error(`roastHotdog: a sample every ${every} s over ${t1 - t0} s is more than ${CAMPFIRE_LIMITS.recorded / 64} samples`);
   let next = t0;
+  const guard = loopGuard('roastHotdog: time steps', CAMPFIRE_LIMITS.steps + 2);
   for (let t = t0; t <= t1 + 1e-9; t += dt) {
+    guard();
     const q = o.heat(t, at(t));
     const h = hCylinder(Math.max(q.velocity, 0.3), D, Ts, q.gas);
     const share = o.turned === false ? 1 : 1 / Math.PI;
@@ -1177,7 +1190,7 @@ export function roastHotdog(o) {
     Ts = Tn;
     brown += dt * 1.5e11 * Math.exp(-110e3 / (RG * Ts)) * (1 - brown);
     char += dt * 3.2e12 * Math.exp(-150e3 / (RG * Ts)) * (1 - char);
-    if (t >= next - 1e-9) { out.push([+t.toFixed(2), +Ts.toFixed(1), +Tc.toFixed(1), +clamp(brown, 0, 1).toFixed(4), +clamp(char, 0, 1).toFixed(4)]); next += o.every ?? 1; }
+    if (t >= next - 1e-9) { out.push([+t.toFixed(2), +Ts.toFixed(1), +Tc.toFixed(1), +clamp(brown, 0, 1).toFixed(4), +clamp(char, 0, 1).toFixed(4)]); next += every; }
   }
   return out;
 }

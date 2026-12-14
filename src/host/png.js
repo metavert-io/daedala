@@ -106,8 +106,10 @@ export function decodePng(input) {
 export function resizeImage(img, w, h) {
   const { width: W, height: H, data } = img ?? {};
   sizeOk('resizeImage', w, h);
-  if (!Number.isInteger(W) || !Number.isInteger(H) || W < 1 || H < 1) throw new Error(`resizeImage: an image of ${W} x ${H} pixels`);
-  if (!data || typeof data.length !== 'number' || data.length < W * H * 4) throw new Error(`resizeImage: the image's data holds ${data?.length} bytes, fewer than its ${W} x ${H} RGBA pixels take`);
+  // (the image given is held to the same limits as one decoded, and its data is bytes)
+  sizeOk('resizeImage', W, H);
+  if (!(data instanceof Uint8Array || data instanceof Uint8ClampedArray)) throw new Error(`resizeImage: the image's data must be a Uint8Array, got ${data?.constructor?.name ?? typeof data}`);
+  if (data.length < W * H * 4) throw new Error(`resizeImage: the image's data holds ${data.length} bytes, fewer than its ${W} x ${H} RGBA pixels take`);
   const out = new Uint8Array(w * h * 4), sx = W / w, sy = H / h;
   for (let y = 0; y < h; y++) {
     const y0 = Math.floor(y * sy), y1 = Math.max(y0 + 1, Math.floor((y + 1) * sy));

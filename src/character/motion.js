@@ -25,6 +25,9 @@ import { gripOffset, gripPose, applyGrip } from './hand.js';
 import { planGait, gaitAt } from './gait.js';
 import * as Seat from './seat.js';
 
+// the most frames one run steps through (CLIP_LIMITS.frames: what a clip may hold)
+const MOTION_FRAMES = 1 << 24;
+
 const D2R = Math.PI / 180;
 const hash = (n) => { let x = Math.sin(n * 127.1 + 311.7) * 43758.5453; return x - Math.floor(x); };
 const noise1 = (t, seed = 0) => { const i = Math.floor(t), f = t - i, u = f * f * (3 - 2 * f); return (hash(i + seed * 101.3) * (1 - u) + hash(i + 1 + seed * 101.3) * u) * 2 - 1; };
@@ -748,7 +751,10 @@ export function createPerformer(rig, { actor = 'actor', actions, ground = () => 
     return segs[lo];
   }
   function run({ t0, t1, fps = 30, onFrame, extraAt = () => ({}) }) {
+    // (a whole number of frames, at most MOTION_FRAMES: a clip's own limit)
+    if (!(Number.isFinite(t0) && Number.isFinite(t1) && t1 >= t0 && Number.isFinite(fps) && fps > 0)) throw new Error(`performer run: t0 <= t1 and fps > 0 must be numbers, got ${t0}, ${t1}, ${fps}`);
     const n = Math.round((t1 - t0) * fps);
+    if (n > MOTION_FRAMES) throw new Error(`performer run: ${n} frames is more than ${MOTION_FRAMES}`);
     let lastSeg = null;
     for (let k = 0; k <= n; k++) {
       const t = t0 + k / fps;

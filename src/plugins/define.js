@@ -23,7 +23,7 @@ export const PLUGIN = Symbol.for('daedala.plugin');
 // The setting types graph.js's checkValue knows. A new type goes in both places.
 export const SETTING_TYPES = ['number', 'int', 'bool', 'string', 'enum', 'vec2', 'vec3', 'vec4', 'scale', 'numbers', 'strings', 'function', 'expr', 'exprs', 'object', 'array', 'any'];
 const SETTING_KEYS = ['type', 'values', 'default', 'doc', 'min', 'max', 'required', 'check'];
-const OP_KEYS = ['name', 'version', 'category', 'summary', 'inputs', 'settings', 'cook', 'reads', 'writes', 'example', 'pitfalls', 'sideEffect', 'noDiskCache', 'keyExtra', 'check'];
+const OP_KEYS = ['name', 'version', 'category', 'summary', 'inputs', 'settings', 'cook', 'reads', 'writes', 'example', 'pitfalls', 'sideEffect', 'noDiskCache', 'keyExtra', 'check', 'limits'];
 const PLUGIN_KEYS = ['name', 'version', 'description', 'requires', 'ops', 'solvers', 'nodes', 'commands', 'presets', 'checks', 'homepage', 'license', 'author'];
 
 export const PLUGIN_NAME = /^[a-z0-9][a-z0-9-]{0,63}$/;
@@ -67,6 +67,7 @@ export function checkOp(op, where = 'op', { plugin } = {}) {
   for (const k of ['reads', 'writes', 'pitfalls']) if (op[k] !== undefined && !(Array.isArray(op[k]) && op[k].every(x => typeof x === 'string'))) bad(k, `${k} must be a list of strings`);
   if (op.example !== undefined && typeof op.example !== 'string') bad('example', 'example must be a string: one call, as a scene would write it');
   for (const k of ['sideEffect', 'noDiskCache']) if (op[k] !== undefined && typeof op[k] !== 'boolean') bad(k, `${k} must be true or false`);
+  if (op.limits !== undefined && typeof op.limits !== 'function') bad('limits', 'limits must be a function of the settings: (settings) => { points, prims, vertices, values } (src/geo/limits.js)');
   for (const k of ['keyExtra', 'check']) if (op[k] !== undefined && typeof op[k] !== 'function') bad(k, `${k} must be a function`);
   for (const k of Object.keys(op)) if (!OP_KEYS.includes(k)) {
     const s = suggest(k, OP_KEYS);

@@ -79,7 +79,7 @@ function rotate(dir) {
   const f = k => (k ? `log.${k}.jsonl` : LOG), what = LOGFILE;
   const kind = k => { try { return lstatSync(join(dir, f(k))).isFile() ? 'file' : 'other'; } catch { return 'none'; } };
   // (all of them looked at first: one that is not a plain file stops the rotation before anything is removed or moved)
-  const odd = [0, 1, 2, 3].slice(0, KEEP + 1).find(k => kind(k) === 'other');
+  const odd = Array.from({ length: KEEP + 1 }, (_, k) => k).find(k => kind(k) === 'other');
   if (odd !== undefined) throw new DaedalaError('bad_log', `${what}: ${join(dir, f(odd))} is not a plain file (a link, or a folder), so the log is not rotated.`, { hint: 'Delete it; Daedala makes it again.', details: { why: 'not a plain file' } });
   if (kind(KEEP) === 'file' && !removePlainFile(dir, f(KEEP))) throw new DaedalaError('bad_log', `${what}: ${join(dir, f(KEEP))} could not be removed in its checked folder, so the log is not rotated.`, { details: { why: 'moved' } });
   for (let k = KEEP - 1; k >= 0; k--) if (kind(k) === 'file') renamePlainFile(dir, f(k), f(k + 1), { code: 'bad_log', what });

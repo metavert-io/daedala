@@ -98,3 +98,19 @@ test('cloth pinned to a body hangs its weight on it; pleated cloth hangs gathere
 test('a setting the machine does not know is an error', async () => {
   await rejectsWith('unknown_setting', () => graph('t', g => g.machine('run', [], { second: 3, bodies: [] })));
 });
+
+// A coupled liquid region (needs WebGPU): water in a tank; `keep` boxes say where it belongs, and the report gives the share
+// outside them all, at its worst and at the end; a measure gives the share of all the water it holds.
+let gpuReason = null;
+try { const { getGpu } = await import('../../src/index.js'); await getGpu(); } catch (e) { gpuReason = `no WebGPU here: ${e.message}`; }
+test('keep and a measure\'s fraction: water in a tank is all where it belongs, and none in a box beside it', { skip: gpuReason ?? false }, async () => {
+  // (walls two cells thick: water leaks through one)
+  const tank = [{ box: [0.076, 0.008, 0.076], at: [0, -0.008, 0] }, { box: [0.008, 0.05, 0.076], at: [-0.068, 0.05, 0] }, { box: [0.008, 0.05, 0.076], at: [0.068, 0.05, 0] }, { box: [0.06, 0.05, 0.008], at: [0, 0.05, -0.068] }, { box: [0.06, 0.05, 0.008], at: [0, 0.05, 0.068] }];
+  const region = keep => ({ name: 'w', min: [-0.1, -0.02, -0.1], max: [0.1, 0.12, 0.1], dx: 0.008, seconds: 0.4, walls: ['tank'], fill: [{ body: 'tank', box: [[-0.05, 0.002, -0.05], [0.05, 0.04, 0.05]] }], keep, measures: [{ name: 'held', body: 'tank', box: [[-0.06, 0, -0.06], [0.06, 0.1, 0.06]] }] });
+  const machine = keep => ({ seconds: 0.5, rate: 240, fps: 30, bodies: [{ name: 'tank', kind: 'fixed', at: [0, 0.01, 0], shapes: tank }], liquids: [region(keep)], rules: [{ name: 'go', when: { at: 0.02 }, do: [{ start: 'w' }] }] });
+  const inTank = (await run(machine([{ body: 'tank', box: [[-0.068, -0.008, -0.068], [0.068, 0.1, 0.068]] }]))).detail.machine;
+  assert.ok(inTank.regions.w.outsideMax <= 0.01, JSON.stringify(inTank.regions.w));
+  assert.ok(inTank.measures.held.fraction > 0.98, JSON.stringify(inTank.measures.held));
+  const beside = (await run(machine([{ box: [[0.2, 0, 0.2], [0.3, 0.1, 0.3]] }, { body: 'tank', cyl: { r: [0.001, 0.001], y: [0, 0.001] } }]))).detail.machine;
+  assert.ok(beside.regions.w.outsideFinal > 0.99, JSON.stringify(beside.regions.w));
+});

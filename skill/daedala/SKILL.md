@@ -98,6 +98,9 @@ with `daedala guide 5`). This skill is the short version; where they differ, the
   keeps one frame. `daedala/tracks/writer`'s `writeTracks(dir, { fps, frames, parts, points }, { root })` writes them in Node
   (inside `root`, default the folder itself; never through a link) and `loadTracksIn(dir)` reads them back there. A
   machine's `out` and a region's cache stay inside the scene's project; a liquid's or sand's `name` is one plain name.
+- **Checking a machine's water and sand stayed put:** a region's `keep: [{ body, box } or { body, cyl: { r: [r0, r1], y: [y0, y1] } }]`
+  says where it belongs; assert `detail.machine.regions.<name>.outsideMax <= 0.02` and a measure's
+  `detail.machine.measures.<name>.fraction >= 0.97` (the share of it all that ends where it should).
 - **Sand that pushes on what holds it:** `daedala/solvers/mpm-bodies`' `createMpmColliders({ maxBodies, particleMass, floor })`
   gives the material point method rounded boxes that sand, snow or mud cannot enter (Coulomb friction on their faces) and that
   take the push of what they stop: pass `boundary: col.boundary, ghostWalls: true` to `createMPM`, then each frame

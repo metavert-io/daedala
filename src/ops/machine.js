@@ -46,8 +46,8 @@ const machineOp = {
     measures: list('measures', "[{ name, kind: 'height' | 'x' | 'z' | 'moved' | 'turned' | 'speed' | 'angle' | 'rope' | 'tension', of }]"),
     events: { type: 'object', default: {}, doc: '{ hit (N s: the least impulse recorded as a hit, 1e-4), gap (s a pair must have been apart, 0.05) }' },
     cloths: list('cloths', "[{ name, size: [w, h], cells: [nx, ny], at, rotate | quat (the sheet is made in its own x (across) and -y (down) from its corner, then turned and placed), pins: [{ edge: 'top' | 'bottom' | 'left' | 'right', every, body } | { points: [[i, j], ...], body } | { near: [x, y, z], radius, body }], density, stretch, bend, damping, drag, substeps, pleats: { depth, width } (made folded: a curtain's gathers), settle (s it hangs before the run, 1.5), smooth (frames its pull is smoothed over, 4), couple (share of its pull the bodies feel, 1), wind: [x, y, z] | { jet: bellows } | { breeze: [x, y, z], gust } }]: stepped each frame, its pinned points carried by their bodies, its pull back on them."),
-    liquids: list('liquids', "[{ name, min, max, dx, start (a coupling a rule starts: { start: name }; default its name), seconds, fill: [{ body, box: [[x, y, z], [x, y, z]] (in that body's frame) }], jets: [{ at, dir, radius, head: { height, area, volume } }] (a tap: the speed a head of water gives, v = sqrt(2 g h), the head falling as it drains), walls: [bodies] (their shapes are solids the water moves with and pushes on: boxes as they are, cylinders and capsules as the rounded boxes that fit them), measures: [{ name, body, box, weigh }] (litres held; weigh: that water's weight on the body, as a vessel carries it), cache: { fps, surface }, particles, iterations, standin: [actions] (when couple is false) }]"),
-    sands: list('sands', "[{ name, min, max, dx, start, seconds, fill: [{ body, box }], walls: [bodies], density (bulk kg/m^3, 1550), floor (y), friction, measures: [{ name, body, box }] (kg held), cache: { fps }, particles, standin }]"),
+    liquids: list('liquids', "[{ name, min, max, dx, start (a coupling a rule starts: { start: name }; default its name), seconds, fill: [{ body, box: [[x, y, z], [x, y, z]] (in that body's frame) }], jets: [{ at, dir, radius, head: { height, area, volume } }] (a tap: the speed a head of water gives, v = sqrt(2 g h), the head falling as it drains), walls: [bodies] (their shapes are solids the water moves with and pushes on: boxes as they are, cylinders and capsules as the rounded boxes that fit them), measures: [{ name, body, box, weigh }] (litres held, and the fraction of all the water that is; weigh: that water's weight on the body, as a vessel carries it), keep: [{ body, box } or { body, cyl: { r: [r0, r1], y: [y0, y1] } }] (where the water belongs: its vessels and the way between them, boxes or round vessels in a body's frame; the report's regions.<name>.outsideMax and outsideFinal are the share outside them all), cache: { fps, surface }, particles, iterations, standin: [actions] (when couple is false) }]"),
+    sands: list('sands', "[{ name, min, max, dx, start, seconds, fill: [{ body, box }], walls: [bodies], density (bulk kg/m^3, 1550), floor (y), friction, measures: [{ name, body, box }] (kg held, and the fraction of all the sand that is), keep: [{ body, box }] (where the sand belongs; outsideMax/outsideFinal as for liquids), cache: { fps }, particles, standin }]"),
     couple: { type: 'bool', default: true, doc: "Run the liquid and sand regions (GPU). false: their stand-ins instead (each region's standin actions when it starts: { load: { body, mass, over } }), for quick runs without a GPU." },
     out: { type: 'string', default: '', doc: 'A folder (relative to the scene file) to write the run into: tracks/ (every part, cloth and rope, daedala/tracks), machine.json (bodies, stages, hits, events, couplings), liquid/<name>/ and sand/<name>/ (daedala/cache). Written when the node cooks.' },
   },
@@ -180,8 +180,10 @@ const machineOp = {
       }
       return pts;
     };
+    // (a box in a body's frame, or in the world's when it names no body)
+    const frameOf = boxSpec => (boxSpec.body ? M.pose(boxSpec.body) : { p: [0, 0, 0], q: [0, 0, 0, 1] });
     const countIn = (P, stride, alive, boxSpec) => {
-      const { p, q } = M.pose(boxSpec.body), qi = qinv(q), [lo, hi] = boxSpec.box; let n = 0;
+      const { p, q } = frameOf(boxSpec), qi = qinv(q), [lo, hi] = boxSpec.box; let n = 0;
       for (let i = 0; i < P.length / stride; i++) {
         if (!alive(P, i)) continue;
         const l = qrot(qi, [P[i * stride] - p[0], P[i * stride + 1] - p[1], P[i * stride + 2] - p[2]]);
@@ -253,18 +255,39 @@ const machineOp = {
         applyForces(r, boxes, await r.col.readForces(renderer, dtf), `sand:${r.name}`);
       }
       r.frame++;
-      const wantPoints = (r.writer && r.frame % r.cacheEvery === 0) || (r.measures?.length && r.frame % 3 === 0);
+      const wantPoints = (r.writer && r.frame % r.cacheEvery === 0) || ((r.measures?.length || r.keep?.length) && r.frame % 3 === 0);
       if (wantPoints) {
         let P, alive, stride = 4, V = null;
         if (r.type === 'liquid') { const rb = await r.sim.readback(); P = rb.pos; V = rb.vel; alive = (a, i) => a[i * 4 + 3] > 0.5; }
         else { P = new Float32Array(await renderer.getArrayBufferAsync(r.sim.pPos.value)); V = new Float32Array(await renderer.getArrayBufferAsync(r.sim.pVel.value)); alive = (a, i) => a[i * 4 + 3] > 0.5; }
+        let count = 0; for (let i = 0; i < P.length / stride; i++) if (alive(P, i)) count++;
+        // keep: where the material belongs (its vessels and the way between them); what is outside all of them has spilled
+        if (r.keep?.length && count) {
+          // (a box, or a round vessel: cyl { r: [at y0, at y1], y: [y0, y1] }, its axis the body's y)
+          const K = r.keep.map(k => { const { p, q } = frameOf(k); return k.cyl ? { p, qi: qinv(q), cyl: k.cyl } : { p, qi: qinv(q), lo: k.box[0], hi: k.box[1] }; });
+          const inK = (k, l) => {
+            if (!k.cyl) return l[0] >= k.lo[0] && l[0] <= k.hi[0] && l[1] >= k.lo[1] && l[1] <= k.hi[1] && l[2] >= k.lo[2] && l[2] <= k.hi[2];
+            const [y0, y1] = k.cyl.y, [r0, r1] = k.cyl.r; if (l[1] < y0 || l[1] > y1) return false;
+            return Math.hypot(l[0], l[2]) <= r0 + (r1 - r0) * (l[1] - y0) / Math.max(y1 - y0, 1e-9);
+          };
+          let out = 0;
+          for (let i = 0; i < P.length / stride; i++) {
+            if (!alive(P, i)) continue;
+            let inAny = false;
+            for (const k of K) { if (inK(k, qrot(k.qi, [P[i * stride] - k.p[0], P[i * stride + 1] - k.p[1], P[i * stride + 2] - k.p[2]]))) { inAny = true; break; } }
+            if (!inAny) out++;
+          }
+          const fr = out / count, o = (r.outside ??= { max: 0, final: 0, tMax: 0 });
+          if (fr > o.max) { o.max = fr; o.tMax = M.time; } o.final = fr;
+        }
+        r.count = count;
         for (const m of r.measures ?? []) {
           const n = countIn(P, stride, alive, m), v = r.type === 'liquid' ? n * r.vp * 1000 : n * r.pm;
           // weigh: what the vessel holds pressing down on it (its weight at the box's middle), which a container's walls carry
           if (m.weigh) { const kg = r.type === 'liquid' ? n * r.vp * (r.density ?? 1000) : n * r.pm, at = M.toWorld(m.body, m.box[0].map((lo, c) => (lo + m.box[1][c]) / 2)); M.setLoad(m.body, kg > 0 ? { forceAt: [0, -kg * s.gravity, 0], at } : null, `weigh:${m.name}`); }
           r.measuresNow[m.name] = v; M.setMeasure(m.name, v);
-          const acc = (r.mstats ??= {})[m.name] ??= { max: -Infinity, final: 0, tMax: 0 };
-          if (v > acc.max) { acc.max = v; acc.tMax = M.time; } acc.final = v;
+          const acc = (r.mstats ??= {})[m.name] ??= { max: -Infinity, final: 0, tMax: 0, fraction: 0 };
+          if (v > acc.max) { acc.max = v; acc.tMax = M.time; } acc.final = v; acc.fraction = count ? n / count : 0;
         }
         if (r.writer && r.frame % r.cacheEvery === 0) {
           const keep = []; for (let i = 0; i < P.length / 4; i++) if (alive(P, i)) keep.push(i);
@@ -319,8 +342,10 @@ const machineOp = {
 
     // ---------------------------------------------------------------- what it made
     const report = M.report();
-    for (const r of regions) for (const [k, v] of Object.entries(r.mstats ?? {})) report.measures[k] = { min: 0, max: +v.max.toPrecision(6), final: +v.final.toPrecision(6), tMax: +v.tMax.toFixed(4), tMin: 0 };
-    report.regions = Object.fromEntries(regions.map(r => [r.name, { type: r.type, state: r.state, start: r.t0 === undefined ? -1 : +r.t0.toFixed(4), stop: r.t1 === undefined ? -1 : +r.t1.toFixed(4), particles: r.count0 ?? 0, frames: r.frame ?? 0 }]));
+    for (const r of regions) for (const [k, v] of Object.entries(r.mstats ?? {})) report.measures[k] = { min: 0, max: +v.max.toPrecision(6), final: +v.final.toPrecision(6), tMax: +v.tMax.toFixed(4), tMin: 0, fraction: +v.fraction.toFixed(5) };
+    // (outside: the largest and last share of the material outside every `keep` box, -1 with none given)
+    report.regions = Object.fromEntries(regions.map(r => [r.name, { type: r.type, state: r.state, start: r.t0 === undefined ? -1 : +r.t0.toFixed(4), stop: r.t1 === undefined ? -1 : +r.t1.toFixed(4), particles: r.count0 ?? 0, count: r.count ?? 0, frames: r.frame ?? 0,
+      outsideMax: r.keep?.length ? +(r.outside?.max ?? 0).toFixed(5) : -1, outsideFinal: r.keep?.length ? +(r.outside?.final ?? 0).toFixed(5) : -1, outsideAt: r.keep?.length ? +(r.outside?.tMax ?? 0).toFixed(4) : -1 }]));
     report.cloths = Object.fromEntries(cloths.map(c => [c.name, { points: c.n, stretch: +c.sim.stretch().toFixed(4) }]));
     report.ms = ms;
     if (out) {

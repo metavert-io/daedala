@@ -27,6 +27,10 @@ may change the stable interface described in the README, and a patch version (0.
 - `daedala/solvers/cloth`: `reactions`, the force the cloth pulls each pinned point with (its weight and the wind on it
   included), and `setPin` to move a pinned point, the sheet following. In `machine`, cloths pin to bodies and pull on them,
   and `pleats` make a sheet that hangs gathered.
+- `machine` regions: `keep` (boxes, or round vessels, in a body's frame or the world's, where the water or sand belongs:
+  its vessels and the way between them); the report's `regions.<name>.outsideMax` and `outsideFinal` are the share outside
+  them all, and each region measure gives `fraction`, the share of all the material it holds. A check can say the tea ends
+  in the cup and was never anywhere else.
 - Expressions: `ordered(a, b, ...)`, true when no argument is negative and each is at least the one before (stage times in
   order).
 - `daedala/sound`: impacts from contact events. `impactSound` strikes two bodies by material (every machine material) and
@@ -39,6 +43,14 @@ may change the stable interface described in the README, and a patch version (0.
   to look at, how to shoot it) it plans an opening, one shot per stage with cuts or eases, slow motion eased in and out over
   the moments asked for, and a closing reveal; `at(r)` gives the camera and the run's time at any playback time, purely, so
   a page can scrub and replay. `frameShot` frames a set of points; `createTimeline` is the clock on its own.
+
+### Changed
+
+- MPM sand packs: below its contact density (the gathered density over the nodes it is at, 0.62 of packed) a grain carries no
+  pressure, and from there it stiffens as it packs (fully at packed). A loose cloud dropped into a box settles to its packed
+  density (within 8 %, `test/physics/sand-packing.ts`); before, the pressure each grain's arrival built was kept although
+  its neighbours were apart, and it stood as a foam at about 15 % of it (a stream poured into a bucket filled the bucket).
+  The column collapse still meets Lube et al.'s runout (2.75 m against 2.86).
 
 ### Security
 

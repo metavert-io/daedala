@@ -27,7 +27,8 @@ test('a bucket of sand at rest is pushed down by the sand\'s weight', { skip: gp
   const N = list.length / 8, mpm = createMPM(r, { particles: N, grid, dx, origin, floorY: 0, boundary: col.boundary, ghostWalls: true });
   mpm.setParticles(Float32Array.from(list));
   let F = null;
-  for (let f = 0; f < 45; f++) { col.clear(r); mpm.step(1 / 60, substeps(dx)); if (f === 44) F = await col.readForces(r, 1 / 60); }
+  // (settled: its grains pack down where they meet before they come to rest)
+  for (let f = 0; f < 90; f++) { col.clear(r); mpm.step(1 / 60, substeps(dx)); if (f === 89) F = await col.readForces(r, 1 / 60); }
   const down = -F.reduce((a, b) => a + b.force[1], 0), weight = N * pm * g;
   assert.ok(Math.abs(down - weight) < weight * 0.02, `the bucket is pushed down by ${down} N; the sand weighs ${weight} N`);
   const side = F.reduce((a, b) => a + Math.abs(b.force[0]) + Math.abs(b.force[2]), 0) / 2;
@@ -69,3 +70,4 @@ test('a silo drains at a steady rate, and a wider hole faster by Beverloo\'s (D 
   const q = ((big.early + big.late) / (small.early + small.late)) ** 0.4, k = (0.04 - 0.03 * q) / (1 - q) / small.dx;
   assert.ok(k >= 1 && k <= 3.5, `k = ${k} cells (rates ${small.early}, ${big.early} kg/s)`);
 });
+

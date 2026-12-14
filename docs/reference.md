@@ -165,7 +165,9 @@ scrubbed forwards or back), and `daedala/solvers/machine` runs a machine live on
 director for a baked run: shots per stage (cut, track, orbit, push, crane, wide), slow motion as a playback-time map
 (`timeline.simAt`/`realAt`), a closing reveal; `at(r)` is pure in playback time, and `frameShot` fits points in view.
 `daedala/solvers/mpm-bodies` gives the material point method moving solids (rounded boxes) that take the push of the sand
-they stop. Every folder these write (`out`, `cache.dir`, the cache op's `dir`) stays inside the scene's project and, through
+they stop. A machine region's `keep` boxes say where its material belongs; the report gives the share outside them
+(`regions.<name>.outsideMax`), and each measure the share it holds (`fraction`). Sand packs where its grains meet (a contact
+density, 0.62 of packed) instead of standing as a loose foam. Every folder these write (`out`, `cache.dir`, the cache op's `dir`) stays inside the scene's project and, through
 MCP, the server's root; a region's name is one plain name. Tracks, caches and timelines from elsewhere are checked against
 `TRACKS_LIMITS`, `CACHE_LIMITS` and `TIMELINE_LIMITS` before anything is fetched, unpacked or allocated.
 

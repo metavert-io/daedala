@@ -38,11 +38,12 @@ import {
 } from 'three/tsl';
 
 export const MAT = { dead: 0, water: 1, sand: 2, snow: 3, mud: 4, rubble: 5, lava: 6 };
-// K bulk, G shear, cohesion, friction | viscosity, floor friction (Coulomb coefficient at the floor), unused, unused
+// K bulk, G shear, cohesion, friction | viscosity, floor friction (Coulomb coefficient at the floor), contact density (the
+// gathered density, over the nodes the material is at, below which its grains are apart and carry no pressure; 0: none), unused
 const MATERIALS = [
   [0, 0, 0, 0, 0, 0, 0, 0],
   [900, 0, 0, 0, 0.02, 0.0, 0, 0],        // water
-  [900, 500, 0, 0.62, 0.0, 0.6, 0, 0],    // sand
+  [900, 500, 0, 0.62, 0.0, 0.6, 0.62, 0],  // sand (contact density 0.62: grains apart carry nothing)
   [500, 300, 6, 0.45, 0.0, 0.4, 0, 0],    // snow
   [900, 200, 3, 0.10, 0.6, 0.6, 0, 0],    // mud
   [900, 600, 0, 0.95, 0.0, 0.8, 0, 0],    // rubble
@@ -58,6 +59,8 @@ export function createMPM(renderer, o = {}) {
   const U = {
     origin: uniform(new THREE.Vector3(...(o.origin ?? [-G[0] * dx / 2, 0, -G[2] * dx / 2]))),
     dt: uniform(1 / 240), gravity: uniform(9.81), floorY: uniform(o.floorY ?? 0), time: uniform(0),
+    // (every solid material's contact density, overriding the table's; -1: the table's own)
+    contactDensity: uniform(o.contactDensity ?? -1),
     // wind on released particles (setWind): drag toward wind + turbulence, fading near the floor and outside [t0, t1]
     wind: uniform(new THREE.Vector3()), windOn: uniform(0), windDrag: uniform(2), windTurb: uniform(0), windScale: uniform(1),
     floorMu: uniform(o.floorFriction ?? -1),   // >= 0: the floor's Coulomb friction for every material (else each material's own)
@@ -150,9 +153,12 @@ export function createMPM(renderer, o = {}) {
       const m1 = P1.element(mat), m2 = P2.element(mat);
       const c0 = pCS.element(int(instanceIndex).mul(4)), c1 = pCS.element(int(instanceIndex).mul(4).add(1)), c2 = pCS.element(int(instanceIndex).mul(4).add(2)), sv = pCS.element(int(instanceIndex).mul(4).add(3));
       const st = stencil(P.xyz);
-      const rho = float(0).toVar();
-      each27(st, (ci, w) => { rho.addAssign(gVel.element(ci).w.mul(w)); });   // node mass with ghosts (pass 1b)
+      const rho = float(0).toVar(), wocc = float(0).toVar();
+      each27(st, (ci, w) => { const nm = gVel.element(ci).w; rho.addAssign(nm.mul(w)); wocc.addAssign(select(nm.greaterThan(0.5), w, 0.0)); });   // node mass with ghosts (pass 1b)
       rho.assign(rho.div(8));
+      // (the density over the nodes the material is at: a particle at a free surface reads as dense as the material it is
+      // the skin of, while grains strewn apart (a falling stream, a loose heap) read as loose as they are)
+      const rhoIn = rho.div(max(wocc, 0.25));
       const C = mat3(c0.xyz, c1.xyz, c2.xyz), Ct = transpose(C);
       const D = C.add(Ct).mul(0.5), W = C.sub(Ct).mul(0.5);
       const trD = c0.x.add(c1.y).add(c2.z);
@@ -160,7 +166,14 @@ export function createMPM(renderer, o = {}) {
       // Fluids (G = 0) take their pressure from the gathered density. Materials that can hold a slope carry it per particle in
       // rate form instead (a density estimate reads low within a cell of any free surface, which would leave the skin of a pile
       // with no strength); the density term only guards against real over-crowding.
-      const pRate = max(sv.w.sub(m1.x.mul(trD).mul(U.dt)), 0.0);
+      // Grains apart carry no stress: below its contact density (m2.z, 0 for none) a material's pressure is dropped, so a loose
+      // heap or a stream landing packs down until its grains touch, instead of the pressure its arrival built holding it up
+      // as a sparse foam (a heap of sand poured into a bucket stood at a tenth of its density).
+      const contactAt = select(U.contactDensity.greaterThanEqual(0.0), U.contactDensity, m2.z);
+      // (and from there to its packed density it stiffens as it packs: a bed settling under its own weight packs down to it
+      // rather than standing wherever its grains first met)
+      const stiff = select(contactAt.greaterThan(0.0).and(trD.lessThan(0.0)), smoothstep(0.82, 1.0, rhoIn), float(1.0));
+      const pRate = select(contactAt.greaterThan(0.0).and(rhoIn.lessThan(contactAt)), float(0.0), max(sv.w.sub(m1.x.mul(trD).mul(U.dt).mul(stiff)), 0.0));
       const solid = m1.y.greaterThan(0.0);
       const p = select(solid, max(pRate, m1.x.mul(max(rho.sub(1.0), 0.0))), m1.x.mul(max(rho.sub(1.0), 0.0))).toVar();
       pCS.element(int(instanceIndex).mul(4).add(3)).w.assign(select(solid, pRate, 0.0));

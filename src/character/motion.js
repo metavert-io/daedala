@@ -1029,7 +1029,10 @@ export function createPerformer(rig, { actor = 'actor', actions, ground = () => 
     for (const h of ['L', 'R']) {
       const F = s.feet[h]; if (!F) continue;
       const { pos: ankle, rot } = footTarget(F, h, s);
-      const kneeDir = s.kneeDown?.side === h ? normalize(add(fwdOf(s.yaw), [0, -1.4, 0])) : normalize(add(fwdOf(F.yaw ?? s.yaw), scale(rightOf(s.yaw), (h === 'L' ? -1 : 1) * 0.15)));
+      // (a swinging foot turning with a turn: its knee points half way between the foot and the hips, so it does not
+      // swing in across the standing leg)
+      const kf = F.planted === false && F.yaw != null ? normalize(add(fwdOf(F.yaw), fwdOf(s.yaw))) : fwdOf(F.yaw ?? s.yaw);
+      const kneeDir = s.kneeDown?.side === h ? normalize(add(fwdOf(s.yaw), [0, -1.4, 0])) : normalize(add(kf, scale(rightOf(s.yaw), (h === 'L' ? -1 : 1) * 0.15)));
       const r = solveLimb(rig, pose, h, 'leg', { pos: ankle, rot, pole: kneeDir }, world);
       world = r.world;
       feetInfo[h] = { planted: !!F.planted, ankle, error: r.error, contact: F.contact ?? null };

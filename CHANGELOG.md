@@ -129,6 +129,69 @@ may change the stable interface described in the README, and a patch version (0.
 
 ### Security
 
+- **Through MCP, `plugin run` could hand a plugin's command a path outside the root (affects 0.1.1).** The server's check
+  and the command read the command line two ways: the check passed over a value that started with `--`, and the command
+  line the call ran had its `--json` taken out after the check, so `--out --json /elsewhere` was checked as `--out
+  --json` and ran as `--out /elsewhere`; `--out=--/../../elsewhere` was not checked at all and resolves outside (the same
+  for `--dir` and `--daedala`). Both now use one reading (`readCommandArgs` in `src/cli/argv.js`): Daedala's own options
+  (`--json`, `--project`) come out first wherever they stand, then each of the command's options takes its value one
+  way, and the call is checked as the very command line it runs (its `--json` already at the end). Every checked path is
+  put back at the word it came from (`commandOf` gives each word's place), never looked for again by its text, so two
+  options with the same text (`render --out pic.png --daedala pic.png`) can no longer swap their checked paths.
+- **A plugin's command through MCP could write through a link inside the root (affects 0.1.1).** Its `--out` was followed
+  all the way and handed on as where the link led, so a link at `out/pic.png` to `.git/config` (or to another project's
+  file under the root) had the command overwrite that file. An `--out` that is a link is now refused (`bad_out`): a
+  command may write with `node:fs` itself, which would write through it. Through MCP, `render`'s `--out` that ends in no
+  file's name (`pic.png/`, `pic.png/.`, `..`) is refused (`bad_path`) instead of being followed through a link at the
+  name, and an option's value that is itself an option (`--out --json`) is refused as no path.
+- **`daedala demo` wrote through links (affects 0.1.1).** It wrote its pictures and `index.html` with a plain write into
+  `daedala-demo/` (or the folder named), following a link a repository shipped there (`daedala-demo/index.html` to
+  `~/.bashrc`), in a folder it never required to be trusted. Its files, and those `daedala init` and `plugin new` make, are
+  now written by `writeFilesIn`: each at its own name in its real folder (a link there is replaced, never written
+  through), every folder it makes a plain folder. Demo's folder may not be a link (`bad_out`, before anything cooks).
+- **Graph snapshots could be written into the project itself through a link at `.daedala/graphs` (affects 0.1.1).** With
+  `.daedala/graphs -> ..`, cooking a graph named `daedala` replaced the project's `daedala.json` and pruned the `.json`
+  files of a project folder named like a graph. The graphs folder and each graph's versions folder must now be plain
+  folders at their own names in the real `.daedala` (a trusted project's `.daedala` linked to another disk still works);
+  a snapshot is skipped otherwise.
+- **The console's page address sent a page's file by opening its path again after the check (affects 0.1.1).** A file (or
+  a folder of it) swapped for a link between the check and the send was followed, and a pipe put there hung a thread.
+  `/view` now opens the file it checked with `openPlainFile` (`real`: no link at its name, a plain file, and once open its
+  path still the one checked) and streams from that descriptor; ranges, 304s and HEAD close it.
+- **The run log's rotation followed a link at `log.jsonl` and moved or removed files without looking (affects 0.1.1).** A
+  `log.jsonl` that is a link was measured through it (and rotated away), and the files were removed and renamed by name
+  with no check between. The log is measured as the file at its own name; rotation looks at all its files first and
+  rotates only plain files, each removed or renamed (`removePlainFile`, `renamePlainFile`) just after it and its folder
+  are looked at again. Old cache entries, stale temporary files and old graph versions are removed the same way.
+- **More ops count what they make before they allocate it (affects 0.1.1).** `wind` counts the volume it writes at `dx`
+  up the column as well as its box (each at most 24 million cells; a fine `dx` under a coarse `dy` asked for some 400 GB),
+  and its layers and the volume's against the node's limits before the GPU is asked for. `cables` counts every cable's
+  nodes (and the frames it records, whatever `bakeFps` is) before it builds them, at most `GEO_LIMITS.builder`. `strands`
+  checks roots x nodes, `sdf` its volume and `smoke` its grid and the probes' record against the node's limits before
+  anything is made. `shallow` picks at most 100,000 substeps a frame (the most a person may give; the automatic choice had
+  no cap and could ask for billions), checks its layers against the node's limits, and waits for the GPU once 2,048
+  substeps are queued.
+- `cache --prune --stale` reads a project's copy of Daedala only from the folder it resolved: each of its files is opened
+  with `openPlainFile`'s check once open, so a folder of it swapped for a link while it is read is refused (affects 0.1.1,
+  where it was read as listed).
+- A process an MCP call started does only what the call may. Its command line (a bake script running `daedala`, or a
+  plugin's command running another) refuses what MCP refuses: `--allow-loose`, `--trust`, `--yes`, trusting or adding a
+  project or a plugin, `init`, `console` (`not_allowed`); `plugin show` there never looks at (runs) a plugin's code the
+  person has not trusted. A bake script started by `daedala bake` takes the root before any of its own code runs (the
+  preload loads the run context), so its code removing `DAEDALA_BOX` first changes nothing when it uses that copy of
+  Daedala; the MCP server's own process holds its root too (`lockBox`), outside any call's context.
+- The run's context is read as its own properties, in an object with no prototype: an own `__proto__` key given to
+  `withRunContext`, or `Object.prototype.box` set by code in the process, no longer lifts or widens the MCP root.
+- `writeFileExclusive` refuses a temporary file that has another name (a hard link made to it from elsewhere, which would
+  keep the data after the rename): before a byte goes in, and again after (the file is emptied and the write refused). It
+  removes its temporary file again only while that name still names the file it made, never a file of that name where a
+  swapped-in link leads. `fileIn` takes `real: true` for a folder a check already resolved: held to that, never resolved
+  again (one swapped for a link since is refused rather than followed).
+- The scans of `src/` cover more: raw writes are found as the code makes them (names imported from `node:fs` or
+  `node:fs/promises`, `fs.x` and `fs.promises.x`, a run-time import of `node:fs`; every call that writes, renames, removes,
+  copies, links or truncates) and allowed only for Daedala's home, its plugin store and its private temporary files; a
+  file read as a stream is read from the descriptor its check opened; every reader holds its path to its check (`real:
+  true`), and every `fileIn` says whether its folder was already checked.
 - No writer follows a link at its file's own name. The cache index (which `daedala cache --prune` writes for a project
   that is not trusted, through MCP too), the outputs record, graph snapshots, the run log, the cook's cache files,
   streamed caches, tracks, `machine.json`, render's picture (MCP's `--out` check included), export's file and the files
@@ -163,8 +226,8 @@ may change the stable interface described in the README, and a patch version (0.
   and the run log, git's pointer files, thumbnails, scene listings and the picture MCP's `render` sends back are read
   with `openPlainFile`'s check once open; the run log is added to only once its file is checked open, and rotated only
   while its folder is still the one checked. A test holds `src/` to it: every reader says whether it holds its path to
-  that check, and raw writes appear only where Daedala writes its own home, its plugin store, a private temporary file,
-  or the command line's own output where the person said.
+  that check, and raw writes appear only where Daedala writes its own home, its plugin store or a private temporary
+  file.
 - More ops count what they make before they allocate it: `snowcover` and `drift` count the wind's box before the GPU is
   asked for (at most 24 million cells, the wind op's own cap; its layers within the node's values); the `streets` walk
   checks its ground grid against the node's limits and counts its trips (at most `GEO_LIMITS.builder` with the draws

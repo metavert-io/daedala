@@ -83,14 +83,21 @@ Daedala runs on your machine with your permissions. Its security model, in plain
   root even when started elsewhere. Git's files outside the root (a `.git` file pointing elsewhere) are not read to show
   a branch. Every path a call names is checked where it really is, and the command then runs on that checked path, not on
   the text the call gave (so a link or a `..` in it cannot lead the command anywhere the check did not see); a path that
-  names a file to write (`--out`) must be inside the root, never the root itself. A process a call starts (a bake, a page
-  build or shot) is held to the same root, fixed when Daedala loads in it: what it imports or runs through Daedala (a
-  scene) must be inside the root and a trusted project's, and what it reads or writes through Daedala stays inside it.
-  The root only narrows there: nothing inside it can clear it or take one above it (a context of its own, or an MCP
-  server it starts), and the root kept is the folder it named when it was given, resolved then. What that process's own code does with the file system directly, or to its own environment before
-  Daedala loads in it (removing `DAEDALA_BOX`, say), is the project's code, which runs only once you have trusted the
-  project; no root holds it. What
-  Daedala reads and writes for a
+  names a file to write (`--out`) must be inside the root, never the root itself, and must name a file (not end in `/`,
+  `.` or `..`). The call's command line is read once, the way the command will read it, and run exactly as checked: each
+  checked path goes back at the word it came from. A plugin's command (`plugin run`) gets its own options and words as
+  given, read the same one way: its `--out`, `--dir` and `--daedala` are checked as paths (its `--out` may not be a link,
+  which the command could write through); what else it takes as a path, and what its code then does with the file system
+  itself, is that plugin's, which runs only once you have trusted it. A process a call starts (a bake, a page build or
+  shot) is held to the same root, fixed when Daedala loads in it: what it imports or runs through Daedala (a scene) must
+  be inside the root and a trusted project's, what it reads or writes through Daedala stays inside it, and its command
+  line (a script running `daedala`) does only what a call may (no `--allow-loose`, no trusting or adding, no look at a
+  plugin's code you have not trusted). The root only narrows there: nothing inside it can clear it or take one above it
+  (a context of its own, an inherited property, or an MCP server it starts), and the root kept is the folder it named
+  when it was given, resolved then. A bake script `daedala bake` starts takes the root before any of its own code runs.
+  What that process's own code does with the file system directly, or to its own environment before Daedala loads in it
+  (a script that imports another copy of Daedala, or a command that starts a process without the root), is the project's
+  code, which runs only once you have trusted the project; no root holds it. What Daedala reads and writes for a
   call stays inside the root too, links followed: the project's params file, its plugin lockfile and the plugins it names
   by a path or finds in a `node_modules` folder (one outside the root is not looked at, hashed or loaded), and everything
   in its `.daedala` folder (the cache, the log, graph snapshots, outputs.json). It runs only its actions (scenes,
@@ -139,7 +146,9 @@ same as running commands as you, so it is locked down by default:
   its fetches there are refused, and the browser keeps one origin from reading another's page.) Only trusted
   projects' pages are served; no page may be framed; the page address lists no
   projects and says nothing of their builds; a page's files are served only from its built folder (and data a bake wrote
-  in its public folder), checked on their real paths (no dot files, no links out). Pages of trusted projects share that
+  in its public folder), checked on their real paths (no dot files, no links out), and each is sent from the file opened
+  at the path checked (never opened by its name again: a link or a pipe put there since is not what is sent). Pages of
+  trusted projects share that
   one origin, so a page could read another trusted project's page that the same browser has opened; projects you have
   not trusted never get there.
 - **Server mode is opt-in.** `--listen 0.0.0.0` (or one of the machine's addresses) lets other machines reach it. Over
@@ -179,14 +188,26 @@ the folders a page never serves). A reader of a file a project or a caller chose
 files and its state: the params file, outputs.json, graph snapshots, the cache index, the run log) opens exactly the path
 it checked, never resolving it again, and makes sure once it is open that no link came onto that path since; the writers
 of the files ops and scripts make (models, pictures, caches, tracks) and of a project's state make the same sure of the
-temporary file they write, and the run log of the file it adds to. No writer follows a link at its file's own name: the
-file is named in its real folder, so the rename that writes it replaces a link there (the run log refuses one). Those checks are what holds against a process changing a project's folders while Daedala
-works in them: at most it makes a read or a write fail, or leaves an empty temporary file where a link it swapped in led.
+temporary file they write (which may have no other name: a hard link to it is refused, and one made while the data
+goes in gets the file emptied), and the run log of the file it adds to. No writer follows a link at its file's own name:
+the file is named in its real folder (in the folder a check already resolved, never resolved again), so the rename that
+writes it replaces a link there (the run log refuses one); and no folder Daedala makes and fills is a link (a project's
+`.daedala/graphs` and a graph's versions folder, the folders `daedala init`, `plugin new` and `daedala demo` write, and
+demo's own folder). The files a person asks for (`init`, `plugin new`, `demo`) are written the same way. What Daedala
+removes or renames among the files it keeps for a project (old cache entries, old graph versions, rotated logs) it removes
+or renames only as a plain file at its own name, in a folder still the one checked, looked at just before. Those checks
+are what holds against a process changing a project's folders while Daedala works in them: at most it makes a read or a
+write fail, leaves an empty temporary file where a link it swapped in led, or, in the moment between Daedala's look and a
+removal or a rename (Node has no `openat`), has a plain file of that very name removed or renamed where a link it swapped
+in leads.
 
 What a scene's settings ask an op to make is bounded the same way, so a param an agent sets through MCP cannot make a cook
 take the machine's memory or run without end: every setting is held to `SETTING_LIMITS` and its op's own range or shape
 when the graph is built; an op checks what it is about to allocate against the node's limits (`GEO_LIMITS`, or the cook's
-own, which no setting raises past) before it allocates it; and the loops settings drive are counted.
+own, which no setting raises past) before it allocates it; and the loops settings drive are counted. Counted is not
+short: within their ranges some settings still ask for a long run (a simulation's seconds at a fine step, many walkers
+for many steps, many iterations), which takes hours of the machine's time but no more of its memory; a budget for that
+work is still to come.
 
 What Daedala keeps for a project, and the files it reads from one on its own account, go through one check that looks at
 where each really is (links followed) before it is opened: the project's `daedala.json` and `package.json` (and a
@@ -232,6 +253,14 @@ A cache file that is itself a link is never read.
   where it leads. A trusted project's `.daedala` (or `.daedala/cache`) linked to another disk keeps working outside MCP.
   A `daedala.json` or `package.json` that is a link out of its project is not read (a link inside the project still
   is), nor is a `plugins/` folder that leads out of it; put the file or folder in the project.
+- **Links where Daedala writes.** A project's `.daedala/graphs` that is a link gets no graph snapshots (make it a plain
+  folder; a trusted project's `.daedala` linked to another disk still works). `daedala demo` refuses a folder that is a
+  link (name the folder it leads to). Through MCP, a plugin command's `--out` that is a link is refused, and `render`'s
+  `--out` must end in a file's name. A run log, or one of its rotated files, that is a link stops logging until it is
+  deleted.
+- **Inside an MCP root, the command line does what an MCP call may.** A bake script (or a page build) started through MCP
+  that runs `daedala` with `--allow-loose`, `--trust` or `--yes`, or to trust or add a project or a plugin, make a project
+  or start the console, is refused (`not_allowed`); run those in your own terminal.
 
 ## Supply chain
 

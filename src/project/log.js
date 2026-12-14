@@ -21,7 +21,7 @@
 import { existsSync, mkdirSync, renameSync, rmSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 import { runBox, runContext } from './context.js';
-import { appendPlainFile, readPlainFile, readPlainRange, realish, statePath, statePathOrNull, stateRootOf } from './confine.js';
+import { appendPlainFile, fileIn, readPlainFile, readPlainRange, realish, statePath, statePathOrNull, stateRootOf } from './confine.js';
 
 export const LOG = 'log.jsonl';
 const KEEP = 3;
@@ -50,16 +50,16 @@ class Writer {
     // are dropped (the log is a record, never part of a cook)
     let dir, file;
     const opts = { box: this.box, root: this.root };
-    try { dir = statePath(this.dir, 'The run log\'s folder', opts); mkdirSync(dir, { recursive: true }); file = statePath(this.file, LOGFILE, opts); } catch (e) {
+    try { dir = statePath(this.dir, 'The run log\'s folder', opts); mkdirSync(dir, { recursive: true }); file = fileIn(dir, LOG, { what: LOGFILE, ...(this.box !== undefined ? { box: this.box } : {}) }); } catch (e) {
       if (process.env.DAEDALA_LOG_DEBUG) process.stderr.write(`daedala: run log not written for ${this.dir}: ${e.message}\n`);
       return;
     }
     try {
       let size = 0;
       try { size = statSync(file).size; } catch { /* new */ }
-      if (size && size + text.length > maxBytes()) { rotate(dir); file = statePath(this.file, LOGFILE, opts); }
-      // where statePath put it (a link there, dangling or not, was followed and checked), and never through a link or into a
-      // pipe swapped in since, nor once a link came onto its folders: appendPlainFile real
+      if (size && size + text.length > maxBytes()) { rotate(dir); file = fileIn(dir, LOG, { what: LOGFILE, ...(this.box !== undefined ? { box: this.box } : {}) }); }
+      // in the folder statePath put it in, at its own name (fileIn: a link there is never followed, O_NOFOLLOW refuses it),
+      // never into a pipe, nor once a link came onto its folders: appendPlainFile real
       appendPlainFile(file, text, { code: 'bad_log', what: LOGFILE, real: true });
     } catch (e) {
       this.broken = true;

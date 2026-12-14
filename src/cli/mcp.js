@@ -23,7 +23,7 @@ import { resolveProjectDir } from '../project/registry.js';
 import { findRoot } from '../plugins/load.js';
 import { parseSource } from '../plugins/sources.js';
 import { DaedalaError } from '../errors.js';
-import { isInside, isStrictlyInside, readPlainFile, realish } from '../project/confine.js';
+import { inRealFolder, isInside, isStrictlyInside, readPlainFile, realish } from '../project/confine.js';
 import { runBox } from '../project/context.js';
 
 export const ACTIONS = ['graph', 'cook', 'inspect', 'render', 'test', 'project', 'bake', 'log', 'cache', 'history', 'outputs', 'params', 'profile', 'plugin', 'catalog'];
@@ -125,6 +125,8 @@ function checkPaths(a, argv, root, cwd, word, opt) {
   }
   // (the path as given, from the working folder, its `..` taken where the walk really is: never cut out of the text first)
   const here = p => { const s = String(p); return realish(isAbsolute(s) ? s : `${cwd}${sep}${s}`); };
+  // (a path that ends in no file's name, `.` or `..`, is followed all the way: it names a folder, never a file inside)
+  const hereFile = p => { const s = String(p); try { return inRealFolder(isAbsolute(s) ? s : `${cwd}${sep}${s}`); } catch { return here(p); } };
   const pos = (w, real) => { if (!word.has(w)) word.set(w, real); return real; };
   const val = (v, real) => { opt.set(v, real); return real; };
   // a project, by folder or registered name: where the command will work
@@ -139,7 +141,9 @@ function checkPaths(a, argv, root, cwd, word, opt) {
     for (const k of PATH_OPTS) {
       const v = c.opts?.[k];
       if (typeof v !== 'string') continue;
-      const p = val(v, k === 'project' ? projectAt(v) : here(v));
+      // (render's --out names a file: its folders where they really are, its own name never followed, as render then
+      // writes it, replacing a link there; any other value is followed all the way, the way whatever uses it would)
+      const p = val(v, k === 'project' ? projectAt(v) : k === 'out' && c.cmd === 'render' ? hereFile(v) : here(v));
       // (--out names a file: strictly inside, never the root itself, which the file written beside it would leave)
       if (!(k === 'out' ? isStrictlyInside : inside)(root, p)) return outside(k === 'project' ? 'The project' : `--${k}`, p, root);
     }
@@ -218,7 +222,7 @@ export async function serve({ root: given } = {}) {
   const root = mcpRoot(given);
   // a server started inside another's root (by a process an MCP call started) works inside it: never with a root above it
   const active = runBox();
-  if (active && !isInside(realish(active), root)) throw new DaedalaError('outside_root', `--root ${root} is outside the MCP server's root this process runs in (${active}), so no server starts there.`, { hint: 'Give a --root inside it.' });
+  if (active && !isInside(active, root)) throw new DaedalaError('outside_root', `--root ${root} is outside the MCP server's root this process runs in (${active}), so no server starts there.`, { hint: 'Give a --root inside it.' });
   // every process a call starts carries the root (context.js boxEnv reads it back): a bake script, a page build and what
   // they run in turn are held to it as the call itself is
   process.env.DAEDALA_BOX = root;

@@ -9,7 +9,8 @@
 //           (CLAUDECODE=1: claude-code; Codex, Gemini CLI and Cursor set their own markers), else none.
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { randomBytes } from 'node:crypto';
-import { dirname, join } from 'node:path';
+import { realpathSync } from 'node:fs';
+import { dirname, join, resolve, sep } from 'node:path';
 import { findProjectRoot } from './manifest.js';
 import { DaedalaError } from '../errors.js';
 import { isInside, realish } from './confine.js';
@@ -51,7 +52,15 @@ export const declaredSource = () => (als.getStore() ?? {}).source ?? null;
 // for the processes it starts). What such code does with node:fs itself, not through Daedala, no root holds: the
 // project's code runs only once the project is trusted.
 export const BOX_ENV = 'DAEDALA_BOX';
-const ENV_BOX = process.env[BOX_ENV] ? String(process.env[BOX_ENV]) : null;
+// (resolved once, here: where it really is, by the native realpath (a folder that is there names itself as the file system
+// does). One that cannot be resolved, a loop of links or a folder that is gone, is a root nothing is inside: whatever asks
+// is refused, never let out.)
+const UNRESOLVED = `${sep}\0daedala: the MCP root could not be resolved`;
+const ENV_BOX = (() => {
+  const v = process.env[BOX_ENV];
+  if (!v) return null;
+  try { return realpathSync.native(resolve(String(v))); } catch { return UNRESOLVED; }
+})();
 export const runBox = () => (als.getStore() ?? {}).box ?? ENV_BOX;
 // What a child process's environment carries for the run's MCP root (none outside one): spread into spawn's env.
 export const boxEnv = () => { const b = runBox(); return b ? { [BOX_ENV]: String(b) } : {}; };
@@ -62,12 +71,19 @@ export function withAllowLoose(fn) { return als.run({ ...(als.getStore() ?? {}),
 // Run fn with this context (source, command, agent; a fresh run id unless one is given). Nested calls inherit. The MCP
 // root only ever narrows: inside one (a call's, or the process's DAEDALA_BOX), a context that gives none (or an empty one)
 // keeps it, and one that gives another must give a folder inside it, else 'outside_root'.
+// The root given is read once (its own property), made a string once and resolved once (realish), and that resolved path
+// is what the run keeps: nothing it was given (a getter, a toString, a relative path, a link) is looked at again.
 export function withRunContext(over, fn) {
-  const parent = als.getStore() ?? {}, active = parent.box ?? ENV_BOX, next = { ...parent, run: newRunId(), ...over };
-  if (active) {
-    if (!over?.box) next.box = active;
-    else if (!isInside(realish(active), realish(over.box))) throw new DaedalaError('outside_root', `${over.box} is outside this MCP server's root (${active}), so nothing runs with it as its root.`, { hint: 'Inside an MCP call (and in the processes it starts) the root only narrows: give a folder inside it.' });
+  const parent = als.getStore() ?? {}, active = parent.box ?? ENV_BOX, next = { ...parent, run: newRunId() };
+  const given = over && Object.hasOwn(over, 'box') ? over.box : undefined;
+  if (over) for (const k of Object.keys(over)) if (k !== 'box') next[k] = over[k];
+  let box = active ?? null;
+  if (given !== undefined && given !== null && given !== '' && given !== false) {
+    const named = String(given), at = realish(named);
+    if (active && !isInside(active, at)) throw new DaedalaError('outside_root', `${named} is outside this MCP server's root (${active}), so nothing runs with it as its root.`, { hint: 'Inside an MCP call (and in the processes it starts) the root only narrows: give a folder inside it.' });
+    box = at;
   }
+  if (box) next.box = box; else delete next.box;
   return als.run(next, fn);
 }
 

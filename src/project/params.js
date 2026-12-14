@@ -5,11 +5,11 @@
 // reaches the cache keys through the settings it feeds; a value captured by a code op's function is not in its key, so
 // pass it through that op's params setting.
 import { lstatSync, statSync } from 'node:fs';
-import { dirname, relative, resolve, sep } from 'node:path';
+import { basename, dirname, relative, resolve, sep } from 'node:path';
 import { createHash } from 'node:crypto';
 import { DaedalaError } from '../errors.js';
 import { DEFAULTS, findProjectRoot, readManifest } from './manifest.js';
-import { confine, inRealFolder, isInside, isStrictlyInside, readPlainFile, realish } from './confine.js';
+import { confine, fileIn, inRealFolder, isInside, isStrictlyInside, readPlainFile, realish } from './confine.js';
 import { writeFileExclusive } from '../cache/writer.js';
 import { runBox } from './context.js';
 
@@ -95,7 +95,7 @@ export function writeParams(file, changes, remove = []) {
   const cur = readParamsFile(file), next = { ...cur, ...changes };
   for (const k of remove) delete next[k];
   const sorted = Object.fromEntries(Object.keys(next).sort().map(k => [k, next[k]]));
-  writeFileExclusive(file, JSON.stringify(sorted, null, 2) + '\n', { real: true });
+  writeFileExclusive(fileIn(dirname(file), basename(file), { what: 'The params file' }), JSON.stringify(sorted, null, 2) + '\n', { real: true });
   fileCache.delete(file);
   return sorted;
 }

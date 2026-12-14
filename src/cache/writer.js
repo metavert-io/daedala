@@ -12,7 +12,7 @@ import { dirname, join } from 'node:path';
 import { randomBytes } from 'node:crypto';
 import { gzipSync } from 'node:zlib';
 import { FORMAT, VERSION, encodePoints, encodeVolume } from './format.js';
-import { confine, realish } from '../project/confine.js';
+import { confine, fileIn, realish } from '../project/confine.js';
 import { DaedalaError } from '../errors.js';
 
 // Write a file by an exclusive temporary file next to it and a rename: whatever stood at the path (a link, a pipe, a device,
@@ -50,7 +50,7 @@ export function createCacheWriter(dir, o) {
     if (!pending.length) return;
     const k = chunks.length, file = `c${String(k).padStart(5, '0')}.bin.gz`, raw = Buffer.concat(pending.map(p => Buffer.from(p.bytes.buffer, p.bytes.byteOffset, p.bytes.byteLength)));
     const gz = gzipSync(raw, { level: 6 });
-    writeFileExclusive(join(dir, file), gz, { real: true });
+    writeFileExclusive(fileIn(dir, file, { what: 'A cache chunk' }), gz, { real: true });
     let off = 0;
     for (const p of pending) { frameIndex.push({ chunk: k, offset: off, bytes: p.bytes.byteLength, ...p.meta }); off += p.bytes.byteLength; }
     chunks.push({ file, first: frameIndex.length - pending.length, count: pending.length, bytes: gz.length });
@@ -72,7 +72,7 @@ export function createCacheWriter(dir, o) {
       flush();
       const manifest = { format: FORMAT, version: VERSION, kind: o.kind, fps: o.fps, frames: frameIndex.length, chunks, frameIndex, bytes: total, ...(o.meta ? { meta: o.meta } : {}),
         ...(o.kind === 'volume' ? { dims: o.dims, origin: o.origin, dx: o.dx, bits: o.bits ?? 8 } : { box: o.box, maxCount, attributes: attrs, velocity: o.velocity !== false }) };
-      writeFileExclusive(join(dir, 'cache.json'), JSON.stringify(manifest), { real: true });
+      writeFileExclusive(fileIn(dir, 'cache.json', { what: 'The cache manifest' }), JSON.stringify(manifest), { real: true });
       return manifest;
     },
   };

@@ -12,7 +12,7 @@ import { registry } from '../ops/index.js';
 import { getGpu, gpuErrorCount } from '../host/gpu.js';
 import { findProjectRoot } from '../project/manifest.js';
 import { startCook } from '../project/track.js';
-import { confine, openPlainFile, realish, statePath } from '../project/confine.js';
+import { confine, fileIn, openPlainFile, realish, statePath } from '../project/confine.js';
 import { runBox } from '../project/context.js';
 import { writeFileExclusive } from '../cache/writer.js';
 import { DGEO_LIMITS, dgeoHeader, dgeoHeaderLength, dgeoHeaderScan, dgeoShape } from '../geo/geometry.js';
@@ -127,7 +127,7 @@ async function cookNodes(graph, { force, keepGoing, log, cacheDir, targets, trac
             mkdirSync(cacheDir, { recursive: true });
             // (by an exclusive temporary file and a rename, the folder checked again as it is written: it is the real
             // path statePath or realish gave)
-            writeFileExclusive(file, buf, { real: true });
+            writeFileExclusive(fileIn(cacheDir, `${key}.dgeo`, { what: 'A cache file' }), buf, { real: true });
           }
           memoBytes.set(key, bytes = buf.length);
         }

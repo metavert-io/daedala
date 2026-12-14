@@ -16,7 +16,7 @@ import { thumbnailInfo } from '../project/thumbnail.js';
 import { addProject, removeProject, listProjects, discoverProjects, resolveProjectDir, tidyRegistry } from '../project/registry.js';
 import { showProject } from '../project/show.js';
 import { declaredSource, runBox, withAllowLoose, withRunContext } from '../project/context.js';
-import { confine, isInside, isStrictlyInside, readJsonInOrNull, readPlainRange, realish } from '../project/confine.js';
+import { confine, fileIn, isInside, isStrictlyInside, readJsonInOrNull, readPlainRange, realish } from '../project/confine.js';
 import { writeFileExclusive } from '../cache/writer.js';
 import { readLog, followLog, formatEvent, parseSince, flushLogs } from '../project/log.js';
 import { runBake } from '../project/bake.js';
@@ -232,7 +232,7 @@ async function command(args) {
       mkdirSync(dirname(file), { recursive: true });
       // written beside it and renamed over it (a link already at that name is replaced, never written through; a failed
       // rename leaves no temporary file), the folder checked again as it is written (real: the path realish gave)
-      writeFileExclusive(file, img.png, { real: true });
+      writeFileExclusive(fileIn(dirname(file), basename(file), { what: 'The picture' }), img.png, { real: true });
       out(args, { ok: true, file, width: img.width, height: img.height, views: img.views, color: img.range }, `${file}${img.range ? `  (${img.range.attrib} ${img.range.of}: ${img.range.min.toPrecision(4)} .. ${img.range.max.toPrecision(4)})` : ''}`);
       return 0;
     }

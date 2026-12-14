@@ -13,6 +13,7 @@ import { createCloth } from '../solvers/cloth.js';
 import { writeTracks } from '../tracks/writer.js';
 import { createCacheWriter, writeFileExclusive } from '../cache/writer.js';
 import { opOutDir, isSafeSegment } from '../project/outdir.js';
+import { fileIn } from '../project/confine.js';
 import { confine } from '../project/confine.js';
 import { Geometry } from '../geo/geometry.js';
 import { fail } from '../errors.js';
@@ -424,7 +425,7 @@ const machineOp = {
         fuses: report.fuses, hits: M.hits, events: M.events, report,
       };
       // (out is the real folder; whatever stands at machine.json, a link included, is replaced by the rename, not followed)
-      writeFileExclusive(join(out, 'machine.json'), JSON.stringify(doc), { real: true });
+      writeFileExclusive(fileIn(out, 'machine.json', { what: 'machine.json' }), JSON.stringify(doc), { real: true });
       ctx.output?.(join(out, 'machine.json')); ctx.output?.(join(out, 'tracks', 'tracks.json'));
       report.out = { dir: out, tracks: tm.stored, parts: tm.parts.length };
     }

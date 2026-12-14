@@ -13,11 +13,12 @@
 // of its path (project/outdir.js opFile), and written by an exclusive temporary file and a rename at the real path that
 // check returned (cache/writer.js writeFileExclusive): never through a link, a pipe or a device standing at its name.
 import { mkdirSync } from 'node:fs';
-import { dirname } from 'node:path';
+import { basename, dirname } from 'node:path';
 import { mergeAll } from './modify.js';
 import { fail } from '../errors.js';
 import { writeFileExclusive } from '../cache/writer.js';
-import { opFile } from '../project/outdir.js';
+import { opWriteFile } from '../project/outdir.js';
+import { fileIn } from '../project/confine.js';
 import * as SH from './shapes.js';
 
 const pad4 = (b, fill = 0) => Buffer.concat([b, Buffer.alloc((4 - (b.length % 4)) % 4, fill)]);
@@ -147,7 +148,7 @@ export class GltfWriter {
     return Buffer.concat([head, c0, js, c1, bin]);
   }
   // (file: a path its caller has confined: the real path opFile returned, checked again as it is written: real)
-  write(file) { mkdirSync(dirname(file), { recursive: true }); const out = this.bytes(); writeFileExclusive(file, out, { real: true }); return out.length; }
+  write(file) { mkdirSync(dirname(file), { recursive: true }); const out = this.bytes(); writeFileExclusive(fileIn(dirname(file), basename(file), { what: 'The export file' }), out, { real: true }); return out.length; }
 }
 
 // one glTF file from a list of primitives, one node each: { mode (0 points, 1 lines, 4 triangles), attributes: { NAME: { data: Float32Array, size } }, indices?: Uint32Array, name }
@@ -523,7 +524,7 @@ const exportOp = {
   cook(ctx, inputs, s) {
     if (!s.file.endsWith('.glb')) ctx.fail('setting_range', `export writes .glb files; got ${s.file}.`);
     // (inside the scene's project, links followed, and through MCP inside the server's root: the real path, written by rename)
-    const { file } = opFile(ctx, s.file, 'The export file');
+    const { file } = opWriteFile(ctx, s.file, 'The export file');
     let g = inputs[0];
     if (inputs.length > 1) {
       g = mergeAll(inputs, ctx);

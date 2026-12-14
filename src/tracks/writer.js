@@ -9,7 +9,7 @@ import { join } from 'node:path';
 import { gzipSync } from 'node:zlib';
 import { TRACKS_FORMAT, TRACKS_VERSION, TRACKS_LIMITS, movingSpan, encodeRigid, encodePointFrames } from './format.js';
 import { writeFileExclusive } from '../cache/writer.js';
-import { confine, readFileIn } from '../project/confine.js';
+import { confine, fileIn, readFileIn } from '../project/confine.js';
 import { loadTracks } from './player.js';
 
 export function writeTracks(dir, { fps, frames, parts = [], points = [], meta = undefined }, { root = dir } = {}) {
@@ -36,9 +36,9 @@ export function writeTracks(dir, { fps, frames, parts = [], points = [], meta = 
   });
   const raw = Buffer.concat(blobs.map(b => Buffer.from(b.buffer, b.byteOffset, b.byteLength)));
   const gz = gzipSync(raw, { level: 6 });
-  writeFileExclusive(join(dir, 'tracks.bin'), gz, { real: true });
+  writeFileExclusive(fileIn(dir, 'tracks.bin', { what: 'The tracks' }), gz, { real: true });
   const manifest = { format: TRACKS_FORMAT, version: TRACKS_VERSION, fps, frames, file: 'tracks.bin', bytes: raw.length, stored: gz.length, parts: outParts, points: outPoints, ...(meta ? { meta } : {}) };
-  writeFileExclusive(join(dir, 'tracks.json'), JSON.stringify(manifest), { real: true });
+  writeFileExclusive(fileIn(dir, 'tracks.json', { what: 'The tracks manifest' }), JSON.stringify(manifest), { real: true });
   return manifest;
 }
 

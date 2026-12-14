@@ -11,8 +11,8 @@
 // The cache folder and the index are used only where they stay in their project (confine.js): a cache folder or index that
 // leads out of it, through a link, is neither listed, written nor pruned (a DaedalaError).
 import { existsSync, lstatSync, readdirSync, rmSync, statSync, mkdirSync } from 'node:fs';
-import { join, dirname } from 'node:path';
-import { readPlainFile, statePath, statePathOrNull, stateRootOf } from './confine.js';
+import { basename, join, dirname } from 'node:path';
+import { fileIn, readPlainFile, statePath, statePathOrNull, stateRootOf } from './confine.js';
 import { writeFileExclusive } from '../cache/writer.js';
 
 const TOUCH_EVERY = 10 * 60 * 1000;
@@ -49,9 +49,11 @@ export function readIndex(file) {
 }
 function writeIndex(file, idx) {
   const root = rootOfIndex(file);
-  mkdirSync(statePath(dirname(file), 'The cache index\'s folder', { root }), { recursive: true });
-  // (the real path statePath returned, written by an exclusive temporary file checked once made, and a rename)
-  writeFileExclusive(statePath(file, 'The cache index', { root }), JSON.stringify(idx), { real: true });
+  const dir = statePath(dirname(file), 'The cache index\'s folder', { root });
+  mkdirSync(dir, { recursive: true });
+  // (in the folder statePath returned, at its own name, never followed: a link there is replaced by the rename that writes
+  // it, never written through; written by an exclusive temporary file checked once made)
+  writeFileExclusive(fileIn(dir, basename(file), { what: 'The cache index' }), JSON.stringify(idx), { real: true });
 }
 
 // Collects one cook's changes; flush() merges them into the file.

@@ -12,8 +12,8 @@
 // scriptFile is for the writers a program calls itself (writeImage, writeVat, writeImpostor): a program that imports Daedala
 // chooses its own paths, so the path is used as given, except inside an MCP call, where it must stay inside the server's
 // root like everything else Daedala writes for an agent.
-import { dirname, isAbsolute, resolve, sep } from 'node:path';
-import { confine } from './confine.js';
+import { basename, dirname, isAbsolute, resolve, sep } from 'node:path';
+import { confine, fileIn, inRealFolder } from './confine.js';
 import { runBox } from './context.js';
 import { findProjectRoot } from './manifest.js';
 
@@ -31,9 +31,23 @@ export function opFile(ctx, path, what = 'The file') {
   const { base, root } = opBase(ctx), p = String(path), abs = isAbsolute(p) ? p : `${resolve(base)}${sep}${p}`;
   return { root, file: confine(root, abs, { what, strict: true }) };
 }
+// opFile for a file an op writes (export's .glb): checked the same way (where it leads, a link at its name included, must
+// stay inside), then named in its folder where that really is with its own name never followed, so the rename that writes
+// it replaces a link there (one that stays inside) rather than writing through it (confine.js inRealFolder, fileIn).
+export function opWriteFile(ctx, path, what = 'The file') {
+  const { root } = opFile(ctx, path, what), { base } = opBase(ctx), p = String(path), abs = isAbsolute(p) ? p : `${resolve(base)}${sep}${p}`;
+  const at = inRealFolder(abs);
+  confine(root, dirname(at), { what });
+  return { root, file: fileIn(dirname(at), basename(at), { what }) };
+}
+// (a file written: inside an MCP call checked as opWriteFile checks it, against the server's root)
 export function scriptFile(file, what = 'The file') {
   const box = runBox(), p = String(file);
-  return box ? confine(box, isAbsolute(p) ? p : `${process.cwd()}${sep}${p}`, { what, box, strict: true }) : p;
+  if (!box) return p;
+  const abs = isAbsolute(p) ? p : `${process.cwd()}${sep}${p}`;
+  confine(box, abs, { what, box, strict: true });
+  const at = inRealFolder(abs);
+  return fileIn(dirname(at), basename(at), { what, box });
 }
 // Did scriptFile confine the paths it returns (through MCP)? They are real paths then, which the writers check again as
 // they write (cache/writer.js writeFileExclusive real); a program's own paths are used as it gave them.

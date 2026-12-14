@@ -420,7 +420,7 @@ export function teddybear(m, rnd, { height = 1.3, lod = 0 }) {
 // chain-fruit cholla (Cylindropuntia fulgida): a little tree 2 to 3.5 m; a scaly dark trunk; branches of longer, greener joints
 // with fewer spines; chains of green fruit hanging from the branch ends, a fruit growing from last year's fruit
 export function chainfruit(m, rnd, { height = 2.6, lod = 0 }) {
-  const H = height, tone = rnd.u(0, 1), trunkL = H * rnd.u(0.22, 0.32), rT = rnd.u(0.06, 0.09);
+  const H = height, tone = rnd.u(0, 1), trunkL = H * rnd.u(0.22, 0.32), rT = rnd.u(0.06, 0.09), from = m.n;
   const top = joint(m, rnd, [0, -0.05, 0], unit([rnd.n(0, 0.06), 1, rnd.n(0, 0.06)]), trunkL, rT, { lod, tone, spines: 2, spineLen: [0.008, 0.014], dead: true, fuzz: 0.006, sway: 0 });
   const tips = [];
   const grow = (p, d, depth, al) => {
@@ -451,6 +451,10 @@ export function chainfruit(m, rnd, { height = 2.6, lod = 0 }) {
     };
     chain(p, d, n, t.al);
   }
+  // the little tree stands its height (its crown's spread follows)
+  let topY = 0; for (let i = from; i < m.n; i++) topY = Math.max(topY, m.P[i * 3 + 1]);
+  const k = clamp(H / Math.max(0.3, topY), 0.7, 1.8);
+  m.transform([[k, 0, 0], [0, k, 0], [0, 0, k]], [0, 0, 0], from);
   return { height: H, tips: tips.length };
 }
 

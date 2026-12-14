@@ -981,7 +981,7 @@ export function mesquiteSpray(geo, rnd, cw, ch, v, rich = 0) {
     for (let q = 0; q < pairs; q++) for (const side of [-1, 1]) {
       const ph = th + side * rnd.uniform(0.18, 0.4) * (q ? 2.2 : 1), Lpin = rnd.uniform(5, 8) * k * 1.6 * (q ? 0.8 : 1), R = walk(rnd, f, ph, Lpin, 12, side * rnd.uniform(-0.15, 0.25), 0.02);
       desertTwig(geo, R, 0.035, 0.018, { sides: 4, shade: 0.6 });
-      for (let j = 1; j < R.length; j++) for (const sp of [-1, 1]) desertBlade(geo, rnd, R[j], ph + sp * rnd.uniform(1.0, 1.35), rnd.uniform(-0.1, 0.4), 0.62 * k * 1.6 * (1 - 0.3 * j / R.length), 0.2 * k * 1.6, lid, { nu: 5, shade: 0.7 + rnd.uniform(-0.03, 0.03), outline: x => Math.sin(Math.PI * Math.min(1, x * 1.05)) ** 0.5 });
+      for (let j = 1; j < R.length; j++) for (const sp of [-1, 1]) desertBlade(geo, rnd, R[j], ph + sp * rnd.uniform(1.0, 1.35), rnd.uniform(-0.1, 0.4), 0.66 * k * 1.6 * (1 - 0.3 * j / R.length), 0.27 * k * 1.6, lid, { nu: 5, shade: 0.7 + rnd.uniform(-0.03, 0.03), outline: x => Math.sin(Math.PI * Math.min(1, x * 1.05)) ** 0.5 });
     }
   };
   const nl = 2 + (v % 2) + (rich > 0 ? 1 : 0);

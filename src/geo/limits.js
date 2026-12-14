@@ -53,6 +53,7 @@ export const WORK_LIMITS = Object.freeze({
   strandsRecord: 2 ** 32,   // strands' record: its search's terms (half the frames x frequencies) + frames read x 32,768
   smokeProbes: 2 ** 32,     // smoke's probes: their search's terms, probes x half the frames x frequencies
   smoke: 7e11,              // smoke: cell passes, max(cells, 65,536) x frames x substeps x (iterations + 32)
+  liquid: 8e11,             // liquid: cell passes, (max(cells, 131,072) x (iterations + 16) + particles x 4) x frames x substeps...
 });
 // The most the cook's own limits.work may multiply them by
 export const WORK_CEILING = 64;

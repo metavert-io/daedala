@@ -27,7 +27,8 @@
 // -> { step(dt, substeps), fill(spec), emit(spec), setBodies(list), readBodyForces(), readback(), readGrid(), stats(),
 //      velocityNode(p), densityNode(p), buffers, U, hooks, tsl helpers for coupling (spawn, kill, cell, face, particleId) }
 //   (refused before anything is allocated: more particles or faces than one storage buffer of the device holds)
-// liquidCapacity(device) -> { particles, faces, bytes }: the most one liquid may hold on that device
+// liquidCapacity(device) -> { particles, faces, whitewater, bytes }: the most one liquid may hold on that device
+// liquidValues({ particles, nx, ny, nz, whitewater }): the numbers it holds in all, one copy of each buffer
 import * as THREE from 'three/webgpu';
 import {
   Fn, If, Loop, float, int, vec2, vec3, vec4, ivec3, instancedArray, instanceIndex, uniform, uniformArray, atomicAdd, atomicSub, atomicLoad,
@@ -47,19 +48,23 @@ const AIR = 0, LIQUID = 1, SOLID = 2;
 
 // What one liquid may hold on a device (its limits; WebGPU's defaults when there is none yet): every buffer within what one
 // storage binding and one buffer may hold (maxStorageBufferBindingSize, maxBufferSize: 128 and 256 MiB unless the device
-// asked for more). The largest are the particles' affine vectors (three vec4s a particle, 48 bytes) and the faces' velocities
-// (a vec4 a face, 16 bytes; about three faces a cell). createLiquid refuses more before it allocates anything.
+// asked for more). The largest are the particles' affine vectors (three vec4s a particle, 48 bytes), the faces' velocities
+// (a vec4 a face, 16 bytes; about three faces a cell) and whitewater's positions and velocities (a vec4 each of its pool,
+// liquid-whitewater.js). createLiquid refuses more particles or faces before it allocates anything; the liquid op refuses
+// a whitewater pool past it.
 export function liquidCapacity(device) {
   const L = device?.limits ?? {}, B = Math.min(L.maxStorageBufferBindingSize ?? 2 ** 27, L.maxBufferSize ?? 2 ** 28);
-  return { particles: Math.floor(B / 48), faces: Math.floor(B / 16), bytes: B };
+  return { particles: Math.floor(B / 48), faces: Math.floor(B / 16), whitewater: Math.floor(B / 16), bytes: B };
 }
 
-// The numbers one liquid holds in all (each once on the CPU and once on the GPU): 21 a particle (position, velocity, the
-// affine vectors, the free list), about 14 a face (velocities, sums) and 24 a cell (density, type, solid, pressure, the
-// multigrid's levels). One buffer within the device's limit is not enough on a device that allows large ones.
-export function liquidValues({ particles, nx, ny, nz }) {
+// The numbers one liquid holds in all, one copy of each buffer (each is held once on the GPU and once more in the array
+// three.js keeps of it: the liquid op counts both, liquidMemory): 21 a particle (position, velocity, the affine vectors, the
+// free list), about 14 a face (velocities, sums) and 24 a cell (density, type, solid, pressure, the multigrid's levels), and
+// 11 a particle of whitewater's pool when there is one (position and velocity, kind, size, and the merging's gas:
+// particles.js). One buffer within the device's limit is not enough on a device that allows large ones.
+export function liquidValues({ particles, nx, ny, nz, whitewater = 0 }) {
   const NC = nx * ny * nz, NF = (nx + 1) * ny * nz + nx * (ny + 1) * nz + nx * ny * (nz + 1);
-  return particles * 21 + NF * 14 + NC * 24;
+  return particles * 21 + NF * 14 + NC * 24 + whitewater * 11;
 }
 
 export function createLiquid(renderer, o) {

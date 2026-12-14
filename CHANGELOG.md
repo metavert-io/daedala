@@ -15,6 +15,21 @@ may change the stable interface described in the README, and a patch version (0.
   the Milky Way in galactic coordinates (the bulge, the star clouds, the Great Rift and the Ophiuchus dark clouds, the
   dust's reddening, the brightest nebulae), all in cd/m^2 for one exposure with a twilight sky; optional constellation
   figures. CPU helpers: `altAz`, `galactic`, `equatorialToWorld`, `airmass`, `bvToKelvin`, `kelvinToRgb`, `findStar`.
+- `desertplant`: the plants of an upland desert of the American Southwest, modelled whole by species, at three levels of
+  detail from one structure per seed: saguaro (pleated ribs, an areole every 2.5 cm along each crest with its spines, arms
+  by age, a corky foot, woodpecker cavities with their callused rims), teddy-bear and chain-fruit cholla (joints of
+  tubercles; dense straw-gold spines, or a soft shell of them further off; fallen joints; hanging chains of fruit), prickly
+  pear (pads on pads, areoles on a lattice, purple fruit), ocotillo (canes, spines, leaves after rain), barrel cactus
+  (deep ribs, hooked red-tan spines, leaning south-south-west, yellow fruit), palo verde, mesquite (with bean pods),
+  creosote bush and brittlebush (branching axes, pipe-model radii, leaves as cards). Points carry part, mat, along,
+  crest, tone, uv, kind and sway for a page's shading and wind. The builder itself is `daedala/desert` (browser-safe), so a
+  page builds the same plants in workers.
+- `desertscatter` and `daedala/solvers/desertscatter`: desert plants placed the way they grow: dart throwing with
+  variable radii, species by species, kept by habitat (water, rock, a wash's bed, slope) and by competition between their
+  roots (creosote bush's regular spacing), young saguaros under nurse trees, teddy-bear cholla in patches;
+  `nearestNeighbour` gives Clark and Evans' ratio.
+- `twig` presets `creosote`, `paloverde`, `mesquite`, `brittlebush`, `ocotillo`: the desert sprays, one 20 cm cell each,
+  drawn at the scale their cards show them (the desertplant op's atlas).
 
 ## [0.1.1] - 2026-12-13
 

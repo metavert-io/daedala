@@ -116,6 +116,8 @@
     "./solvers/climate": "./src/solvers/climate.js",
     "./solvers/hydrology": "./src/solvers/hydrology.js",
     "./solvers/ecoscatter": "./src/solvers/ecoscatter.js",
+    "./solvers/desertscatter": "./src/solvers/desertscatter.js",
+    "./desert": "./src/geo/desert.js",
     "./cache": "./src/cache/player.js",
     "./cache/writer": "./src/cache/writer.js",
     "./cache/format": "./src/cache/format.js"

@@ -395,6 +395,17 @@ with `daedala guide 5`). This skill is the short version; where they differ, the
   twilight sky, fade the stars in with `U.gain`; `U.mw` 1.5 to 3 gives a photograph's Milky Way. It draws additively
   after the opaque scene (the ground hides it) at `radius`, inside the camera's far plane. `starAt('Vega')` gives a
   star's altitude and azimuth now; `altAz(raH, decDeg, lat, lst)` the same for any place.
+- **Desert plants:** `desertplant` (`preset`: saguaro, teddybear, chainfruit, pricklypear, ocotillo, barrel, paloverde,
+  mesquite, creosote, brittlebush; `height`, `seed`, `lod` 0 close up with spines as needles, 1 the middle distance with
+  a fuzz shell where spines make the look, 2 far; saguaro `arms`, `ribs`, `holes`; ocotillo `leafy`; barrel `flowers`).
+  The same seed is the same plant at every lod. Points carry `mat` (0 body, 1 spine, 2 card, 3 fuzz: split by it and give
+  each its material: spines double-sided, cards cut out of the twig op's desert sprays' atlas, 4 x 5 cells of 20 cm in
+  SPRAYS order, cell = `kind`; fuzz soft and translucent, glowing against the sun), `part`, `along` (areoles every 2.5 cm
+  on a saguaro's crests: shade dots by it), `crest` (1 on a rib's crest; a card's depth in the crown), `tone`, `uv`,
+  `sway` (wind weight). Pages import the builder itself, `daedala/desert`'s `buildPlant(preset, { seed, height, lod })`,
+  and build the meshes in a worker: no packs to download. Place them with `desertscatter` over a height field with
+  layers water, rock, wash, exclude (0..1, or bytes): `variants: { saguaro: 6 }` picks a variant by size, and
+  `detail.desertscatter.clarkEvans` says how evenly each species came out (creosote about 1.2 to 1.3).
 - **Life after a fire:** `succession` takes a height field with a `severity` layer (0..1) and the stand before the fire
   (points: species, height, alive) and runs the years after it; `at` picks the year (t = 0 the fire, 0.75 the first spring),
   `output: 'snags'` gives the dead trees with their fall year and direction. A plant may stand for many (`stems` within

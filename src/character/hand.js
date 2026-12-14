@@ -72,9 +72,24 @@ export function gripPose(rig, side, { kind = 'power', radius = 0.015 } = {}) {
   const set = (i, flex, abd = 0) => { if (i >= 0) out.set(i, fromAngles(rig, i, { flex: flex * D, abd: abd * D })); };
   if (kind === 'open') { for (const ch of Object.values(S.fingers)) for (const i of ch) set(i, 2); }
   else if (kind === 'relaxed' || kind === 'cup') {
-    const c = kind === 'cup' ? 1.6 : 1;
-    FINGERS.forEach((f, k) => { const ch = S.fingers[f]; if (!ch) return; set(ch[0], (10 + 6 * k) * c); set(ch[1], (16 + 7 * k) * c); set(ch[2], (10 + 4 * k) * c); });
-    const th = S.fingers.thumb; if (th) { set(th[0], 12 * c, 8); set(th[1], 10 * c); set(th[2], 8 * c); }
+    // a hand at rest: the fingers drawn together (each turned toward the middle finger's line, keeping a little of
+    // their spread) and curled more toward the little finger; cupped round a flame, curled further
+    const c = kind === 'cup' ? 1.5 : 1;
+    const mid = S.fingers.middle;
+    const restDir = (i) => { const H = posedHand(rig, side, new Map()); return normalize(sub(H.tip(i), H.head(i))); };
+    const md = mid ? restDir(mid[0]) : null;
+    FINGERS.forEach((f, k) => {
+      const ch = S.fingers[f]; if (!ch) return;
+      let abd = 0;
+      if (md && f !== 'middle') {
+        // the abduction that brings this finger's base most nearly parallel to the middle finger's
+        let best = 0, bd = Infinity;
+        for (let a = -24; a <= 24; a += 1) { const m = new Map([[ch[0], fromAngles(rig, ch[0], { abd: a * Math.PI / 180 })]]); const H = posedHand(rig, side, m); const d = length(sub(normalize(sub(H.tip(ch[0]), H.head(ch[0]))), md)); if (d < bd) { bd = d; best = a; } }
+        abd = best * 0.75;
+      }
+      set(ch[0], (18 + 6 * k) * c, abd); set(ch[1], (24 + 7 * k) * c); set(ch[2], (14 + 4 * k) * c);
+    });
+    const th = S.fingers.thumb; if (th) { set(th[0], 14 * c, 10); set(th[1], 14 * c); set(th[2], 10 * c); }
   } else if (kind === 'pinch') {
     FINGERS.forEach((f, k) => { const ch = S.fingers[f]; if (!ch) return; const curl = f === 'index' ? [38, 42, 18] : [55 + 6 * k, 70, 40]; set(ch[0], curl[0]); set(ch[1], curl[1]); set(ch[2], curl[2]); });
     // the thumb opposed until its tip meets the index finger's

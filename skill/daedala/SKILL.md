@@ -315,6 +315,25 @@ with `daedala guide 5`). This skill is the short version; where they differ, the
   `bakeWalk(figure, { cell, frames, speed })` makes the body (body) and bakes one walk cycle from gait (feet planted, hips
   dipping at double support, arms swinging against the legs) into frames of skinned positions and normals, plus a standing
   pose; a page draws instances and plays frame = fract(distance / cycle) x frames.
+- **People and animals that use their hands:** `daedala/character/*`. A body from MakeHuman's CC0 assets
+  (`character/makehuman`: `parseObj`, `macroTargets({ gender, age, muscle, weight, height })` + `applyTargets`,
+  `fitSkeleton`, `parseWeights`, `parseProxy` + `fitProxy` + `proxyWeights` for clothes, hair, eyes, brows, teeth;
+  `renderMesh` for the GPU; check each asset's licence line) or `humanoidSkeleton({ height })`; then
+  `createRig(skeleton, { roles: ROLES_MAKEHUMAN })` (`fk`, `localQuats` for three.js bones, `limitJoint`). Pose it with
+  `character/ik` (`solveLimb(rig, pose, 'L', 'arm', { pos, rot, pole })` is exact within the limits; `lookAt`) and
+  `character/hand` (`gripOffset` is where a thing sits in the hand: hand target = thing's pose x offset^-1;
+  `gripPose` closes the fingers until they touch). For a whole performance, `character/motion`'s
+  `createPerformer(rig, { actions: [{ t0, t1, kind, target }], objects, ground, start })` and `run({ t0, t1, fps,
+  onFrame(t, pose, info) })` (info.holds: item, hand, offset: an item's pose is the hand bone's pose x offset). Kinds:
+  walk { path }, turn { facing }, crouch, kneel { knee }, sit { at, facing }, stand, pick { pieces | prop, hand 'L' |
+  'R' | 'both', hold 'one-hand' (gathered into the left hand) | 'armful' | 'two-hands' }, place { piece, hand, pose }
+  (released at 72% of the action), give | take { item }, strike, shield { point }, blow { point }, look-at. Bake with
+  `character/clip` (`clipRecorder`, `finish({ tolerance })`, `packClip`; pages `unpackClip` + `createSampler`: any time,
+  any order, so a page can jump). A planted foot whose target cannot be kept is the usual sign of a posture asking too
+  much: kneel nearer, or give the reach a hip hinge. Dogs: `character/dog` (`dogSkeleton`, `dogParts` for `buildBody`,
+  `dogJoints({ posture, look, pant, wag, t })`, `poseFromJoints`). Shading: `daedala/nodes/human` (`skinMaterial`,
+  `clothMaterial({ looks: [{ look: 'canvas' | 'flannel' | 'denim' | 'leather' | 'felt' | 'twill', tint, pattern }],
+  garment, uvScale })`, `hairMaterial`, `eyeMaterial`, `cardMaterial`, `teethMaterial`).
 - **Buildings close up:** `daedala/city` `detailBuildings(mb)` after `buildBuildings(list, { mb: new MeshBuilder({ record: true,
   centredU: true, face: true }) })`: every wall with real openings (reveals, glass set back, frames and glazing bars by period,
   doors with steps, shopfronts with fascias, cornices, quoins, timber framing, balconies) and roofs with ridges, gutters,

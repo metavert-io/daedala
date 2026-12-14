@@ -48,7 +48,7 @@ export const LIMITS = {
   clavicle: { flex: [-15, 20], abd: [-10, 32], twist: [-8, 8] },
   shoulderblade: { flex: [-10, 15], abd: [-10, 20], twist: [-5, 5] },
   // the shoulder: a cone round its rest direction (the arm down and out), with the twist of the humerus
-  shoulder: { cone: 150, twist: [-85, 85] },
+  shoulder: { cone: 150, twist: [-110, 110] },   // (twist measured about the bone after its swing from rest: wide, as swings past 90 degrees fold into it)
   armTwist: { flex: [0, 0], abd: [0, 0], twist: [-60, 60] },
   elbow: { flex: [0, 148], abd: [0, 0], twist: [-25, 25] },
   forearmTwist: { flex: [0, 0], abd: [0, 0], twist: [-85, 85] },
@@ -59,7 +59,7 @@ export const LIMITS = {
   fingerTip: { flex: [-5, 85], abd: [0, 0], twist: [0, 0] },
   thumbBase: { flex: [-25, 55], abd: [-35, 40], twist: [-30, 30] },
   thumb: { flex: [-10, 70], abd: [-8, 8], twist: [-10, 10] },
-  hipjoint: { flex: [-25, 140], abd: [-35, 60], twist: [-55, 55] },
+  hipjoint: { flex: [-25, 150], abd: [-35, 65], twist: [-55, 55] },
   legTwist: { flex: [0, 0], abd: [0, 0], twist: [-30, 30] },
   knee: { flex: [0, 155], abd: [0, 0], twist: [-15, 15] },
   ankle: { flex: [-50, 30], abd: [-25, 25], twist: [-10, 10] },
@@ -252,4 +252,59 @@ export function limitExcess(rig, i, q) {
   if (L.cone != null) { const { swing } = swingTwist(q, [0, 1, 0]); return Math.max(0, length(qlog(swing)) - L.cone * DEG); }
   const A = jointAngles(rig, i, q), over = (v, r) => Math.max(0, r[0] * DEG - v, v - r[1] * DEG);
   return Math.max(over(A.flex, L.flex), over(A.abd, L.abd), over(A.twist, L.twist));
+}
+
+// A plain humanoid skeleton with MakeHuman's default bone names (so ROLES_MAKEHUMAN fits it): a figure of `height`
+// metres standing on y = 0, facing +Z, its left +X, the arms down and out at about 45 degrees with the elbows a little
+// bent, fingers straight. For figures not made from MakeHuman's assets, and for tests.
+export function humanoidSkeleton({ height = 1.75 } = {}) {
+  const k = height / 1.75, P = (x, y, z = 0) => [x * k, y * k, z * k];
+  const bones = [], idx = new Map();
+  const add_ = (name, parent, head, tail, normal = [1, 0, 0]) => { idx.set(name, bones.length); bones.push({ name, parent: parent ? idx.get(parent) : -1, head, tail, normal }); };
+  add_('root', null, P(0, 0.98, -0.02), P(0, 1.0, 0.03));
+  const sp = [P(0, 1.0, 0.0), P(0, 1.08, -0.01), P(0, 1.17, -0.02), P(0, 1.26, -0.02), P(0, 1.36, -0.02), P(0, 1.47, 0.0)];
+  ['spine05', 'spine04', 'spine03', 'spine02', 'spine01'].forEach((n, i) => add_(n, i ? ['spine05', 'spine04', 'spine03', 'spine02'][i - 1] : 'root', sp[i], sp[i + 1]));
+  const nk = [P(0, 1.47, 0.0), P(0, 1.51, 0.01), P(0, 1.55, 0.02), P(0, 1.58, 0.03)];
+  ['neck01', 'neck02', 'neck03'].forEach((n, i) => add_(n, i ? ['neck01', 'neck02'][i - 1] : 'spine01', nk[i], nk[i + 1]));
+  add_('head', 'neck03', P(0, 1.58, 0.03), P(0, 1.75, 0.03));
+  add_('jaw', 'head', P(0, 1.6, 0.05), P(0, 1.53, 0.11));
+  for (const s of ['L', 'R']) {
+    const x = s === 'L' ? 1 : -1;
+    add_(`eye.${s}`, 'head', P(0.032 * x, 1.64, 0.1), P(0.032 * x, 1.64, 0.14), [-1, 0, 0]);
+    add_(`orbicularis03.${s}`, 'head', P(0.032 * x, 1.64, 0.1), P(0.032 * x, 1.646, 0.14), [-1, 0, 0]);
+    add_(`orbicularis04.${s}`, 'head', P(0.032 * x, 1.64, 0.1), P(0.032 * x, 1.633, 0.14), [-1, 0, 0]);
+    // the arm: down and out, the forearm a little forward (the plane of the arm's normal is the elbow's hinge)
+    const sh = P(0.19 * x, 1.43, 0), el = P(0.36 * x, 1.24, 0.02), wr = P(0.47 * x, 1.06, 0.1);
+    const armN = normalize(cross(sub(wr, el), sub(el, sh)));
+    add_(`clavicle.${s}`, 'spine01', P(0.02 * x, 1.44, 0.03), P(0.12 * x, 1.46, 0.0), armN);
+    add_(`shoulder01.${s}`, `clavicle.${s}`, P(0.12 * x, 1.46, 0.0), sh, armN);
+    add_(`upperarm01.${s}`, `shoulder01.${s}`, sh, scale(add(sh, el), 0.5), armN);
+    add_(`upperarm02.${s}`, `upperarm01.${s}`, scale(add(sh, el), 0.5), el, armN);
+    add_(`lowerarm01.${s}`, `upperarm02.${s}`, el, scale(add(el, wr), 0.5), armN);
+    add_(`lowerarm02.${s}`, `lowerarm01.${s}`, scale(add(el, wr), 0.5), wr, armN);
+    const hd = normalize(sub(wr, el)), palmN = scale(normalize(cross(hd, [0, 0, 1])), x), across = scale(normalize(cross(palmN, hd)), x);
+    const hp = (a, b, c = 0) => add(add(wr, scale(hd, a * k)), add(scale(across, b * k), scale(palmN, c * k)));
+    add_(`wrist.${s}`, `lowerarm02.${s}`, wr, hp(0.03, 0), across);
+    // the thumb, then four fingers from their metacarpals (index to little across the knuckles)
+    add_(`finger1-1.${s}`, `wrist.${s}`, hp(0.02, 0.025, 0.01), hp(0.05, 0.04, 0.02), across);
+    add_(`finger1-2.${s}`, `finger1-1.${s}`, hp(0.05, 0.04, 0.02), hp(0.08, 0.05, 0.03), across);
+    add_(`finger1-3.${s}`, `finger1-2.${s}`, hp(0.08, 0.05, 0.03), hp(0.105, 0.055, 0.035), across);
+    [0.022, 0.007, -0.008, -0.022].forEach((o, f) => {
+      const L = [1, 1.08, 1.02, 0.82][f];
+      add_(`metacarpal${f + 1}.${s}`, `wrist.${s}`, hp(0.03, o * 0.6), hp(0.09, o), across);
+      add_(`finger${f + 2}-1.${s}`, `metacarpal${f + 1}.${s}`, hp(0.09, o), hp(0.09 + 0.045 * L, o), across);
+      add_(`finger${f + 2}-2.${s}`, `finger${f + 2}-1.${s}`, hp(0.09 + 0.045 * L, o), hp(0.09 + 0.073 * L, o), across);
+      add_(`finger${f + 2}-3.${s}`, `finger${f + 2}-2.${s}`, hp(0.09 + 0.073 * L, o), hp(0.09 + 0.096 * L, o), across);
+    });
+    // the leg
+    const hip = P(0.1 * x, 0.94, 0), kn = P(0.11 * x, 0.5, 0.01), an = P(0.12 * x, 0.08, -0.01);
+    add_(`pelvis.${s}`, 'root', P(0, 1.0, 0), hip, [0, 0, -1]);
+    add_(`upperleg01.${s}`, `pelvis.${s}`, hip, scale(add(hip, kn), 0.5));
+    add_(`upperleg02.${s}`, `upperleg01.${s}`, scale(add(hip, kn), 0.5), kn);
+    add_(`lowerleg01.${s}`, `upperleg02.${s}`, kn, scale(add(kn, an), 0.5));
+    add_(`lowerleg02.${s}`, `lowerleg01.${s}`, scale(add(kn, an), 0.5), an);
+    add_(`foot.${s}`, `lowerleg02.${s}`, an, P(0.125 * x, 0.03, 0.08));
+    [0.03, 0.015, 0.0, -0.015, -0.03].forEach((o, f) => add_(`toe${f + 1}-1.${s}`, `foot.${s}`, P((0.125 + o) * x, 0.025, 0.16), P((0.125 + o) * x, 0.02, 0.2)));
+  }
+  return { bones };
 }

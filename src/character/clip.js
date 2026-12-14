@@ -8,7 +8,14 @@
 //   playback and what was pushed, over every bone and frame)
 // packClip(clip) -> { header, arrays: [[name, typedArray]] }   unpackClip(header, get(name)) -> clip
 // createSampler(clip) -> { sample(t, outQuats (Float32Array 4 x bones), outRoot (3)) }
-import { qslerp, qangle } from './math.js';
+import { qangle } from './math.js';
+
+// (the playback's own interpolation, nlerp: the keys are chosen against exactly what the sampler will do)
+function qnlerp(a, b, t) {
+  let [bx, by, bz, bw] = b; if (a[0] * bx + a[1] * by + a[2] * bz + a[3] * bw < 0) { bx = -bx; by = -by; bz = -bz; bw = -bw; }
+  const x = a[0] + (bx - a[0]) * t, y = a[1] + (by - a[1]) * t, z = a[2] + (bz - a[2]) * t, w = a[3] + (bw - a[3]) * t, l = Math.hypot(x, y, z, w) || 1;
+  return [x / l, y / l, z / l, w / l];
+}
 
 export function clipRecorder(bones, fps, t0 = 0) {
   const Q = [], P = [];
@@ -36,14 +43,14 @@ export function clipRecorder(bones, fps, t0 = 0) {
             dev = Math.max(dev, qangle(qk, qj));
             if (dev <= tol * 0.5) { good = j; continue; }
             let ok = true;
-            for (let m = k + 1; m < j; m++) { if (qangle(qslerp(qk, qj, (m - k) / (j - k)), q(m, b)) > tol) { ok = false; break; } }
+            for (let m = k + 1; m < j; m++) { if (qangle(qnlerp(qk, qj, (m - k) / (j - k)), q(m, b)) > tol) { ok = false; break; } }
             if (!ok) break;
             good = j;
           }
           kf.push(good); k = good;
         }
         // its error over the kept keys
-        for (let i = 0; i < kf.length - 1; i++) { const a = kf[i], c = kf[i + 1], qa = q(a, b), qc = q(c, b); for (let m = a + 1; m < c; m++) errMax = Math.max(errMax, qangle(qslerp(qa, qc, (m - a) / (c - a)), q(m, b))); }
+        for (let i = 0; i < kf.length - 1; i++) { const a = kf[i], c = kf[i + 1], qa = q(a, b), qc = q(c, b); for (let m = a + 1; m < c; m++) errMax = Math.max(errMax, qangle(qnlerp(qa, qc, (m - a) / (c - a)), q(m, b))); }
         const quats = new Int16Array(kf.length * 4);
         kf.forEach((f, i) => { for (let c = 0; c < 4; c++) quats[i * 4 + c] = Math.round(Q[f][b * 4 + c] * 32767); });
         keys.push({ frames: Uint32Array.from(kf), quats });
@@ -84,7 +91,11 @@ export function createSampler(clip) {
       const f = Math.max(0, Math.min(clip.frames - 1, (t - clip.t0) * clip.fps));
       for (let b = 0; b < clip.bones; b++) {
         const K = clip.keys[b], i = find(K.frames, f, b), q = K.quats;
-        if (i >= K.frames.length - 1 || K.frames.length === 1) { for (let c = 0; c < 4; c++) out[b * 4 + c] = q[i * 4 + c] * s; continue; }
+        if (i >= K.frames.length - 1 || K.frames.length === 1) {
+          // (a key as stored: 16-bit, so made unit length again)
+          const x = q[i * 4], y = q[i * 4 + 1], z = q[i * 4 + 2], w = q[i * 4 + 3], l = 1 / (Math.hypot(x, y, z, w) || 1);
+          out[b * 4] = x * l; out[b * 4 + 1] = y * l; out[b * 4 + 2] = z * l; out[b * 4 + 3] = w * l; continue;
+        }
         const u = (f - K.frames[i]) / (K.frames[i + 1] - K.frames[i]);
         let ax = q[i * 4] * s, ay = q[i * 4 + 1] * s, az = q[i * 4 + 2] * s, aw = q[i * 4 + 3] * s;
         let bx = q[i * 4 + 4] * s, by = q[i * 4 + 5] * s, bz = q[i * 4 + 6] * s, bw = q[i * 4 + 7] * s;

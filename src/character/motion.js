@@ -74,7 +74,7 @@ export function posture(kind, { base, yaw, dims, opts = {} }) {
     st.pelvis = add(add(base, scale(f, -0.04)), [0, dims.thigh * 0.97 + 0.06, 0]);
     st.pelvisPitch = 8 * D2R; st.spine.flex = 10 * D2R;
     // (the front foot out to the side a little, as at a fire ring: clear of the stones, the knee over it)
-    st.feet[o] = footAt(base, yaw, o, dims, { fwd: dims.thigh * 0.55, out: 0.14, yawOff: (o === 'L' ? 1 : -1) * 0.35 });
+    st.feet[o] = footAt(base, yaw, o, dims, { fwd: dims.thigh * 0.2, out: 0.28, yawOff: (o === 'L' ? 1 : -1) * 0.7 });
     // the down foot: behind the knee by the shin's length, its toes on the ground (the heel up)
     const back = sub(kneePt, scale(f, dims.shin * 0.93));
     st.feet[k] = { pos: back, yaw: yaw, heel: 62 * D2R, planted: true, toesDown: true };
@@ -134,8 +134,19 @@ export function createPerformer(rig, { actor = 'actor', actions, ground = () => 
     switch (a.kind) {
       case 'walk': {
         const path = T.path.map(p => G([p[0], 0, p[1]]));
-        const plan = planSteps(path, start, a.t0, a.t1, dims);
-        seg.plan = plan; seg.end = plan.end; seg.at = t => walkState(plan, t, dims);
+        // (a walk that sets off in a very different direction turns on the spot first)
+        const yaw0 = path.length > 1 ? yawOf([path[1][0] - path[0][0], path[1][2] - path[0][2]]) : start.yaw;
+        const dYaw = Math.abs(angDiff(yaw0, start.yaw));
+        let from = start, tw = a.t0;
+        if (dYaw > 0.7) {
+          const turnT = Math.min((a.t1 - a.t0) * 0.35, 0.3 + dYaw * 0.32);
+          const pivot = posture('stand', { base: start.base, yaw: yaw0, dims });
+          seg.pivot = { from: start, to: pivot, t0: a.t0, t1: a.t0 + turnT };
+          from = pivot; tw = a.t0 + turnT;
+        }
+        const plan = planSteps(path, from, tw, a.t1, dims);
+        seg.plan = plan; seg.end = plan.end;
+        seg.at = t => (seg.pivot && t < seg.pivot.t1 ? turnState(seg.pivot.from, seg.pivot.to, (t - seg.pivot.t0) / (seg.pivot.t1 - seg.pivot.t0), dims) : walkState(plan, t, dims));
         break;
       }
       case 'turn': {
@@ -185,7 +196,8 @@ export function createPerformer(rig, { actor = 'actor', actions, ground = () => 
         const hands = T.hand === 'both' ? ['L', 'R'] : ['R'];
         const meet = add(add(shoulderMid, scale(fwd, 0.3)), [0, -0.36, 0]);
         hands.forEach((h, k) => {
-          const along = T.hand === 'both' ? (k === 0 ? -1 : 1) * (o.length ?? 0.4) * 0.28 : 0;
+          // (a roasting fork is taken near its handle's end: its local -Y)
+          const along = T.hand === 'both' ? (k === 0 ? -1 : 1) * (o.length ?? 0.4) * 0.28 : T.hold === 'stick' ? -(o.length ?? 0.9) / 2 + 0.09 : 0;
           const grip = gripFor(h, o, { at: along });
           const tgt = pmul({ pos: p.pos, rot: p.rot }, pinv(grip.offset));
           const above = { pos: add(tgt.pos, [0, 0.12, 0]), rot: tgt.rot };
@@ -292,15 +304,33 @@ export function createPerformer(rig, { actor = 'actor', actions, ground = () => 
         }
         break;
       }
-      case 'rotate-stick': case 'skewer': case 'eat': {
-        // handled by the roasting fork's own path (frame.fork)
-        if (frame.fork) {
-          const fk_ = frame.fork;
-          out.R = { pos: fk_.hand, rot: fk_.handRot, w: 1, grip: gripPose(rig, 'R', { kind: 'power', radius: 0.008 }), gripW: 1 };
+      case 'rotate-stick': case 'eat': {
+        // the roasting fork in the right hand where its pose says (extra.forkPose: its tip held over the coals, turned
+        // now and then); eating, the left hand pulls the hot dog off the tip and takes it to the mouth, bite by bite
+        const hold = holds.get(T.prop);
+        if (hold && frame.forkPose) {
+          const fk_ = pmul(frame.forkPose, pinv(hold.offset));
+          out[hold.hand] = { ...fk_, w: 1, grip: hold.grip, gripW: 1 };
+        }
+        if (a.kind === 'eat' && T.food) {
+          const food = T.food, o = objects[food] ?? { diameter: 0.023, length: 0.14 };
+          const g = gripFor('L', o, { at: 0 });
+          const mouth = frame.mouth;
+          if (u < 0.22 && frame.foodPose) {
+            if (!holds.has(food)) placedAt.set(food, frame.foodPose);
+            const tgt = pmul(frame.foodPose, pinv(g.offset));
+            out.L = { ...lerpPose(seg.handStart?.L ?? frame.restHand.L, tgt, ease(u, 0, 0.16)), w: 1, grip: g.fingers, gripW: ease(u, 0.12, 0.18), grasp: u >= 0.18 ? [food] : null };
+          } else if (mouth) {
+            // four bites: the hand up to the mouth and back down to the lap between them, the last bite finishing it
+            const k = Math.min(3, Math.floor((u - 0.22) / 0.19)), v = ((u - 0.22) - k * 0.19) / 0.19;
+            const up = Math.sin(Math.PI * clamp(v * 1.15, 0, 1));
+            const lap = add(frame.state.pelvis, add(scale(fwd, 0.28), add(scale(right, -0.12), [0, 0.12, 0])));
+            const at = lerp(lap, add(mouth, add(scale(fwd, 0.035), [0, -0.01, 0])), up);
+            out.L = { pos: at, rot: handRot('L', normalize(add(scale(right, 1), [0, 0.35, 0])), scale(fwd, -1), frame), w: 1, grip: g.fingers, gripW: 1 };
+          }
         }
         break;
-      }
-    }
+      }    }
     return out;
   }
 
@@ -314,6 +344,9 @@ export function createPerformer(rig, { actor = 'actor', actions, ground = () => 
   // where hands go when carrying (in the body's frame)
   function carryPose(h, hold, frame, o) {
     const fwd = fwdOf(frame.state.yaw), right = rightOf(frame.state.yaw), s = h === 'L' ? -1 : 1, sh = frame.shoulder[h];
+    // (kneeling or squatting, a bundle rests in front at the lap, the sticks pointing forward, where the other hand can
+    // take from it)
+    if (hold === 'one-hand' && (frame.state.kind === 'kneel' || frame.state.kind === 'crouch')) return { pos: add(add(frame.state.pelvis, scale(fwd, 0.3)), add(scale(right, s * 0.08), [0, 0.1, 0])), rot: handRot(h, normalize(add(fwd, [0, -0.2, 0])), scale(right, -s), frame) };
     if (hold === 'one-hand') return { pos: add(add(sh, [0, -dims.arm * 0.92, 0]), add(scale(fwd, 0.08), scale(right, s * 0.04))), rot: handRot(h, normalize([0, -1, 0]), scale(right, -s), frame) };
     if (hold === 'armful') return { pos: add(add(frame.chest, scale(fwd, 0.3)), add(scale(right, s * 0.13), [0, -0.38, 0])), rot: handRot(h, fwd, [0, 1, 0], frame) };
     if (hold === 'two-hands') return { pos: add(add(frame.chest, scale(fwd, 0.3)), add(scale(right, s * 0.17), [0, -0.4, 0])), rot: handRot(h, normalize(add(fwd, scale(right, -s * 0.5))), scale(right, -s), frame) };
@@ -357,7 +390,7 @@ export function createPerformer(rig, { actor = 'actor', actions, ground = () => 
     const S = R.sides;
     const frame = {
       state: s, chest: scale(add(world.pos[S.L.upperarm], world.pos[S.R.upperarm]), 0.5),
-      shoulder: { L: world.pos[S.L.upperarm], R: world.pos[S.R.upperarm] }, restHand: {}, handNow, fork: extra.fork, meet: extra.meet,
+      shoulder: { L: world.pos[S.L.upperarm], R: world.pos[S.R.upperarm] }, restHand: {}, handNow, forkPose: null, foodPose: null, mouth: extra.mouthAt?.(world, rig) ?? null, meet: extra.meet,
     };
     for (const h of ['L', 'R']) {
       const sgn = h === 'L' ? -1 : 1, right = rightOf(s.yaw), fwd = fwdOf(s.yaw);
@@ -370,6 +403,9 @@ export function createPerformer(rig, { actor = 'actor', actions, ground = () => 
       const rot = s.kind === 'sit' || s.kind === 'kneel' || s.kind === 'crouch' ? handRot(h, normalize(add(fwd, [0, -0.6, 0])), [0, -1, 0], frame) : handRot(h, normalize(add([0, -1, 0], scale(fwd, 0.15 + swing))), scale(right, -sgn), frame);
       frame.restHand[h] = { pos: p, rot };
     }
+    // (a fork's or a hot dog's pose may depend on the body: given as functions of the frame)
+    frame.forkPose = typeof extra.forkPose === 'function' ? extra.forkPose(frame) : extra.forkPose ?? null;
+    frame.foodPose = typeof extra.foodPose === 'function' ? extra.foodPose(frame) : extra.foodPose ?? null;
     // the hands' targets: the action's work, else carrying what they hold, else relaxed
     const work = handWork(seg, t, frame);
     const targets = {};
@@ -379,7 +415,7 @@ export function createPerformer(rig, { actor = 'actor', actions, ground = () => 
       else if (heldHere.length) {
         const hold = heldHere[0][1];
         targets[h] = { ...carryPose(h, hold.kind, frame, objects[heldHere[0][0]] ?? {}), w: 1, grip: hold.grip, gripW: 1 };
-      } else targets[h] = { ...frame.restHand[h], w: 1, grip: gripPose(rig, h, { kind: 'relaxed' }), gripW: 1 };
+      } else targets[h] = { ...frame.restHand[h], w: 1, grip: gripPose(rig, h, { kind: 'relaxed' }), gripW: 1, relaxed: true };
       // blend toward relaxed by w
       if (targets[h].w < 1) { const rh = frame.restHand[h]; targets[h] = { ...targets[h], pos: lerp(rh.pos, targets[h].pos, targets[h].w), rot: qslerp(rh.rot, targets[h].rot, targets[h].w) }; }
     }
@@ -388,22 +424,40 @@ export function createPerformer(rig, { actor = 'actor', actions, ground = () => 
     // (the pelvis may tip and shift forward and drop only when crouching or kneeling; standing, the spine bends)
     // (by posture: kneeling the hips hinge far forward over the knee; squatting they are already folded, so the back
     // bends; standing, a hinge at the hips)
-    const B_ = { kneel: [0.55, 0.2, 0.12], crouch: [0.25, 0.08, 0.06], stand: [0.4, 0.06, 0.0], sit: [0.35, 0.1, 0.0] }[s.kind] ?? [0.3, 0.05, 0];
+    const B_ = { kneel: [0.8, 0.32, 0.18], crouch: [0.25, 0.08, 0.06], stand: [0.4, 0.06, 0.0], sit: [0.55, 0.16, 0.0] }[s.kind] ?? [0.3, 0.05, 0];
     const hiB = [1.1, 0.7, 0.35, ...B_], loB = [-0.35, -0.7, -0.35, -0.1, -0.05, 0];
     // (the feet stay where they stand: a pelvis that would take a hip out of its foot's reach, or crush its knee past
     // its bend, is penalised)
     const ankles = {}; for (const h of ['L', 'R']) if (s.feet[h]) ankles[h] = footTarget(s.feet[h], h, s).pos;
     const maxLeg = dims.leg * 0.995, minLeg = Math.sqrt(dims.thigh ** 2 + dims.shin ** 2 - 2 * dims.thigh * dims.shin * Math.cos(32 * D2R)) + 0.02;
+    // (each try solves the limbs too: a hand that cannot reach, or a foot that would have to leave its place, counts
+    // against it; legs heavily, they must not slide)
+    const legTargets = {}; for (const h of ['L', 'R']) if (s.feet[h]) { const ft = footTarget(s.feet[h], h, s); legTargets[h] = { pos: ft.pos, rot: ft.rot, pole: normalize(add(fwdOf(s.yaw), [0, s.kneeDown?.side === h ? -1.4 : 0, 0])) }; }
     const excess = adj => {
-      applySpine(adj); const w = fk(rig, pose); const res = [];
-      for (const h of ['L', 'R']) { const d = dist(w.pos[S[h].upperarm], targets[h].pos) - dims.arm * 0.93; res.push(Math.max(0, d) * 4); }
-      for (const h of ['L', 'R']) { if (!ankles[h]) { res.push(0); continue; } const d = dist(w.pos[S[h].thigh], ankles[h]); res.push((Math.max(0, d - maxLeg) + Math.max(0, minLeg - d)) * 6); }
+      applySpine(adj); let w = fk(rig, pose); const res = [];
+      for (const h of ['L', 'R']) {
+        const d = dist(w.pos[S[h].upperarm], targets[h].pos) - dims.arm * 0.93;
+        if (d > -0.08 && (targets[h].w ?? 1) >= 1) { const r = solveLimb(rig, pose, h, 'arm', { pos: targets[h].pos }, w); w = r.world; res.push(r.error * 5); }
+        else res.push(0);
+      }
+      for (const h of ['L', 'R']) {
+        if (!legTargets[h]) { res.push(0); continue; }
+        const d = dist(w.pos[S[h].thigh], ankles[h]);
+        const r = solveLimb(rig, pose, h, 'leg', legTargets[h], w); w = r.world;
+        res.push(r.error * 12 + (Math.max(0, d - maxLeg) + Math.max(0, minLeg - d)) * 6);
+      }
       res.push(adj[0] * 0.22, adj[1] * 0.35, adj[2] * 0.5, adj[3] * 0.2, adj[4] * 0.6, adj[5] * 0.6);
       return res;
     };
-    const need = excess(prevSpineAdj);
-    if (need[0] > 0 || need[1] > 0 || prevSpineAdj.some(v => Math.abs(v) > 1e-4)) {
-      const adj = solveDLS(prevSpineAdj, excess, { iters: 6, lo: loB, hi: hiB });
+    // (nothing to reach for: the adjustment eases back to the posture's own, at the body's pace, without a solve)
+    const reaching = ['L', 'R'].some(h => !targets[h].relaxed && (targets[h].w ?? 1) >= 1 && dist(world.pos[S[h].upperarm], targets[h].pos) > dims.arm * 0.8);
+    if (!reaching) {
+      const dt = 1 / (extra.fps ?? 30), lim = [1, 1, 1, 1, 0.3, 0.3].map(v => v * dt);
+      prevSpineAdj = prevSpineAdj.map((v, i) => v - clamp(v, -lim[i], lim[i]));
+    }
+    const need = reaching ? excess(prevSpineAdj) : [0, 0];
+    if (reaching && (need[0] > 0 || need[1] > 0 || prevSpineAdj.some(v => Math.abs(v) > 1e-4))) {
+      const adj = solveDLS(prevSpineAdj, excess, { iters: 4, lo: loB, hi: hiB });
       // (no faster than a body bends: about 2 rad/s, 0.6 m/s)
       const dt = 1 / (extra.fps ?? 30), lim = [2, 2, 2, 2, 0.6, 0.6].map(v => v * dt);
       prevSpineAdj = adj.map((v, i) => prevSpineAdj[i] + clamp(v - prevSpineAdj[i], -lim[i], lim[i]));
@@ -485,9 +539,11 @@ export function createPerformer(rig, { actor = 'actor', actions, ground = () => 
   }
 
   // ---------------------------------------------------------------------------------------------- running it
+  // before the first action: standing where it starts
+  const before = { a: { t0: -Infinity, t1: segs[0]?.a.t0 ?? 0, kind: 'wait', target: {} }, start: segs[0]?.start, end: segs[0]?.start, kind: 'wait', at: () => segs[0].start };
   function segAt(t) {
     let lo = 0, hi = segs.length - 1;
-    if (t <= segs[0].a.t0) return segs[0];
+    if (t < segs[0].a.t0) return before;
     while (lo < hi) { const m = (lo + hi + 1) >> 1; if (segs[m].a.t0 <= t) lo = m; else hi = m - 1; }
     return segs[lo];
   }
@@ -570,7 +626,10 @@ export function planSteps(path, start, t0, t1, dims) {
 }
 function walkState(plan, t, dims) {
   const { start, steps } = plan;
-  const s = plan.sAt(t), sp = plan.at(s), yaw = plan.yawAt(Math.min(plan.L - 1e-3, s));
+  const s = plan.sAt(t), sp = plan.at(s);
+  // (the body turns toward the path as it steps off: over the first step, from the way it faced)
+  const turnIn = smooth(clamp((t - plan.t0) / Math.max(0.3, (steps[0]?.tLand ?? plan.t0 + 0.6) - plan.t0 + 0.2), 0, 1));
+  const yaw = lerpAng(start.yaw, plan.yawAt(Math.min(plan.L - 1e-3, s)), turnIn);
   const st = posture('stand', { base: sp.p, yaw, dims });
   // each foot: its last landing (or where it started), and whether it is swinging toward the next
   for (const foot of ['L', 'R']) {
@@ -608,14 +667,24 @@ function walkArmSwing(plan, t, h) {
   const u = (t - sw.tLift) / (sw.tLand - sw.tLift), other = sw.foot !== h;
   return (other ? 1 : -1) * Math.sin(Math.PI * (u - 0.5)) * 0.1 * Math.min(1, plan.stride / 0.6);
 }
-// turning on the spot: two small steps, the pelvis turning between them
+// turning on the spot: in stages of at most about 70 degrees, each one foot then the other stepping round to the new
+// heading (the foot on the side it turns toward first), so the feet never cross; the pelvis turning with them
 function turnState(a, b, u, dims) {
+  const d = angDiff(b.yaw, a.yaw), n = Math.max(1, Math.ceil(Math.abs(d) / 1.2));
+  const k = Math.min(n - 1, Math.floor(clamp(u, 0, 0.9999) * n)), v = clamp(u * n - k, 0, 1);
+  const y0 = a.yaw + d * k / n, y1 = a.yaw + d * (k + 1) / n;
+  const base = a.base;
+  const feetAt = (yaw, prev) => (prev && k === 0 ? prev : posture('stand', { base, yaw, dims }).feet);
+  const F0 = k === 0 ? a.feet : posture('stand', { base, yaw: y0, dims }).feet, F1 = k === n - 1 ? b.feet : posture('stand', { base, yaw: y1, dims }).feet;
   const s = blendState(a, b, smooth(u));
-  for (const [k, foot] of [[0, 'L'], [1, 'R']]) {
-    const u0 = 0.1 + k * 0.4, u1 = u0 + 0.42, e = smooth((u - u0) / (u1 - u0));
-    const A = a.feet[foot], B = b.feet[foot];
-    s.feet[foot] = { pos: lerp(A.pos, B.pos, e), yaw: lerpAng(A.yaw ?? a.yaw, B.yaw ?? b.yaw, e), heel: 0, lift: Math.sin(Math.PI * clamp((u - u0) / (u1 - u0), 0, 1)) * 0.04, planted: u < u0 || u > u1 };
-  }
+  s.yaw = y0 + angDiff(y1, y0) * smooth(v);
+  const order = d > 0 ? ['L', 'R'] : ['R', 'L'];
+  order.forEach((foot, j) => {
+    const u0 = 0.05 + j * 0.45, u1 = u0 + 0.45, w = smooth((v - u0) / (u1 - u0));
+    const A = F0[foot], B = F1[foot];
+    s.feet[foot] = { pos: lerp(A.pos, B.pos, w), yaw: lerpAng(A.yaw ?? y0, B.yaw ?? y1, w), heel: 0, lift: Math.sin(Math.PI * clamp((v - u0) / (u1 - u0), 0, 1)) * 0.04, planted: v < u0 || v > u1 };
+  });
+  void feetAt;
   return s;
 }
 // from one posture to another: the pelvis along an arc (down and back for a crouch, forward then up to stand), feet
@@ -623,6 +692,13 @@ function turnState(a, b, u, dims) {
 function transitionState(a, b, u, dims) {
   const e = smoother(u);
   const s = blendState(a, b, e);
+  // sitting down, the feet settle first and then the body lowers into the chair; getting up, the body comes forward and
+  // up over the feet first, and the feet move after
+  const sitting = b.kind === 'sit', rising = a.kind === 'sit';
+  if (sitting || rising) {
+    const pu = sitting ? smoother((u - 0.35) / 0.65) : smoother(u / 0.7);
+    s.pelvis = lerp(a.pelvis, b.pelvis, pu); s.pelvisPitch = a.pelvisPitch + (b.pelvisPitch - a.pelvisPitch) * pu;
+  }
   // the pelvis leans forward over the feet while rising or lowering (the weight over the base)
   const mid = Math.sin(Math.PI * clamp(u, 0, 1));
   s.spine.flex += mid * 0.25; s.pelvisPitch += mid * 0.15;
@@ -631,8 +707,11 @@ function transitionState(a, b, u, dims) {
     const A = a.feet[f], B = b.feet[f]; if (!A || !B) continue;
     const k = moving.indexOf(f);
     if (k < 0) { s.feet[f] = { ...B, heel: (A.heel ?? 0) + ((B.heel ?? 0) - (A.heel ?? 0)) * e }; continue; }
-    // the first moving foot steps in the first half, the second in the second
-    const u0 = moving.length > 1 ? k * 0.4 : 0.15, u1 = u0 + 0.5, w = smooth((u - u0) / (u1 - u0));
+    // the first moving foot steps in the first half, the second in the second (into a chair, both before the body goes
+    // down; out of one, both after it is up)
+    let u0 = moving.length > 1 ? k * 0.4 : 0.15, u1 = u0 + 0.5;
+    if (sitting) { u0 = k * 0.18; u1 = u0 + 0.22; } else if (rising) { u0 = 0.55 + k * 0.2; u1 = u0 + 0.22; }
+    const w = smooth((u - u0) / (u1 - u0));
     const toes = (w > 0.5 ? B : A).toesDown;
     s.feet[f] = { pos: lerp(A.pos, B.pos, w), yaw: lerpAng(A.yaw ?? a.yaw, B.yaw ?? b.yaw, w), heel: (A.heel ?? 0) + ((B.heel ?? 0) - (A.heel ?? 0)) * w, lift: Math.sin(Math.PI * clamp((u - u0) / (u1 - u0), 0, 1)) * 0.05, planted: w <= 0 || w >= 1, toesDown: toes };
   }

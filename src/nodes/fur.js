@@ -35,6 +35,7 @@
 //     skin where its bones carry it, leaving at its lift and bending over along the way it lies, drooping a little under
 //     its weight. The first n strands are an even sample of all of them: setCount(n) is the level of detail (the strands
 //     are widened as they thin out, so the coat keeps its cover).
+//     setCount(n, widen): the strands drawn (the first n) and how much wider (default: by how much fewer they are)
 //     U: { origin (vec3), breath (m: how far the skin rises with the breath, times each strand's share), pixel (m per
 //       pixel at a metre away: 2 tan(fov/2) / height in pixels), widen (>= 1), wind (vec3, m/s), time, clump (0..1: how
 //       far the tips gather into their locks) }
@@ -207,6 +208,8 @@ export function furStrands({ data, skeleton, segments = 3, maxCount = data.count
   mesh.frustumCulled = false; mesh.castShadow = false; mesh.receiveShadow = !!shadows; mesh.renderOrder = 2;
   return {
     mesh, material: m, U, count: n,
-    setCount(k) { g.instanceCount = Math.max(0, Math.min(n, Math.round(k))); U.widen.value = Math.min(3, Math.sqrt(n / Math.max(1, g.instanceCount)) * 0.85 + 0.15); },
+    // (widened by how much fewer they are, to keep the coat's cover far off; `widen` overrides it: 1 close up, where the
+    // strands are wider than a pixel and fewer of them should mean less cover, and less to shade)
+    setCount(k, widen = null) { g.instanceCount = Math.max(0, Math.min(n, Math.round(k))); U.widen.value = widen ?? Math.min(3, Math.sqrt(n / Math.max(1, g.instanceCount)) * 0.85 + 0.15); },
   };
 }

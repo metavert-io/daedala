@@ -123,6 +123,12 @@ may change the stable interface described in the README, and a patch version (0.
     garment's own folds, hair cards, eyes, brows and lashes, teeth.
 - `decodePng` and `resizeImage` (with `encodePNG`) from 'daedala': PNG in and out for bakes that read textures.
 
+### Fixed
+
+- `daedala/nodes/vat`: drawn as a mesh, `vatNodes`' normal is decoded in the vertex stage and passed on as a varying. Read in
+  a material's `normalNode` (as `createVatInstances` and the docs do), a soft animation's normal was decoded at each
+  fragment's interpolated point index, a different texel every few pixels: striped shading.
+
 ### Changed
 
 - MPM sand packs: below its contact density (the gathered density over the nodes it is at, 0.62 of packed) a grain carries no

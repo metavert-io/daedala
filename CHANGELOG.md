@@ -8,6 +8,17 @@ may change the stable interface described in the README, and a patch version (0.
 
 ### Added
 
+- `daedala/nodes/sunshadow`: cascaded shadows for the sun. `sunShadows(light, { camera, splits, mapSize })` is a shadow
+  node (`light.shadow.shadowNode = node`) that keeps the light's own map for the far scene and adds small, sharp maps near
+  the camera, one per slice of the view by depth: each the bounding sphere of its slice (the same size however the camera
+  turns), placed on its own texel grid across the light (no crawling as the camera moves), its depth bias and normal offset
+  in its own texels with the depth bias scaled by the slope, handed over to the next map over the end of its slice and to
+  the light's own map after the last, which is snapped to its grid too and fades out at its edges. `base` gives the light's
+  own map the same slope-scaled bias; `active` skips a map that could shadow nothing. Each map is a three.js ShadowNode, so
+  a material's received shadow position and shadow work as before. Plain-JavaScript helpers (`sliceSphere`,
+  `cascadeLayout`, `lightFrame`, `snapToTexels`, `cascadeBias`) are checked against brute force: every corner of a slice in
+  its sphere and no smaller sphere on the axis, each hand-over inside the next sphere, the light's frame equal to its shadow
+  camera's, and the maps moving only by whole texels across the light as the camera moves.
 - `daedala/ground/marks`: `time`, each cell's story time when it was first marked (`when(t)` for the marks that follow,
   `walk(path, { t0, t1 })` timing each print by its distance along the path); `bake().time`. `daedala/nodes/ground`:
   `timeTexture`, and `pavedGround`'s `marks.time` and `marks.now`, so only the marks made by now show: prints appear as

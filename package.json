@@ -81,6 +81,7 @@
     "./nodes/sky": "./src/nodes/sky.js",
     "./nodes/stars": "./src/nodes/stars.js",
     "./nodes/twilight": "./src/nodes/twilight.js",
+    "./nodes/sunshadow": "./src/nodes/sunshadow.js",
     "./nodes/snow": "./src/nodes/snow.js",
     "./nodes/impostor": "./src/nodes/impostor.js",
     "./nodes/forest": "./src/nodes/forest.js",

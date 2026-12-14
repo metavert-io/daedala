@@ -490,6 +490,14 @@ with `daedala guide 5`). This skill is the short version; where they differ, the
   (0..1, in `daedala/solvers/lightning`) keeps it under the cloud's centre so the tallest thing under the cell is struck. Polylines with `width` (1 on the main channel), `main`, `order`
   and `time` (when the leader got there); `count` bolts at once gives where they struck in `detail.lightning`. Pages use
   `daedala/solvers/lightning`: `createLightning({ cloud, groundAt, conductors, bounds, seed })`, `thunderDelay(m)`.
+- **The sun's shadow close up:** one directional shadow map over a whole scene is centimetres a texel: brims, faces,
+  hands and stones show its steps, and its depth bias lifts small things' shadows off the ground. `daedala/nodes/sunshadow`'s
+  `sunShadows(sun, { camera, splits: [5], mapSize: 4096, base: { bias: 0.5, slopeBias: 1, normalBias: 1 } })` ->
+  a node for `sun.shadow.shadowNode`: fine maps over the first metres of the view (one per split, in metres of depth) over
+  the light's own map, which the page keeps placing and sizing as before. Each extra map is one more shadow pass, costed
+  mostly by the draws that cast into it (objects with `frustumCulled = false` are drawn in every pass), so start with one;
+  `active: c => ...` skips a map with nothing under it (a camera high above the ground); `debug: true` tints each map's
+  share. Bias, slope bias and normal offset are in each map's own texels, so they need no retuning when the splits change.
 - **Dusk and twilight:** `daedala/nodes/twilight`'s `createTwilight({ units })` -> `{ U, skyAt(dirNode), update(sunDir) }`
   carries daedala/nodes/sky's Preetham day on through twilight to night: the zenith's light after measured values (about
   400 cd/m^2 at sunset, 8 at civil dusk, 0.035 at nautical, 4e-4 at astronomical; `zenithLuminance(depression)`), the glow

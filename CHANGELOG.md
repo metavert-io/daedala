@@ -256,7 +256,9 @@ may change the stable interface described in the README, and a patch version (0.
   see and nothing else does, and the scene is always imported under a URL of its own. A graph keeps them, and `cook` runs
   in them: an op that imports or resolves a `daedala:<plugin>/...` module, or builds a graph, as it cooks gets its own
   graph's project, edition, params and `--set` values, whatever plugins the script chose meanwhile. A project's plugins
-  load outside every load, so a scene that loads another project's scene lends that project's plugins nothing of its own.
+  load in a sealed load of the core alone: their entry modules see the core's plugins and page modules, the newest edition
+  and no params file or `--set` values, never those of the scene that asked for them, of the plugins the script chose or
+  of the project the working folder is in.
   `loadGraph` no longer changes the plugins of graphs built in code: those are the working folder's project's, or the ones
   `usePlugins()` chose, as documented (and such a graph cooks against the plugins it was built against).
 - `loadGraph` takes the scene at its real path: one reached through a link is trusted, built and named (`graph.file`) as

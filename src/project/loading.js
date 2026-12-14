@@ -4,20 +4,29 @@
 // resolving those imports (plugins/load.js) and whatever they start (timers, promises) see their own load and no other.
 // graph/cook.js runs a cook in its graph's (the file, edition, plugins and --set values the graph was built with): an op
 // that imports a daedala:<plugin>/... module, resolves one or builds a graph while it cooks gets its graph's, whoever
-// cooks it and whenever. Two loads at once (the console, the MCP server, Promise.all), or a load never awaited or never
-// finished, never see each other's; a graph built in code, outside every load, sees none; and a project's plugins load
-// outside every load (plugins/load.js), so a scene that loads another scene lends its own to neither.
+// cooks it and whenever. Two loads at once (the console, the MCP server, Promise.all),
+// or a load never awaited or never finished, never see each other's; a graph built in code, outside every load, sees
+// none; and a project's plugins load in a sealed load of the core alone (inSealedLoad), so neither the load that asked
+// for them nor the process lends them anything.
 //
 //   file       the scene file (params.js: the params file is its project's)
 //   edition    the edition its graph is built at (edition.js)
 //   plugins    its project's plugin set (plugins/set.js activeSet: its ops, and the daedala:<plugin>/... modules it imports)
 //   overrides  the --set values (params.js), as they were when the load started
+//   isolated   the plugins' sealed load: no params file but one asked for by its folder (params.js)
 import { AsyncLocalStorage } from 'node:async_hooks';
 
 const store = new AsyncLocalStorage();
-// Run fn inside a load: what it gives, over what an enclosing load holds.
-export function withLoading(load, fn) { return store.run(Object.freeze({ ...store.getStore(), ...load }), fn); }
+// Run fn inside a load: what it gives, over what an enclosing load holds. A load is never isolated: one started inside
+// the plugins' sealed load (a plugin's entry module that loads a scene) is a load of its own.
+export function withLoading(load, fn) { return store.run(Object.freeze({ ...store.getStore(), ...load, isolated: false }), fn); }
 // The load this code runs in, or null outside every load.
 export const loadingNow = () => store.getStore() ?? null;
-// Run fn outside every load: what it reads is the process's, whatever load it is called from.
-export function withoutLoading(fn) { return store.run(undefined, fn); }
+
+// Run fn in a sealed load (plugins/load.js: a project's plugins load in it): these plugins (the core's), this edition, no
+// file, no --set values, and isolated, so no params file either (params.js paramsFileFor). What a plugin's entry module
+// reads or builds as it loads is the same whichever project's set it loads for, whatever plugins the process chose, in
+// whatever folder, inside whatever load: never another project's plugins, page modules, params or --set values.
+export function inSealedLoad({ plugins, edition }, fn) {
+  return store.run(Object.freeze({ file: null, edition, plugins, overrides: Object.freeze({}), isolated: true }), fn);
+}

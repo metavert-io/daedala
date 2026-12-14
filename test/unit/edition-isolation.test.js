@@ -8,8 +8,8 @@ import assert from 'node:assert/strict';
 import { mkdirSync, writeFileSync, readFileSync, rmSync, symlinkSync } from 'node:fs';
 import { join } from 'node:path';
 import * as daedala from '../../src/index.js';
-import { graph, cook, clearMemo, loadGraph, getGpu, activeSet, setParamOverrides, usePlugins } from '../../src/index.js';
-import { setActiveSet } from '../../src/plugins/set.js';
+import { graph, cook, clearMemo, loadGraph, getGpu, activeSet, setParamOverrides, usePlugins, LATEST_EDITION } from '../../src/index.js';
+import { setActiveSet, getCoreSet, isDefaultActive } from '../../src/plugins/set.js';
 import { paramsStamp } from '../../src/project/params.js';
 import { editionAt, withEdition } from '../../src/project/edition.js';
 import { checkOp } from '../../src/plugins/define.js';
@@ -312,7 +312,7 @@ test('a graph an op builds as it cooks takes its graph\'s edition, plugins, para
 
 // ---------------------------------------------------------------- a scene that loads another
 test('a scene that loads another project\'s scene lends that project\'s plugins nothing of its own as they load', async () => {
-  // B's plugin builds a graph as it loads, and asks which plugins are active: outside every load, the process's
+  // B's plugin builds a graph as it loads, and asks which plugins are active: sealed, the core alone and no params
   const b = editionProject(1, 2, { files: {
     'plugins/probe/index.js': `import { definePlugin, Geometry, graph, activeSet } from 'daedala';
 globalThis.__probe = { set: activeSet(), g: graph('probe', g => { const size = g.param('size', { type: 'number', default: 1, min: 1 }); ${machineBody} }) };
@@ -323,8 +323,8 @@ export default definePlugin({ name: 'probe', version: '1.0.0', description: 'a t
     'scenes/outer.ts': `import { graph, loadGraph } from 'daedala';\nglobalThis.__inner = await loadGraph(${JSON.stringify(scene(b))});\nexport default graph('outer', g => { const size = g.param('size', { type: 'number', default: 1, min: 1 }); ${machineBody} });\n`,
   } });
   const outer = await loadGraph(scene(a, 'outer')), inner = globalThis.__inner;
-  assert.deepEqual({ outer: builtWith(outer), inner: builtWith(inner), probe: builtWith(globalThis.__probe.g) }, { outer: own(2, 5), inner: own(1, 2), probe: IN_CODE });
-  assert.equal(globalThis.__probe.set, activeSet(), "B's plugin loaded with the process's plugins, never A's");
+  assert.deepEqual({ outer: builtWith(outer), inner: builtWith(inner), probe: builtWith(globalThis.__probe.g) }, { outer: own(2, 5), inner: own(1, 2), probe: own(LATEST_EDITION, 1) });
+  assert.equal(globalThis.__probe.set, getCoreSet(), "B's plugin loaded with the core's plugins, never A's");
   assert.ok(inner.plugins.plugin('probe') && !inner.plugins.plugin('marks'), "B's scene: B's plugins");
   assert.ok(outer.plugins.plugin('marks') && !outer.plugins.plugin('probe'), "A's scene: A's plugins");
 });
@@ -407,4 +407,44 @@ export default G;\n` } });
     assert.equal(await at(three, 2), good.value, 'the stamp that succeeded: the same graph');
     assert.deepEqual(builtWith(await at(three)), own(1, 3), 'the stamp that failed: imported afresh');
   } finally { delete globalThis.__failAt; }
+});
+
+// ---------------------------------------------------------------- the plugins' sealed load
+// A project's plugins load in a sealed load of the core alone: their entry modules see the core's plugins and page modules,
+// the newest edition and no params, whatever the script chose, wherever it runs and whatever --set values it was given.
+// a plugin 'probe' whose entry module notes what it sees as it loads, under globalThis.__probes[key]
+const probePlugin = key => ({ 'plugins/probe/index.js': `import { definePlugin, Geometry, graph, activeSet } from 'daedala';
+const seen = { set: activeSet() };
+try { seen.tint = (await import('daedala:marks/nodes/tint')).tint; } catch (e) { seen.tint = e.code ?? String(e); }
+const g = graph('probe', p => { const size = p.param('size', { type: 'number', default: 1, min: 1 }); p.box('b', { size: [size, 1, 1] }); });
+Object.assign(seen, { size: g.params.get('size').value, from: g.params.get('size').from, edition: g.edition, plugins: g.plugins });
+try { graph('late', p => { p.op('late', 'l', null, {}); }); seen.late = 'built'; } catch (e) { seen.late = e.code ?? String(e); }
+(globalThis.__probes ??= {})[${JSON.stringify(key)}] = seen;
+export default definePlugin({ name: 'probe', version: '1.0.0', description: 'a test plugin', ops: [{ name: 'probed', version: 1, category: 'make', summary: 'A point (a test op).', settings: {}, example: "g.probed('p', {})", cook: () => Geometry.fromPositions(new Float32Array([0, 0, 0])) }] });\n` });
+const probed = key => { const p = globalThis.__probes[key]; return { set: p.set === getCoreSet(), tint: p.tint, size: p.size, from: p.from, edition: p.edition, plugins: p.plugins === getCoreSet(), late: p.late }; };
+const SEALED = { set: true, tint: 'unknown_module', size: 1, from: 'default', edition: LATEST_EDITION, plugins: true, late: 'unknown_op' };
+
+test("a project's plugins load sealed: the core alone and no params, whatever the script chose, wherever it runs", async () => {
+  await keepingScriptPlugins(async () => {
+    // A: plugin 'marks' (with the op late and the page module tint), params size 5
+    const a = editionProject(2, 5, { files: cookPlugin(0.5) });
+    // after usePlugins(A), with the working folder in A and --set values given, B's plugins load
+    const b = editionProject(1, 2, { files: probePlugin('b') });
+    await usePlugins(a);
+    setParamOverrides({ size: 9 });
+    try { await inDir(a, () => loadGraph(scene(b))); } finally { setParamOverrides({}); }
+    assert.deepEqual(probed('b'), SEALED);
+    // nothing chosen yet, the working folder in A: a graph B's plugin builds with an op of A's does not reach for A's
+    // plugins, and the process's stay unchosen
+    setActiveSet(null);
+    const c = editionProject(1, 2, { files: probePlugin('c') });
+    await inDir(a, () => loadGraph(scene(c)));
+    assert.deepEqual(probed('c'), SEALED);
+    assert.ok(isDefaultActive(), 'no plugins chosen for the process');
+    // and from inside a scene's load: as sealed
+    const d = editionProject(1, 2, { files: probePlugin('d') });
+    const outer = editionProject(2, 5, { files: { ...cookPlugin(0.5), 'scenes/o.ts': `import { graph, loadGraph } from 'daedala';\nawait loadGraph(${JSON.stringify(scene(d))});\nexport default graph('o', g => { g.box('b', { size: [1, 1, 1] }); });\n` } });
+    await loadGraph(scene(outer, 'o'));
+    assert.deepEqual(probed('d'), SEALED);
+  });
 });

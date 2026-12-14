@@ -28,6 +28,8 @@ export const loadingFileNow = () => loadingNow()?.file ?? null;
 // The params file a graph built now reads: the project of the scene its load is loading, else of the running script, else
 // of the working folder. null outside a project.
 export function paramsFileFor(start) {
+  // (in the plugins' sealed load, loading.js: none, but one asked for by its folder)
+  if (!start && loadingNow()?.isolated) return null;
   const loading = loadingFileNow();
   const from = start ?? loading ?? (process.argv[1] ? dirname(resolve(process.argv[1])) : null) ?? process.cwd();
   const root = findProjectRoot(from) ?? (start || loading ? null : findProjectRoot(process.cwd()));

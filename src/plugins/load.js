@@ -24,7 +24,8 @@ import { definePlugin, PLUGIN, PLUGIN_NAME } from './define.js';
 import { activeSet, getCoreSet, setActiveSet, isDefaultActive } from './set.js';
 import { assertRunnable, projectTrust, changesText, runnableProblem } from '../project/trust.js';
 import { runBox } from '../project/context.js';
-import { loadingNow, withoutLoading } from '../project/loading.js';
+import { loadingNow, inSealedLoad } from '../project/loading.js';
+import { LATEST_EDITION } from '../project/edition.js';
 import { confine, namedIn, nameKey, readJsonInOrNull, realish, realPath } from '../project/confine.js';
 import { SKIP_DIRS, hashPlugin, isTrusted, readLock, readManifestPlugins, readTrust, LOCKFILE, storePathFor, storeSubdir } from './lock.js';
 
@@ -368,11 +369,15 @@ export function entryError(e, root) {
 // ------------------------------------------------------------------ loading
 // The plugin set for the project holding `start` (a folder or a file). strict: any plugin that cannot load is an error
 // (what scenes get); otherwise it is recorded in set.problems and left out (what list, show, find and doctor want).
-// Outside every load (project/loading.js): a plugin's entry module, and what it imports or builds as it loads, never sees
-// the load that asked for the set (a scene that loads another project's scene lends that project's plugins nothing of its
-// own: not its daedala:<plugin>/... modules, edition, params file or --set values).
-export async function loadPluginSet(start, opts = {}) { return withoutLoading(() => build(pluginRootOf(start), opts, importAsync)); }
-export function loadPluginSetSync(start, opts = {}) { return withoutLoading(() => build(pluginRootOf(start), opts, importSync)); }
+// In a sealed load (project/loading.js inSealedLoad): a plugin's entry module, and what it imports or builds as it loads,
+// sees the core's plugins alone (its daedala:<plugin>/... imports, activeSet, the ops of a graph it builds, which never
+// reach for the working folder's), the newest edition, and no params file or --set values. Never the load that asked for
+// the set (a scene that loads another project's scene lends that project's plugins nothing of its own), nor the plugins
+// the process chose, nor the project the working folder is in. (The newest edition, as for a file in no project: what
+// a plugin builds as it loads belongs to none, and is built the same whichever project's set loads it first.)
+const sealed = fn => inSealedLoad({ plugins: getCoreSet(), edition: LATEST_EDITION }, fn);
+export async function loadPluginSet(start, opts = {}) { return sealed(() => build(pluginRootOf(start), opts, importAsync)); }
+export function loadPluginSetSync(start, opts = {}) { return sealed(() => build(pluginRootOf(start), opts, importSync)); }
 
 const req = createRequire(import.meta.url);
 async function importAsync(file) { return import(pathToFileURL(file).href); }

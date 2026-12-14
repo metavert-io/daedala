@@ -140,11 +140,6 @@ may change the stable interface described in the README, and a patch version (0.
   white highlight toward the root, a coloured one toward the tip, and the light through the hair that makes a backlit coat
   and ears glow) over a soft diffuse, dimmed deep in the coat; `furBaseMaterial` lights the skin under the fur the same
   way along its grooming.
-- `daedala/solvers/body`: `cuts`, shapes carved out of the skin after the blend (a mouth's slit, an eye's socket,
-  nostrils), their walls tagged with each cut's own `tag` or `cutTag`.
-- `daedala/solvers/body`: a cut's `soft` (metres) rounds the edge it leaves over about that width (a smooth maximum), as a
-  lip's edge is round, instead of a sharp edge that the grid shows as steps where the cut is not square to it.
-
 - `daedala/character/dog`: the muzzle furred to the nose leather (hair from 7 mm at the stop to 2.4 mm at the leather,
   dense enough to cover the skin); where the head's throat and the neck's top slide past each other, both grow hair.
 - `daedala/character/dog`: the flews (`flewsL`, `flewsR`, `FLEWS`): a thin flap from the corner of the mouth round under
@@ -165,6 +160,11 @@ may change the stable interface described in the README, and a patch version (0.
 - `daedala/nodes/fur`: `furBaseMaterial({ streaks })` and `hairStreaks`: the coat's grain drawn on the skin under the
   strands (streaks along the grooming, in its colour and its sheen, faded where finer than a couple of pixels);
   `HairLightingModel` takes a sheen from the sky's light (a black coat has no colour of its own to show it by).
+- `daedala/solvers/body`: `cuts`, shapes carved out of the skin after the blend (a mouth's slit, an eye's socket,
+  nostrils), their walls tagged with each cut's own `tag` or `cutTag`.
+- `daedala/solvers/body`: a cut's `soft` (metres) rounds the edge it leaves over about that width (a smooth maximum), as a
+  lip's edge is round, instead of a sharp edge that the grid shows as steps where the cut is not square to it.
+
 ### Changed
 
 - MPM sand packs: below its contact density (the gathered density over the nodes it is at, 0.62 of packed) a grain carries no

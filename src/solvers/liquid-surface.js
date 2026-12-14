@@ -28,8 +28,9 @@
 //   mask (W => TSL 0 to 1: where the region shows at all, dithered out elsewhere),
 //   sink ('auto' or m: the surface drawn lower by how far the particles' spheres stand proud of their water, from the
 //   camera's angle), dropScale, dropDensity, iterations, foamColor,
-//   stretch (s: each particle drawn out along its velocity as seen from the camera, |v| times this long, as a stream's
-//   particles stand for the water between them: a pour reads as one glassy rope, not a string of beads; needs the source's
+//   stretch (s: each particle drawn out behind it along its velocity as seen from the camera, |v| times this long, over
+//   the way it came, as a stream's particles stand for the water between them: a pour reads as one glassy rope, not a
+//   string of beads, and never reaches past where its water is (into a vessel's floor, say); needs the source's
 //   buffers.vel; 0, the default: round), stretchMax (m, the longest a particle is drawn out, 4 radii), thin: [from, to, scale]
 //   (m/s: particles moving faster than `from` drawn narrower, down to `scale` of the radius at `to`, as a falling stream is
 //   narrower than the body of water it left; none by default), normal: ({ W, N }) -> N (detail on the normal, view space),
@@ -61,7 +62,9 @@ export function createLiquidSurface(renderer, liquid, o = {}) {
   // ---- particles as camera-facing spheres (every region given: one surface for them all)
   const sources = Array.isArray(liquid) ? liquid : [liquid];
   // (o.stretch: drawn out along the velocity seen from the camera: an ellipse whose short half-axis is the radius and whose
-  // long one is the radius plus half of |v| stretch, at most stretchMax; its depth and chord are a cylinder's of that radius)
+  // long one is the radius plus half of |v| stretch, at most stretchMax, set back along the velocity so that its front is
+  // the particle's own (a trail over where it has just been, never ahead of it); its depth and chord are a cylinder's of
+  // that radius)
   const shape = (velAttr, radius) => {
     if (!velAttr || !o.stretch) return null;
     const vv = cameraViewMatrix.mul(vec4(velAttr.xyz, 0)).xy, sp = length(vv);
@@ -69,12 +72,12 @@ export function createLiquidSurface(renderer, liquid, o = {}) {
     const dir = normalize(vv.add(vec2(0, 1e-7)));
     const along = min(sp.mul(o.stretch * 0.5), float(o.stretchMax ?? 4 * R)).add(radius);
     // (side: dir turned a quarter clockwise, so (side, dir) keeps the quad's winding and it faces the camera)
-    return { dir, side: vec2(dir.y, dir.x.negate()), along };
+    return { dir, side: vec2(dir.y, dir.x.negate()), along, back: along.sub(radius) };
   };
   const sprite = (posAttr, radius, velAttr = null) => Fn(() => {
     const c = posAttr.xyz, alive = posAttr.w.greaterThan(0.5);
     const vc = cameraViewMatrix.mul(vec4(c, 1)).xyz, q = uv().mul(2).sub(1), sh = shape(velAttr, radius);
-    const vp = sh ? vc.add(vec3(sh.side.mul(q.x.mul(radius)).add(sh.dir.mul(q.y.mul(sh.along))), 0)) : vc.add(vec3(q.mul(radius), 0));
+    const vp = sh ? vc.add(vec3(sh.side.mul(q.x.mul(radius)).add(sh.dir.mul(q.y.mul(sh.along).sub(sh.back))), 0)) : vc.add(vec3(q.mul(radius), 0));
     return select(alive, cameraProjectionMatrix.mul(vec4(vp, 1)), vec4(0, 0, -2, 1));
   })();
   // the sphere's front at this pixel: view z, and the chord through it

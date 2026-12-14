@@ -65,6 +65,7 @@ const LEFT = {
   hipL: J(0.075, 0.455, -0.315), stifleL: J(0.09, 0.285, -0.225), hockL: J(0.085, 0.13, -0.385), hpawL: J(0.082, 0.032, -0.355), htoeL: J(0.082, 0.008, -0.306),
   earL: J(0.047, 0.768, 0.418), earL1: J(0.062, 0.822, 0.424), earLTip: J(0.081, 0.877, 0.43),
   eyeL: J(0.0405, 0.737, 0.487), eyeLf: J(0.0535, 0.733, 0.519),
+  lipL: J(0.027, 0.686, 0.478), lipLc: J(0.0245, 0.6825, 0.516),
   lidULt: J(0.0425, 0.749, 0.495), lidLLt: J(0.0425, 0.725, 0.495),
 };
 const CENTRE = {
@@ -75,7 +76,7 @@ const CENTRE = {
   tail0: J(0, 0.49, -0.385), tail1: J(0, 0.44, -0.44), tail2: J(0, 0.37, -0.465), tail3: J(0, 0.3, -0.475), tail4: J(0, 0.23, -0.47), tail5: J(0, 0.17, -0.455), tailTip: J(0, 0.12, -0.43),
 };
 // the right side's joint for a left one (scapL -> scapR, earL1 -> earR1, eyeLf -> eyeRf, lidULt -> lidURt)
-const rightName = k => (k === 'lidULt' ? 'lidURt' : k === 'lidLLt' ? 'lidLRt' : k.replace(/L(1|Tip|f)?$/, 'R$1'));
+const rightName = k => (k === 'lidULt' ? 'lidURt' : k === 'lidLLt' ? 'lidLRt' : k === 'lipLc' ? 'lipRc' : k.replace(/L(1|Tip|f)?$/, 'R$1'));
 export const DOG_JOINTS = { ...CENTRE };
 for (const [k, v] of Object.entries(LEFT)) { DOG_JOINTS[k] = v.slice(); DOG_JOINTS[rightName(k)] = mirror(v); }
 export const EYE_RADIUS = 0.0117;
@@ -89,6 +90,7 @@ const BONES = [
   ...['L', 'R'].flatMap(s => [
     [`ear${s}`, 'head', `ear${s}`, `ear${s}1`], [`ear${s}1`, `ear${s}`, `ear${s}1`, `ear${s}Tip`],
     [`eye${s}`, 'head', `eye${s}`, `eye${s}f`], [`lidU${s}`, 'head', `eye${s}`, `lidU${s}t`], [`lidL${s}`, 'head', `eye${s}`, `lidL${s}t`],
+    [`lip${s}`, 'head', `lip${s}`, `lip${s}c`],
     [`scap${s}`, 'chest', `scap${s}`, `shoulder${s}`], [`humerus${s}`, `scap${s}`, `shoulder${s}`, `elbow${s}`], [`fore${s}`, `humerus${s}`, `elbow${s}`, `wrist${s}`],
     [`pastern${s}`, `fore${s}`, `wrist${s}`, `paw${s}`], [`paw${s}`, `pastern${s}`, `paw${s}`, `toe${s}`],
     [`thigh${s}`, 'root', `hip${s}`, `stifle${s}`], [`shin${s}`, `thigh${s}`, `stifle${s}`, `hock${s}`], [`meta${s}`, `shin${s}`, `hock${s}`, `hpaw${s}`], [`hpaw${s}`, `meta${s}`, `hpaw${s}`, `htoe${s}`],
@@ -213,11 +215,15 @@ function shapesFor(skel) {
       // the masseters on the jaw
       ell('head', X(J(0.043, 0.711, 0.442), sg), [0.022, 0.02, 0.04]), ell('head', X(J(0.031, 0.758, 0.483), sg), [0.021, 0.0125, 0.024]),
       ell('head', X(J(0.027, 0.713, 0.49), sg), [0.019, 0.021, 0.03]),
+      // (the cheek's plane from under the eye down to the muzzle: a flat oval)
+      ell('head', X(J(0.0262, 0.716, 0.518), sg), [0.0085, 0.019, 0.034]),
       ell('head', X(J(0.0125, 0.6945, 0.551), sg), [0.0108, 0.0122, 0.045]), ell('jaw', X(J(0.036, 0.69, 0.44), sg), [0.022, 0.028, 0.033]),
     ]),
-    // the muzzle: deep and broad at the stop, narrowing to the nose, its bridge nearly straight
-    ell('head', J(0, 0.722, 0.518), [0.027, 0.028, 0.05]), ell('head', J(0, 0.717, 0.563), [0.0185, 0.021, 0.04]), ell('head', J(0, 0.7135, 0.598), [0.0142, 0.0165, 0.021]),
-    ell('head', J(0, 0.7145, 0.6205), [0.0172, 0.0122, 0.0078], TAG.nose),
+    // the muzzle: in section a rounded wedge (a narrow bridge over broader jaws), deep and broad at the stop, narrowing to
+    // the nose, its bridge nearly straight
+    ell('head', J(0, 0.73, 0.52), [0.017, 0.018, 0.05]), ell('head', J(0, 0.7265, 0.564), [0.0132, 0.0145, 0.04]), ell('head', J(0, 0.7225, 0.597), [0.0108, 0.012, 0.02]),
+    ell('head', J(0, 0.713, 0.52), [0.0275, 0.024, 0.05]), ell('head', J(0, 0.7095, 0.563), [0.0198, 0.0195, 0.04]), ell('head', J(0, 0.7075, 0.596), [0.0152, 0.0158, 0.021]),
+    ell('head', J(0, 0.7145, 0.6195), [0.016, 0.0112, 0.007], TAG.nose),
     cone('jaw', J(0, 0.684, 0.452), J(0, 0.672, 0.58), 0.023, 0.0112), ell('jaw', J(0, 0.6695, 0.574), [0.0135, 0.0102, 0.015]),
     ell('neck1', J(0, 0.655, 0.408), [0.034, 0.03, 0.05]), cone('neck1', J(0, 0.62, 0.33), J(0, 0.672, 0.368), 0.066, 0.058),
   ];
@@ -342,6 +348,10 @@ export function dogGroom(p, n, tag = 0) {
       dir = add(scale(normalize(dir), 1 - k * 0.8), scale(around, k * turn * sg));
     }
   }
+  // (fewer strands where they are seldom seen: under the chest and belly, inside the legs; most hide against the ground
+  // when it lies)
+  if (n[1] < -0.55 && y < 0.45) dens *= mixf(1, 0.45, sm(-0.55, -0.85, n[1]));
+  if (y < 0.32 && !isTail && n[0] * Math.sign(x || 1) < -0.4) dens *= 0.65;
   if (tag !== 0) { len = 0; dens = 0; }
   let t = reject(dir, n);
   if (length(t) < 1e-5) t = reject([0, -1, -1], n);
@@ -359,7 +369,7 @@ function earMesh(skel, s) {
   // toward the tip; the leather nine millimetres thick at the base, thin at its rim and its tip; the back bulging a little
   // along its length; the base sunk into the skull
   const NU = 22, NA = 26, A = 2.05, P = [], N = [], T = [], W = [], I = [], G = [], AO = [];
-  const width = u => 0.046 * Math.pow(Math.max(0, 1 - u), 0.68) * (1 - 0.15 * u * u) * Math.sqrt(Math.max(0, 1 - Math.pow(Math.max(0, u), 8))) * (u < 0.06 ? 1 + (0.06 - u) * 2.5 : 1);
+  const width = u => 0.041 * Math.pow(Math.max(0, 1 - u), 0.68) * (1 - 0.15 * u * u) * Math.sqrt(Math.max(0, 1 - Math.pow(Math.max(0, u), 8))) * (u < 0.06 ? 1 + (0.06 - u) * 2.5 : 1);
   const depth = u => 0.88 - 0.5 * u;
   const thick = (u, e) => (0.0012 + 0.0078 * Math.pow(Math.max(0, 1 - u), 1.6)) * (0.3 + 0.7 * Math.cos(Math.min(1, e) * Math.PI / 2));
   const point = (u, a, inner) => {
@@ -369,7 +379,8 @@ function earMesh(skel, s) {
     z -= 0.0055 * Math.sin(Math.PI * Math.min(1, u * 1.2)) * (1 - e * 0.5);
     if (inner) {
       // the inner surface: in from the outer one by the leather's thickness, along the U's normal
-      const nx = Math.sin(a) * d, nz = -Math.cos(a) * w, nl = Math.hypot(nx, nz) || 1, th = thick(u, e);
+      // (never thicker than a share of the ear's width: near the tip the inner surface would pass through the outer)
+      const nx = Math.sin(a) * d, nz = -Math.cos(a) * w, nl = Math.hypot(nx, nz) || 1, th = Math.min(thick(u, e), 0.35 * w);
       x -= nx / nl * th; z -= nz / nl * th;
     }
     return add(add(add(base, scale(up, u * H - 0.012)), scale(side, x)), scale(fwd, z));
@@ -458,6 +469,22 @@ function lidMesh(skel, s, which) {
 export const LID_CORNER = 1.2;
 export const LID_TRAVEL = { upper: 0.84, lower: 0.24 };
 
+// the nose's leather as shapes and cuts (on the head bone)
+function noseShapes(hb) {
+  const ell = (c, radii, tag = TAG.nose) => ({ bone: hb, kind: 'ellipsoid', c, radii, tag });
+  const parts = [
+    ell(J(0, 0.7145, 0.6195), [0.0172, 0.0124, 0.0085]), ell(J(0, 0.7212, 0.6125), [0.0128, 0.0068, 0.0095]),
+    ell(J(0.0103, 0.7118, 0.6212), [0.0082, 0.0086, 0.0074]), ell(J(-0.0103, 0.7118, 0.6212), [0.0082, 0.0086, 0.0074]),
+    ell(J(0, 0.7052, 0.6185), [0.0105, 0.0058, 0.0068]),
+  ];
+  const nostrils = [];
+  for (const sg of [1, -1]) {
+    nostrils.push({ kind: 'ellipsoid', c: J(0.0089 * sg, 0.7112, 0.628), radii: [0.0032, 0.0029, 0.0042], tag: TAG.nose });
+    nostrils.push({ kind: 'ellipsoid', c: J(0.0118 * sg, 0.7088, 0.6262), radii: [0.0024, 0.0016, 0.0032], tag: TAG.nose });
+  }
+  const philtrum = { kind: 'ellipsoid', c: J(0, 0.7058, 0.6268), radii: [0.0007, 0.0062, 0.0019], tag: TAG.nose };
+  return { parts, nostrils, cuts: [...nostrils, philtrum] };
+}
 // turn each triangle to face the way its vertices' normals do
 function orientTriangles(P, N, I) {
   for (let t = 0; t < I.length; t += 3) {
@@ -477,8 +504,19 @@ export function dogBody(skel = dogSkeleton(), { coat = dogCoatPlain, hair = 1, d
   const bi = n => skel.bones.findIndex(x => x.name === n);
   const finish = (name, B, extra = {}) => {
     const n = B.count, color = new Float32Array(n * 3), groom = new Float32Array(n * 4), lift = new Float32Array(n), density = new Float32Array(n), breath = new Float32Array(n), tag = new Uint8Array(n);
+    const bodyField = name !== 'body' ? pieces.find(q => q.name === 'body')?.field : null;
     for (let v = 0; v < n; v++) {
-      const p = [B.positions[v * 3], B.positions[v * 3 + 1], B.positions[v * 3 + 2]], nn = [B.normals[v * 3], B.normals[v * 3 + 1], B.normals[v * 3 + 2]];
+      const p = [B.positions[v * 3], B.positions[v * 3 + 1], B.positions[v * 3 + 2]];
+      let nn = [B.normals[v * 3], B.normals[v * 3 + 1], B.normals[v * 3 + 2]];
+      // (where another piece lies over the body's skin (the head's back on the neck, a paw's top on its leg) its pattern and
+      // its hair go by the body's own surface there, so the coat runs across the join without a seam)
+      if (bodyField) {
+        const f0 = bodyField(p[0], p[1], p[2]);
+        if (Math.abs(f0) < 0.014) {
+          const h = 0.002, g = normalize([bodyField(p[0] + h, p[1], p[2]) - bodyField(p[0] - h, p[1], p[2]), bodyField(p[0], p[1] + h, p[2]) - bodyField(p[0], p[1] - h, p[2]), bodyField(p[0], p[1], p[2] + h) - bodyField(p[0], p[1], p[2] - h)]);
+          nn = normalize(lerp(g, nn, sm(0.004, 0.014, Math.abs(f0))));
+        }
+      }
       const tg = extra.tagAt ? extra.tagAt(p, nn, Math.round(B.tag[v])) : Math.round(B.tag[v]);
       tag[v] = tg; color.set(coat(p, nn, tg), v * 3);
       const gr = dogGroom(p, nn, tg); groom.set([...gr.dir, gr.length * hairLen], v * 4); lift[v] = gr.lift; density[v] = gr.density;
@@ -490,7 +528,7 @@ export function dogBody(skel = dogSkeleton(), { coat = dogCoatPlain, hair = 1, d
   finish('body', buildBody({ parts: S.body, cell: 0.0062 * fine, blend: 0.016, skinBlend: 0.03 }));
   // the head, finer, the mouth cut; its weights: the jaw's below the lips' line ahead of the corners, the head's above
   const H = buildBody({ parts: S.head, cell: 0.0028 * fine, blend: 0.008, skinBlend: 0.012, cuts: S.cuts });
-  const jaw = bi('jaw'), head = bi('head'), neck1 = bi('neck1');
+  const jaw = bi('jaw'), head = bi('head'), neck1 = bi('neck1'), lipLb = bi('lipL'), lipRb = bi('lipR');
   for (let v = 0; v < H.count; v++) {
     const x = H.positions[v * 3], y = H.positions[v * 3 + 1], z = H.positions[v * 3 + 2];
     // the lips' line and the corners of the mouth
@@ -502,7 +540,11 @@ export function dogBody(skel = dogSkeleton(), { coat = dogCoatPlain, hair = 1, d
     // the back of the head runs into the neck
     wn = sm(0.4, 0.355, z + (0.7 - y) * 0.25);
     wh = Math.max(0, 1 - wj - wn);
-    const ws = [[head, wh], [jaw, wj], [neck1, wn]].filter(e => e[1] > 1e-4), sum = ws.reduce((a, e) => a + e[1], 0) || 1;
+    // the corners of the mouth: drawn back (and the lips with them) by their own bones when the dog pants
+    const lipC = x >= 0 ? JR.lipLc : JR.lipRc, dl = Math.hypot(x - lipC[0], (y - lipC[1]) * 1.6, z - lipC[2]);
+    const wl = Math.exp(-((dl / 0.014) ** 2)) * sm(0.465, 0.49, z) * sm(0.575, 0.545, z);
+    const lipB = x >= 0 ? lipLb : lipRb;
+    const ws = [[head, wh * (1 - wl)], [jaw, wj * (1 - wl)], [neck1, wn * (1 - wl)], [lipB, wl]].filter(e => e[1] > 1e-4), sum = ws.reduce((a, e) => a + e[1], 0) || 1;
     for (let k = 0; k < 4; k++) { H.skinIndex[v * 4 + k] = ws[k]?.[0] ?? head; H.skinWeight[v * 4 + k] = ws[k] ? ws[k][1] / sum : 0; }
   }
   const noseShape = S.head.find(x => x.tag === TAG.nose);
@@ -518,6 +560,22 @@ export function dogBody(skel = dogSkeleton(), { coat = dogCoatPlain, hair = 1, d
     for (const sg of [1, -1]) { const e = [LEFT.eyeL[0] * sg, LEFT.eyeL[1], LEFT.eyeL[2]]; if (dist(p, e) < EYE_RADIUS + 0.0022) return TAG.lidRim; }
     return 0;
   } });
+  // the nose's leather, finer: its front plate, the wings round the nostrils, its top running back into the muzzle's hair,
+  // the nostrils (commas opening down and out) and the groove down its middle to the lip cut into it; dark inside the
+  // nostrils
+  {
+    const hb = bi('head'), N = noseShapes(hb);
+    const B = buildBody({ parts: N.parts, cell: 0.0011 * fine, blend: 0.0028, skinBlend: 0.004, cuts: N.cuts });
+    for (let v = 0; v < B.count; v++) { B.skinIndex[v * 4] = hb; B.skinWeight[v * 4] = 1; for (let k = 1; k < 4; k++) { B.skinIndex[v * 4 + k] = 0; B.skinWeight[v * 4 + k] = 0; } }
+    finish('nose', B, { tagAt: () => TAG.nose });
+    const pc = pieces[pieces.length - 1];
+    for (let v = 0; v < pc.count; v++) {
+      const p = [pc.positions[v * 3], pc.positions[v * 3 + 1], pc.positions[v * 3 + 2]];
+      let d = Infinity; for (const c of N.nostrils) d = Math.min(d, sdEllipsoid(p, c.c, c.radii));
+      // (inside a nostril little light gets in; the leather round it a little shadowed)
+      pc.ao[v] = d < 0.0012 ? 0.12 + 0.6 * sm(0.0, 0.0012, d) : 0.72 + 0.28 * sm(0.0012, 0.004, d);
+    }
+  }
   // the paws
   for (const [s, fore] of [['L', true], ['R', true], ['L', false], ['R', false]]) {
     const B = buildBody({ parts: pawShapes(ref, s, fore), cell: 0.0021 * fine, blend: 0.004, skinBlend: 0.008 });
@@ -571,16 +629,25 @@ export function dogBody(skel = dogSkeleton(), { coat = dogCoatPlain, hair = 1, d
       return { bone: bi(bn), kind: 'ellipsoid', c: lerp(a, c, 0.5), radii: [w, dist(a, c) * 0.62, 0.0055], axes: [x, y, cross(x, y)], tag: TAG.tongue };
     });
     finish('tongue', buildBody({ parts, cell: 0.0024 * fine, blend: 0.004, skinBlend: 0.012 }));
+    // the teeth, a little inside the lips, each set into its gum: the canines, three incisors a side
     const T = [];
     for (const sg of [1, -1]) {
-      T.push({ bone: head, kind: 'cone', a: [0.0158 * sg, 0.6885, 0.584], b: [0.0148 * sg, 0.6735, 0.587], r0: 0.0033, r1: 0.0007, tag: TAG.tooth });
-      T.push({ bone: jaw, kind: 'cone', a: [0.0135 * sg, 0.6745, 0.574], b: [0.0152 * sg, 0.6875, 0.5705], r0: 0.003, r1: 0.0007, tag: TAG.tooth });
+      T.push({ bone: head, kind: 'cone', a: [0.0152 * sg, 0.687, 0.581], b: [0.0143 * sg, 0.6755, 0.5835], r0: 0.0031, r1: 0.0007, tag: TAG.tooth });
+      T.push({ bone: jaw, kind: 'cone', a: [0.013 * sg, 0.676, 0.572], b: [0.0146 * sg, 0.6865, 0.5685], r0: 0.0028, r1: 0.0007, tag: TAG.tooth });
       for (let k = 0; k < 3; k++) {
-        const ux = (0.0035 + k * 0.0045) * sg, uz = 0.598 - k * k * 0.0018;
-        T.push({ bone: head, kind: 'cone', a: [ux, 0.685, uz], b: [ux, 0.6795, uz + 0.0012], r0: 0.0017, r1: 0.0011, tag: TAG.tooth });
-        T.push({ bone: jaw, kind: 'cone', a: [ux * 0.92, 0.6745, uz - 0.006], b: [ux * 0.92, 0.6805, uz - 0.005], r0: 0.0015, r1: 0.001, tag: TAG.tooth });
+        const ux = (0.0033 + k * 0.0042) * sg, uz = 0.5935 - k * k * 0.0017;
+        T.push({ bone: head, kind: 'cone', a: [ux, 0.6855, uz], b: [ux, 0.6812, uz + 0.0009], r0: 0.0015, r1: 0.001, tag: TAG.tooth });
+        T.push({ bone: jaw, kind: 'cone', a: [ux * 0.92, 0.676, uz - 0.006], b: [ux * 0.92, 0.6798, uz - 0.0052], r0: 0.0014, r1: 0.0009, tag: TAG.tooth });
       }
     }
+    // the gums: a ridge along each jaw where the teeth stand, dark, wet
+    const G = [];
+    for (const [bone, y, z0] of [[head, 0.6868, 0], [jaw, 0.6748, -0.006]]) {
+      for (const sg of [1, -1]) G.push({ bone, kind: 'cone', a: [0.0165 * sg, y, 0.552 + z0], b: [0.0128 * sg, y, 0.586 + z0], r0: 0.0035, r1: 0.003, tag: TAG.mouth });
+      G.push({ bone, kind: 'cone', a: [0.0128, y, 0.586 + z0], b: [-0.0128, y, 0.586 + z0], r0: 0.003, r1: 0.003, tag: TAG.mouth });
+      G.push({ bone, kind: 'ellipsoid', c: [0, y, 0.591 + z0], radii: [0.011, 0.003, 0.0045], tag: TAG.mouth });
+    }
+    for (const [name, bone] of [['gumsUpper', head], ['gumsLower', jaw]]) finish(name, buildBody({ parts: G.filter(p => p.bone === bone), cell: 0.001 * fine, blend: 0.0015, skinBlend: 0.002 }), { tagAt: () => TAG.mouth });
     for (const [name, bone] of [['teethUpper', head], ['teethLower', jaw]]) {
       const B = buildBody({ parts: T.filter(p => p.bone === bone), cell: 0.001 * fine, blend: 0.0006, skinBlend: 0.002 });
       finish(name, B, { tagAt: () => TAG.tooth });
@@ -715,8 +782,13 @@ export function dogMotionSpec(rig, { habits = {} } = {}) {
       stand: { height: S(0.505), pitch: [0, 0, 0, 0], neck: [0, 0], head: 0, feet: { fore: { rest: true, u: [0, 0.94, -0.34], toe: [0, -0.42, 0.91], pole: [0, -0.3, -1] }, hind: { rest: true, u: [0, 0.956, -0.29], toe: [0, -0.45, 0.89], pole: [0, 0.2, 1] } } },
       sit: { height: S(0.19), pitch: [0.9, 0.74, 0.56, 0.3], neck: [0.1, 0.02], head: 0.05, tailLift: -0.35,
         feet: { fore: { x: S(0.066), z: S(0.01), u: [0, 1, -0.3], toe: [0, -0.35, 0.94], pole: [0, -0.2, -1] }, hind: { x: S(0.102), z: S(0.17), y: S(0.03), u: [0.05, 0.1, -1], toe: [0.05, -0.2, 1], pole: [0.75, 0.35, 1] } } },
-      lie: { height: S(0.175), pitch: [0.07, 0.1, 0.08, -0.02], roll: 0.22, neck: [-0.32, -0.28], head: 0.08, tailLift: -0.7,
-        feet: { fore: { x: S(0.07), z: S(0.27), y: S(0.026), u: [0, 0.1, -1], toe: [0, -0.2, 1], pole: [0, -1, -0.2], scap: 0.25 }, hind: { x: S(0.13), z: S(0.2), y: S(0.03), u: [0.12, 0.06, -1], toe: [0.15, -0.2, 1], pole: [0.65, -0.15, 1] } } },
+      // (on its chest, its hindquarters rolled onto the right hip: the right hind folded under it, its paw forward by the
+      // belly; the left hind out to the side, its stifle forward, its paw beside the elbow; the tail curled round)
+      lie: { height: S(0.175), pitch: [0.07, 0.1, 0.08, -0.02], roll: 0.26, neck: [-0.32, -0.28], head: 0.08, tailLift: -0.7, tailCurl: 0.34,
+        feet: { fore: { x: S(0.07), z: S(0.27), y: S(0.026), u: [0, 0.1, -1], toe: [0, -0.2, 1], pole: [0, -1, -0.2], scap: 0.25 },
+          hind: { x: S(0.13), z: S(0.2), y: S(0.03), u: [0.12, 0.06, -1], toe: [0.15, -0.2, 1], pole: [0.65, -0.15, 1],
+            L: { x: S(0.2), z: S(0.06), u: [0.45, 0.05, -1], toe: [0.35, -0.2, 1], pole: [1, -0.45, 0.35] },
+            R: { x: S(0.05), z: S(0.21), u: [0.3, 0.04, -1], toe: [-0.1, -0.2, 1], pole: [0.15, -0.35, 1] } } } },
     },
     transitions: { 'sit-stand': 0.85, 'stand-sit': 1.1, 'stand-lie': 2.6, 'lie-stand': 1.7, 'sit-lie': 2, 'lie-sit': 1.3 },
     anchors: { 'sit-stand': 'paws', 'stand-sit': 'paws', 'stand-lie': 'pelvis', 'lie-stand': 'pelvis' },
@@ -737,6 +809,7 @@ export function dogMotionSpec(rig, { habits = {} } = {}) {
       wag: { eager: { amp: 0.3, rate: 2, bouts: 0.55 }, begging: { amp: 0.48, rate: 2.4, bouts: 0.75 }, content: { amp: 0.17, rate: 1.4, bouts: 0.35 }, sleepy: { amp: 0.04, rate: 0.8, bouts: 0.1 } },
       ears: { eager: { fwd: 0.12, out: 0.0 }, begging: { fwd: 0.18, out: -0.05 }, content: { fwd: -0.06, out: 0.16 }, sleepy: { fwd: -0.45, out: 0.4 } }, earsAsleep: { fwd: -0.85, out: 0.75, tip: -0.45 },
       tailCarriage: { eager: 0.95, begging: 0.9, content: 1.1, sleepy: 1.2 }, tailCurl: 0.1,
+      earGive: 0.07, earTwitchEvery: 5,
       ...habits,
     },
   };

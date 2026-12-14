@@ -12,7 +12,8 @@
 //   (ellipsoid: centre, radii [x, y, z], optional 3 orthonormal axes), tag (any number: what part this is, e.g. a hoof) }],
 //   cell: metres (default 0.012), blend: metres (default 0.02), skinBlend: metres (default 0.035),
 //   cuts: [shapes as parts, without bone] (optional: carved out of the skin after the blend, sharply: a mouth's slit, an
-//   eye's socket; the walls they leave are part of the skin, each vertex on one tagged `cutTag` if given) })
+//   eye's socket, nostrils; the walls they leave are part of the skin, each vertex on one tagged with the cut's own `tag`
+//   or else `cutTag`, if either is given) })
 // -> { positions, normals (Float32Array xyz), indices (Uint32Array), skinIndex (Uint16Array x4), skinWeight (Float32Array
 //      x4), tag (Float32Array: the tag of the part nearest each vertex), count, field(x, y, z), parts }
 // sdRoundCone, sdEllipsoid: the shapes' signed distances (exact for the cone, a close bound for the ellipsoid).
@@ -117,8 +118,12 @@ export function buildBody({ parts, cell = 0.012, blend = 0.02, skinBlend = 0.035
     top.forEach(([b, w], s) => { skinIndex[q * 4 + s] = b; skinWeight[q * 4 + s] = w / sum; });
     if (!top.length) { skinIndex[q * 4] = parts[0].bone; skinWeight[q * 4] = 1; }
     tag[q] = bt;
-    // (a wall a cut left: the cut's own tag)
-    if (cutTag !== null && cuts.length && Math.abs(cutAt(x, y, z)) < cell * 0.75) tag[q] = cutTag;
+    // (a wall a cut left: the cut's own tag, or cutTag)
+    if (cuts.length) {
+      let near = null, nd = Infinity;
+      for (const k of cuts) { const d = Math.abs(partDist([x, y, z], k)); if (d < nd) { nd = d; near = k; } }
+      if (nd < cell * 0.75) { const tg = near.tag ?? cutTag; if (tg !== null && tg !== undefined) tag[q] = tg; }
+    }
   }
   return { positions, normals, indices: Uint32Array.from(I), skinIndex, skinWeight, tag, count, field, parts };
 }

@@ -35,6 +35,7 @@
 //     skin where its bones carry it, leaving at its lift and bending over along the way it lies, drooping a little under
 //     its weight. The first n strands are an even sample of all of them: setCount(n) is the level of detail (the strands
 //     are widened as they thin out, so the coat keeps its cover).
+//     setCount(n, widen): the strands drawn (the first n) and how much wider (default: by how much fewer they are)
 //     U: { origin (vec3), breath (m: how far the skin rises with the breath, times each strand's share), pixel (m per
 //       pixel at a metre away: 2 tan(fov/2) / height in pixels), widen (>= 1), wind (vec3, m/s), time, clump (0..1: how
 //       far the tips gather into their locks) }
@@ -62,7 +63,11 @@ export class HairLightingModel extends THREE.LightingModel {
     const T = m.hairTangent ?? tangentView, N = m.hairNormal ?? normalView, depth = m.hairDepth ?? float(1);
     const V = positionViewDirection, L = lightDirection, base = diffuseColor.rgb;
     const sinI = clamp(dot(T, L), -0.999, 0.999), sinR = clamp(dot(T, V), -0.999, 0.999);
-    const thI = asin(sinI), thR = asin(sinR), thH = thI.add(thR).mul(0.5), thD = thR.sub(thI).mul(0.5), cosD = max(cos(thD), 0.25);
+    // (the angles: exact, or 'fast': in sine space, the half angle's sine standing for the angle, which is within a few
+    // per cent where the lobes are; no inverse trigonometry)
+    const fast = m.hairShading !== 'full';
+    const thI = fast ? sinI : asin(sinI), thR = fast ? sinR : asin(sinR), thH = thI.add(thR).mul(0.5), thD = thR.sub(thI).mul(0.5);
+    const cosD = fast ? max(sqrt(max(float(1).sub(thD.mul(thD)), 0)), 0.55) : max(cos(thD), 0.55);
     // the azimuth between the light and the eye round the strand
     const Lp = normalize(L.sub(T.mul(sinI))), Vp = normalize(V.sub(T.mul(sinR))), cosPhi = clamp(dot(Lp, Vp), -1, 1);
     // the cuticle's tilt (about -7 degrees) and the lobes' widths: rough for animal hair
@@ -70,18 +75,20 @@ export class HairLightingModel extends THREE.LightingModel {
     const MR = gauss(bR, thH.sub(aR)), MTT = gauss(bR * 0.5, thH.sub(-aR * 0.5)), MTRT = gauss(bR * 2, thH.sub(-aR * 1.5));
     const NR = sqrt(clamp(cosPhi.mul(0.5).add(0.5), 0, 1)).mul(0.25);
     const NTT = pow(clamp(cosPhi.mul(-0.5).add(0.5), 0, 1), 7);
-    const absorbed = pow(max(base, vec3(0.0005)), vec3(float(0.85).div(cosD)));
+    const absorbed = fast ? base.mul(base).mul(1.6).min(base) : pow(max(base, vec3(0.0005)), vec3(float(0.85).div(cosD)));
     const kk = sqrt(max(float(1).sub(sinI.mul(sinI)), 0));
     // light reaching the hair through the coat: the body's turn from the light (softened: light creeps round a furry body)
     // and how deep in the coat this part of the strand is
     const nl = dot(N, L), lit = smoothstep(-0.25, 0.45, nl), litBack = smoothstep(-0.6, 0.15, nl);
     const reach = mix(float(0.32), float(1), depth);
-    const spec = MR.mul(NR).mul(0.09).mul(lit)
+    const spec = MR.mul(NR).mul(0.06).mul(lit)
       .add(MTRT.mul(0.22).mul(lit).mul(base.mul(2.2).add(0.02)))
       .add(MTT.mul(NTT).mul(1.6).mul(litBack).mul(absorbed).mul(m.hairThin ?? float(1)));
     const diffuse = base.mul(kk.mul(0.55).add(0.25)).mul(lit).mul(1 / Math.PI);
     reflectedLight.directDiffuse.addAssign(diffuse.mul(lightColor).mul(reach));
-    reflectedLight.directSpecular.addAssign(spec.mul(kk).div(cosD.mul(cosD)).mul(lightColor).mul(reach));
+    // (a hair seen end on shows little of its side: its highlights fade as the eye looks along it)
+    const side = sqrt(max(float(1).sub(sinR.mul(sinR)), 0));
+    reflectedLight.directSpecular.addAssign(spec.mul(kk).mul(side).div(cosD.mul(cosD)).mul(lightColor).mul(reach).mul(m.hairSpec ?? float(1)));
   }
   indirect(builder) {
     const { irradiance, reflectedLight } = builder.context, m = builder.material;
@@ -91,7 +98,7 @@ export class HairLightingModel extends THREE.LightingModel {
 }
 export class HairNodeMaterial extends THREE.MeshStandardNodeMaterial {
   static get type() { return 'HairNodeMaterial'; }
-  constructor(params) { super(params); this.hairTangent = null; this.hairNormal = null; this.hairDepth = null; this.hairThin = null; }
+  constructor(params) { super(params); this.hairTangent = null; this.hairNormal = null; this.hairDepth = null; this.hairThin = null; this.hairShading = 'fast'; this.hairSpec = null; }
   setupLightingModel() { return new HairLightingModel(); }
 }
 
@@ -101,11 +108,13 @@ export function furBaseMaterial({ occlusion = 0.45 } = {}) {
   m.colorNode = vec4(vertexColor().rgb.mul(0.6), 1);
   m.hairTangent = normalize(tangentView);
   m.hairDepth = float(occlusion);
+  // (the skin under the coat is the coat's deep layer: it hardly shines)
+  m.hairSpec = float(0.25);
   return m;
 }
 
 // the strands
-export function furStrands({ data, skeleton, segments = 4, maxCount = data.count }) {
+export function furStrands({ data, skeleton, segments = 3, maxCount = data.count, shadows = false, shading = 'fast' }) {
   const S = segments, VPS = (S + 1) * 2, n = Math.min(maxCount, data.count);
   // the template: (side -1 | 1, s 0..1 along the strand), a triangle strip as triangles
   const pos = new Float32Array(VPS * 3), idx = [];
@@ -163,11 +172,13 @@ export function furStrands({ data, skeleton, segments = 4, maxCount = data.count
     const toCam = cameraPosition.sub(pW), dCam = toCam.length();
     const across = normalize(cross(tW, toCam.div(dCam)));
     const taper = select(whisker, float(1).sub(s.mul(0.85)), pow(float(1).sub(s), 0.8).mul(0.9).add(0.1).mul(float(1).sub(s.mul(0.1))));
-    const width = W0.mul(taper).mul(U.widen);
+    // (a strand on the far side of the body, its root's skin turned well away from the eye, is hidden: drawn as nothing)
+    const facing = dot(nW, toCam.div(dCam));
+    const width = W0.mul(taper).mul(U.widen).mul(select(facing.lessThan(-0.3), float(0), float(1)));
     const minW = U.pixel.mul(dCam).mul(0.85);
-    const drawn = max(width, minW);
+    const drawn = select(width.greaterThan(0), max(width, minW), float(0));
     pW.addAssign(across.mul(drawn.mul(0.5).mul(side)));
-    varyingCover.assign(clamp(width.div(drawn), 0, 1));
+    varyingCover.assign(clamp(width.div(max(drawn, 1e-9)), 0, 1));
     varyingTan.assign(tW); varyingNrm.assign(nW);
     return pW.sub(U.origin);
   });
@@ -187,13 +198,18 @@ export function furStrands({ data, skeleton, segments = 4, maxCount = data.count
   // the coverage: the ribbon's soft edges, the share of a pixel a thin hair covers, fading at the very tip
   const edge = float(1).sub(abs(sideV)).mul(2.2).clamp(0, 1);
   m.opacityNode = varyingCover.mul(edge).mul(float(1).sub(smoothstep(0.82, 1, sv)).mul(0.85).add(0.15)).mul(select(kindV.greaterThan(0.5), float(0.85), float(1)));
-  m.alphaTest = 0.002;
+  // (no alpha test: a discard would turn off the early depth test, and every strand hidden behind the body would be shaded)
 
   const mesh = new THREE.Mesh(g, m);
   mesh.skeleton = skeleton;   // (what the bone matrices are read from)
-  mesh.frustumCulled = false; mesh.castShadow = false; mesh.receiveShadow = true; mesh.renderOrder = 2;
+  // (strands take no shadow maps by default: their self-shadowing is the body's turn from the light and their depth in the
+  // coat, and a shadow map's lookups for each light are most of what a strand's pixel would cost)
+  m.hairShading = shading;
+  mesh.frustumCulled = false; mesh.castShadow = false; mesh.receiveShadow = !!shadows; mesh.renderOrder = 2;
   return {
     mesh, material: m, U, count: n,
-    setCount(k) { g.instanceCount = Math.max(0, Math.min(n, Math.round(k))); U.widen.value = Math.min(3, Math.sqrt(n / Math.max(1, g.instanceCount)) * 0.85 + 0.15); },
+    // (widened by how much fewer they are, to keep the coat's cover far off; `widen` overrides it: 1 close up, where the
+    // strands are wider than a pixel and fewer of them should mean less cover, and less to shade)
+    setCount(k, widen = null) { g.instanceCount = Math.max(0, Math.min(n, Math.round(k))); U.widen.value = widen ?? Math.min(3, Math.sqrt(n / Math.max(1, g.instanceCount)) * 0.85 + 0.15); },
   };
 }

@@ -80,3 +80,11 @@ test('cuts: a slit carved through a ball leaves two lips and walls tagged as the
   assert.equal(inSlit, 0, 'nothing left inside the slit');
   assert.ok(B.field(0, 0, 0.05) > 0 && B.field(0, 0.05, 0) < 0, 'the field is outside in the slit, inside elsewhere');
 });
+
+test('cuts: each cut may carry its own tag', () => {
+  const B = buildBody({ parts: [{ bone: 0, kind: 'ellipsoid', c: [0, 0, 0], radii: [0.1, 0.1, 0.1], tag: 0 }], cell: 0.005, blend: 0.005,
+    cuts: [{ kind: 'ellipsoid', c: [0.1, 0, 0], radii: [0.03, 0.03, 0.03], tag: 7 }, { kind: 'ellipsoid', c: [-0.1, 0, 0], radii: [0.03, 0.03, 0.03] }], cutTag: 3 });
+  let seven = 0, three = 0;
+  for (let q = 0; q < B.count; q++) { if (B.tag[q] === 7) { seven++; assert.ok(B.positions[q * 3] > 0); } if (B.tag[q] === 3) { three++; assert.ok(B.positions[q * 3] < 0); } }
+  assert.ok(seven > 10 && three > 10);
+});

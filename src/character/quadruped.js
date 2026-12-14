@@ -425,6 +425,7 @@ export function createQuadruped(rig, spec) {
       twitch: schedule(seed * 7 + 9, 1 / (H.twitchEvery ?? 23), lo, tB),
       sigh: schedule(seed * 7 + 10, 1 / (H.sighEvery ?? 75), lo, tB),
       wagBout: schedule(seed * 7 + 11, 1 / 9, lo, tB),
+      earTwitch: schedule(seed * 7 + 12, 1 / (H.earTwitchEvery ?? 6), lo, tB),
     };
     return { segs, sched, seed, ground };
   }
@@ -446,7 +447,8 @@ export function createQuadruped(rig, spec) {
   });
   function holdBody(plan, sg, t) {
     const post = P[sg.posture];
-    const feet = {}; for (const k of LEGS) feet[k] = { at: sg.feet[k], planted: true, mode: isFore(k) ? post.feet.fore : post.feet.hind };
+    const sideMode = (k, f) => ({ ...f, ...(f[k[0]] ?? {}) });
+    const feet = {}; for (const k of LEGS) feet[k] = { at: sg.feet[k], planted: true, mode: sideMode(k, isFore(k) ? post.feet.fore : post.feet.hind) };
     // a forepaw lifted and set down again on the same spot now and then (eager or begging, sitting)
     if (sg.posture === 'sit' && (sg.mood === 'eager' || sg.mood === 'begging')) {
       const { prev } = around(plan.sched.shift, t);
@@ -473,7 +475,8 @@ export function createQuadruped(rig, spec) {
     for (const k of LEGS) {
       const uk = isFore(k) ? uFore : uHind, a = sg.feetFrom[k], b = sg.feetTo[k], far = Math.hypot(a[0] - b[0], a[2] - b[2]);
       // a foot that has to move takes a step (lifted), one that hardly does stays planted
-      const fA = isFore(k) ? A.feet.fore : A.feet.hind, fB = isFore(k) ? Bp.feet.fore : Bp.feet.hind;
+      const side = f => ({ ...f, ...(f[k[0]] ?? {}) });
+      const fA = side(isFore(k) ? A.feet.fore : A.feet.hind), fB = side(isFore(k) ? Bp.feet.fore : Bp.feet.hind);
       const mode = { ...(uk < 0.5 ? fA : fB), blend: { a: fA, b: fB, u: uk } };
       if (far < 0.02) feet[k] = { at: a, planted: true, mode };
       else {
@@ -598,7 +601,7 @@ export function createQuadruped(rig, spec) {
     return {
       pose: poseOut, feet: feetOut, breath: br.chest, anchor: [rootPos[0], gH, rootPos[2]],
       state: { kind: sg.kind, posture: body.postName, mood, asleep, moving: body.moving, gait: sg.gait ?? null, trans: body.trans ?? null, take: sg.take ?? null },
-      face: { lids: face.lids, jaw: face.jaw, tongue: face.tongueOut, lick: face.lick, pant: pantNow },
+      face: { lids: face.lids, jaw: face.jaw, tongue: face.tongueOut, lick: face.lick, pant: pantNow, smile: face.smile },
       look: look.point, facing: yaw,
     };
   }
@@ -681,8 +684,14 @@ export function createQuadruped(rig, spec) {
       let d = normalize(qrot(qaxis(left, -(hang * (k === 0 ? 1 : 0.15) + (H.tailCurl ?? 0.1) * (k - 2) * (k > 2 ? 1 : 0))), backDir));
       if (k === 0) { /* base */ }
       else d = normalize(lerp(qrot(rot[tb[k - 1]], [0, 1, 0]), d, 0.35));
-      d = normalize(qrot(qaxis([0, 1, 0], sw), d));
+      d = normalize(qrot(qaxis([0, 1, 0], sw + (post.tailCurl ?? 0) * (k + 1) * 0.5), d));
       d = normalize(add(d, scale([0, 1, 0], wag.lift * (k === 0 ? 1 : 0.3))));
+      // lying: from the croup down to the ground, then along it, curling round toward the side
+      if (lying && post.tailCurl) {
+        const back = normalize([-fwd[0], 0, -fwd[2]]), turn = (post.tailCurl) * Math.max(0, k - 0.5) * (H.tailCurlSide ?? 1);
+        const flat = qrot(qaxis([0, 1, 0], turn + sw * 0.3), back);
+        d = k === 0 ? normalize(add(scale(flat, 0.55), [0, -0.83, 0])) : normalize(add(flat, [0, (gnd(p[0], p[2]) + 0.02 - p[1]) / len[b], 0]));
+      }
       // kept above the ground: a tail on the ground lies along it (and sweeps it)
       const np = add(p, scale(d, len[b])), gy = gnd(np[0], np[2]) + 0.025 - k * 0.002;
       if (np[1] < gy) { const flat = normalize([d[0], 0, d[2]]); d = normalize(add(flat, [0, (gy - p[1]) / len[b], 0])); }
@@ -800,7 +809,7 @@ export function createQuadruped(rig, spec) {
     const nT = roles.tongue.length;
     const tongueBend = roles.tongue.map((_, k) => {
       const share = k / Math.max(1, nT - 1);
-      const outB = tongueOut * (k === 0 ? -0.05 : k === nT - 1 ? 0.55 : 0.22 * share);
+      const outB = tongueOut * (k === 0 ? -0.05 : k === nT - 1 ? 0.8 : 0.3 * share);
       const lickB = lick * (k === 0 ? -0.15 : -0.5 * share);
       return outB + lickB;
     });
@@ -818,10 +827,19 @@ export function createQuadruped(rig, spec) {
       }
       if (asleep) { const { prev: p2 } = around(plan.sched.ear, t); if (p2 && (p2.r3 < 0.5) === (s === 'L') && t - p2.t < 0.35) { swivel += Math.sin(Math.PI * (t - p2.t) / 0.35) * 0.6; fwd += Math.sin(Math.PI * (t - p2.t) / 0.35) * 0.3; } }
       if (look.point && !asleep && look.w > 0.9) { fwd += 0.08; }
+      if (!asleep) {
+        // the leather gives: the tip flexing a little as the head moves, bouncing at the trot
+        tip += (H.earGive ?? 0) * (noise1(t * 1.7, plan.seed * 5 + (s === 'L' ? 1 : 2)) + (body.moving ? 1.6 * body.moving * Math.sin((body.cycle ?? 0) * 4 * Math.PI) : 0));
+        // a twitch now and then: one ear flicked back and forth in a fifth of a second
+        const tw = around(plan.sched.earTwitch, t).prev;
+        if (tw && (tw.r < 0.5) === (s === 'L')) { const x = t - tw.t; if (x < 0.22) { const k = Math.sin(Math.PI * x / 0.11) * Math.exp(-x * 9); swivel += 0.45 * k; fwd -= 0.15 * Math.abs(k); } }
+      }
       ears[s] = { fwd, out, swivel, tip };
     }
     const eyePitch = asleep ? 0 : clamp(look.point ? 0.05 : 0, -0.2, 0.2);
-    return { lids: { L: clamp(lids, 0, 1), R: clamp(lids, 0, 1) }, jaw, tongueOut, tongueBend, lick, ears, eyePitch };
+    // (the corners of the mouth drawn back while it pants: the relaxed smile)
+    const smile = clamp(pant * 1.1, 0, 1) * (1 - lick);
+    return { lids: { L: clamp(lids, 0, 1), R: clamp(lids, 0, 1) }, jaw, tongueOut, tongueBend, lick, ears, eyePitch, smile };
   }
 
   return {

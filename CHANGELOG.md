@@ -147,8 +147,8 @@ may change the stable interface described in the README, and a patch version (0.
   white highlight toward the root, a coloured one toward the tip, and the light through the hair that makes a backlit coat
   and ears glow) over a soft diffuse, dimmed deep in the coat; `furBaseMaterial` lights the skin under the fur the same
   way along its grooming.
-- `daedala/solvers/body`: `cuts`, shapes carved out of the skin after the blend (a mouth's slit, an eye's socket), their
-  walls tagged `cutTag`.
+- `daedala/solvers/body`: `cuts`, shapes carved out of the skin after the blend (a mouth's slit, an eye's socket,
+  nostrils), their walls tagged with each cut's own `tag` or `cutTag`.
 
 ### Fixed
 
@@ -174,7 +174,16 @@ may change the stable interface described in the README, and a patch version (0.
   elbows and flanks; short on the face, longer in the ruff, the britches and the tail) and how much it moves with the
   breath. `dogFur` samples its fur and whiskers with `nodes/fur`. `dogMotionSpec` and `createDogMotion` give
   `character/quadruped` a dog's roles, gaits, postures and habits. `dogJoints`, `poseFromJoints`, `dogParts`,
-  `dogTongueParts` and `dogCoat` are gone.
+  `dogTongueParts` and `dogCoat` are gone. The face: a nose leather of its own (its plate, the wings round the nostrils, the
+  nostrils and the groove down its middle cut in, dark inside), a muzzle that is a wedge in section with flat cheek planes,
+  the mouth's corners on bones of their own (`face.smile` says how far a panting dog draws them back), gums with the teeth
+  set in them, almond eyes whose lids meet when shut (`LID_OPEN`, `LID_TRAVEL`, `LID_CORNER`), cupped ears with an occluded
+  bowl (a per-vertex `ao`). A lying dog rolls onto a hip, one hind leg out to the side and one folded under (postures' feet
+  may differ by side: `feet.hind.L`, `feet.hind.R`), its tail down along the ground and curled round (`tailCurl`); its ears
+  give and twitch awake (habits `earGive`, `earTwitchEvery`). Where pieces overlap, the coat's pattern and grooming go by
+  the body's own surface, so no seam shows. `nodes/fur`: `furStrands` takes `shadows` (default off: the strands' own
+  shading carries their self-shadowing) and `shading` ('fast', in sine space, the default; or 'full'); `hairSpec` scales a
+  hair material's highlights (the skin under the fur hardly shines); a hair seen end on does not glow.
 
 ### Security
 

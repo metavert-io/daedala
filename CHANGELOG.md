@@ -129,6 +129,17 @@ may change the stable interface described in the README, and a patch version (0.
 
 ### Security
 
+- No writer follows a link at its file's own name. The cache index (which `daedala cache --prune` writes for a project
+  that is not trusted, through MCP too), the outputs record, graph snapshots, the run log, the cook's cache files,
+  streamed caches, tracks, `machine.json`, render's picture (MCP's `--out` check included), export's file and the files
+  a program writes through MCP are each named in their real folder at their own name (`fileIn`), so the rename that
+  writes them replaces a link there and the run log refuses one; a link at a graph's versions folder is refused, so
+  nothing is written or pruned where it leads. `export` writes through `opWriteFile` (`opFile` stays for `load`'s reads).
+  A scan of `src/` holds every writer to it.
+- The MCP root a run keeps is the one it was given, resolved once: `DAEDALA_BOX` where it leads when Daedala loads (one
+  that cannot be resolved lets nothing out), and a run context's root read once, made a string once and resolved once.
+  A relative root read again from another working folder, a link pointed elsewhere afterwards, or a getter or `toString`
+  that answers differently later changes nothing.
 - `daedala.json` and the plugin lockfile are written at their own names in the project's real folder, never through a
   link there (the rename that writes them replaces the link): written through `confine`, which follows the last step,
   `init --manifest` and `plugin add` could overwrite where a project's link led (its `.git/config`, a nested project's

@@ -87,7 +87,7 @@ Daedala runs on your machine with your permissions. Its security model, in plain
   build or shot) is held to the same root, fixed when Daedala loads in it: what it imports or runs through Daedala (a
   scene) must be inside the root and a trusted project's, and what it reads or writes through Daedala stays inside it.
   The root only narrows there: nothing inside it can clear it or take one above it (a context of its own, or an MCP
-  server it starts). What that process's own code does with the file system directly, or to its own environment before
+  server it starts), and the root kept is the folder it named when it was given, resolved then. What that process's own code does with the file system directly, or to its own environment before
   Daedala loads in it (removing `DAEDALA_BOX`, say), is the project's code, which runs only once you have trusted the
   project; no root holds it. What
   Daedala reads and writes for a
@@ -179,7 +179,8 @@ the folders a page never serves). A reader of a file a project or a caller chose
 files and its state: the params file, outputs.json, graph snapshots, the cache index, the run log) opens exactly the path
 it checked, never resolving it again, and makes sure once it is open that no link came onto that path since; the writers
 of the files ops and scripts make (models, pictures, caches, tracks) and of a project's state make the same sure of the
-temporary file they write, and the run log of the file it adds to. Those checks are what holds against a process changing a project's folders while Daedala
+temporary file they write, and the run log of the file it adds to. No writer follows a link at its file's own name: the
+file is named in its real folder, so the rename that writes it replaces a link there (the run log refuses one). Those checks are what holds against a process changing a project's folders while Daedala
 works in them: at most it makes a read or a write fail, or leaves an empty temporary file where a link it swapped in led.
 
 What a scene's settings ask an op to make is bounded the same way, so a param an agent sets through MCP cannot make a cook

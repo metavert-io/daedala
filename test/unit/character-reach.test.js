@@ -108,10 +108,14 @@ test('motion: standing back from a fire, a stick is lobbed from a standing reach
   // (the hand throws it: the piece in the hand the frame before it goes lies on its flight run back to then, but for what
   // the fingers could not turn of it (a settle turns a piece at most 35 degrees))
   assert.ok(miss != null && miss < 0.06, `let go ${miss == null ? 'never' : (miss * 100).toFixed(1) + ' cm'} off its flight`);
-  // a lob a hand gives: under 4.5 m/s, the hand moving with it as it lets go (within a third of its speed), landing at the
+  // a lob a hand gives: under 4.5 m/s, the hand moving with it over the ground as it lets go (within a third of its speed),
+  // landing at the
   // place's time (72% of the action)
   assert.ok(rel.arc.speed > 0.3 && rel.arc.speed <= 4.5, `released at ${rel.arc.speed.toFixed(2)} m/s`);
-  assert.ok(handV && dist(handV, rel.arc.v0) < rel.arc.speed / 3, `the hand at ${handV?.map(v => v.toFixed(2))} m/s, the piece leaves at ${rel.arc.v0.map(v => v.toFixed(2))}`);
+  // (over the ground: the wind-up swings back along the throw's way across the ground, so a steep lob's backswing is never
+  // down through the body)
+  const flat = v => [v[0], 0, v[2]];
+  assert.ok(handV && dist(flat(handV), flat(rel.arc.v0)) < rel.arc.speed / 3, `the hand at ${handV?.map(v => v.toFixed(2))} m/s, the piece leaves at ${rel.arc.v0.map(v => v.toFixed(2))}`);
   assert.ok(Math.abs(rel.tRel + rel.T - (4 + 0.72 * 2)) < 1e-9, 'lands at the place\'s time');
 });
 

@@ -405,8 +405,8 @@ may change the stable interface described in the README, and a patch version (0.
   acceleration g straight down, the landing exact, the turn steady.
 - `character/motion`, tosses: a piece let go short of its place goes on a free flight (`seg.rel`: `{ pose, T, tRel, v0,
   arc }`), the gentlest lob a hand gives (at most 4.5 m/s) whose whole flight is clear of what `hazard.clear` says is
-  there, down to within its own thickness of its place; the hand winds up on the line of the throw and swings through
-  the release at the piece's own velocity, follows through and is snatched back. Before, the flight was whatever the
+  there, down to within its own thickness of its place; the hand winds up back along the throw's way over the ground
+  and swings through the release with the piece's own speed across it, follows through and is snatched back. Before, the flight was whatever the
   caller drew (a line, or an arc up to 0.4 m high in 0.2 s, several times gravity). A drop from rest straight over its
   place falls for its own time.
 - `character/motion`: `skewer { prop, food }` loads a roasting fork crouched: the fork's hand slides up the shaft and

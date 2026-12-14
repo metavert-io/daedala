@@ -78,7 +78,7 @@ const CENTRE = {
 const rightName = k => (k === 'lidULt' ? 'lidURt' : k === 'lidLLt' ? 'lidLRt' : k.replace(/L(1|Tip|f)?$/, 'R$1'));
 export const DOG_JOINTS = { ...CENTRE };
 for (const [k, v] of Object.entries(LEFT)) { DOG_JOINTS[k] = v.slice(); DOG_JOINTS[rightName(k)] = mirror(v); }
-export const EYE_RADIUS = 0.0105;
+export const EYE_RADIUS = 0.0117;
 
 // bones: [name, parent, from joint, to joint]
 const BONES = [
@@ -178,12 +178,12 @@ function shapesFor(skel) {
   const X = (p, sg) => [p[0] * sg, p[1], p[2]];
   const body = [
     // the trunk: a deep chest (to the elbows), the forechest, the barrel, a tucked loin, the croup
-    ell('chest', J(0, 0.43, 0.07), [0.106, 0.145, 0.185]), ell('chest', J(0, 0.385, 0.222), [0.074, 0.088, 0.066]),
+    ell('chest', J(0, 0.428, 0.07), [0.107, 0.148, 0.185]), ell('chest', J(0, 0.388, 0.226), [0.079, 0.092, 0.07]),
     ell('spine2', J(0, 0.472, -0.045), [0.098, 0.088, 0.13]), ell('spine2', J(0, 0.405, -0.03), [0.088, 0.07, 0.12]),
     ell('spine1', J(0, 0.497, -0.17), [0.083, 0.064, 0.11]), ell('root', J(0, 0.478, -0.305), [0.09, 0.076, 0.1]),
     // the neck: deep where it meets the chest, a crest along its top, the throat
-    cone('neck', J(0, 0.47, 0.21), J(0, 0.59, 0.3), 0.096, 0.074), cone('neck1', J(0, 0.59, 0.3), J(0, 0.672, 0.368), 0.074, 0.058),
-    ell('neck', J(0, 0.565, 0.245), [0.058, 0.064, 0.085]),
+    cone('neck', J(0, 0.47, 0.21), J(0, 0.59, 0.3), 0.102, 0.08), cone('neck1', J(0, 0.59, 0.3), J(0, 0.672, 0.368), 0.08, 0.06),
+    ell('neck', J(0, 0.565, 0.245), [0.062, 0.068, 0.088]), ell('neck1', J(0, 0.565, 0.315), [0.052, 0.058, 0.055]),
     // the tail, tapering (the fur makes the brush)
     cone('tail0', P.tail0, P.tail1, 0.03, 0.026), cone('tail1', P.tail1, P.tail2, 0.026, 0.022), cone('tail2', P.tail2, P.tail3, 0.022, 0.018),
     cone('tail3', P.tail3, P.tail4, 0.018, 0.015), cone('tail4', P.tail4, P.tail5, 0.015, 0.012), cone('tail5', P.tail5, P.tailTip, 0.012, 0.007),
@@ -192,12 +192,12 @@ function shapesFor(skel) {
       along(`scap${s}`, lerp(P[`scap${s}`], P[`shoulder${s}`], 0.45), [0.04, 0.1, 0.06], sub(P[`shoulder${s}`], P[`scap${s}`])),
       along(`humerus${s}`, lerp(P[`shoulder${s}`], P[`elbow${s}`], 0.45), [0.042, 0.085, 0.05], sub(P[`elbow${s}`], P[`shoulder${s}`])),
       ell(`humerus${s}`, X(J(0.074, 0.335, 0.168), sg), [0.038, 0.058, 0.044]),
-      ell(`fore${s}`, X(J(0.085, 0.285, 0.147), sg), [0.022, 0.024, 0.022]),
-      cone(`fore${s}`, P[`elbow${s}`], P[`wrist${s}`], 0.029, 0.018), ell(`fore${s}`, X(J(0.083, 0.235, 0.163), sg), [0.028, 0.058, 0.03]),
+      ell(`fore${s}`, X(J(0.086, 0.288, 0.141), sg), [0.025, 0.027, 0.025]),
+      cone(`fore${s}`, P[`elbow${s}`], P[`wrist${s}`], 0.03, 0.019), ell(`fore${s}`, X(J(0.084, 0.24, 0.165), sg), [0.031, 0.062, 0.033]),
       ell(`pastern${s}`, P[`wrist${s}`], [0.019, 0.018, 0.02]), cone(`pastern${s}`, P[`wrist${s}`], P[`paw${s}`], 0.0165, 0.016),
       // the haunch: the thigh broad from the stifle back to the point of the buttock, the gaskin, the hock's point
-      along(`thigh${s}`, X(J(0.07, 0.37, -0.276), sg), [0.05, 0.115, 0.094], sub(P[`stifle${s}`], P[`hip${s}`])),
-      ell(`thigh${s}`, X(J(0.058, 0.365, -0.355), sg), [0.043, 0.09, 0.05]), ell('root', X(J(0.04, 0.432, -0.383), sg), [0.034, 0.04, 0.03]),
+      along(`thigh${s}`, X(J(0.07, 0.37, -0.276), sg), [0.055, 0.12, 0.1], sub(P[`stifle${s}`], P[`hip${s}`])),
+      ell(`thigh${s}`, X(J(0.058, 0.365, -0.357), sg), [0.047, 0.095, 0.055]), ell('root', X(J(0.04, 0.432, -0.383), sg), [0.034, 0.04, 0.03]),
       cone(`shin${s}`, P[`stifle${s}`], P[`hock${s}`], 0.038, 0.017), ell(`shin${s}`, X(J(0.086, 0.232, -0.292), sg), [0.033, 0.068, 0.038]),
       ell(`meta${s}`, X(J(0.085, 0.134, -0.396), sg), [0.014, 0.019, 0.015]), cone(`meta${s}`, P[`hock${s}`], P[`hpaw${s}`], 0.0165, 0.016),
     ]),
@@ -211,14 +211,14 @@ function shapesFor(skel) {
     ...sides((s, sg) => [
       // the cheekbones (behind and below the eyes), the brows, the fill under the eye to the muzzle, the upper lips (flews),
       // the masseters on the jaw
-      ell('head', X(J(0.043, 0.711, 0.442), sg), [0.022, 0.02, 0.04]), ell('head', X(J(0.029, 0.757, 0.477), sg), [0.019, 0.013, 0.025]),
+      ell('head', X(J(0.043, 0.711, 0.442), sg), [0.022, 0.02, 0.04]), ell('head', X(J(0.031, 0.758, 0.483), sg), [0.021, 0.0125, 0.024]),
       ell('head', X(J(0.027, 0.713, 0.49), sg), [0.019, 0.021, 0.03]),
-      ell('head', X(J(0.0155, 0.6935, 0.553), sg), [0.0125, 0.0135, 0.046]), ell('jaw', X(J(0.036, 0.69, 0.44), sg), [0.022, 0.028, 0.033]),
+      ell('head', X(J(0.0125, 0.6945, 0.551), sg), [0.0108, 0.0122, 0.045]), ell('jaw', X(J(0.036, 0.69, 0.44), sg), [0.022, 0.028, 0.033]),
     ]),
     // the muzzle: deep and broad at the stop, narrowing to the nose, its bridge nearly straight
-    ell('head', J(0, 0.722, 0.518), [0.028, 0.029, 0.05]), ell('head', J(0, 0.717, 0.563), [0.02, 0.022, 0.04]), ell('head', J(0, 0.7135, 0.597), [0.0155, 0.0175, 0.022]),
-    ell('head', J(0, 0.7135, 0.6175), [0.0165, 0.0128, 0.0105], TAG.nose),
-    cone('jaw', J(0, 0.684, 0.452), J(0, 0.6715, 0.582), 0.024, 0.0122), ell('jaw', J(0, 0.669, 0.575), [0.0145, 0.011, 0.016]),
+    ell('head', J(0, 0.722, 0.518), [0.027, 0.028, 0.05]), ell('head', J(0, 0.717, 0.563), [0.0185, 0.021, 0.04]), ell('head', J(0, 0.7135, 0.598), [0.0142, 0.0165, 0.021]),
+    ell('head', J(0, 0.7145, 0.6205), [0.0172, 0.0122, 0.0078], TAG.nose),
+    cone('jaw', J(0, 0.684, 0.452), J(0, 0.672, 0.58), 0.023, 0.0112), ell('jaw', J(0, 0.6695, 0.574), [0.0135, 0.0102, 0.015]),
     ell('neck1', J(0, 0.655, 0.408), [0.034, 0.03, 0.05]), cone('neck1', J(0, 0.62, 0.33), J(0, 0.672, 0.368), 0.066, 0.058),
   ];
   // the mouth's slit (the lips' line, closing at the corners) and the eyes' sockets
@@ -236,13 +236,13 @@ function pawShapes(skel, s, fore) {
   const ell = (bn, c, radii, tag = 0) => ({ bone: b(bn), kind: 'ellipsoid', c, radii, tag });
   const cone = (bn, a, c, r0, r1, tag = 0) => ({ bone: b(bn), kind: 'cone', a, b: c, r0, r1, tag });
   const at = (dx, dy, dz) => [pj[0] + dx * sg, pj[1] + dy, pj[2] + dz];
-  const len = fore ? 1 : 1.04, out = [];
-  const toes = [[0.0095, 0.032 * len, 0.0105, 0.017], [-0.0095, 0.032 * len, 0.0105, 0.017], [0.0255, 0.017 * len, 0.0095, 0.015], [-0.0255, 0.017 * len, 0.0095, 0.015]];
+  const len = fore ? 1 : 1.04, out = [], k = 1.12;
+  const toes = [[0.0102, 0.034 * len, 0.0105 * k, 0.017 * k], [-0.0102, 0.034 * len, 0.0105 * k, 0.017 * k], [0.0275, 0.018 * len, 0.0095 * k, 0.015 * k], [-0.0275, 0.018 * len, 0.0095 * k, 0.015 * k]];
   for (const [dx, dz, r, l] of toes) {
     out.push(ell(bone, at(dx, -0.016, dz), [r, 0.0118, l]), ell(bone, at(dx * 0.98, -0.0235, dz + 0.001), [r * 0.8, 0.0058, l * 0.6], TAG.pad));
     out.push(cone(bone, at(dx * 0.95, -0.011, dz + l * 0.78), at(dx * 0.93, -0.024, dz + l * 1.45), 0.0034, 0.0011, TAG.nail));
   }
-  out.push(ell(bone, at(0, -0.004, 0.006), [0.026, 0.018, 0.026]), ell(bone, at(0, -0.0225, -0.001), [0.0165, 0.0075, 0.0135], TAG.pad));
+  out.push(ell(bone, at(0, -0.004, 0.006), [0.029, 0.019, 0.028]), ell(bone, at(0, -0.0225, -0.001), [0.0185, 0.0078, 0.015], TAG.pad));
   out.push(cone(upper, add(pj, [0, 0.042, fore ? -0.011 : -0.013]), pj, 0.0165, 0.0185));
   if (fore) {
     const w = P[`wrist${s}`];
@@ -302,11 +302,11 @@ export function dogGroom(p, n, tag = 0) {
   const isHead = z > 0.355 && y > 0.6, isTail = z < -0.372 && y < 0.5;
   if (isHead) {
     // back from the nose over the head; down and back on the cheeks; round the eyes
-    dir = [0, 0.08, -1]; len = 0.011; lift = 0.18; dens = 2.1;
-    if (z > 0.5) { len = z > 0.598 ? 0 : z > 0.588 ? 0.0024 : 0.0058; lift = z > 0.588 ? 0.06 : 0.14; dens = 2.6; dir = [0, 0.15 * Math.sign(n[1] + 0.3), -1]; }
-    else if (z > 0.465) { len = 0.0085; }
-    if (ax > 0.03 && y < 0.73) { dir = [sg * 0.2, -0.45, -1]; len = z < 0.47 ? 0.018 : 0.01; }
-    if (z < 0.43) { len = mixf(0.012, 0.03, sm(0.43, 0.38, z)); dir = [0, -0.3, -1]; }
+    dir = [0, 0.08, -1]; len = 0.0085; lift = 0.1; dens = 2.8;
+    if (z > 0.5) { len = z > 0.598 ? 0 : z > 0.588 ? 0.0022 : 0.0046; lift = z > 0.588 ? 0.05 : 0.08; dens = 3; dir = [0, 0.15 * Math.sign(n[1] + 0.3), -1]; }
+    else if (z > 0.465) { len = 0.0062; lift = 0.08; }
+    if (ax > 0.03 && y < 0.73) { dir = [sg * 0.2, -0.45, -1]; len = z < 0.47 ? 0.015 : 0.008; lift = 0.12; }
+    if (z < 0.43) { len = mixf(0.011, 0.034, sm(0.43, 0.37, z)); dir = [0, -0.3, -1]; lift = mixf(0.1, 0.3, sm(0.43, 0.37, z)); }
     if (n[1] < -0.4) { dir = [0, -0.3, -1]; len = Math.max(len, 0.014); }
     const e = [sg * LEFT.eyeL[0], LEFT.eyeL[1], LEFT.eyeL[2]], de = dist(p, e);
     if (de < 0.025) { const away = normalize(sub(p, e)); dir = lerp(dir, add(scale(away, 0.7), [0, 0, -0.5]), sm(0.025, 0.012, de)); len = Math.min(len, 0.006); }
@@ -316,7 +316,7 @@ export function dogGroom(p, n, tag = 0) {
     if (T.u > 0.9) len *= 0.85;
   } else {
     // the neck: down from the head toward the shoulders and the chest; the ruff longer
-    if (z > 0.2 && y > 0.42) { dir = n[1] > 0.2 ? [0, -0.75, -1] : [0, -1, -0.25]; len = mixf(0.034, 0.05, sm(0.43, 0.56, y) * sm(0.36, 0.26, z)); lift = 0.36; }
+    if (z > 0.2 && y > 0.42) { dir = n[1] > 0.2 ? [0, -0.75, -1] : [0, -1, -0.25]; len = mixf(0.038, 0.064, sm(0.43, 0.56, y) * sm(0.37, 0.25, z)); lift = 0.42; }
     // the chest's front: straight down
     if (z > 0.18 && y <= 0.42 && n[2] > 0.25) { dir = [0, -1, 0.1]; len = 0.038; lift = 0.3; }
     // the belly: back toward the hind legs, shorter
@@ -351,43 +351,54 @@ export function dogGroom(p, n, tag = 0) {
 // ---- the ears: cupped shells, open forward, a little thicker at the base; the inside bare skin with long pale hairs
 function earMesh(skel, s) {
   const b = n => skel.bones.findIndex(x => x.name === n), sg = s === 'L' ? 1 : -1;
-  const base = JR[`ear${s}`], mid = JR[`ear${s}1`], tip = JR[`ear${s}Tip`];
+  const base = JR[`ear${s}`], tip = JR[`ear${s}Tip`];
   const up = normalize(sub(tip, base)), H = dist(tip, base) + 0.008;
   // the ear's frame: up along it, its opening forward and a little out, across
   const fwd = normalize(reject([sg * 0.35, 0, 1], up)), side = normalize(cross(up, fwd));
-  const NU = 14, NA = 18, A = 1.95, P = [], N = [], T = [], W = [], I = [], G = [];
-  const width = u => 0.043 * Math.pow(1 - u, 0.72) * (1 - 0.18 * u * u) * Math.sqrt(Math.max(0, 1 - Math.pow(u, 10)));
-  const depth = u => 0.62 - 0.25 * u;
-  const thick = u => 0.0032 - 0.0018 * u;
+  // the shape: a broad base wrapping round its bowl, narrowing to a rounded point; the bowl deep at the base and shallow
+  // toward the tip; the leather nine millimetres thick at the base, thin at its rim and its tip; the back bulging a little
+  // along its length; the base sunk into the skull
+  const NU = 22, NA = 26, A = 2.05, P = [], N = [], T = [], W = [], I = [], G = [], AO = [];
+  const width = u => 0.046 * Math.pow(Math.max(0, 1 - u), 0.68) * (1 - 0.15 * u * u) * Math.sqrt(Math.max(0, 1 - Math.pow(Math.max(0, u), 8))) * (u < 0.06 ? 1 + (0.06 - u) * 2.5 : 1);
+  const depth = u => 0.88 - 0.5 * u;
+  const thick = (u, e) => (0.0012 + 0.0078 * Math.pow(Math.max(0, 1 - u), 1.6)) * (0.3 + 0.7 * Math.cos(Math.min(1, e) * Math.PI / 2));
   const point = (u, a, inner) => {
-    const w = Math.max(0.0006, width(u)), d = w * depth(u), r = inner ? 1 - thick(u) / Math.max(w, 0.003) : 1;
-    // a U across: the back of the ear at a = 0, the edges at a = +-A
-    const local = [Math.sin(a) * w * r, 0, -Math.cos(a) * d * r + d * 0.55];
-    return add(add(add(base, scale(up, u * H - 0.006)), scale(side, local[0])), scale(fwd, local[2]));
+    const w = Math.max(0.0006, width(u)), d = w * depth(u), e = Math.abs(a) / A;
+    let x = Math.sin(a) * w, z = -Math.cos(a) * d + d * 0.5;
+    // the back bulges along the ear (behind the bowl), the rim rolls in a little at the top
+    z -= 0.0055 * Math.sin(Math.PI * Math.min(1, u * 1.2)) * (1 - e * 0.5);
+    if (inner) {
+      // the inner surface: in from the outer one by the leather's thickness, along the U's normal
+      const nx = Math.sin(a) * d, nz = -Math.cos(a) * w, nl = Math.hypot(nx, nz) || 1, th = thick(u, e);
+      x -= nx / nl * th; z -= nz / nl * th;
+    }
+    return add(add(add(base, scale(up, u * H - 0.012)), scale(side, x)), scale(fwd, z));
   };
   const idx = (surf, i, j) => surf * (NU + 1) * (NA + 1) + i * (NA + 1) + j;
   for (let surf = 0; surf < 2; surf++) for (let i = 0; i <= NU; i++) for (let j = 0; j <= NA; j++) {
     const u = i / NU, a = -A + 2 * A * j / NA, p = point(u, a, surf === 1);
-    // the normal from the neighbours
     const du = sub(point(Math.min(1, u + 0.01), a, surf === 1), point(Math.max(0, u - 0.01), a, surf === 1));
     const da = sub(point(u, a + 0.02, surf === 1), point(u, a - 0.02, surf === 1));
-    let nn = normalize(cross(du, da)); if (surf === 1) nn = scale(nn, -1);
-    if (dot(nn, sub(p, add(base, scale(up, u * H)))) * (surf === 0 ? 1 : -1) < 0) nn = scale(nn, -1);
+    let nn = normalize(cross(du, da));
+    const axis = add(base, scale(up, u * H));
+    if (dot(nn, sub(p, axis)) * (surf === 0 ? 1 : -1) < 0) nn = scale(nn, -1);
     P.push(...p); N.push(...nn); T.push(surf === 0 ? TAG.coat : TAG.innerEar);
     const wHi = sm(0.25, 0.6, u);
-    W.push([b(`ear${s}`), b(`ear${s}1`), b('head'), 0], [(1 - wHi) * (u < 0.08 ? 0.6 + u * 5 : 1), wHi, u < 0.08 ? 0.4 - u * 5 : 0, 0]);
+    W.push([b(`ear${s}`), b(`ear${s}1`), b('head'), 0], [(1 - wHi) * (u < 0.1 ? 0.5 + u * 5 : 1), wHi, u < 0.1 ? 0.5 - u * 5 : 0, 0]);
     G.push(u, a / A);
+    // (deep in the bowl, little of the sky or the fire reaches: darker toward its middle and its bottom)
+    AO.push(surf === 1 ? 1 - 0.62 * Math.pow(1 - Math.abs(a) / A, 1.4) * Math.pow(Math.max(0, 1 - u), 0.7) : 1);
   }
   for (let surf = 0; surf < 2; surf++) for (let i = 0; i < NU; i++) for (let j = 0; j < NA; j++) {
     const a0 = idx(surf, i, j), a1 = idx(surf, i + 1, j), b0 = idx(surf, i, j + 1), b1 = idx(surf, i + 1, j + 1);
     if (surf === 0) I.push(a0, b0, a1, b0, b1, a1); else I.push(a0, a1, b0, b0, a1, b1);
   }
-  // the rims: the two edges and the base's bottom joined between the surfaces
+  // the rims: the two edges joined between the surfaces
   for (let i = 0; i < NU; i++) for (const j of [0, NA]) {
     const o0 = idx(0, i, j), o1 = idx(0, i + 1, j), i0 = idx(1, i, j), i1 = idx(1, i + 1, j);
     if (j === 0) I.push(o0, o1, i0, i0, o1, i1); else I.push(o0, i0, o1, i0, i1, o1);
   }
-  return { P, N, T, W, I, G, sg, frame: { up, fwd, side, base } };
+  return { P, N, T, W, I, G, AO, sg, frame: { up, fwd, side, base } };
 }
 
 // ---- the eyes: a ball whose front bulges as the cornea; the lids: shells over them that turn shut about the eye's
@@ -407,40 +418,45 @@ function eyeMesh(skel, s) {
   return { P, N, I, E, bone: b(`eye${s}`), frame: { x, y, g, c } };
 }
 // a lid: the part of a shell round the eye on one side of the plane through its across axis, open by `open` radians
-export const LID_OPEN = { upper: 0.5, lower: -0.5 };
+export const LID_OPEN = { upper: 0.46, lower: -0.5 };
 function lidMesh(skel, s, which) {
-  const b = n => skel.bones.findIndex(x => x.name === n);
-  const c = JR[`eye${s}`], g = normalize(sub(JR[`eye${s}f`], c)), x = normalize(cross([0, 1, 0], g)), y = cross(g, x);
-  const rIn = EYE_RADIUS + 0.0011, rOut = EYE_RADIUS + 0.0029, sgn = which === 'upper' ? 1 : -1;
-  // the lid in its own rest frame: the edge on the plane at angle LID_OPEN from the gaze, about x; it reaches round the eye
-  // 110 degrees from the edge (into the head) and 75 degrees each side of the gaze
-  const open = which === 'upper' ? LID_OPEN.upper : LID_OPEN.lower;
-  const P = [], N = [], T = [], I = [], NE = 10, NS = 20;
+  const b = n => skel.bones.findIndex(x => x.name === n), sd = s === 'L' ? 1 : -1;
+  const c = JR[`eye${s}`], g = normalize(sub(JR[`eye${s}f`], c)), x0 = normalize(cross([0, 1, 0], g)), y0 = cross(g, x0);
+  // (the opening tilted, its outer corner up)
+  const tilt = 0.14, x = normalize(add(scale(x0, Math.cos(tilt)), scale(y0, Math.sin(tilt) * sd))), y = cross(g, x);
+  const rIn = EYE_RADIUS + 0.0011, rOut = EYE_RADIUS + 0.003, sgn = which === 'upper' ? 1 : -1;
+  // the lid in its own rest frame: the edge at a height off the gaze that falls from LID_OPEN in the middle to nothing at
+  // the corners (an almond, the lids meeting at the corners), reaching round the eye 110 degrees from the edge and past the
+  // corners at the sides
+  const open = which === 'upper' ? LID_OPEN.upper : LID_OPEN.lower, corner = LID_CORNER;
+  const P = [], N = [], T = [], I = [], NE = 12, NS = 28;
   const pt = (e, a, r) => {
     // e: 0 at the edge, 1 deep under the brow; a: -1..1 across
-    const el = open + sgn * e * 1.9, az = a * 1.75 * (1 - 0.2 * e);
-    const dirL = [Math.sin(az) * Math.cos(el), Math.sin(el) * Math.cos(az * 0.6), Math.cos(az) * Math.cos(el)];
-    // (the edge rounds over between the inner and outer shells)
+    const az = a * 1.85, f = Math.max(0, 1 - (az / corner) ** 2), edge = open * f - sgn * 0.02;
+    const el = edge + sgn * e * 1.9, azz = az * (1 - 0.2 * e);
+    const dirL = [Math.sin(azz) * Math.cos(el), Math.sin(el), Math.cos(azz) * Math.cos(el)];
     return add(c, scale(normalize(add(add(scale(x, dirL[0]), scale(y, dirL[1])), scale(g, dirL[2]))), r));
   };
-  const rings = [];
-  for (let k = 0; k < 4; k++) rings.push(k);   // outer surface, rim outer, rim inner, inner surface
   const idx = (surf, i, j) => surf * (NE + 1) * (NS + 1) + i * (NS + 1) + j;
   for (let surf = 0; surf < 2; surf++) for (let i = 0; i <= NE; i++) for (let j = 0; j <= NS; j++) {
     const e = i / NE, a = -1 + 2 * j / NS, r = surf === 0 ? rOut : rIn;
     const p = pt(e, a, r); P.push(...p);
     const nn = normalize(sub(p, c)); N.push(...(surf === 0 ? nn : scale(nn, -1)));
-    T.push(surf === 0 ? (e < 0.07 ? TAG.lidRim : TAG.coat) : TAG.lidRim);
+    T.push(surf === 0 ? (e < 0.13 ? TAG.lidRim : TAG.coat) : TAG.lidRim);
   }
   for (let surf = 0; surf < 2; surf++) for (let i = 0; i < NE; i++) for (let j = 0; j < NS; j++) {
     const a0 = idx(surf, i, j), a1 = idx(surf, i + 1, j), b0 = idx(surf, i, j + 1), b1 = idx(surf, i + 1, j + 1);
     const flip = (surf === 1) !== (sgn < 0);
     if (flip) I.push(a0, a1, b0, b0, a1, b1); else I.push(a0, b0, a1, b0, b1, a1);
   }
-  // the rim at the edge
   for (let j = 0; j < NS; j++) { const o0 = idx(0, 0, j), o1 = idx(0, 0, j + 1), i0 = idx(1, 0, j), i1 = idx(1, 0, j + 1); if (sgn > 0) I.push(o0, i0, o1, o1, i0, i1); else I.push(o0, o1, i0, o1, i1, i0); }
   return { P, N, T, I, bone: b(`lid${which === 'upper' ? 'U' : 'L'}${s}`) };
 }
+// the lids' edges: how far above and below the gaze they stand open (radians), and the half-width of the opening (where
+// they meet); shut, the upper turns down and the lower up until they overlap everywhere: LID_TRAVEL (upper + lower >=
+// upper - lower open)
+export const LID_CORNER = 1.2;
+export const LID_TRAVEL = { upper: 0.84, lower: 0.24 };
 
 // turn each triangle to face the way its vertices' normals do
 function orientTriangles(P, N, I) {
@@ -468,7 +484,7 @@ export function dogBody(skel = dogSkeleton(), { coat = dogCoatPlain, hair = 1, d
       const gr = dogGroom(p, nn, tg); groom.set([...gr.dir, gr.length * hairLen], v * 4); lift[v] = gr.lift; density[v] = gr.density;
       breath[v] = name === 'body' ? breathMask(p, nn) : 0;
     }
-    pieces.push({ name, positions: B.positions, normals: B.normals, indices: B.indices, skinIndex: Uint16Array.from(B.skinIndex), skinWeight: Float32Array.from(B.skinWeight), tag, color, groom, lift, density, breath, count: n, field: B.field ?? null });
+    pieces.push({ name, positions: B.positions, normals: B.normals, indices: B.indices, skinIndex: Uint16Array.from(B.skinIndex), skinWeight: Float32Array.from(B.skinWeight), tag, color, groom, lift, density, breath, ao: new Float32Array(n).fill(1), count: n, field: B.field ?? null });
   };
   // the trunk, neck, legs and tail
   finish('body', buildBody({ parts: S.body, cell: 0.0062 * fine, blend: 0.016, skinBlend: 0.03 }));
@@ -524,8 +540,9 @@ export function dogBody(skel = dogSkeleton(), { coat = dogCoatPlain, hair = 1, d
       pc.groom.set([...t, inner ? (u < 0.72 ? 0.026 * (1 - u * 0.75) : 0) : 0.0075 + 0.005 * (1 - u)], v * 4); pc.lift[v] = inner ? 0.6 : 0.22; pc.density[v] = inner ? 1.8 : 2.6;
       // (the ear's colours: the caller's coat at the ear's base for its back, darker toward the edges and the tip; inside,
       // its pale hair over the skin)
-      if (inner) pc.color.set(lerp(earInner, [0.62, 0.5, 0.36], 0.55), v * 3);
-      else { const edge = Math.abs(E.G[v * 2 + 1]); pc.color.set(lerp(earBack, C.black, clamp(sm(0.45, 0.95, edge) * 0.7 + sm(0.45, 0.95, u) * 0.6, 0, 1)), v * 3); }
+      const edge = Math.abs(E.G[v * 2 + 1]), ao = E.AO[v];
+      if (inner) { pc.color.set(lerp(lerp(earInner, [0.6, 0.48, 0.36], 0.55), C.black, sm(0.82, 0.98, edge) * 0.8), v * 3); pc.ao[v] = ao; }
+      else pc.color.set(lerp(earBack, C.black, clamp(sm(0.45, 0.95, edge) * 0.7 + sm(0.45, 0.95, u) * 0.6, 0, 1)), v * 3);
     }
   }
   // the eyes and lids
@@ -697,7 +714,7 @@ export function dogMotionSpec(rig, { habits = {} } = {}) {
     postures: {
       stand: { height: S(0.505), pitch: [0, 0, 0, 0], neck: [0, 0], head: 0, feet: { fore: { rest: true, u: [0, 0.94, -0.34], toe: [0, -0.42, 0.91], pole: [0, -0.3, -1] }, hind: { rest: true, u: [0, 0.956, -0.29], toe: [0, -0.45, 0.89], pole: [0, 0.2, 1] } } },
       sit: { height: S(0.19), pitch: [0.9, 0.74, 0.56, 0.3], neck: [0.1, 0.02], head: 0.05, tailLift: -0.35,
-        feet: { fore: { x: S(0.066), z: S(0.0), u: [0, 1, -0.18], toe: [0, -0.35, 0.94], pole: [0, -0.2, -1] }, hind: { x: S(0.102), z: S(0.17), y: S(0.03), u: [0.05, 0.1, -1], toe: [0.05, -0.2, 1], pole: [0.75, 0.35, 1] } } },
+        feet: { fore: { x: S(0.066), z: S(0.01), u: [0, 1, -0.3], toe: [0, -0.35, 0.94], pole: [0, -0.2, -1] }, hind: { x: S(0.102), z: S(0.17), y: S(0.03), u: [0.05, 0.1, -1], toe: [0.05, -0.2, 1], pole: [0.75, 0.35, 1] } } },
       lie: { height: S(0.175), pitch: [0.07, 0.1, 0.08, -0.02], roll: 0.22, neck: [-0.32, -0.28], head: 0.08, tailLift: -0.7,
         feet: { fore: { x: S(0.07), z: S(0.27), y: S(0.026), u: [0, 0.1, -1], toe: [0, -0.2, 1], pole: [0, -1, -0.2], scap: 0.25 }, hind: { x: S(0.13), z: S(0.2), y: S(0.03), u: [0.12, 0.06, -1], toe: [0.15, -0.2, 1], pole: [0.65, -0.15, 1] } } },
     },
@@ -712,13 +729,13 @@ export function dogMotionSpec(rig, { habits = {} } = {}) {
     },
     reach: S(0.9), circleRadius: S(0.36), turnRadius: S(0.3),
     look: { yaw: 1.35, up: 0.75, down: -0.95 },
-    lidTravel: { upper: 0.62, lower: 0.22 },
+    lidTravel: LID_TRAVEL,
     habits: {
       breathsAwake: 24, breathsAsleep: 15, pantRate: 3.3, pantJaw: 0.24, blinkEvery: 4.5, settle: 16,
       pant: { eager: 0.7, begging: 0.85, content: 0.3, sleepy: 0 },
       lickEvery: 9, tiltEvery: 22, glanceEvery: 3, earEvery: 6, pawLiftEvery: 26, twitchEvery: 18, sighEvery: 70,
       wag: { eager: { amp: 0.3, rate: 2, bouts: 0.55 }, begging: { amp: 0.48, rate: 2.4, bouts: 0.75 }, content: { amp: 0.17, rate: 1.4, bouts: 0.35 }, sleepy: { amp: 0.04, rate: 0.8, bouts: 0.1 } },
-      ears: { eager: { fwd: 0.12, out: 0.0 }, begging: { fwd: 0.18, out: -0.05 }, content: { fwd: -0.06, out: 0.16 }, sleepy: { fwd: -0.45, out: 0.4 } }, earsAsleep: { fwd: -0.85, out: 0.7 },
+      ears: { eager: { fwd: 0.12, out: 0.0 }, begging: { fwd: 0.18, out: -0.05 }, content: { fwd: -0.06, out: 0.16 }, sleepy: { fwd: -0.45, out: 0.4 } }, earsAsleep: { fwd: -0.85, out: 0.75, tip: -0.45 },
       tailCarriage: { eager: 0.95, begging: 0.9, content: 1.1, sleepy: 1.2 }, tailCurl: 0.1,
       ...habits,
     },

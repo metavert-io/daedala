@@ -389,8 +389,10 @@ export function createPerformer(rig, { actor = 'actor', actions, ground = () => 
             // held out past the ring with the piece pointing in, then in low and quick to where it is let go, released,
             // and the hand snatched back out and up (overshooting a little: a flinch from the heat), then down to rest
             const relT = pmul({ pos: seg.rel.pose.pos, rot: seg.rel.pose.quat }, pinv(off)), d_ = seg.rel.dir;
-            const stage = { pos: add(relT.pos, add(scale(d_, 0.3), [0, 0.12, 0])), rot: relT.rot };
-            const backP = { pos: add(relT.pos, add(scale(d_, 0.3), [0, 0.14, 0])), rot: relT.rot };
+            // (out toward oneself only as far as there is room in front of the body: never back into one's own lap)
+            const B0 = frame.state.base, room = Math.hypot(relT.pos[0] - B0[0], relT.pos[2] - B0[2]), outS = clamp(room - 0.45, 0, 0.3);
+            const stage = { pos: add(relT.pos, add(scale(d_, outS), [0, 0.12, 0])), rot: relT.rot };
+            const backP = { pos: add(relT.pos, add(scale(d_, outS), [0, 0.14, 0])), rot: relT.rot };
             const flinch = x => { x = clamp(x, 0, 1); const e = 1 - (1 - x) ** 3; return e + 0.12 * Math.sin(Math.PI * x) * (1 - x); };
             const uIn = Math.max(t0p + 0.05, uRel - 0.3 / (a.t1 - a.t0));
             if (u < uIn) pose = lerpPose(seg.mark?.[hh] ?? now, stage, ease(u, t0p, uIn));

@@ -28,10 +28,10 @@
 //   mask (W => TSL 0 to 1: where the region shows at all, dithered out elsewhere),
 //   sink ('auto' or m: the surface drawn lower by how far the particles' spheres stand proud of their water, from the
 //   camera's angle), dropScale, dropDensity, iterations, foamColor,
-//   stretch (s: each particle drawn out behind it along its velocity as seen from the camera, |v| times this long, over
-//   the way it came, as a stream's particles stand for the water between them: a pour reads as one glassy rope, not a
-//   string of beads, and never reaches past where its water is (into a vessel's floor, say); needs the source's
-//   buffers.vel; 0, the default: round), stretchMax (m, the longest a particle is drawn out, 4 radii), thin: [from, to, scale]
+//   stretch (s: each particle on its way down or across drawn out behind it along its velocity as seen from the camera,
+//   |v| times this long, over the way it came, as a stream's particles stand for the water between them: a pour reads as
+//   one glassy rope, not a string of beads, and never reaches past where its water is (into a vessel's floor, say); water
+//   going up, which has just bounced, stays round; needs the source's buffers.vel; 0, the default: round), stretchMax (m, the longest a particle is drawn out, 4 radii), thin: [from, to, scale]
 //   (m/s: particles moving faster than `from` drawn narrower, down to `scale` of the radius at `to`, as a falling stream is
 //   narrower than the body of water it left; none by default), normal: ({ W, N }) -> N (detail on the normal, view space),
 //   colorAt: ({ W, thick, tint }) -> vec3 (the colour at a world point, from its thickness: both for sand and the like) })
@@ -64,13 +64,15 @@ export function createLiquidSurface(renderer, liquid, o = {}) {
   // (o.stretch: drawn out along the velocity seen from the camera: an ellipse whose short half-axis is the radius and whose
   // long one is the radius plus half of |v| stretch, at most stretchMax, set back along the velocity so that its front is
   // the particle's own (a trail over where it has just been, never ahead of it); its depth and chord are a cylinder's of
-  // that radius)
+  // that radius. Only water on its way down or across is drawn out: water going up has just bounced off something (a
+  // splash off a cup's floor), and a straight trail back along its way up would reach through what it bounced off)
   const shape = (velAttr, radius) => {
     if (!velAttr || !o.stretch) return null;
     const vv = cameraViewMatrix.mul(vec4(velAttr.xyz, 0)).xy, sp = length(vv);
     // (normalized with a hair added along y: a particle at rest, or moving straight at the camera, is drawn round)
     const dir = normalize(vv.add(vec2(0, 1e-7)));
-    const along = min(sp.mul(o.stretch * 0.5), float(o.stretchMax ?? 4 * R)).add(radius);
+    const up = smoothstep(-0.2, 0.2, velAttr.y.div(length(velAttr.xyz).add(1e-6)));
+    const along = min(sp.mul(o.stretch * 0.5).mul(float(1).sub(up)), float(o.stretchMax ?? 4 * R)).add(radius);
     // (side: dir turned a quarter clockwise, so (side, dir) keeps the quad's winding and it faces the camera)
     return { dir, side: vec2(dir.y, dir.x.negate()), along, back: along.sub(radius) };
   };

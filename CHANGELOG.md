@@ -51,7 +51,8 @@ may change the stable interface described in the README, and a patch version (0.
   gives the earlier sim time and `replay` (its index) there, and `realAt(s)` the first time a moment is shown. None by
   default.
 - `daedala/solvers/liquid-surface`: `stretch` draws each particle drawn out behind it along its velocity as seen from the
-  camera (a trail over where it has just been, never ahead of it into a vessel's floor), so a pour's particles, strung out
+  camera (a trail over where it has just been, never ahead of it into a vessel's floor; water going up, which has just
+  bounced, stays round), so a pour's particles, strung out
   like beads at a liquid's cell size, read as one unbroken stream; `thin: [from, to, scale]`
   draws fast particles narrower; `colorAt({ W, thick, tint })` and `normal({ W, N })` let a page shade the surface (sand
   darker where it lies packed, grains on a heap). All off by default.

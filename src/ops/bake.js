@@ -4,9 +4,20 @@
 // (from 'daedala') packs its layers into the channels of a PNG.
 import { Geometry, Field, triangulate } from '../geo/geometry.js';
 import { VIEWS, toView, rasterize, occlusion, dilate } from '../geo/raster.js';
-import { suggest } from '../errors.js';
+import { fail, suggest } from '../errors.js';
 
 const BUILTIN = ['alpha', 'normal', 'height', 'thickness', 'occlusion'];
+// occlusion's own values: a radius and slab of metres, and the directions and elevations each texel looks along (every
+// texel works through all of them, so they are counts within reach: 256 directions, 64 elevations)
+const OCCLUSION_KEYS = { radius: [0, Infinity], slab: [0, Infinity], dirs: [1, 256], elevations: [1, 64] };
+function checkOcclusion(v, key, op, node) {
+  for (const [k, x] of Object.entries(v)) {
+    const r = OCCLUSION_KEYS[k], bad = m => fail('setting_value', `${op.name} setting '${key}' (node '${node}'): ${m}.`, { node, op: op.name, hint: 'occlusion: { radius, dirs, slab, elevations }.' });
+    if (!r) bad(`'${k}' is not one of ${Object.keys(OCCLUSION_KEYS).join(', ')}`);
+    if (typeof x !== 'number' || Number.isNaN(x) || x < r[0] || x > r[1] || (r[1] !== Infinity && !Number.isInteger(x)) || (k === 'radius' && !Number.isFinite(x))) bad(`'${k}' must be ${r[1] === Infinity ? 'a number' : 'a whole number'} from ${r[0]}${r[1] === Infinity ? ' up' : ` to ${r[1]}`}, got ${JSON.stringify(x)}`);
+  }
+  return { ...v };
+}
 const SUFFIX = { Cd: ['r', 'g', 'b', 'a'] };
 const comp = (name, size) => size === 1 ? [name] : (SUFFIX[name] ?? ['x', 'y', 'z', 'w']).slice(0, size).map(s => `${name}_${s}`);
 
@@ -25,7 +36,7 @@ const bake = {
     layers: { type: 'strings', default: ['alpha', 'normal', 'height'], doc: "What to make: 'alpha' (coverage 0..1), 'normal' (normal_x, normal_y, normal_z: x right, y up the image, z toward the viewer; turned toward the viewer when twoSided), 'height' (the nearest surface's distance toward the viewer, metres; texels nothing covers get the lowest height in the frame), 'thickness' (sum over every surface the line of sight crosses of thicknessAttrib, or 1 a crossing: two for a closed tube), 'occlusion' (sky visibility from the viewer's side, cosine-weighted: 1 open, lower under what lies nearer the viewer), and any point or prim attribute (the nearest surface's value; vectors as name_x, _y, _z; Cd as Cd_r, _g, _b)." },
     sums: { type: 'strings', default: [], doc: "Attributes added up over every crossing like thickness, each as layer <name>_sum (e.g. how much wood lies behind a leaf)." },
     thicknessAttrib: { type: 'string', default: 'thickness', doc: 'Attribute the thickness layer adds up (1 a crossing where there is none).' },
-    occlusion: { type: 'object', default: {}, doc: "{ radius: metres the horizon is searched out to (default a twentieth of the frame), dirs: directions (16), slab: metres (0: what lies nearer the viewer is the top of a solid; > 0: surfaces are layers this thick and light passes beneath them, as under leaves and needles), elevations: per direction with slab (8) }." },
+    occlusion: { type: 'object', default: {}, check: checkOcclusion, doc: "{ radius: metres the horizon is searched out to (default a twentieth of the frame), dirs: directions (16), slab: metres (0: what lies nearer the viewer is the top of a solid; > 0: surfaces are layers this thick and light passes beneath them, as under leaves and needles), elevations: per direction with slab (8) }." },
     dilate: { type: 'bool', default: true, doc: 'Fill the empty texels of every layer but alpha from the nearest covered ones (push-pull; per cell in an atlas), so mip-maps never fetch black.' },
     twoSided: { type: 'bool', default: true, doc: 'Normals turned to face the viewer (leaves seen from either side).' },
     name: { type: 'string', default: 'bake', doc: 'Name of the field.' },

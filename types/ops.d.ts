@@ -467,7 +467,7 @@ export interface ConiferSettings {
   at?: Vec3;
   /** Segment length (m); 0: height / 120 (at least 0.08). Default: 0. */
   step?: number;
-  /** Any preset value replaced, e.g. { crownBase: 0.2, droop: 0.8 }. Default: {}. */
+  /** Any preset value replaced, e.g. { crownBase: 0.2, droop: 0.8 } (numbers within reach of a tree: whorl at least 0.05 m, between 0 to 16, perWhorl 0 to 32). Default: {}. */
   overrides?: SettingsObject;
   /** How far the top leans (x, z as a share of height). Default: [0,0]. */
   lean?: Vec2;
@@ -667,7 +667,7 @@ export interface DesertscatterSettings {
 export interface DriftSettings {
   /** Which field (default: the only one). Default: "". */
   field?: string;
-  /** How long it runs, hours. Default: 6. */
+  /** How long it runs, hours (at most 90 days). Default: 6. */
   hours?: number;
   /** Time step, s (long steps are fine: the moving snow goes at most a cell a step). Default: 60. */
   dt?: number;
@@ -957,7 +957,7 @@ export interface FirespreadSettings {
   windReduction?: number;
   /** Cap on the effective wind: Rothermel's 0.9 I_R, the 2013 revision 96.8 I_R^(1/3), or none (BehavePlus' default). Default: "none". */
   windLimit?: "none" | "rothermel" | "andrews";
-  /** Fire time to run (s). Default: 600. */
+  /** Fire time to run (s), at most a year. Default: 600. */
   seconds?: number;
   /** Where and when it is lit: [[x, z], [x, z, t], ...] (t in seconds, default 0). Points in the second input are lit too. Default: []. */
   ignitions?: readonly unknown[];
@@ -1205,9 +1205,9 @@ export interface KernelSettings {
 export interface LeafSettings {
   /** Required. */
   preset: "maple" | "cherry" | "blossom" | "petal" | "bamboo" | "azalea" | "azalea_flower" | "needles" | "cedar" | "frond" | "pinna";
-  /** Metres (what it measures depends on the preset; 0: the preset's). Default: 0. */
+  /** Metres, at most 10 (what it measures depends on the preset; 0: the preset's). Default: 0. */
   size?: number;
-  /** Blade width in metres (cherry, bamboo, azalea; 0: the preset's share of the length). Default: 0. */
+  /** Blade width in metres, at most 10 (cherry, bamboo, azalea; 0: the preset's share of the length). Default: 0. */
   width?: number;
   /** maple: 7, 5 or 3 lobes. Default: 7. */
   lobes?: number;
@@ -1215,7 +1215,7 @@ export interface LeafSettings {
   leafid?: number;
   /** Default: 0. */
   seed?: number;
-  /** Overrides. maple: slender, cut (sinus depth / lobe length), acum, tooth, fold, spread, jitter, shear, curl; petal: asp, notch, cup, hollow, wave, skew; frond: pairs, lean, bend, el0, droop; flowers: tilt. Default: {}. */
+  /** Overrides (numbers from -1000 to 1000, lists of them, words; at most 256 values). maple: slender, cut (sinus depth / lobe length), acum, tooth, fold, spread, jitter, shear, curl; petal: asp, notch, cup, hollow, wave, skew; frond: pairs, lean, bend, el0, droop; flowers: tilt. Default: {}. */
   shape?: SettingsObject;
 }
 
@@ -1613,7 +1613,7 @@ export interface ParcelsSettings {
 
 /** Settings of the `particles` op (simulate): Spray, splashes, drips, sparks and debris on the GPU: emitters add particles at a rate or in bursts; gravity and drag toward the wind move them; a height field input is the ground, where they die, bounce or slide; a signed-distance volume input (the sdf op) is solid rock they never enter past a skin, where they burst into spray, cling and run down, or slide. Outputs the living particles (v, age, life, kind, struck). */
 export interface ParticlesSettings {
-  /** The pool: the most particles alive at once (the oldest slots are reused). Default: 65536. */
+  /** The pool: the most particles alive at once, at most 16777216 (the oldest slots are reused). Default: 65536. */
   count?: number;
   /** Default: 2. */
   seconds?: number;
@@ -1795,7 +1795,7 @@ export interface RimeSettings {
   windSpeed?: number;
   /** Supercooled liquid water in the cloud, g/m^3 (0.05 thin cloud to 0.5 dense fog). Default: 0.2. */
   lwc?: number;
-  /** Default: 24. */
+  /** How long the rime grows, hours (at most 90 days). Default: 24. */
   hours?: number;
   /** The object's size across the wind, m (thin ropes catch droplets better than big rocks). Default: 0.05. */
   size?: number;
@@ -2251,7 +2251,7 @@ export interface SnowbridgeSettings {
 export interface SnowcoverSettings {
   /** Which field (default: the only one). Default: "". */
   field?: string;
-  /** How long it runs, hours. Default: 12. */
+  /** How long it runs, hours (at most 90 days). Default: 12. */
   hours?: number;
   /** Time step, s (long steps are fine: the moving snow goes at most a cell a step). Default: 60. */
   dt?: number;
@@ -2601,7 +2601,7 @@ export interface SweepSettings {
 export interface TrafficSettings {
   /** Default: 200. */
   cars?: number;
-  /** Default: 300. */
+  /** How long the cars drive (s), at most a day. Default: 300. */
   seconds?: number;
   /** Default: 0.2. */
   dt?: number;

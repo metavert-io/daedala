@@ -1,6 +1,7 @@
 // City ops: networks (planar graphs of roads, rail, rivers, power lines) and the blocks between them. The work is done by
 // the browser-safe modules in src/city/, which pages import directly (daedala/city).
 import { Geometry } from '../geo/geometry.js';
+import { loopGuard } from '../geo/limits.js';
 import { Network } from '../city/network.js';
 import { straightSkeleton, inset as insetPoly, roof as roofOf } from '../city/skeleton.js';
 import { stripParcels, obbParcels } from '../city/parcels.js';
@@ -289,7 +290,7 @@ const traffic = {
   inputs: { min: 1, max: 1, doc: 'A network (kind sets the speed limit: 0 path 8 m/s, 1 local 11, 2 main 14, 3 highway 25; 4 rail and 5 river carry no cars).' },
   settings: {
     cars: { type: 'int', default: 200, min: 1 },
-    seconds: { type: 'number', default: 300, min: 0 },
+    seconds: { type: 'number', default: 300, min: 0, max: 86400, doc: 'How long the cars drive (s), at most a day.' },
     dt: { type: 'number', default: 0.2, min: 0.01, max: 1 },
     seed: { type: 'int', default: 3 },
     output: { type: 'enum', values: ['network', 'cars'], default: 'network', doc: 'network: the streets with a traffic attribute (cars per hour that entered); cars: one point per car (v, yaw).' },
@@ -299,7 +300,9 @@ const traffic = {
   cook(ctx, [src], s) {
     const net = networkFromGeometry(src, { snap: 0.5 });
     const tr = createTraffic(net, { cars: s.cars, seed: s.seed });
-    for (let t = 0; t < s.seconds; t += s.dt) tr.step(s.dt);
+    // (seconds and dt are bounded, so t always moves on; the steps are counted all the same)
+    const guard = loopGuard('traffic: steps', Math.ceil(s.seconds / s.dt) + 2);
+    for (let t = 0; t < s.seconds; t += s.dt) { guard(); tr.step(s.dt); }
     const meanSpeed = tr.cars.reduce((a, c) => a + c.v, 0) / Math.max(1, tr.cars.length);
     if (s.output === 'cars') {
       const g = Geometry.fromPositions(Float32Array.from(tr.cars.flatMap(c => [c.x, 0, c.z])));

@@ -15,7 +15,7 @@ const rime = {
     toward: { type: 'number', default: 0, doc: 'Direction the wind blows toward, degrees (0 = +x, 90 = +z).' },
     windSpeed: { type: 'number', default: 15, min: 0, doc: 'm/s.' },
     lwc: { type: 'number', default: 0.2, min: 0, max: 2, doc: 'Supercooled liquid water in the cloud, g/m^3 (0.05 thin cloud to 0.5 dense fog).' },
-    hours: { type: 'number', default: 24, min: 0 },
+    hours: { type: 'number', default: 24, min: 0, max: 2160, doc: 'How long the rime grows, hours (at most 90 days).' },
     size: { type: 'number', default: 0.05, min: 0.001, doc: "The object's size across the wind, m (thin ropes catch droplets better than big rocks)." },
     density: { type: 'number', default: 300, min: 50, max: 900, doc: 'Rime density, kg/m^3 (soft rime 200 to 300, hard rime 600 to 900).' },
     distance: { type: 'number', default: 30, min: 0, doc: 'How far upwind a point may be sheltered, m.' },

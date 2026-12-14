@@ -5,6 +5,8 @@ import { fail } from '../errors.js';
 import { trapGpuErrors } from '../host/gpu.js';
 
 const vec = (v, n) => Array.isArray(v) && v.length === n && v.every(Number.isFinite);
+// the most particles a pool holds or a burst adds at once, and the fastest an emitter adds them (per second)
+const PARTICLES_MAX = 1 << 24, PARTICLES_MAX_RATE = 1e8;
 const checkEmitters = (v, key, op, node) => v.map((e, k) => {
   const bad = m => fail('setting_type', `${op.name} emitter ${k} (node '${node}'): ${m}`, { node, op: op.name });
   if (!e || typeof e !== 'object') bad('each emitter is an object.');
@@ -14,6 +16,9 @@ const checkEmitters = (v, key, op, node) => v.map((e, k) => {
   for (const name of ['spread', 'velocity', 'velocitySpread']) if (e[name] !== undefined && !vec(e[name], 3)) bad(`${name} must be [x, y, z].`);
   if (e.life !== undefined && !(vec(e.life, 2) && e.life[0] > 0 && e.life[1] >= e.life[0])) bad('life must be [min, max] seconds, min > 0.');
   if ((e.rate === undefined) === (e.burst === undefined)) bad('give a rate (per second) or a burst (a count), one of them.');
+  // (every particle a burst or a rate adds is worked through one by one as it is emitted: counts within a pool's reach)
+  if (e.burst !== undefined && !(Number.isInteger(e.burst) && e.burst >= 0 && e.burst <= PARTICLES_MAX)) bad(`burst must be a whole number from 0 to ${PARTICLES_MAX}.`);
+  if (e.rate !== undefined && !(typeof e.rate === 'number' && e.rate >= 0 && e.rate <= PARTICLES_MAX_RATE)) bad(`rate must be a number from 0 to ${PARTICLES_MAX_RATE} a second.`);
   return { at: e.at, spread: e.spread ?? [0, 0, 0], velocity: e.velocity ?? [0, 0, 0], velocitySpread: e.velocitySpread ?? [0, 0, 0], life: e.life ?? [2, 2], rate: e.rate ?? 0, burst: e.burst ?? 0, time: e.time ?? 0, until: e.until ?? Infinity, kind: e.kind ?? 0, onGround: !!e.onGround, size: e.size ?? [0.001, 0.001] };
 });
 
@@ -22,7 +27,7 @@ const particles = {
   summary: 'Spray, splashes, drips, sparks and debris on the GPU: emitters add particles at a rate or in bursts; gravity and drag toward the wind move them; a height field input is the ground, where they die, bounce or slide; a signed-distance volume input (the sdf op) is solid rock they never enter past a skin, where they burst into spray, cling and run down, or slide. Outputs the living particles (v, age, life, kind, struck).',
   inputs: { min: 0, max: 2, doc: 'Optional: a height field (its height layer) is the ground; a volume with an sdf layer (the sdf op) is solid.' },
   settings: {
-    count: { type: 'int', default: 65536, min: 1, doc: 'The pool: the most particles alive at once (the oldest slots are reused).' },
+    count: { type: 'int', default: 65536, min: 1, max: PARTICLES_MAX, doc: `The pool: the most particles alive at once, at most ${PARTICLES_MAX} (the oldest slots are reused).` },
     seconds: { type: 'number', default: 2, min: 0 },
     fps: { type: 'int', default: 60, min: 1, max: 10000 },
     substeps: { type: 'int', default: 2, min: 1, max: 100 },

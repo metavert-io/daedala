@@ -7,6 +7,9 @@
 //   - the writers a program calls itself (writeImage, writeVat, writeImpostor) stay inside an MCP root when called in one.
 //   - a disk cache file is checked by its size and header before its body is read, and held to the cook's limits before
 //     it is kept in memory.
+//   - loops a setting could make endless are bounded: deterministic L-system rules, a maple lobe of no length, glacier
+//     erosion with no step, ecoscatter's lattice, and the nested settings and durations that drove them (conifer
+//     overrides, traffic, fire and snow durations, bake's occlusion rays, particle bursts, crag's levels of detail).
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, symlinkSync, writeFileSync } from 'node:fs';
@@ -212,4 +215,53 @@ process.exit(0);`);
   const out = JSON.parse(r.stdout.trim().split('\n').pop());
   assert.equal(out.code, 'over_limit');
   assert.ok(out.peak < 5e8, `peak memory ${(out.peak / 1e9).toFixed(2)} GB: the body was read`);
+});
+
+// ------------------------------------------------------------------ loops that never ended
+// (in a child with a time limit: before the fix each of these ran without end or until memory ran out)
+const cookChild = (build, timeout = 60000) => {
+  const r = spawnSync(process.execPath, ['--max-old-space-size=1024', '--input-type=module', '-e', `import { graph, cook } from ${JSON.stringify(INDEX)};
+try { await cook(graph('loop', ${build}), { cacheDir: process.argv[1] }); console.log('cooked'); } catch (e) { console.log(e.code); }`, tempDir()], { encoding: 'utf8', timeout });
+  return r.status === 0 ? r.stdout.trim().split('\n').pop() : `stopped (${r.signal ?? r.status}): ${r.stderr.slice(-200)}`;
+};
+
+test('a deterministic L-system rule is held to the length cap like a chosen one', { timeout: 120000 }, () => {
+  assert.equal(cookChild("g => { g.lsystem('l', { axiom: 'F', rules: { F: 'FF' }, iterations: 40 }); }"), 'too_big');
+});
+
+test('a maple leaf whose lobes fold to nothing (spread 0) is refused instead of drawing rows without end', { timeout: 120000 }, () => {
+  assert.equal(cookChild("g => { g.leaf('m', { preset: 'maple', shape: { spread: 0, jitter: 0 } }); }"), 'over_limit');
+});
+
+test('glacier erode needs a step of some years; a deep-time run of too many updates is refused', { timeout: 120000 }, () => {
+  const bed = "g.heightfield('bed', { size: [400, 400], dx: 20, layers: { height: '2300 + 0.11 * z' } })";
+  assert.equal(cookChild(`g => { g.glacier('ice', ${bed}, { ela: 3000, years: 10, erode: { years: 100, every: 0 } }); }`), 'setting_range');
+  assert.equal(cookChild(`g => { g.glacier('ice', ${bed}, { ela: 3000, years: 10, erode: { years: 1e9, every: 1 } }); }`), 'setting_range');
+});
+
+test('ecoscatter visits no more lattice sites than a field could hold', { timeout: 120000 }, () => {
+  assert.equal(cookChild("g => { g.ecoscatter('t', g.heightfield('f', { size: [40, 40], dx: 4, layers: { height: '0', vegetation: '1', biome: '4' } }), { maxDensity: 0.04, spacing: 0.1, area: [0, 0, 1e8, 1e8] }); }"), 'over_limit');
+});
+
+test('settings that drove a loop without end are refused when the graph is built: overrides, durations, bursts, rays, levels of detail', async () => {
+  const build = f => () => graph('b', f);
+  await rejectsWith('setting_value', build(g => { g.conifer('c', [], { overrides: { whorl: 0 } }); }));
+  await rejectsWith('setting_value', build(g => { g.conifer('c', [], { overrides: { nonsense: 1 } }); }));
+  await rejectsWith('setting_value', build(g => { g.conifer('c', [], { overrides: { perWhorl: [1, 1e9] } }); }));
+  const net = g => g.line('l', { points: [[0, 0, 0], [100, 0, 0]] });
+  await rejectsWith('setting_range', build(g => { g.traffic('t', net(g), { seconds: 1e16 }); }));
+  const hf = g => g.heightfield('h', { size: [10, 10], dx: 1 });
+  await rejectsWith('setting_range', build(g => { g.firespread('f', hf(g), { models: ['GR2'], ignitions: [[0, 0]], seconds: 1e18, spotting: true }); }));
+  await rejectsWith('setting_range', build(g => { g.snowcover('s', g.box('b', {}), { hours: 1e16 }); }));
+  await rejectsWith('setting_range', build(g => { g.rime('r', g.box('b', {}), { hours: 1e16 }); }));
+  await rejectsWith('setting_value', build(g => { g.bake('k', g.box('b', {}), { frame: [-1, -1, 1, 1], layers: ['occlusion'], occlusion: { dirs: 1e9 } }); }));
+  await rejectsWith('setting_value', build(g => { g.bake('k', g.box('b', {}), { frame: [-1, -1, 1, 1], layers: ['occlusion'], occlusion: { steps: 1e9 } }); }));
+  await rejectsWith('setting_type', build(g => { g.particles('p', [], { emitters: [{ at: [0, 0, 0], burst: 1e12 }] }); }));
+  await rejectsWith('setting_range', build(g => { g.particles('p', [], { count: 1e9, emitters: [{ at: [0, 0, 0], burst: 10 }] }); }));
+  await rejectsWith('setting_value', build(g => { g.leaf('l', { preset: 'maple', shape: { pairs: 1e9 } }); }));
+  await rejectsWith('setting_range', build(g => { g.leaf('l', { preset: 'cedar', size: 1e9 }); }));
+  // (crag's levels of detail are checked when the graph is built, whatever its inputs)
+  await rejectsWith('setting_value', build(g => { const b = g.box('b', {}); g.crag('c', [b, b, b], { lods: [{ dx: 1e-6, reach: 1000 }] }); }));
+  // the same values within reach build as before
+  graph('ok', g => { g.conifer('c', [], { overrides: { whorl: 0.5, perWhorl: [3, 5], profile: 'cone' } }); g.leaf('l', { preset: 'blossom', size: 2 }); g.bake('k', g.box('b', {}), { frame: [-1, -1, 1, 1], layers: ['occlusion'], occlusion: { radius: 0.6, slab: 1e6, elevations: 64 } }); });
 });

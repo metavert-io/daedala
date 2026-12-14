@@ -10,6 +10,8 @@ import * as PL from '../geo/plants.js';
 const CM = 0.01;
 // the largest cell the twig op draws (m a side): the biggest preset's is 0.60
 const TWIG_MAX_SIZE = 2;
+// the largest leaf the leaf op makes (m): a leaf's own size, far past any plant's (the largest preset's is 0.56)
+const LEAF_MAX_SIZE = 10;
 
 /** A Shape (cm) as Geometry (metres): quads, normals, the per-point values; thick and woodx for bake's sums. */
 export function shapeToGeometry(shape, { levels = 2, cell = null } = {}) {
@@ -132,12 +134,12 @@ const leaf = {
   inputs: { min: 0, max: 0 },
   settings: {
     preset: { type: 'enum', values: Object.keys(LEAVES), required: true },
-    size: { type: 'number', default: 0, min: 0, doc: 'Metres (what it measures depends on the preset; 0: the preset\'s).' },
-    width: { type: 'number', default: 0, min: 0, doc: 'Blade width in metres (cherry, bamboo, azalea; 0: the preset\'s share of the length).' },
+    size: { type: 'number', default: 0, min: 0, max: LEAF_MAX_SIZE, doc: `Metres, at most ${LEAF_MAX_SIZE} (what it measures depends on the preset; 0: the preset's).` },
+    width: { type: 'number', default: 0, min: 0, max: LEAF_MAX_SIZE, doc: `Blade width in metres, at most ${LEAF_MAX_SIZE} (cherry, bamboo, azalea; 0: the preset's share of the length).` },
     lobes: { type: 'int', default: 7, min: 3, max: 7, doc: 'maple: 7, 5 or 3 lobes.' },
     leafid: { type: 'number', default: 0.5, min: 0, max: 1 },
     seed: { type: 'int', default: 0 },
-    shape: { type: 'object', default: {}, doc: 'Overrides. maple: slender, cut (sinus depth / lobe length), acum, tooth, fold, spread, jitter, shear, curl; petal: asp, notch, cup, hollow, wave, skew; frond: pairs, lean, bend, el0, droop; flowers: tilt.' },
+    shape: { type: 'object', default: {}, check: checkShape, doc: 'Overrides (numbers from -1000 to 1000, lists of them, words; at most 256 values). maple: slender, cut (sinus depth / lobe length), acum, tooth, fold, spread, jitter, shear, curl; petal: asp, notch, cup, hollow, wave, skew; frond: pairs, lean, bend, el0, droop; flowers: tilt.' },
   },
   writes: ['points: P (m), N, shade, leafid, wood, vein (1 on midribs and veins), thick, woodx', 'detail.leaf: preset, size, and for maple lobes and tips (m), for frond the plan'],
   example: "g.leaf('acer', { preset: 'maple', size: 0.06, lobes: 7 })",

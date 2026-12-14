@@ -23,11 +23,14 @@ export function expand(axiom, rules, iterations, seed = 0, maxLength = 2e6) {
     let out = '';
     for (const ch of s) {
       const r = rules[ch];
-      if (r === undefined) { out += ch; continue; }
-      if (typeof r === 'string') { out += r; continue; }
-      let x = randf(n++ * 0.6180339 + it * 7.31), pick = r[r.length - 1][1];
-      for (const [p, str] of r) { if (x < p) { pick = str; break; } x -= p; }
-      out += pick;
+      if (r === undefined) out += ch;
+      else if (typeof r === 'string') out += r;
+      else {
+        let x = randf(n++ * 0.6180339 + it * 7.31), pick = r[r.length - 1][1];
+        for (const [p, str] of r) { if (x < p) { pick = str; break; } x -= p; }
+        out += pick;
+      }
+      // (every symbol written counts, a deterministic rule's and a symbol with none as much as a chosen one)
       if (out.length > maxLength) fail('too_big', `The L-system grew past ${maxLength} symbols at iteration ${it + 1}.`, { hint: 'Fewer iterations, or rules that grow more slowly.' });
     }
     s = out;

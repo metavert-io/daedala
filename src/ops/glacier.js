@@ -6,6 +6,10 @@ import { Geometry } from '../geo/geometry.js';
 import { pickField } from './code.js';
 import { createGlacier, strainField, crevasseLines, bergschrund, RHO, GRAV } from '../solvers/glacier.js';
 import { perlin3, hash01 } from '../rand.js';
+import { loopGuard } from '../geo/limits.js';
+
+// the most bed updates erode makes in one run (each a solve of the ice): deep time at its default step is a few hundred
+const ERODE_MAX_UPDATES = 10000;
 
 export const CREVASSE_KINDS = ['transverse', 'marginal', 'splaying', 'icefall', 'bergschrund'];
 
@@ -79,6 +83,10 @@ const glacier = {
     const E = s.erode && Object.keys(s.erode).length ? { every: 2000, Kg: 1e-4, l: 1, talus: 45, relax: 40, ...s.erode } : null;
     if (E) {
       if (!(E.years > 0)) ctx.fail('setting_range', 'erode needs years > 0.');
+      // (each update is a fresh solve: a step of no years, or more updates than a run of deep time needs, never ends)
+      for (const k of ['years', 'every', 'relax', 'Kg', 'l', 'talus']) if (typeof E[k] !== 'number' || !Number.isFinite(E[k])) ctx.fail('setting_type', `erode.${k} must be a finite number, got ${JSON.stringify(E[k])}.`);
+      if (!(E.every > 0) || E.relax < 0) ctx.fail('setting_range', `erode needs every > 0 and relax >= 0 (years), got every ${E.every}, relax ${E.relax}.`);
+      if (E.years / E.every > ERODE_MAX_UPDATES) ctx.fail('setting_range', `erode: ${E.years} years in steps of ${E.every} is ${Math.ceil(E.years / E.every)} updates of the ice, more than ${ERODE_MAX_UPDATES}.`, { hint: 'A larger every (years between updates).' });
       const bed0 = Float64Array.from(G.bed);
       G.run(s.years, { tol: s.steady, minYears: s.minYears });
       for (let t = 0; t < E.years; t += E.every) {
@@ -374,7 +382,10 @@ const seracs = {
       }
       // 2. tiers across the flow: fronts every 30 to 60 m along it, wavy
       const tierOn = s.tier[1] > 0, fronts = [];
-      if (tierOn) for (let a = A0; a < A1 + s.tier[1]; a += U(s.tier[0], s.tier[1])) fronts.push(a);
+      // (a tier of no length, or one that steps backward, would never reach the far end)
+      if (tierOn && !(s.tier[0] >= 0 && s.tier[1] >= s.tier[0])) ctx.fail('setting_range', `tier must be [least, most] with 0 <= least <= most (m), or [0, 0] for none; got ${JSON.stringify(s.tier)}.`);
+      const guard = loopGuard('seracs: tier fronts along the flow', 1e5);
+      if (tierOn) for (let a = A0; a < A1 + s.tier[1]; a += U(s.tier[0], s.tier[1])) { guard(); fronts.push(a); }
       const tierOf = (a, b) => {
         if (!tierOn) return [0, 0.5, 1];
         const aw = a + 0.22 * (s.tier[0] + s.tier[1]) / 2 * perlin3(b / 90, 0.71, 0.13, s.seed + 9);

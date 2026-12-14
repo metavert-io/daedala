@@ -11,7 +11,7 @@ import { occlusionHash } from '../geo/occlude.js';
 
 const common = {
   field: { type: 'string', default: '', doc: 'Which field (default: the only one).' },
-  hours: { type: 'number', default: 12, min: 0, doc: 'How long it runs, hours.' },
+  hours: { type: 'number', default: 12, min: 0, max: 2160, doc: 'How long it runs, hours (at most 90 days).' },
   dt: { type: 'number', default: 60, min: 0.01, doc: 'Time step, s (long steps are fine: the moving snow goes at most a cell a step).' },
   snowfall: { type: 'number', default: 2, min: 0, doc: 'Snowfall rate on open level ground, mm of water an hour (1 is light snow, 3 to 5 heavy).' },
   temperature: { type: 'number', default: -8, doc: 'Air temperature at height refY, C (sets new snow density, bonding, the angle of repose, settling).' },

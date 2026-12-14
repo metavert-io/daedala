@@ -12,6 +12,20 @@
 // same field elsewhere: cragField), the drips (icicle sites under roofs and ice lips: [x, y, z, rate]) and counts.
 import { Geometry } from '../geo/geometry.js';
 import { cragField, volumeSampler, gridSampler2, CRAG_DEFAULTS } from '../solvers/crag.js';
+import { loopGuard } from '../geo/limits.js';
+import { fail } from '../errors.js';
+
+// levels of detail: a few, each a cell of at least 1 cm reaching out at most 10 km (the chunks they ask for are counted too)
+function checkLods(v, key, op, node) {
+  const bad = m => fail('setting_value', `${op.name} setting '${key}' (node '${node}'): ${m}.`, { node, op: op.name, hint: "[{ dx: 0.25, reach: 14 }, { dx: 0.6, reach: 55 }]" });
+  if (v.length < 1 || v.length > 8) bad('give 1 to 8 levels');
+  return v.map((l, k) => {
+    if (!l || typeof l !== 'object' || Array.isArray(l) || Object.keys(l).some(x => x !== 'dx' && x !== 'reach')) bad(`level ${k} must be { dx, reach }`);
+    if (!(typeof l.dx === 'number' && l.dx >= 0.01 && l.dx <= 100)) bad(`level ${k}: dx must be from 0.01 to 100 (m), got ${JSON.stringify(l.dx)}`);
+    if (!(typeof l.reach === 'number' && l.reach >= 0 && l.reach <= 10000)) bad(`level ${k}: reach must be from 0 to 10000 (m), got ${JSON.stringify(l.reach)}`);
+    return { dx: l.dx, reach: l.reach };
+  });
+}
 
 const smooth = (a, b, x) => { const t = Math.max(0, Math.min(1, (x - a) / (b - a))); return t * t * (3 - 2 * t); };
 
@@ -36,7 +50,7 @@ const crag = {
     crackDepth: { type: 'vec2', default: CRAG_DEFAULTS.crackDepth, doc: 'The cracks are floored this far below the base (m).' },
     ice: { type: 'object', default: CRAG_DEFAULTS.ice, doc: '{ max (m, the thickest ice), bulge (m, bulges in it) }.' },
     flows: { type: 'object', default: {}, doc: 'The water ice\'s flows: { count (sources, 40), maxLength (m, 140), minLength (12), width: [top, bottom] (m), thick: [top, bottom] (m), icy (share frozen, 0.62), stretch (m, frozen and bare stretches along a flow), step (m) }.' },
-    lods: { type: 'array', default: [{ dx: 0.25, reach: 14 }, { dx: 0.6, reach: 55 }], doc: 'Levels of detail: [{ dx (cell, m), reach (m from the path) }], finest first.' },
+    lods: { type: 'array', default: [{ dx: 0.25, reach: 14 }, { dx: 0.6, reach: 55 }], check: checkLods, doc: 'Levels of detail: [{ dx (cell, m), reach (m from the path) }], finest first.' },
     chunk: { type: 'int', default: 40, min: 8, max: 128, doc: 'Cells a side per chunk.' },
     mask: { type: 'string', default: 'faceSink', doc: 'The third input\'s mask layer.' },
     maskAbove: { type: 'number', default: 0.05, doc: 'No crag (and no mesh) where the mask is under this.' },
@@ -74,13 +88,14 @@ const crag = {
     const edges = [[0, 1], [2, 3], [4, 5], [6, 7], [0, 2], [1, 3], [4, 6], [5, 7], [0, 4], [1, 5], [2, 6], [3, 7]];
     const margin = s.relief + s.swell + Math.max(s.missingDepth[1], s.crackDepth[1]) + (s.ice?.max ?? 0.4) * 1.7 + 0.3;
     for (let L = 0; L < s.lods.length; L++) {
-      const { dx, reach } = s.lods[L], size = C * dx, keys = new Map();
+      const { dx, reach } = s.lods[L], size = C * dx, keys = new Map(), guard = loopGuard(`crag: chunks of level ${L} along the path`);
       // (chunks within reach of the path, and the base surface near them)
       for (let i = 0; i + 1 < path.length; i++) {
         const a = path[i], b = path[i + 1], len = Math.hypot(b[0] - a[0], b[1] - a[1], b[2] - a[2]), steps = Math.max(1, Math.ceil(len / (size * 0.5)));
         for (let t = 0; t <= steps; t++) {
           const p = [a[0] + (b[0] - a[0]) * t / steps, a[1] + (b[1] - a[1]) * t / steps, a[2] + (b[2] - a[2]) * t / steps], r = reach + size;
           for (let cz = Math.floor((p[2] - r) / size); cz <= Math.floor((p[2] + r) / size); cz++) for (let cy = Math.floor((p[1] - r) / size); cy <= Math.floor((p[1] + r) / size); cy++) for (let cx = Math.floor((p[0] - r) / size); cx <= Math.floor((p[0] + r) / size); cx++) {
+            guard();
             const k = `${cx},${cy},${cz}`; if (keys.has(k)) continue;
             const mx = (cx + 0.5) * size, my = (cy + 0.5) * size, mz = (cz + 0.5) * size;
             if (Math.hypot(mx - p[0], my - p[1], mz - p[2]) > reach + size * 0.9) continue;

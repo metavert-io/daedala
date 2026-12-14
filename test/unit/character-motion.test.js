@@ -142,3 +142,48 @@ test('motion: a stretch, sitting: both hands come up over the head, and back dow
   assert.ok(over > 0.1, `held up, the lower hand only ${(over * 100).toFixed(0)} cm over the head`);
   assert.ok(after < -0.25, 'back down at rest afterwards');
 });
+
+test('motion: squatting and gathering sticks into one hand under a wide brim: the head gives way, the elbows never pop, sticks taken from above', async () => {
+  const { bodyCapsules, penetrations } = await import('../../src/character/collide.js');
+  const { handFrame } = await import('../../src/character/hand.js');
+  const { qrot } = await import('../../src/character/math.js');
+  // (a wide brim as eight capsules round the head bone, 0.17 m out; the body's own default capsules)
+  const head = rig.roles.head, ring = [];
+  for (let k = 0; k < 8; k++) { const a = (k / 8) * 2 * Math.PI; ring.push([Math.sin(a) * 0.17, 0.09, Math.cos(a) * 0.17]); }
+  const C = bodyCapsules(rig, { extra: ring.map((p, k) => ({ name: `brim${k}`, bone: head, a: p, b: ring[(k + 1) % 8], r: 0.012 })) });
+  // (pencil sticks lying on the ground 0.35-0.45 m in front of the squat, along the facing)
+  const objects = {};
+  for (let k = 0; k < 6; k++) objects[`p${k}`] = { pose: { pos: [-0.12 + 0.05 * k, 0.006, 0.36 + 0.02 * (k % 3)], quat: qframe([1, 0, 0.2 * (k % 2 ? 1 : -1)], [0, 1, 0]) }, length: 0.3, diameter: 0.01, type: 'kindling' };
+  const acts = [
+    { t0: 0, t1: 0.9, kind: 'crouch', target: { at: [0, 0], facing: [0, 1] } },
+    { t0: 0.9, t1: 3.35, kind: 'pick', target: { pieces: ['p0', 'p1'], hand: 'L', hold: 'one-hand' } },
+    { t0: 3.35, t1: 5.8, kind: 'pick', target: { pieces: ['p2', 'p3'], hand: 'L', hold: 'one-hand' } },
+    { t0: 5.8, t1: 8.25, kind: 'pick', target: { pieces: ['p4', 'p5'], hand: 'L', hold: 'one-hand' } },
+  ];
+  const P = createPerformer(rig, { actions: acts, objects, start: { pos: [0, -0.1], facing: [0, 1] }, seed: 4, capsules: C });
+  const headish = new Set(C.caps.map((c, i) => (c.group === 'head' || c.group === 'worn' ? i : -1)).filter(i => i >= 0));
+  let headArm = 0, pop = 0, palmDown = Infinity, kneeOff = 0, lastElbow = null, lastTarget = null;
+  const Fr = handFrame(rig, 'R');
+  P.run({
+    t0: 0, t1: 8.25, fps: 30,
+    onFrame: (t, pose, info) => {
+      const w = info.world;
+      for (const p of penetrations(C, w, { only: headish })) if (C.caps[p.i].group === 'arm' || C.caps[p.j].group === 'arm') headArm = Math.max(headArm, p.depth);
+      // (the left elbow, while its hand's target holds still, moves no more than a body moves it)
+      const el = w.pos[S.L.forearm], tg = info.hands.L.target.pos;
+      if (lastElbow && lastTarget && dist(tg, lastTarget) < 1e-4) pop = Math.max(pop, dist(el, lastElbow));
+      lastElbow = el; lastTarget = tg;
+      const a = info.seg.a, u = (t - a.t0) / (a.t1 - a.t0);
+      if (a.kind === 'pick') {
+        // (taking each stick: the right palm faces down)
+        if (u > 0.48 && u < 0.52) palmDown = Math.min(palmDown, -qrot(w.rot[S.R.hand], Fr.palm)[1]);
+        // (while the right hand reaches, the bundle rests by the left knee)
+        if (t > 3.35 && u > 0.1 && u < 0.5) kneeOff = Math.max(kneeOff, Math.hypot(w.pos[S.L.hand][0] - w.pos[S.L.shin][0], w.pos[S.L.hand][2] - w.pos[S.L.shin][2]));
+      }
+    },
+  });
+  assert.ok(headArm < 0.005, `the head, the brim or the neck ${(headArm * 100).toFixed(1)} cm into an arm`);
+  assert.ok(pop < 0.04, `the left elbow moved ${(pop * 100).toFixed(1)} cm in a frame with its hand held still`);
+  assert.ok(palmDown > 0.6, `the right palm faced down by only ${palmDown.toFixed(2)} taking a stick`);
+  assert.ok(kneeOff < 0.16, `the bundle ${(kneeOff * 100).toFixed(1)} cm from the left knee while the other hand reaches`);
+});

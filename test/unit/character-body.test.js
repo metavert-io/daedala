@@ -10,7 +10,7 @@ import { chairOf, SEAT_OFF, SEAT_ON } from '../../src/character/seat.js';
 import { breathAt, swayAt, idlePlan, idleAt, FIDGETS } from '../../src/character/idle.js';
 import { hazardGrid, farEndGrip, safeRelease, exposure } from '../../src/character/hazard.js';
 import { clipRecorder, packClip, unpackClip, createSampler } from '../../src/character/clip.js';
-import { qaxis, qframe, dist } from '../../src/character/math.js';
+import { qaxis, qframe, qrot, dist } from '../../src/character/math.js';
 
 const rig = createRig(humanoidSkeleton({ height: 1.75 }), { roles: ROLES_MAKEHUMAN });
 const S = rig.roles.sides;
@@ -28,6 +28,51 @@ test('collide: segment distances, capsules clear in the rest pose, an arm throug
   pose.d[ua] = qaxis([0, 0, 1], 1.2); pose.d[S.L.forearm] = qaxis([1, 0, 0], -1.4);
   const hits = penetrations(C, fk(rig, pose), { limit: 0.005 }).map(p => `${p.a}|${p.b}`);
   assert.ok(hits.some(h => /(abdomen|chest|pelvis).*(forearmL|handL)|(forearmL|handL).*(abdomen|chest|pelvis)/.test(h)), hits.join(' '));
+});
+
+test('collide: worn things and hair on their bones: tested against the arms only, hair hanging straight down', () => {
+  const head = rig.roles.head;
+  const C = bodyCapsules(rig, { extra: [
+    { name: 'brim0', bone: head, a: [0.16, 0.12, 0], b: [0, 0.12, 0.16], r: 0.01 },
+    { name: 'ponytail', bone: rig.bones[head].name, a: [0, 0.1, -0.1], hang: 0.2, r: 0.025 },
+  ] });
+  const i = C.index.get('ponytail'), j = C.index.get('brim0');
+  assert.ok(i != null && j != null, 'both added');
+  const paired = k => new Set(C.pairs.filter(([x, y]) => x === k || y === k).map(([x, y]) => C.caps[x === k ? y : x].name));
+  const P = paired(i);
+  assert.ok(P.has('handL') && P.has('forearmR'), 'against the arms');
+  assert.ok(!P.has('head') && !P.has('neck') && !P.has('chestL') && !P.has('brim0'), 'never the head, the neck, the trunk or each other');
+  const W = fk(rig, restPose(rig)), pc = posed(C, W).find(c => c.name === 'ponytail');
+  assert.ok(Math.abs(pc.a[1] - pc.b[1] - 0.2) < 1e-9 && Math.abs(pc.a[0] - pc.b[0]) < 1e-9 && Math.abs(pc.a[2] - pc.b[2]) < 1e-9, 'hangs 0.2 m straight down');
+  assert.equal(penetrations(C, W).filter(p => [p.a, p.b].includes('ponytail') || [p.a, p.b].includes('brim0')).length, 0, 'clear in the rest pose');
+  // (hanging down and back from the face's forward: rest forward +z, so the end is behind and below)
+  const C2 = bodyCapsules(rig, { extra: [{ name: 'tail', bone: head, a: [0, 0.1, -0.1], hang: 0.27, back: 0.35, fwd: [0, 0, 1], r: 0.03 }] });
+  const t2 = posed(C2, W).find(c => c.name === 'tail'), d = [t2.b[0] - t2.a[0], t2.b[1] - t2.a[1], t2.b[2] - t2.a[2]];
+  assert.ok(Math.abs(Math.hypot(...d) - 0.27) < 1e-9 && d[1] < -0.25, 'its length, mostly down');
+});
+
+test('collide: a worn thing with its far end carried by another bone (a ponytail from the head to the upper back)', () => {
+  const head = rig.roles.head, back = rig.roles.spine[rig.roles.spine.length - 1], W = fk(rig, restPose(rig));
+  // (the end 4 cm behind the upper spine bone's origin, in its rest frame; the tie 10 cm up the head, 9 cm behind)
+  const C = bodyCapsules(rig, { extra: [{ name: 'ponytail', bone: head, a: [0, 0.1, -0.09], b: { bone: rig.bones[back].name, at: [0, 0.02, -0.04] }, r: 0.03, group: 'hair' }] });
+  const i = C.index.get('ponytail'), c = C.caps[i];
+  assert.equal(c.a.bone, head); assert.equal(c.b.bone, back);
+  // (each end where its own bone's rest frame puts it)
+  const pc = posed(C, W)[i], at = (b, p) => qrot(W.rot[b], p).map((v, k) => v + W.pos[b][k]);
+  assert.ok(dist(pc.a, at(head, [0, 0.1, -0.09])) < 1e-9 && dist(pc.b, at(back, [0, 0.02, -0.04])) < 1e-9, 'the tie on the head, the end on the back');
+  // (each end goes with its own bone: the head bowed, the tie moves and the end on the back does not)
+  const pose = restPose(rig); pose.d[head] = qaxis([1, 0, 0], 0.6);
+  const W2 = fk(rig, pose), p2 = posed(C, W2)[i];
+  assert.ok(dist(p2.b, pc.b) < 1e-9, 'the end stays with the back');
+  assert.ok(dist(p2.a, pc.a) > 0.02, 'the tie goes with the head');
+  // (the spine bent: the end goes with it)
+  const pose3 = restPose(rig); pose3.d[back] = qaxis([1, 0, 0], 0.5);
+  assert.ok(dist(posed(C, fk(rig, pose3))[i].b, pc.b) > 0.005, 'the end goes with the back');
+  // (tested against the arms and legs only, as every worn thing)
+  const P = new Set(C.pairs.filter(([x, y]) => x === i || y === i).map(([x, y]) => C.caps[x === i ? y : x].name));
+  assert.ok(P.has('handL') && P.has('upperarmR') && !P.has('chestL') && !P.has('neck') && !P.has('head'));
+  // (an end on a bone the rig does not have: left out)
+  assert.equal(bodyCapsules(rig, { extra: [{ name: 'x', bone: head, a: [0, 0, 0], b: { bone: 'nope', at: [0, 0, 0] }, r: 0.02 }] }).index.get('x'), undefined);
 });
 
 test('collide: the centre of mass (Winter) and the support', () => {

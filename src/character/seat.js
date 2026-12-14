@@ -58,7 +58,7 @@ function stepFoot(A, B, u, u0, u1, lift = 0.04) {
   return { pos: lerp(A.pos, B.pos, w), yaw: lerpAng(A.yaw ?? 0, B.yaw ?? 0, w), heel: 0, lift: Math.sin(Math.PI * clamp((u - u0) / (u1 - u0), 0, 1)) * lift, planted: w <= 0 || w >= 1 };
 }
 // (the weight moves onto the other foot before one lifts: the pelvis shifts toward the standing foot)
-function shiftOver(s, foot, other, w) { if (!other) return; const d = sub(other.pos, foot.pos); s.pelvis = add(s.pelvis, scale([d[0], 0, d[2]], 0.22 * w)); }
+function shiftOver(s, foot, other, w, k = 0.22) { if (!other) return; const d = sub(other.pos, foot.pos); s.pelvis = add(s.pelvis, scale([d[0], 0, d[2]], k * w)); }
 
 // standing up from a prepared seat: from (a prepared sit) to (a stand over the drawn-back feet)
 export function riseState(from, to, u, dims) {
@@ -86,12 +86,11 @@ export function sitState(from, to, u, dims, prepared) {
   const s = clone(to);
   // the feet step back to where the seat can be taken (one then the other, the weight over the standing one), and slide
   // forward to the relaxed sit once the trunk is back
-  for (const [h, k] of [['L', 0], ['R', 1]]) {
-    if (u < SEAT_ON) {
-      const o = h === 'L' ? 'R' : 'L';
-      s.feet[h] = stepFoot(from.feet[h], prepared.feet[h], u, k * 0.17, 0.11 + k * 0.17);
-      void o;
-    } else s.feet[h] = stepFoot(prepared.feet[h], to.feet[h], u, 0.8 + k * 0.08, 0.92 + k * 0.08, 0.025);
+  // (each foot lifts only once the weight is over the other: the left steps over u 0.05-0.18, the right 0.24-0.35)
+  const STEP = { L: [0.05, 0.18], R: [0.24, 0.35] };
+  for (const h of ['L', 'R']) {
+    if (u < SEAT_ON) s.feet[h] = stepFoot(from.feet[h], prepared.feet[h], u, STEP[h][0], STEP[h][1]);
+    else s.feet[h] = stepFoot(prepared.feet[h], to.feet[h], u, 0.8 + (h === 'L' ? 0 : 0.08), 0.92 + (h === 'L' ? 0 : 0.08), 0.025);
   }
   // the trunk forward to keep the weight over the feet while the hips go back and down, then back into the chair
   s.pelvisPitch = (38 * smooth((u - 0.1) / 0.4) - 52 * smooth((u - SEAT_ON) / 0.26)) * D2R;
@@ -99,15 +98,24 @@ export function sitState(from, to, u, dims, prepared) {
   s.neckFlex = -0.35 * (s.pelvisPitch + s.spine.flex) + 6 * D2R * smooth((u - 0.85) / 0.15);
   // the hips: back and down onto the front of the seat (the descent slowing near it: eased), then back into the chair
   const hx = smoother((u - 0.26) / (SEAT_ON - 0.26)), hy = smoother((u - 0.27) / (SEAT_ON - 0.27));
-  // (the hips go with the feet as they step back: the weight stays over them)
-  const mid = F => scale(add(F.L.pos, F.R.pos), 0.5), m0 = mid(from.feet), mNow = u < SEAT_ON ? mid(s.feet) : mid(prepared.feet);
+  // (the hips go with the feet as they step back, each foot counted where it stands: a foot in the air where it lifted
+  // from, easing to where it landed just after it has; the weight stays over the feet that carry it)
+  const mid = F => scale(add(F.L.pos, F.R.pos), 0.5), m0 = mid(from.feet);
+  const bearing = h => lerp(from.feet[h].pos, prepared.feet[h].pos, smooth((u - STEP[h][1]) / 0.06));
+  const mNow = u < SEAT_ON ? scale(add(bearing('L'), bearing('R')), 0.5) : mid(prepared.feet);
   const P0 = add(from.pelvis, [mNow[0] - m0[0], 0, mNow[2] - m0[2]]);
   const P = lerp(P0, prepared.pelvis, hx);
   P[1] = from.pelvis[1] + (prepared.pelvis[1] - from.pelvis[1]) * hy;
   const back = smoother((u - SEAT_ON) / 0.22);
   s.pelvis = lerp(P, to.pelvis, back);
-  // (before the first foot lifts, the weight onto the other)
-  if (u < 0.3) { const k = u < 0.14 ? 'L' : 'R', o = k === 'L' ? 'R' : 'L'; const w = Math.sin(Math.PI * clamp((u - (k === 'L' ? 0.0 : 0.17)) / 0.11, 0, 1)); if (dist(from.feet[k].pos, prepared.feet[k].pos) > 0.02) shiftOver(s, from.feet[k], from.feet[o], w); }
+  // (before each foot lifts, the weight onto the other, held there until it is down again)
+  for (const k of ['L', 'R']) {
+    const o = k === 'L' ? 'R' : 'L', [a, b] = STEP[k];
+    if (dist(from.feet[k].pos, prepared.feet[k].pos) <= 0.02) continue;
+    const w = smooth((u - (a - 0.06)) / 0.06) * (1 - smooth((u - b) / 0.05));
+    // (most of the way over the standing foot: backing in and turning as it steps, there is little margin)
+    if (w > 0) shiftOver(s, from.feet[k], k === 'L' ? from.feet[o] : prepared.feet[o], w, 0.5);
+  }
   s.base = lerp(from.base, to.base, hx); s.yaw = lerpAng(from.yaw, to.yaw, smooth(u / 0.3));
   s.kind = u < SEAT_ON ? 'stand' : 'sit';
   s.phase = u < 0.12 ? 'step back' : u < SEAT_ON ? 'lowering' : u < 0.9 ? 'settling back' : 'seated';

@@ -37,20 +37,34 @@ may change the stable interface described in the README, and a patch version (0.
   height from the standing knee's curve, the thorax counter-rotating, the arms swinging (`gaitAt`); a walk measured as a
   laboratory would (`gaitAngles`, `compareGait`).
 - `character/seat`: sitting down into a chair and standing up out of it in phases (Schenkman et al.), with or without
-  armrests (`chairOf`, `prepareRise`, `sitState`, `riseState`, `hands`).
+  armrests (`chairOf`, `prepareRise`, `sitState`, `riseState`, `hands`); backing in, each foot lifts only once the
+  weight is over the other, and the hips follow a foot once it has landed.
 - `character/idle`: breathing at 12-16 breaths a minute that varies, an aperiodic sway, and a seeded library of fidgets and
   shifts that never repeat back to back, all functions of time (`breathAt`, `swayAt`, `idlePlan`, `idleAt`, `FIDGETS`).
 - `character/collide`: body capsules fitted to a clothed mesh (`bodyCapsules`, `posed`, `segSeg`), self-penetration in a
   pose (`penetrations`) and over a baked clip (`clipPenetration`, `worldFromLocal`), the centre of mass from Winter's
-  segment fractions (`massCentre`, `SEGMENT_MASS`) and support polygons (`supportHull`, `insideHull`).
+  segment fractions (`massCentre`, `SEGMENT_MASS`) and support polygons (`supportHull`, `insideHull`); thighs tapered
+  to the knee as fitted (`radiusAt`); what is worn and hair (`extra`: a hat's brim and crown, a cap's bill, a ponytail
+  hanging down and back from the face, or laid from its tie to a second bone with `b: { bone, at }`) on their bones,
+  kept out of the arms.
 - `character/hazard`: a hazard field from a baked grid (`hazardGrid`), the far-end grip (`farEndGrip`), a release outside
   a hot zone (`safeRelease`), exposure against peak and sustained limits with the thermal dose (`exposure`).
 - `character/motion`: the performer walks with `character/gait`, sits and stands with `character/seat` (preparing in the
   last second seated; a turn to a chair finishes while backing into it), lives with `character/idle` in every wait over
   six seconds, keeps its balance over its feet (anticipating each lift), keeps its limbs out of its body when given
-  `capsules` (hand targets moved onto the surface, elbows and knees swivelled smoothly), places carefully into a
-  `hazard` (far-end grip, low approach, release from outside the hot zone, a flinch back), and leads every look with the
-  eyes (a gaze that the head follows). `ik.lookAt` takes an `eyePoint`.
+  `capsules` (hand targets moved onto the surface, elbows and knees swivelled smoothly from where they were a frame
+  ago), places carefully into a `hazard` (far-end grip, low approach, release from outside the hot zone, a flinch back;
+  `hazard.mode(piece)` may ask for `'drop'`, let go a few centimetres over its place where the heat allows, or
+  `'none'`), moves a hand that a new action would start elsewhere over a third of a second instead of a jump, takes a
+  leaning stick where its shaft is easiest to reach and slides the hand down to its handle, closes grips on an object's
+  thickness where it is held (`profile`), and leads every look with the eyes (a gaze that the head follows, turning only
+  as far as the head and what it wears stay clear of the hands, the arms as their own solve puts them and the legs; the
+  limbs are kept out of the body after the head has turned, so the two never pull against each other, and the trunk
+  straightens or turns off a hand or a working arm its bowed head would be on). Squatting, a bundle held in one hand
+  rests past that hand's knee; a round stick lying on the ground is taken from above, palm down. Changing posture, the
+  hands' rest and what they carry go from the one posture's place to the other's with the body, and a resting or
+  carrying hand follows a jump in its place no faster than a hand moves; reaching low, the trunk may fold onto the thighs
+  as far as the belly's soft fold. `ik.lookAt` takes an `eyePoint`.
 - `character/face`: a face that lives, as seeded functions of time: blinks (about fifteen a minute, a fast close and a
   slower open, some double, some half), speech in syllables (open, wide, round and closed shapes at about four and a half
   a second, in phrases), smiles and brow raises while talking or listening, squints against light, smoke or heat, yawns,

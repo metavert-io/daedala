@@ -239,7 +239,9 @@ export function createPerformer(rig, { actor = 'actor', actions, ground = () => 
           let pose, receive = null, gw = 1;
           const t0p = fromBundle ? 0.3 : 0;
           if (fromBundle && u < 0.3) {
-            const cur = objNow(id);
+            // (where the stick is in the other hand when the reach for it begins: fixed, so the reach cannot chase it)
+            seg.takeFrom = seg.takeFrom ?? {}; seg.takeFrom[id] = seg.takeFrom[id] ?? objNow(id);
+            const cur = seg.takeFrom[id];
             const take = pmul(cur, pinv(designed.offset));
             pose = lerpPose(now, take, ease(u, 0, 0.24));
             gw = ease(u, 0.16, 0.26); receive = u >= 0.26 ? [id] : null;
@@ -348,6 +350,8 @@ export function createPerformer(rig, { actor = 'actor', actions, ground = () => 
     // take from it)
     if (hold === 'one-hand' && (frame.state.kind === 'kneel' || frame.state.kind === 'crouch')) return { pos: add(add(frame.state.pelvis, scale(fwd, 0.3)), add(scale(right, s * 0.08), [0, 0.1, 0])), rot: handRot(h, normalize(add(fwd, [0, -0.2, 0])), scale(right, -s), frame) };
     if (hold === 'one-hand') return { pos: add(add(sh, [0, -dims.arm * 0.92, 0]), add(scale(fwd, 0.08), scale(right, s * 0.04))), rot: handRot(h, normalize([0, -1, 0]), scale(right, -s), frame) };
+    // (low down, an armful rests on the lap: placed from the posture's own pelvis, so leaning to reach does not move it)
+    if (hold === 'armful' && (frame.state.kind === 'kneel' || frame.state.kind === 'crouch')) return { pos: add(add(frame.state.pelvis, scale(fwd, 0.3)), add(scale(right, s * 0.13), [0, 0.12, 0])), rot: handRot(h, fwd, [0, 1, 0], frame) };
     if (hold === 'armful') return { pos: add(add(frame.chest, scale(fwd, 0.3)), add(scale(right, s * 0.13), [0, -0.38, 0])), rot: handRot(h, fwd, [0, 1, 0], frame) };
     if (hold === 'two-hands') return { pos: add(add(frame.chest, scale(fwd, 0.3)), add(scale(right, s * 0.17), [0, -0.4, 0])), rot: handRot(h, normalize(add(fwd, scale(right, -s * 0.5))), scale(right, -s), frame) };
     return frame.restHand[h];
@@ -424,12 +428,16 @@ export function createPerformer(rig, { actor = 'actor', actions, ground = () => 
     // (the pelvis may tip and shift forward and drop only when crouching or kneeling; standing, the spine bends)
     // (by posture: kneeling the hips hinge far forward over the knee; squatting they are already folded, so the back
     // bends; standing, a hinge at the hips)
-    const B_ = { kneel: [0.8, 0.32, 0.18], crouch: [0.25, 0.08, 0.06], stand: [0.4, 0.06, 0.0], sit: [0.55, 0.16, 0.0] }[s.kind] ?? [0.3, 0.05, 0];
+    const B_ = { kneel: [0.6, 0.28, 0.15], crouch: [0.25, 0.08, 0.06], stand: [0.4, 0.06, 0.0], sit: [0.55, 0.16, 0.0] }[s.kind] ?? [0.3, 0.05, 0];
     const hiB = [1.1, 0.7, 0.35, ...B_], loB = [-0.35, -0.7, -0.35, -0.1, -0.05, 0];
     // (the feet stay where they stand: a pelvis that would take a hip out of its foot's reach, or crush its knee past
     // its bend, is penalised)
     const ankles = {}; for (const h of ['L', 'R']) if (s.feet[h]) ankles[h] = footTarget(s.feet[h], h, s).pos;
     const maxLeg = dims.leg * 0.995, minLeg = Math.sqrt(dims.thigh ** 2 + dims.shin ** 2 - 2 * dims.thigh * dims.shin * Math.cos(32 * D2R)) + 0.02;
+    const low = s.kind === 'kneel' || s.kind === 'crouch';
+    // (blowing at the base of the fire, or shielding a match at the tinder, the face goes low; otherwise no lower than
+    // half a metre)
+    const headFloor = seg.a.kind === 'blow' ? 0.22 : seg.a.kind === 'shield' ? 0.3 : 0.5;
     // (each try solves the limbs too: a hand that cannot reach, or a foot that would have to leave its place, counts
     // against it; legs heavily, they must not slide)
     const legTargets = {}; for (const h of ['L', 'R']) if (s.feet[h]) { const ft = footTarget(s.feet[h], h, s); legTargets[h] = { pos: ft.pos, rot: ft.rot, pole: normalize(add(fwdOf(s.yaw), [0, s.kneeDown?.side === h ? -1.4 : 0, 0])) }; }
@@ -440,6 +448,8 @@ export function createPerformer(rig, { actor = 'actor', actions, ground = () => 
         if (d > -0.08 && (targets[h].w ?? 1) >= 1) { const r = solveLimb(rig, pose, h, 'arm', { pos: targets[h].pos }, w); w = r.world; res.push(r.error * 5); }
         else res.push(0);
       }
+      // (never down into the fire: kneeling or squatting, the head stays at least 0.5 m over the ground under it)
+      if (low) { const hp = w.pos[R.head]; res.push(Math.max(0, headFloor - (hp[1] - ground(hp[0], hp[2]))) * 10); }
       for (const h of ['L', 'R']) {
         if (!legTargets[h]) { res.push(0); continue; }
         const d = dist(w.pos[S[h].thigh], ankles[h]);

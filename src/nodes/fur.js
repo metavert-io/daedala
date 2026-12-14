@@ -80,14 +80,14 @@ export class HairLightingModel extends THREE.LightingModel {
     // and how deep in the coat this part of the strand is
     const nl = dot(N, L), lit = smoothstep(-0.25, 0.45, nl), litBack = smoothstep(-0.6, 0.15, nl);
     const reach = mix(float(0.32), float(1), depth);
-    const spec = MR.mul(NR).mul(0.09).mul(lit)
+    const spec = MR.mul(NR).mul(0.06).mul(lit)
       .add(MTRT.mul(0.22).mul(lit).mul(base.mul(2.2).add(0.02)))
       .add(MTT.mul(NTT).mul(1.6).mul(litBack).mul(absorbed).mul(m.hairThin ?? float(1)));
     const diffuse = base.mul(kk.mul(0.55).add(0.25)).mul(lit).mul(1 / Math.PI);
     reflectedLight.directDiffuse.addAssign(diffuse.mul(lightColor).mul(reach));
     // (a hair seen end on shows little of its side: its highlights fade as the eye looks along it)
     const side = sqrt(max(float(1).sub(sinR.mul(sinR)), 0));
-    reflectedLight.directSpecular.addAssign(spec.mul(kk).mul(side).div(cosD.mul(cosD)).mul(lightColor).mul(reach));
+    reflectedLight.directSpecular.addAssign(spec.mul(kk).mul(side).div(cosD.mul(cosD)).mul(lightColor).mul(reach).mul(m.hairSpec ?? float(1)));
   }
   indirect(builder) {
     const { irradiance, reflectedLight } = builder.context, m = builder.material;
@@ -97,7 +97,7 @@ export class HairLightingModel extends THREE.LightingModel {
 }
 export class HairNodeMaterial extends THREE.MeshStandardNodeMaterial {
   static get type() { return 'HairNodeMaterial'; }
-  constructor(params) { super(params); this.hairTangent = null; this.hairNormal = null; this.hairDepth = null; this.hairThin = null; this.hairShading = 'fast'; }
+  constructor(params) { super(params); this.hairTangent = null; this.hairNormal = null; this.hairDepth = null; this.hairThin = null; this.hairShading = 'fast'; this.hairSpec = null; }
   setupLightingModel() { return new HairLightingModel(); }
 }
 
@@ -107,6 +107,8 @@ export function furBaseMaterial({ occlusion = 0.45 } = {}) {
   m.colorNode = vec4(vertexColor().rgb.mul(0.6), 1);
   m.hairTangent = normalize(tangentView);
   m.hairDepth = float(occlusion);
+  // (the skin under the coat is the coat's deep layer: it hardly shines)
+  m.hairSpec = float(0.25);
   return m;
 }
 

@@ -180,6 +180,8 @@ export function flattenImage(rgba, size, { radius = Math.max(1, Math.round(size 
 //                         the odd dark and pale grain); finish(colour, S) -> colour: anything drawn over it all
 //   stone(colour, S)      the stones' colour (linear) changed by place (S.stoneHash: 0..1, each stone's own), e.g. the
 //                         pale undersides of stones turned over on trodden ground
+//   tintChroma (1)        how much of each repeat's random tint is colour rather than value (0: value alone)
+//   shadow.bias (0, m)    lifts the stones' self-shadow test: no dashed acne where the march lands a hair inside a stone
 // S0 = { xz, P, dist, V, loose, ash, soot, flat }: the mesh's point (marks sampled there); S = S0 + { at (where the ray
 // landed), height, shadow, grain, tone, stone, kept, ripple, grit }.
 //
@@ -231,7 +233,7 @@ export function stoneDensity({ base, vary = [], thin = [], max: cap = 0.98 }) {
 
 export const PAVED_DEFAULTS = Object.freeze({
   offset: 0.013, top: 0.046, ripple: 0.0035, near: [4.5, 7.5], steps: [24, 14], closeUnder: 2.5, slant: 0.06,
-  shadow: Object.freeze({ rises: [0.002, 0.005, 0.0095, 0.016, 0.026], soft: [0.45, 0.0012], strength: 0.92, above: 0.015, least: 0.05 }),
+  shadow: Object.freeze({ rises: [0.002, 0.005, 0.0095, 0.016, 0.026], soft: [0.45, 0.0012], strength: 0.92, above: 0.015, least: 0.05, bias: 0 }),
   normals: Object.freeze({ fade: [12, 35], least: 0.0022, footprint: 0.8, marks: 0.009 }),
   ripples: Object.freeze({ wavelength: 0.075, wander: 0.9, swing: 2.2, skew: 0.65, shade: 0.06 }),
   grain: Object.freeze({ shade: 0.14, base: 0.93 }), keep: 0.015, cavity: 0.5, blur: 6, tint: [0.16, 0.92], toneScale: 2.1, toneLift: 0.08,
@@ -316,7 +318,7 @@ export function pavedGround(o = {}) {
         const run = Lw.xz.div(max(Lw.y, SH.least)), occ = float(0).toVar();
         for (const rise of SH.rises) {
           const hh = hAt(pom.xy.add(run.mul(rise)));
-          occ.assign(max(occ, hh.sub(pom.z.add(rise)).div(rise * SH.soft[0] + SH.soft[1])));
+          occ.assign(max(occ, hh.sub(pom.z.add(SH.bias ? rise + SH.bias : rise)).div(rise * SH.soft[0] + SH.soft[1])));
         }
         pom.w.assign(float(1).sub(occ.clamp(0, 1).mul(k).mul(SH.strength)));
       });
@@ -340,7 +342,9 @@ export function pavedGround(o = {}) {
   const T = texture(S.data, tileUV(xz)).grad(gx, gy), Ta = texture(S.albedo, tileUV(xz)).grad(gx, gy), Tb = texture(S.data, tileUV(xz)).grad(gx.mul(blur), gy.mul(blur));
   const kept = float(1).sub(smoothstep(dens.sub(keepW), dens.add(keepW), T.g)), stone = T.r.mul(kept).mul(press);
   // (each repeat of the tile a little differently tinted, so no two neighbouring patches of stones match)
-  const tileId = floor(tileUV(xz)), tint = vec3(hash(tileId.dot(vec2(1, 157))), hash(tileId.dot(vec2(7, 311))), hash(tileId.dot(vec2(13, 59)))).mul(tintK).add(tintB);
+  const tileId = floor(tileUV(xz)), tint0 = vec3(hash(tileId.dot(vec2(1, 157))), hash(tileId.dot(vec2(7, 311))), hash(tileId.dot(vec2(13, 59)))).mul(tintK).add(tintB);
+  // (tintChroma below 1 keeps the repeats' tints nearer a change of value alone: no repeat cast blue or lilac)
+  const tc = o.tintChroma ?? 1, tint = tc === 1 ? tint0 : mix(vec3(tint0.x.add(tint0.y).add(tint0.z).div(3)), tint0, tc);
   const grain = T.a, tone = mx_noise_float(vec3(xz.x.mul(toneScale), 5.3, xz.y.mul(toneScale))).mul(0.5).add(0.5);
   let stoneLin = pow(Ta.rgb.div(max(Ta.a, 0.004)), vec3(2.2)).mul(tint).mul(mix(1, 1 + toneLift, smoothstep(0.65, 0.85, tone)));
   const grit = c => c.mul(float(1).sub(smoothstep(0.82, 0.95, grain).mul(0.28)).add(smoothstep(0.16, 0.05, grain).mul(0.18)));

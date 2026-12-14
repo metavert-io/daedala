@@ -22,7 +22,8 @@
 //
 // A palette is a list of kinds: { share, from: [r, g, b], to: [r, g, b] (sRGB bytes: a stone of the kind takes a colour
 // between them), varnish (0..1: how dark its exposed top goes), speckle (true for granite's crystals) }.
-// paletteFrom(ground, { varnished, spread, brown, grey, rust, pale }) draws one from a ground's own colour.
+// paletteFrom(ground, { varnished, spread, brown, grey, rust, pale, value, greySaturation }) draws one from a ground's own
+// colour (value: every kind but the pale darker or lighter by that factor; greySaturation: the greys' share of its colour).
 //
 // The look, each control off unless given (the tile is then exactly as it always was):
 //   profile 'dome' (with round [least, spread]: its shoulders' exponent, 2 an ellipse's (subrounded), higher a flatter top
@@ -39,6 +40,7 @@
 //   cluster { scales: [[size (m), weight], ...], strength, rank }: the stones gathered at several scales (a place must pass
 //     a field made of those scales) and the clusters ranked to be thinned last;
 //   jitter { value, saturation }: each stone its own value and saturation, either way by up to those shares;
+//   rim (texels, 2.6): how far in from its edge a stone's foot is rounded, so a march never meets a cliff a texel wide;
 //   rounded { share, round, wear }: that share water-worn (rounder outlines and sections, no facets), the rest as given
 //     (angular with a high wear and facets); lip.from (m): only stones of at least that radius have a lip;
 //   coat { share, from, to (sRGB bytes), strength [least, spread], top }: desert varnish, a coat on that share's exposed
@@ -86,23 +88,27 @@ function jittered(c, { value = 0, saturation = 0 }, R) {
  * greys and rusts, a few pale ones, and dark varnished stones as the share you choose (`varnished`). `spread` widens each
  * kind's range of value; the shares of greys, rusts and pale stones are yours too; tans take what is left.
  */
-export function paletteFrom(ground, { varnished = 0.03, spread = 0.25, brown = 0.22, grey = 0.2, rust = 0.14, pale = 0.07 } = {}) {
+export function paletteFrom(ground, { varnished = 0.03, spread = 0.25, brown = 0.22, grey = 0.2, rust = 0.14, pale = 0.07, value = 1, greySaturation = [0.2, 0.3] } = {}) {
   const W = 'paletteFrom';
   if (!Array.isArray(ground) || ground.length !== 3) fail('setting_type', `${W}: ground must be [r, g, b] (sRGB bytes)`);
   ground.forEach((c, i) => finite(W, `ground[${i}]`, c, { min: 0, max: 255 }));
   for (const [k, v] of Object.entries({ varnished, spread, brown, grey, rust, pale })) finite(W, k, v, { min: 0, max: 1 });
+  finite(W, 'value', value, { min: 0.1, max: 2 });
+  if (!Array.isArray(greySaturation) || greySaturation.length !== 2) fail('setting_type', `${W}: greySaturation must be [darkest, lightest] (a share of the ground's own saturation)`);
+  greySaturation.forEach((v, i) => finite(W, `greySaturation[${i}]`, v, { min: 0, max: 2 }));
   const tan = 1 - varnished - brown - grey - rust - pale;
   if (tan < 0) fail('setting_range', `${W}: varnished, brown, grey, rust and pale add up to more than the whole (${(1 - tan).toFixed(2)})`);
   const g = ground.map(toLin), l = 0.2126 * g[0] + 0.7152 * g[1] + 0.0722 * g[2];
   const sat = (c, k) => c.map(v => l + (v - l) * k), val = (c, k) => c.map(v => v * k), tint = (c, t) => { const u = c.map((v, i) => v * t[i]), lu = 0.2126 * u[0] + 0.7152 * u[1] + 0.0722 * u[2]; return u.map(v => v * l / Math.max(lu, 1e-6)); };
-  const bytes = c => c.map(v => toS(v)), kind = (share, a, b, varnish, speckle = false) => ({ share, from: bytes(a), to: bytes(b), varnish, speckle });
+  // (value scales every kind but the pale ones: 1 leaves them as they are)
+  const bytes = c => c.map(v => toS(v)), kind = (share, a, b, varnish, speckle = false, k = value) => ({ share, from: bytes(k === 1 ? a : a.map(x => x * k)), to: bytes(k === 1 ? b : b.map(x => x * k)), varnish, speckle });
   const lo = 1 - spread, hi = 1 + 0.4 * spread;
   return [
     kind(tan, val(g, 0.5 * lo + 0.2), val(g, 0.8), 0.3),
     kind(brown, val(sat(g, 1.25), 0.45 * lo + 0.1), val(sat(g, 1.15), 0.7), 0.6),
-    kind(grey, val(sat(g, 0.2), 0.55 * lo + 0.15), val(sat(g, 0.3), 0.95 * hi), 0.2, true),
+    kind(grey, val(sat(g, greySaturation[0]), 0.55 * lo + 0.15), val(sat(g, greySaturation[1]), 0.95 * hi), 0.2, true),
     kind(rust, val(tint(g, [1.13, 0.96, 0.87]), 0.42 * lo + 0.12), val(tint(g, [1.1, 0.97, 0.88]), 0.68), 0.5),
-    kind(pale, g.map(v => v + (1 - v) * 0.35), g.map(v => v + (1 - v) * 0.55), 0.05),
+    kind(pale, g.map(v => v + (1 - v) * 0.35), g.map(v => v + (1 - v) * 0.55), 0.05, false, 1),
     kind(varnished, val(sat(g, 0.7), 0.12), val(sat(g, 0.9), 0.22), 1),
   ].filter(k => k.share > 0);
 }
@@ -148,7 +154,7 @@ export function stoneTile(o = {}) {
   if (profile !== 'slab' && profile !== 'dome') fail('setting_value', `${W}: profile must be 'slab' or 'dome', got ${JSON.stringify(profile)}`);
   const pair = (k, v, lo, hi) => { if (v == null) return null; if (!Array.isArray(v) || v.length !== 2) fail('setting_type', `${W}: ${k} must be [least, spread]`); finite(W, `${k}[0]`, v[0], { min: lo, max: hi }); finite(W, `${k}[1]`, v[1], { min: 0, max: hi - lo }); return v; };
   const round = pair('round', o.round ?? (profile === 'dome' ? [2, 2.5] : null), 1, 16), bury = pair('bury', o.bury, 0, 0.95);
-  const facets = finite(W, 'facets', o.facets ?? 0, { min: 0, max: 1 });
+  const facets = finite(W, 'facets', o.facets ?? 0, { min: 0, max: 1 }), rimPx = finite(W, 'rim', o.rim ?? 2.6, { min: 0.5, max: 64 });
   const lip = o.lip ?? null, occ = o.occlusion ?? null, grit = o.grit ?? null, cluster = o.cluster ?? null, jitter = o.jitter ?? null, lipW = lip ? lip.width : 0;
   const rounded = o.rounded ?? null, coat = o.coat ?? null;
   if (lip) { finite(W, 'lip.share', lip.share, { min: 0, max: 2 }); finite(W, 'lip.width', lip.width, { min: 0.01, max: 2 }); finite(W, 'lip.from', lip.from ?? 0, { min: 0, max: tile }); }
@@ -247,11 +253,15 @@ export function stoneTile(o = {}) {
         // fold its faces into a few planes)
         const full = Math.sqrt(Math.max(0, 1 - d ** rd)), vis = Math.max(0, (full - bu) / (1 - bu));
         const lump = Math.sin(u * 2.1 + p1) + Math.sin(v * 1.7 + p2) + Math.sin((u + v) * 1.3 + p3), facet = fu ? facets * 0.25 * (tri(u * 0.9 + fu[0]) + tri(v * 0.8 + fu[1]) + tri((u - v) * 0.7 + fu[2])) / 3 : 0;
-        prof = vis; h = hv * vis * Math.max(0.4, 1 + tu * u + tv * v) * (1 + rough * lump / 3 + facet);
+        // (its foot rounded over a few texels, so the march never meets a cliff a texel wide and stipples its outline)
+        const rimW = Math.min(0.5, rimPx * px / Math.min(rx, rz)), rimT = Math.min(1, (dEdge - d) / rimW), soft = rimT * rimT * (3 - 2 * rimT);
+        prof = vis * soft; h = hv * prof * Math.max(0.4, 1 + tu * u + tv * v) * (1 + rough * lump / 3 + facet);
+        // (and where it has a lip, the lip runs on under its foot: no groove between the stone and the sand banked on it)
+        if (lipHere) h = Math.max(h, hv * lip.share);
       } else {
         // (its faces in a few broad, gentle facets: three low waves across it, not a ripple; its rim sloping over a few texels,
         // so a march through the tile never sees a cliff a texel wide)
-        const rimW = Math.min(0.5, 2.6 * px / Math.min(rx, rz)), rimT = Math.min(1, (1 - d) / rimW), lump = Math.sin(u * 2.1 + p1) + Math.sin(v * 1.7 + p2) + Math.sin((u + v) * 1.3 + p3);
+        const rimW = Math.min(0.5, rimPx * px / Math.min(rx, rz)), rimT = Math.min(1, (1 - d) / rimW), lump = Math.sin(u * 2.1 + p1) + Math.sin(v * 1.7 + p2) + Math.sin((u + v) * 1.3 + p3);
         prof = Math.sqrt(Math.max(0, 1 - d ** top)) * rimT * rimT * (3 - 2 * rimT); h = hv * prof * Math.max(0.4, 1 + tu * u + tv * v) * (1 + rough * lump / 3);
         if (bu > 0) { h = Math.max(0, (h - hv * bu) / (1 - bu)); prof = h / hv; }
       }

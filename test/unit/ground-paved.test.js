@@ -128,3 +128,16 @@ gpuTest("pavedGround: stone(colour, S) changes the stones by place, each by its 
   const sand = stats(await draw(ground({ keep: 0, stone: white }), { basic: true })).mean, sand0 = stats(await draw(ground({ keep: 0 }), { basic: true })).mean;
   assert.ok(Math.abs(sand - sand0) < 0.5, 'no stones kept: nothing changes');
 });
+
+gpuTest('pavedGround tintChroma: the repeats tinted in value alone at 0, in colour at 1', async () => {
+  // (grey stones on grey sand, near enough that they are drawn as stones: any colour is the repeats' tint)
+  const T3 = stoneTile({ size: 128, tile: 0.25, seed: 5, cover: 0.8, radius: [0.004, 0.02], height: 0.02, grain: 0.0015, palette: [{ share: 1, from: [128, 128, 128], to: [128, 128, 128], varnish: 0 }], jitter: { value: 0.1 } }), X3 = stoneTextures(T3);
+  const st = { data: X3.data, albedo: X3.albedo, tile: T3.tile, height: T3.height, grain: T3.grain, size: T3.size, cover: coverTable(T3), mean: T3.mean };
+  const chroma = async tc => {
+    const img = await draw(pavedGround({ stones: st, density: () => float(0.95), sand: () => vec3(0.2, 0.2, 0.2), tintChroma: tc }), { basic: true, span: 1.2, W: 128 });
+    let s = 0; for (let k = 0; k < img.W * img.W; k++) { const r = img.px[k * 4], g = img.px[k * 4 + 1], b = img.px[k * 4 + 2]; s += Math.max(r, g, b) - Math.min(r, g, b); }
+    return s / (img.W * img.W);
+  };
+  const c1 = await chroma(1), c0 = await chroma(0);
+  assert.ok(c0 < 0.6 && c1 > c0 + 1, `mean chroma ${c0.toFixed(2)} at 0, ${c1.toFixed(2)} at 1`);
+});

@@ -178,6 +178,65 @@ may change the stable interface described in the README, and a patch version (0.
   its neighbours were apart, and it stood as a foam at about 15 % of it (a stream poured into a bucket filled the bucket).
   The column collapse still meets Lube et al.'s runout (2.75 m against 2.86).
 
+### Fixed
+
+- `fracture`: pieces no longer come out with triangles of no area, two points in one place, or holes. Where a plane passed
+  through a point of the mesh, the cut added a second point a hair from it (the branch meant to use the point itself never
+  ran); the cap's ear clipping could not cut past such a pair, nor past the end of a long edge with many points along it,
+  and fell back to a fan of slivers, which every later plane cut into more. A 1 m box cut by 20 seeds came out with 162
+  triangles of no area and 80 pairs; a mesh with a face of no area (as a bevel can leave) came out open. Now a point on
+  the plane is its own crossing, a cap that the first ear from its start would leave a sliver in is cut by the best-shaped
+  ear instead, and a part with points in one place or faces of no area is mended before it is cut (`detail.fracture.mended`
+  counts them; a part that cannot be mended is cut as it came). This is what left the destruction example's pieces with
+  edges shared by four triangles once the bevel op's stones had points in one place. For existing projects: pieces cut
+  without any such sliver are unchanged; the rest have the same shapes and volumes in fewer, cleaner triangles (the
+  destruction example's cut, 971 k triangles where it was 1.59 M), so a rigid run of them comes out differently.
+- `fracture` keeps thin parts and parts far from the origin. The tolerance for a point on a plane (four float32 steps at
+  the part's distance from the origin) was more than the thickness of a part only a few such steps thick: a 2 mm pane
+  at 10 km was welded flat and every piece of it lost, a 4 mm cube there gained a third of its volume. The tolerance is
+  now also at most a thousandth of the part's own thickness (its volume over its area), and a mended part is used only if
+  it still holds something and keeps its volume within a thousandth (else it is cut as it came). Where the cap's loops
+  touch at a point and the turn rule could not chain them, the fallback could drop every cap of that plane (open pieces);
+  it now closes each loop on its own first segment, and only a path that cannot close (a mesh not closed itself) is left
+  out. A part of more than about 125 000 points no longer overflows the stack. For existing projects: parts thicker than
+  that tolerance are cut exactly as before (the destruction example's cut, point for point).
+- The liquid at sea keeps its free list true when the sea's inflow runs it out: the particles the zone then removed were
+  written outside the list and their slots lost for good (175 of 100 000 in a short run at capacity), and the count of
+  particles alive went on counting them. A coupling's passes that take slots are now followed by `passes.fixTop` before
+  any that remove particles (the helpers say so).
+- The liquid at sea reports its volumes in and out from the particles' counts (`fluxBetween`), with `flux.imbalance`: net
+  less gained in particles, 0 when every particle is accounted for. Summed as differences of volumes, net and gained of a
+  run that kept every particle could differ in their last bits and round, to four places, either side of a value on the
+  rounding's edge (80 particles of 0.15 m cells are 0.03375 m^3: 0.0338 against 0.0337), and the checks comparing them
+  (the sea physics test's slab, liquid-lab's notch and pier) failed by chance; they now ask for `imbalance == 0`. A run that
+  ends before it settles takes its start from when the box was filled (it took no particles, an imbalance of all of them).
+- `fracture`: seed points in one place are one seed (they had no plane between them, and both cells were lost: two seeds at a
+  cube's centre left nothing of it). Volumes are worked out about each part's first point, not the origin, and a part still
+  open after mending is cut with the winding it came with (a box 10 km out without its far face was turned inside out).
+- The liquid op: its automatic capacity at sea is the water the box is filled with and room to spare, held to the GPU and
+  the node's values (it checked the room to spare against a fixed 2.7 M and refused boxes the sea fills with 1.8 M
+  particles); a mesh to fill is filled only inside the box (its lattice laid as before, so a mesh inside the box fills as
+  it did); a run of 0 seconds with particles to start no longer crashes reading buffers the GPU did not have yet.
+- The wind example's finest `cell` is 0.035 m: below about 0.031 m the smoke solver's sources were more than one buffer of
+  a GPU's default limits holds, and the run was refused.
+- The liquid at sea (`sea` in the liquid op, `coupleOcean`) comes out the same every time it runs. Two passes depended on
+  the order the GPU ran their work in: the relaxation zone's side faces above the sea read the face next to them while
+  that face was being written in the same pass, and the cells over the sea's level drew which particles to remove by the
+  particle's slot, and slots come off the free list in whatever order the passes that freed and took them ran. The
+  liquid-lab example's `notch` came out differently on every run (the slot's water 0.52 to 0.78 over ten runs, which its
+  check needs above 0.5); now the faces above the sea are drawn in a pass of their own, after the faces they read, and
+  each particle carries an id from where it was made (`tsl.particleId`), which the draw uses as it used the slot. Either
+  change alone still leaves runs that differ. For existing projects: a sea run is one of the runs it could have been
+  before, the same from then on; its statistics are as before (the draw is the same kind of draw).
+- The wind example's shedding check measured the wrong thing: one probe's dominant frequency over 9 s that began
+  during the spin-up. Behind its twisted sculpture the wake is turbulent at every frequency and now and then sheds at
+  twice its rate, so the number was chance: the remesh op's fix for folds (0.1.0) moved the sculpture's mesh by three
+  points and the probe's frequency from 0.34 Hz to 1.09 Hz (a Strouhal number of 0.46, about twice the wake's). Its
+  `windslices` op (version 2) records the probes for `measure` seconds after the spin-up and reports
+  `detail.windslices.shedding`: the peak of the spectrum of the velocity across the stream, averaged over the probes
+  and over three half-overlapping stretches of the record (Welch's method). With 42 probes in the far wake over 30 s it
+  gives 0.19 (0.24 on the mesh before that fix). The tunnel runs 40 s where it ran 15; its slices are as before.
+
 ### Security
 
 - No writer follows a link at its file's own name. The cache index (which `daedala cache --prune` writes for a project
@@ -369,6 +428,29 @@ may change the stable interface described in the README, and a patch version (0.
   (give `faintCount`, or a brighter `faint`, past that), the dome's segments 3 to 256 a side, a finite latitude, sidereal
   time and seed, a positive radius; `noiseVolume` takes a size up to 256 and a period up to 64, checked even once it is
   made; the faint field's sampling loop is counted.
+- `fracture`'s inputs and work are bounded: a NaN or an infinity in the points or the seeds is refused (`bad_input`; it
+  dropped the mesh without a word), at most 5000 seed points inside a part (`too_big`), the mending's splits, a polygon's
+  fan search, one cap's ear clipping (`EAR_WORK`, then the rest of that cap is a fan, still closed and of the same volume)
+  and the whole cut (`FRACTURE_WORK`, `over_limit`; the destruction example uses a thirtieth of it) have bounds, where a
+  mesh made to be slow ran for minutes or hours or until memory ran out; where thousands of the cut's segments leave one
+  point their order is found by a sort. The pieces are held to the node's limits as each is added. Each part's polygons
+  are found in one counted pass (as many parts as polygons made 4e10 uncounted looks), and the search for seed points
+  stops at the first past the limit, skipping points outside a part's bounds before a ray is cast.
+- The liquid op's capacity is held to what the GPU holds before anything is allocated (`liquidCapacity`: one storage
+  buffer, 48 bytes a particle and 16 a face; 2.8 million particles on WebGPU's default 128 MiB): a capacity given past it,
+  or a grid of more faces than one buffer holds, is refused with `too_big` (16 million particles took 2.7 GB of memory
+  before the GPU refused them, 100 million crashed the process), and the automatic capacity is held to it. `createLiquid`
+  refuses them as well, and `biggestSets` more than `BIGGEST_SAMPLES` (4 M) samples of the sea's height. What the particles
+  and the grid hold together (`liquidValues`: 21 numbers a particle, about 14 a face and 24 a cell) is held to the node's
+  values (`over_limit`; `createLiquid`'s `maxValues`), as one buffer within the device's limit is not enough on a device that
+  allows large ones (16 M particles and a 250^3 grid are some 9 GB). A mesh to fill is held to the most particles a liquid
+  may have as it is filled, in a typed array (a 10 m mesh for a 0.6 m box pushed 375 M numbers into a list first).
+- The wind example's `windslices` op bounds what one run may ask for when the graph is built (`WIND_LIMITS`): spinup,
+  measure and every at most 3600 s, 100 000 steps, 256 probes and 8 M probe records, the spectra's work, and 16 M cells in
+  the grid the slices are resampled onto. A record of fewer than four steps after the spin-up looped without end in its
+  shedding spectrum until memory ran out; a record too short for a spectrum now gives a shedding (and a probe's frequency)
+  of null. What a run holds in all is worked out from its buffers (`runValues`) and held to the node's values, and each of
+  the solver's buffers to what the GPU holds in one (within the counts' bounds a run could still ask for some 7 GB).
 
 ## [0.1.1] - 2026-12-13
 

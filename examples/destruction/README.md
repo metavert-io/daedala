@@ -51,10 +51,10 @@ apart from what is cut into its faces, because the solver collides each piece as
 
 - `fracture` (node `cut`) cuts each stone into Voronoi pieces from seeds of our own (`seeds`). The seeds are spaced out, so there are
   no slivers. A drum-sized stone gets `piecesPerStone` of them, bigger stones more, and up to three times as many near
-  the boulder's line of flight: 1,806 pieces in all.
+  the boulder's line of flight: 1,807 pieces in all.
 - The `pieces` node (generate, `tidyCode`) merges each piece's coplanar triangles and re-triangulates each flat region from its corners.
-  Each later Voronoi plane re-cuts the caps the earlier ones made, so `fracture` alone gives 1.58 M triangles; after
-  `tidy` there are 227 k, and every piece is still closed.
+  Each later Voronoi plane re-cuts the caps the earlier ones made, so `fracture` alone gives 971 k triangles; after
+  `tidy` there are 222 k, and every piece is still closed.
 - The solver gets only each piece's extreme points in 42 directions (`hull_points`). Its hull is the piece's own to
   within a centimetre, and the run's frames stay small.
 - `rigid` (Rapier), with friction 0.85, restitution 0.12, a 2 mm gap,
@@ -148,11 +148,11 @@ piece's frame pair from the transform textures and blends them, so any time is o
 
 - The bake takes about 30 s from an empty cache on an M-series Mac mini, and about 4 s when only the bake script
   changed.
-- It writes 13.2 MB:
-  - 1,808 pieces (the platform, 1,806 temple pieces, the boulder);
-  - 293 k vertices and 250 k triangles;
+- It writes 13.3 MB:
+  - 1,809 pieces (the platform, 1,807 temple pieces, the boulder);
+  - 296 k vertices and 245 k triangles;
   - 121 frames of transforms (3.5 MB);
-  - 14 k dust emitters;
+  - 17 k dust emitters;
   - eight field stones.
 - The project's cache (`.daedala/`, git-ignored) holds about 270 MB after a bake and the tests. Most of it is the
   fracture's raw output and the run's frames.

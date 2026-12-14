@@ -83,3 +83,26 @@ jobs:
             echo "::error::dist/console is out of date: run 'npm run build' in console/ and commit dist/console"
             exit 1
           fi
+
+  examples:
+    # The built-in examples' scene checks, from a cold cache. Without a GPU the scenes that need one skip themselves; the
+    # rest (fracture and the rigid solver, the sculpture's modelling, the temple, the sand's and the island's CPU parts)
+    # run, about three minutes on an Apple Silicon Mac. The GPU scenes are checked on Apple Silicon (CONTRIBUTING.md).
+    name: Example checks (no GPU)
+    runs-on: ubuntu-latest
+    env:
+      DAEDALA_NO_GPU: '1'
+    steps:
+      - uses: actions/checkout@v5
+
+      - uses: actions/setup-node@v5
+        with:
+          node-version: lts/*
+          cache: npm
+          cache-dependency-path: package-lock.json
+
+      - name: Install
+        run: npm ci
+
+      - name: Example checks
+        run: npm run test:examples

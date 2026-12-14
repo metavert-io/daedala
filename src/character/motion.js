@@ -278,9 +278,9 @@ export function createPerformer(rig, { actor = 'actor', actions, ground = () => 
         if (!p) break;
         const gather = T.hold === 'one-hand' && T.hand === 'L';
         const hands = T.hand === 'both' ? ['L', 'R'] : ['R'];
-        // (standing, in front of the belly; low down, in front of the knees, where the arms have room)
+        // (standing, in front of the belly; low down, in front of the knees and a little over them, below the bowed face)
         const low = frame.state.kind === 'crouch' || frame.state.kind === 'kneel';
-        const meet = low ? add(add(kneesOf(frame), scale(fwd, 0.2)), [0, 0.22, 0]) : add(add(shoulderMid, scale(fwd, 0.3)), [0, -0.36, 0]);
+        const meet = low ? add(add(kneesOf(frame), scale(fwd, 0.26)), [0, 0.1, 0]) : add(add(shoulderMid, scale(fwd, 0.3)), [0, -0.36, 0]);
         hands.forEach((h, k) => {
           // (a roasting fork is held near its handle's end: its local -Y; it is taken where its shaft is easiest to reach
           // (nearest the shoulder, between 9 cm up the handle and just past its middle), and the hand slides down to the

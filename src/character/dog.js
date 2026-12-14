@@ -379,7 +379,8 @@ function earMesh(skel, s) {
     z -= 0.0055 * Math.sin(Math.PI * Math.min(1, u * 1.2)) * (1 - e * 0.5);
     if (inner) {
       // the inner surface: in from the outer one by the leather's thickness, along the U's normal
-      const nx = Math.sin(a) * d, nz = -Math.cos(a) * w, nl = Math.hypot(nx, nz) || 1, th = thick(u, e);
+      // (never thicker than a share of the ear's width: near the tip the inner surface would pass through the outer)
+      const nx = Math.sin(a) * d, nz = -Math.cos(a) * w, nl = Math.hypot(nx, nz) || 1, th = Math.min(thick(u, e), 0.35 * w);
       x -= nx / nl * th; z -= nz / nl * th;
     }
     return add(add(add(base, scale(up, u * H - 0.012)), scale(side, x)), scale(fwd, z));

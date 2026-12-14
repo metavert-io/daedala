@@ -8,6 +8,13 @@ may change the stable interface described in the README, and a patch version (0.
 
 ### Added
 
+- `daedala/solvers/campfire`: `solids: (x, z) => y`, fixed things the wood can fall against but not into (a fire ring's
+  stones, a rock), as the height of their top surface. A piece that falls rests on them: a ball of its radius along its
+  axis and out to its ends clears their surface, and where it would have to rise or lie steeper than it can it slides back
+  toward the fire's middle; a piece resting on one counts it as a support. Without solids, or with none under a falling
+  piece, every fall is exactly as before. Checked by a stick dropped half over a block: without the solid it lies through
+  the block, with it it rests on the block's edge, clear by its own radius, its other end on the ground.
+
 - `cloth`: `tension`, pre-tension: the rest lengths shortened by a share, so a sheet pinned where it was laid out pulls
   taut between its holds (a tent's fly over its poles, a sail) instead of only sagging. Checked against a catenary: a strip
   5 % longer than its span hangs to the catenary's sag, and 6 % of tension pulls it nearly straight.

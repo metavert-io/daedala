@@ -462,7 +462,9 @@ with `daedala guide 5`). This skill is the short version; where they differ, the
   pieces' poses (falls, breaks), events (catch, break, fall, merge, sparks, pops) and the fire as a whole (heat release,
   flame height and lean, smoke rate and colour, lumens and colour temperature, the bed); `fire.heatAt(p)` for anything held
   near the fire, `roastHotdog` for food, `fire.lay(pieces)` for a fire tended as it burns. Lay sticks while the kindling
-  blazes, splits once the sticks do, logs on a bed of coals: a big piece on a small fire smothers it.
+  blazes, splits once the sticks do, logs on a bed of coals: a big piece on a small fire smothers it. Give it the ring's
+  stones as `solids: (x, z) => y` (the height of their top there, -Infinity off them: a heightfield sampled from the
+  stones as drawn) so a broken piece that falls toward them rests against them and not inside them.
 - **Fire in a town:** `daedala/solvers/urbanfire` spreads fire building to building over a graph of footprints (`poly`,
   `height`, `storeys`, `wall`: timber | board | brick | stone | metal | concrete | glass, `roof`: thatch | shingle | tile |
   slate | metal | flat, `use`, `sprinklers`): `createUrbanFire({ buildings, wind: { speed, toward: [x, z] }, seed })`, then

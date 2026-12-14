@@ -117,7 +117,10 @@
     "./solvers/ecoscatter": "./src/solvers/ecoscatter.js",
     "./cache": "./src/cache/player.js",
     "./cache/writer": "./src/cache/writer.js",
-    "./cache/format": "./src/cache/format.js"
+    "./cache/format": "./src/cache/format.js",
+    "./tracks": "./src/tracks/player.js",
+    "./tracks/format": "./src/tracks/format.js",
+    "./tracks/writer": "./src/tracks/writer.js"
   },
   "files": [
     "bin",

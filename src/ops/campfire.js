@@ -5,6 +5,7 @@ import { Geometry } from '../geo/geometry.js';
 import { fail } from '../errors.js';
 import { createCampfire, heskestad, WOOD_TYPES, CAMPFIRE_LIMITS } from '../solvers/campfire.js';
 import * as SH from './shapes.js';
+import { plannedWork, workCounter } from '../geo/limits.js';
 
 const round = x => (Number.isFinite(x) ? +(+x).toPrecision(5) : x);
 
@@ -64,9 +65,17 @@ const campfire = {
       const w = wind.map(r => r.map(Number));
       wind = t => { let i = 0; while (i < w.length - 2 && w[i + 1][0] < t) i++; const a = w[i], b = w[Math.min(i + 1, w.length - 1)], f = b[0] > a[0] ? Math.min(1, Math.max(0, (t - a[0]) / (b[0] - a[0]))) : 0; return [a[1] + (b[1] - a[1]) * f, a[2] + (b[2] - a[2]) * f]; };
     }
+    // (its steps, each going over every pair of the most segments its fuel may make and its breeze and blowing, before the
+    // fire is made: WORK_LIMITS.campfire; and its view factors, worked out again whenever pieces move, counted as they are)
+    const segs = fuel.reduce((a, f) => a + (WOOD_TYPES[f.type]?.shape === 'bundle' ? CAMPFIRE_LIMITS.bundleSegments : 8), 0);
+    const stepsAll = Math.max(0, Math.ceil(s.seconds / s.dt - 1e-9)), perStep = segs * segs + 64 * segs + 1024 + (Array.isArray(s.wind[0]) ? s.wind.length : 0) + s.blow.length;
+    const ask = 'Fewer seconds, a longer dt, or fewer pieces of fuel (a tinder bundle is up to 16 segments, any other piece up to 8)';
+    plannedWork(ctx.limits, 'campfire', stepsAll * perStep, { where: 'campfire', product: `segment pairs (${stepsAll} steps over up to ${segs} segments)`, ask });
+    const work = workCounter(ctx.limits, 'campfire', { where: 'campfire', product: 'segment pairs (its steps, and its view factors each time pieces move)', ask });
+    work.add(stepsAll * perStep);
     const fire = createCampfire({
       fuel, ignition: empty(s.ignition) ? null : s.ignition, blow: s.blow, wind, ring: empty(s.ring) ? undefined : s.ring,
-      burner: empty(s.burner) ? null : s.burner, exposure: empty(s.exposure) ? null : s.exposure, ambient: s.ambient, dt: s.dt, seed: s.seed, t0: s.start,
+      burner: empty(s.burner) ? null : s.burner, exposure: empty(s.exposure) ? null : s.exposure, ambient: s.ambient, dt: s.dt, seed: s.seed, t0: s.start, work,
     });
     const end = s.start + s.seconds, at = s.at < 0 ? end : Math.min(Math.max(s.at, s.start), end);
     const series = { t: [], hrr: [], flame: [], glow: [], flameHeight: [], plume: [], smoke: [], bed: [], bedT: [] };

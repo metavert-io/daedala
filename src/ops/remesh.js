@@ -103,7 +103,7 @@ const remesh = {
     const start = new Uint32Array(nt + 1); for (let t = 0; t <= nt; t++) start[t] = t * 3;
     g.setTopology(start, Uint32Array.from(res.T), new Uint8Array(nt).fill(1));
     if (carry.length) {
-      const near = nearestTo(P0, T0), q = new Float64Array(3), data = carry.map(a => new Float32Array(n * a.size));
+      const near = nearestTo(P0, T0), q = new Float64Array(3), data = carry.map(a => mem.alloc(Float32Array, n * a.size, `the carried ${a.name}`));
       for (let i = 0; i < n; i++) {
         const r = near(res.P[i * 3], res.P[i * 3 + 1], res.P[i * 3 + 2], q);
         if (r.tri < 0) continue;

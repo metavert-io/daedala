@@ -127,13 +127,15 @@ test("liquid's run is held to a work budget before anything is made (WORK_LIMITS
   const twice = "g => { g.liquid('l', [], { min: [0, 0, 0], max: [3.2, 1.6, 3.2], dx: 0.025, seconds: 200, fps: 60, substeps: 1, maxSubsteps: 4, fills: [{ min: [0, 0, 0], max: [0.4, 0.4, 0.4] }] }); }";
   assert.equal(cookChild(twice).code, 'over_limit');
   assert.equal(cookChild(twice, { limits: { work: 4 } }).code, 'gpu_unavailable');
-  // the largest real runs plan a tenth of it or less: liquid-lab's notch (its params' defaults: 3,840 frames of up to four
-  // substeps, 59,280 cells, 514,642 particles, the sea measured twenty times a second) and Daedala-made scenes at sea
-  // (448,875 cells, 1.5 million particles, 510 frames, whitewater and a cache)
+  // the largest real run takes a tenth of it or less, its substeps counted as they are taken: liquid-lab's notch (its params'
+  // defaults: 3,840 frames at 1.05 substeps a frame on average (measured), 59,280 cells, 514,642 particles, the sea measured
+  // twenty times a second); and a Daedala-made scene at sea (448,875 cells, 1.5 million particles, 510 frames, whitewater
+  // and a cache) fits even at the most substeps it lets a frame take, four
   const { liquidWork } = await import('../../src/ops/liquid.js');
-  const notch = liquidWork({ cells: 59280, particles: 514642, frames: 3840, substeps: 4, iterations: 3, readParticles: 2, readGrid: 1281 });
+  const notch = liquidWork({ cells: 59280, particles: 514642, frames: 3840, substeps: 1.05, iterations: 3, readParticles: 2, readGrid: 1281 });
+  assert.ok(10 * notch.units <= WORK_LIMITS.liquid, notch.product);
   const sets = liquidWork({ cells: 448875, particles: 1.5e6, frames: 510, substeps: 4, iterations: 16, whitewater: 98192, readParticles: 85, readGrid: 171 });
-  for (const w of [notch, sets]) assert.ok(10 * w.units <= WORK_LIMITS.liquid, w.product);
+  assert.ok(sets.units <= WORK_LIMITS.liquid, sets.product);
 });
 
 test("a mesh fill's rays are counted with the run's work", { skip: gpuReason ?? false, timeout: 120000 }, async () => {

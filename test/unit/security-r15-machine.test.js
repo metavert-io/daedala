@@ -247,7 +247,7 @@ test("a rope's pulleys are bounded, and the ropes' constraints over them each st
   assert.throws(() => graph(name(), g => g.machine('run', [], { seconds: 1, bodies: [bench], ropes: [{ name: 'r', ends: [{ world: [0, 0, 0] }, { world: [1, 0, 0] }], over: many }] })), e => e.code === 'setting_range' && /pulleys/.test(e.message));
   // (a pendulum's rope, at edition 1 (no chain of beads): before, nothing counted its constraints, step after step)
   const pendulum = { seconds: 1, rate: 600, bodies: [{ name: 'bob', at: [0.1, 0.5, 0], shapes: [{ sphere: 0.01 }], material: 'steel' }], ropes: [{ name: 's', ends: [{ body: 'bob' }, { world: [0, 1, 0] }], over: [[0, 1.1, 0]] }] };
-  const e = await refusedFirst(pendulum, { limits: { work: 1e-6 } }, 'ropes');
+  const e = await refusedFirst(pendulum, { limits: { work: 5e-6 } }, 'ropes');
   assert.match(e.message, /machineRopes/);
   // as scenes give them: as before
   assert.ok((await run(pendulum)).seconds > 0.99);
@@ -271,8 +271,41 @@ test("a liquid region's work on the GPU is counted, before it starts and frame b
   assert.ok(okOrNoGpu(await cookedOrNoGpu(cup)), 'liquid');
 });
 
+// ------------------------------------------------------------------ the machine's steps, and the mpm op
+test("a machine's steps are counted: over every collider before it is made, and each step over those awake and moving", () => {
+  // (20,000 fixed colliders stepped 20,000 times a second for an hour: refused before the machine is made; 200 boxes
+  // tumbling, each step's contacts, past a small cook's budget as it goes. Before, Rapier stepped them, for hours)
+  const r = child(`
+    const { graph, cook } = await import('./src/index.js'), { mkdtempSync } = await import('node:fs'), { join } = await import('node:path'), { tmpdir } = await import('node:os');
+    const bench = { name: 'bench', kind: 'fixed', at: [0, -0.05, 0], shapes: [{ box: [3, 0.05, 3] }] }, out = [];
+    const many = { seconds: 3600, rate: 20000, fps: 50, bodies: [bench, { name: 'f', kind: 'fixed', shapes: Array.from({ length: 20000 }, (_, i) => ({ box: [0.001, 0.001, 0.001], at: [(i % 200) * 0.01, 0.3, Math.floor(i / 200) * 0.01] })) }] };
+    const pile = { seconds: 100, rate: 600, fps: 60, bodies: [bench, ...Array.from({ length: 200 }, (_, i) => ({ name: 'b' + i, at: [(i % 10) * 0.021, 0.02 + Math.floor(i / 100) * 0.021, (Math.floor(i / 10) % 10) * 0.021], shapes: [{ box: [0.01, 0.01, 0.01] }], canSleep: false }))] };
+    for (const [s, limits] of [[many, undefined], [pile, { work: 1e-3 }]]) {
+      const t0 = Date.now();
+      try { await cook(graph('t', g => g.machine('run', [], s), { edition: 1 }), { cacheDir: mkdtempSync(join(tmpdir(), 'r15-')), ...(limits ? { limits } : {}) }); out.push({ code: 'cooked', ms: Date.now() - t0 }); }
+      catch (e) { out.push({ code: e.code, message: e.message.slice(0, 400), ms: Date.now() - t0 }); }
+    }
+    console.log(JSON.stringify(out));`, { heap: 1024, timeout: 30000 });
+  assert.equal(r.status, 0, `exit ${r.status} ${r.signal ?? ''} (timed out: the machine stepped on): ${r.stderr.slice(-300)}`);
+  const [many, pile] = lastLine(r);
+  assert.equal(many.code, 'over_limit', JSON.stringify(many)); assert.match(many.message, /would take .*WORK_LIMITS\.machineSteps/);
+  assert.equal(pile.code, 'over_limit', JSON.stringify(pile)); assert.match(pile.message, /has taken more than .*WORK_LIMITS\.machineSteps/);
+});
+
+test("the mpm op's steps are held to their work, before anything is made or the GPU is asked for", async () => {
+  // (a cube of sand for an hour at 1,000 steps a second of 256 substeps: before, nothing counted it)
+  const sand = settings => cook(graph(name(), g => g.mpm('m', g.fill('f', { shape: 'box', center: [0, 0.3, 0], size: [0.4, 0.4, 0.4], spacing: 0.05, material: 'sand' }), { min: [-1, 0, -1], max: [1, 1, 1], dx: 0.1, ...settings })), { cacheDir: tempDir() });
+  const e = await rejectsWith('over_limit', () => sand({ seconds: 3600, fps: 1000, substeps: 256, bakeFps: 0 }));
+  assert.match(e.message, /mpm would take .*WORK_LIMITS\.mpm/);
+  // the largest real uses are a tenth of it or less: a column's collapse (test/physics/sand-column.ts) and the sand example's
+  const column = SIM.mpmWork({ cells: 165 * 45 * 165, particles: 301814, frames: 240, substeps: 40, reads: 2 }).units, example = SIM.mpmWork({ cells: 2324322, particles: 67778, frames: 264, substeps: 104, reads: 67 + 2 }).units;
+  assert.ok(10 * Math.max(column, example) <= LIMITS.WORK_LIMITS.mpm, `${column} ${example}`);
+  // and a small one cooks as before (or the GPU is not here)
+  try { await sand({ seconds: 0.1, fps: 60, substeps: 20, bakeFps: 0 }); } catch (e2) { assert.equal(e2.code, 'gpu_unavailable', e2.message); }
+});
+
 // ------------------------------------------------------------------ one set of budgets (item 2)
 test("the machine's budgets are WORK_LIMITS' own, raised only by a cook's limits.work", () => {
-  for (const k of ['machineCloth', 'machineRopes', 'machineContacts', 'machinePieces', 'machineSand', 'machineLiquid', 'machineRegionBodies', 'machineAudit', 'machineAuditParticles', 'machineShapes']) assert.ok(LIMITS.WORK_LIMITS[k] > 0, k);
+  for (const k of ['machineSteps', 'mpm', 'machineCloth', 'machineRopes', 'machineContacts', 'machinePieces', 'machineSand', 'machineLiquid', 'machineRegionBodies', 'machineAudit', 'machineAuditParticles', 'machineShapes']) assert.ok(LIMITS.WORK_LIMITS[k] > 0, k);
   assert.equal(ML.MACHINE_WORK, undefined); assert.equal(ML.plannedMachineWork, undefined); assert.equal(ML.machineWorkCounter, undefined);
 });

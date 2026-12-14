@@ -63,6 +63,11 @@ const SAND = SH.obj({ ...REGION, floor: SH.num(), friction: SH.num(0, 100), floo
 // (one point of a rope in one round of the machine's rope constraints, in bead passes: it is measured from its end's body
 // each time, about as long as two beads' passes take, contacts and all)
 const ROPE_POINT = 2;
+// (a step's work, in a fixed collider's: a collider of a body awake and moving, its contacts solved each step, STEP_MOVING
+// more; the step's own work however few colliders the machine has, STEP_FLOOR)
+const STEP_MOVING = 64, STEP_FLOOR = 64;
+// a condition's size: itself and every condition inside it (all, any, after), each checked every step
+const conditionSize = c => (c && typeof c === 'object' ? 1 + [...(Array.isArray(c.all) ? c.all : []), ...(Array.isArray(c.any) ? c.any : []), ...(Array.isArray(c.after) ? [c.after[0]] : [])].reduce((t, x) => t + conditionSize(x), 0) : 1);
 const regions = (doc, shape) => ({ type: 'array', default: [], doc, check: SH.shaped(SH.listOf(shape, 16)) });
 // the cells of a region's grid (as startRegion makes it) and the points its fill boxes make at half a cell apart (at most)
 const regionCells = (r, type) => { const dx = r.dx ?? 0.006; return [0, 1, 2].reduce((t, c) => t * (type === 'liquid' ? Math.max(4, Math.ceil((r.max[c] - r.min[c]) / dx)) : Math.ceil((r.max[c] - r.min[c]) / dx) + 6), 1); };
@@ -356,8 +361,22 @@ const machineOp = {
     if (s.ccd === 'auto') for (let i = 0; i < bodies.length; i++) { const b = bodies[i]; if ((b.kind ?? 'dynamic') === 'dynamic' && !b.ccd && (b.shapes ?? []).length && Math.max(...b.shapes.map(reach)) <= 0.015) bodies[i] = { ...b, ccd: true }; }
     const spec = { joined: s.joined, ...(s.collideAsDrawn ? { pieceContacts: true } : {}), ...(s.wakeOnRule ? { wakeOnRule: true } : {}), gravity: s.gravity, rate: s.rate, iterations: s.iterations, materials: s.materials, bodies, joints: s.joints, ropes: s.ropes, gears: s.gears, racks: s.racks, fuses: s.fuses, heat: s.heat, bellows: s.bellows, water: s.water, triggers: s.triggers, rules: s.rules, stages: s.stages, measures: s.measures, events: s.events,
       couplingMeasures: [...s.liquids, ...s.sands].flatMap(r => (r.measures ?? []).map(m => m.name)) };
+    // (the run's steps, every one of them: before the machine is made, what every step does whatever moves, Rapier's over every
+    // collider (at least STEP_FLOOR), the rules' and stages' conditions, the measures, joints, gears and racks, fuses against
+    // every heat source, floating bodies' 27 slabs, bellows and triggers checked; and each step as it goes, STEP_MOVING more
+    // for each collider of a body awake and not fixed, whose contacts it solves: WORK_LIMITS.machineSteps. The ropes are
+    // machineRopes')
+    const stepsCount = workCounter(ctx.limits, 'machineSteps', { where, product: 'body steps', ask: 'A shorter run (seconds), fewer steps a second (rate), or fewer colliders' });
+    {
+      const steps = Math.round(s.seconds * s.rate), conditions = s.rules.reduce((t, r) => t + conditionSize(r.when), 0) + s.stages.reduce((t, st) => t + conditionSize(st.when) + conditionSize(st.done), 0);
+      const rest = conditions + s.measures.length + s.joints.length + 6 * (s.gears.length + s.racks.length) + s.fuses.length * (1 + s.heat.length) + 27 * bodies.filter(b => b.float).length + s.bellows.length + s.triggers.length;
+      const units = steps * (Math.max(colliders, STEP_FLOOR) + rest);
+      plannedWork(ctx.limits, 'machineSteps', units, { where, product: `body steps (${steps} steps x (${colliders} colliders${colliders < STEP_FLOOR ? `, counted as ${STEP_FLOOR},` : ''} + ${rest} conditions, measures, joints, gears, fuses and the rest), before ${STEP_MOVING} more a step for each collider awake and moving)`, ask: 'A shorter run (seconds), fewer steps a second (rate), or fewer colliders' });
+      stepsCount.add(units);
+    }
     // (the work the contacts and the broken pieces do as the run goes, counted: WORK_LIMITS.machineContacts and machinePieces)
     const work = {
+      steps: { add: n => stepsCount.add(STEP_MOVING * n) },
       contacts: workCounter(ctx.limits, 'machineContacts', { where: `${where}: its cloth and rope contacts`, product: 'colliders tried and their planes measured', ask: 'Coarser cloth (cells), fewer substeps, a shorter run, or clothContacts / ropeContacts: false' }),
       pieces: workCounter(ctx.limits, 'machinePieces', { where: `${where}: its broken pieces' contacts`, product: 'pieces, corners and planes tried', ask: 'Fewer pieces, a shorter run, or collideAsDrawn: false' }),
     };
@@ -863,11 +882,11 @@ const machineOp = {
       if (particleAudit.stopped) { A.ok = 0; A.stopped = A.stopped ? `${A.stopped}; ${particleAudit.stopped}` : particleAudit.stopped; }
       A.joined = [...joined].sort();
       A.ms = Date.now() - t0a;
-      ctx.log?.(`work: contacts ${work.contacts.total}, pieces ${work.pieces.total}, region boxes ${regionWork.total}, liquid ${liquidCount.total}, sand ${sandCount.total}, audit ${A.work ?? '?'}, its particles ${particleAudit.work.total}; held ${held} values`);
+      ctx.log?.(`work: steps ${stepsCount.total}, contacts ${work.contacts.total}, pieces ${work.pieces.total}, region boxes ${regionWork.total}, liquid ${liquidCount.total}, sand ${sandCount.total}, audit ${A.work ?? '?'}, its particles ${particleAudit.work.total}; held ${held} values`);
       report.penetration = A;
       // (the audit is one of the scene's checks, `reports` below: past the limit it fails `daedala test`, but the run is
       // written either way)
-    } else ctx.log?.(`work: contacts ${work.contacts.total}, pieces ${work.pieces.total}, region boxes ${regionWork.total}, liquid ${liquidCount.total}, sand ${sandCount.total}; held ${held} values`);
+    } else ctx.log?.(`work: steps ${stepsCount.total}, contacts ${work.contacts.total}, pieces ${work.pieces.total}, region boxes ${regionWork.total}, liquid ${liquidCount.total}, sand ${sandCount.total}; held ${held} values`);
     if (out) {
       // (made where opOutDir put it before the run, each missing folder in its real parent: a link come onto its path since,
       // the run's length later, is refused, never made through)

@@ -6,21 +6,26 @@
 import { Geometry } from '../geo/geometry.js';
 import { rng, hash01 } from '../rand.js';
 import { fail } from '../errors.js';
-import { GEO_LIMITS, overLimit } from '../geo/limits.js';
+import { GEO_LIMITS, nodeMemory, overLimit, workCounter } from '../geo/limits.js';
 
 export const MAT = { wall: 0, frame: 1, glass: 2, trim: 3, shopGlass: 4, shutter: 5, fascia: 6, roof: 7, parapet: 8, roofStuff: 9, door: 10, unit: 11, beacon: 12, grille: 13 };
 
-// polygon triangulation by ear clipping (simple polygons in x, z)
-function earClip(pts) {
-  const n = pts.length, idx = [...Array(n).keys()], tris = [];
+// polygon triangulation by ear clipping (simple polygons in x, z); mem: the node's account its corner list is counted on;
+// work: the op's count of its work (each pass over the corners, and each corner tested inside a candidate ear: a footprint
+// with no ear to cut passes over its corners n^2 times)
+function earClip(pts, mem, work = null) {
+  const n = pts.length, idx = mem.alloc(Array, n, "a roof's corners"), tris = [];
+  for (let k = 0; k < n; k++) idx[k] = k;
   let area = 0; for (let k = 0; k < n; k++) { const a = pts[k], b = pts[(k + 1) % n]; area += a[0] * b[1] - b[0] * a[1]; }
   const ccw = area > 0, cross = (a, b, c) => (b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0]);
   const inside = (p, a, b, c) => { const d1 = cross(a, b, p), d2 = cross(b, c, p), d3 = cross(c, a, p); return ccw ? d1 >= 0 && d2 >= 0 && d3 >= 0 : d1 <= 0 && d2 <= 0 && d3 <= 0; };
   let guard = 0;
   while (idx.length > 3 && guard++ < n * n) {
+    if (work) work.add(idx.length);
     for (let k = 0; k < idx.length; k++) {
       const i0 = idx[(k + idx.length - 1) % idx.length], i1 = idx[k], i2 = idx[(k + 1) % idx.length], c = cross(pts[i0], pts[i1], pts[i2]);
       if (ccw ? c <= 0 : c >= 0) continue;
+      if (work) work.add(idx.length);
       if (idx.some(j => j !== i0 && j !== i1 && j !== i2 && inside(pts[j], pts[i0], pts[i1], pts[i2]))) continue;
       tris.push([i0, i1, i2]); idx.splice(k, 1); break;
     }
@@ -86,6 +91,8 @@ const facade = {
     'Thousands of windows make a lot of polygons: give distant buildings lod 1 (flat glass, no reveals, sills or clutter).',
   ],
   cook(ctx, [src], S0) {
+    // (its roofs' ear clipping, corners looked at, counted as they go: WORK_LIMITS.roofs)
+    const roofWork = workCounter(ctx.limits, 'roofs', { where: 'facade', product: "corners looked at in its roofs' ear clipping", ask: 'Simpler footprints: fewer corners, none in a line or crossing' });
     // the settings, then each building's own (prim attributes named like them override them): s, W, LG, SH and RF are reset
     // for every building, and the helpers below read whichever building is being built
     const pairKeys = { bay: ['min', 'max'], sill: ['depth', 'height'], parapet: ['height', 'thickness'] };
@@ -322,7 +329,7 @@ const facade = {
       }
       // the roof
       cur.wall = -1; cur.level = -1;
-      const tris = earClip(pts.map(q => [q[0], q[2]]));
+      const tris = earClip(pts.map(q => [q[0], q[2]]), ctx.alloc ? ctx : nodeMemory(ctx.limits, 'facade'), roofWork);
       for (const [i, j, k] of tris) tri([pts[i], pts[j], pts[k]].map(q => [q[0], top, q[2]]), [0, 1, 0], MAT.roof, [pts[i], pts[j], pts[k]].map(q => [q[0], q[2]]));
       // roof clutter, inside the parapet: tanks (as 10-sided prisms), plant boxes, a stair hut, a mast with a beacon
       const xs = pts.map(q => q[0]), zs = pts.map(q => q[2]), m = s.parapet[1] + 0.7;

@@ -1,7 +1,7 @@
 // Ops that make geometry from nothing.
 import { Geometry } from '../geo/geometry.js';
 import { fail } from '../errors.js';
-import { plannedFits } from '../geo/limits.js';
+import { nodeMemory, plannedFits } from '../geo/limits.js';
 import * as SH from './shapes.js';
 
 const grid = {
@@ -120,7 +120,14 @@ const line = {
   cook(ctx, _, s) {
     const n = s.points ? s.points.length : s.segments + 1;
     plannedFits(ctx.limits, { points: n, prims: 1, vertices: n + (s.closed ? 1 : 0), values: 3 * n }, `line (${n} points)`);
-    const pts = s.points ?? Array.from({ length: s.segments + 1 }, (_, i) => s.from.map((a, c) => a + (s.to[c] - a) * i / s.segments));
+    let pts = s.points;
+    if (!pts) {
+      // (its points, three numbers each, and their flat copy and the polyline's list, on the node's account)
+      const mem = ctx.alloc ? ctx : nodeMemory(ctx.limits, 'line');
+      mem.reserve(14 * n, "the line's points (three numbers each, their flat copy and the polyline's list)");
+      pts = mem.alloc(Array, n, "the line's points");
+      for (let i = 0; i < n; i++) pts[i] = s.from.map((a, c) => a + (s.to[c] - a) * i / s.segments);
+    }
     const g = Geometry.fromPositions(new Float32Array(pts.flat()));
     const idx = pts.map((_, i) => i);
     if (s.closed) idx.push(0);

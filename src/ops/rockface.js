@@ -19,7 +19,7 @@
 import { Geometry } from '../geo/geometry.js';
 import { pickField } from './code.js';
 import { fbm3 } from '../rand.js';
-import { GEO_LIMITS, overLimit, plannedFits } from '../geo/limits.js';
+import { GEO_LIMITS, nodeMemory, overLimit, plannedFits } from '../geo/limits.js';
 import * as SH from './shapes.js';
 
 const RAD = Math.PI / 180;
@@ -132,14 +132,16 @@ const rockface = {
     const mAt = (x, z) => { const fx = Math.max(0, Math.min(fnx - 1.0001, (x - fox) / fdx - 0.5)), fz = Math.max(0, Math.min(fnz - 1.0001, (z - foz) / fdx - 0.5)), i = Math.floor(fx), k = Math.floor(fz), u = fx - i, v = fz - k, c = k * fnx + i; return (MK[c] * (1 - u) + MK[c + 1] * u) * (1 - v) + (MK[c + fnx] * (1 - u) + MK[c + fnx + 1] * u) * v; };
     const disp = rockDisplacement({ ...s, strata: { dip: 20, dipDir: 0, spacing: 6, ledge: 1.2, open: 0.45, roofs: 0.25, vary: 0.7, packet: 6, ...s.strata } });
     const smooth = (a, b, x) => { const t = Math.max(0, Math.min(1, (x - a) / (b - a))); return t * t * (3 - 2 * t); };
-    // per column: the ground, its slope's cosine, and how much displacement it takes
-    const colH = new Float32Array(nx * nz), colC = new Float32Array(nx * nz), colW = new Float32Array(nx * nz);
+    // per column: the ground, its slope's cosine, and how much displacement it takes (the working arrays, these, the box's
+    // distances, the smoothing's and the points' attributes, on the node's account)
+    const mem = ctx.alloc ? ctx : nodeMemory(ctx.limits, 'rockface');
+    const colH = mem.alloc(Float32Array, nx * nz, "the columns' ground"), colC = mem.alloc(Float32Array, nx * nz, "the columns' slopes"), colW = mem.alloc(Float32Array, nx * nz, "the columns' weights");
     for (let k = 0; k < nz; k++) for (let i = 0; i < nx; i++) {
       const x = bx0 + i * dx, z = bz0 + k * dx, e = Math.max(dx, fdx * 0.5), gx = (hAt(x + e, z) - hAt(x - e, z)) / (2 * e), gz = (hAt(x, z + e) - hAt(x, z - e)) / (2 * e);
       const sl = Math.atan(Math.hypot(gx, gz)) / RAD, edge = Math.min(x - bx0, bx1 - x, z - bz0, bz1 - z);
       colH[k * nx + i] = hAt(x, z); colC[k * nx + i] = 1 / Math.hypot(gx, 1, gz); colW[k * nx + i] = smooth(s.steep[0], s.steep[1], sl) * smooth(0, s.margin, edge) * (MK ? 1 - smooth(s.maskAbove * 0.5, s.maskAbove * 2, mAt(x, z)) : 1);
     }
-    const d = new Float32Array(NC), band = 4 * dx + s.sink + 3;
+    const d = mem.alloc(Float32Array, NC, "the box's distances"), band = 4 * dx + s.sink + 3;
     let maxOut = 0, maxIn = 0;
     for (let k = 0; k < nz; k++) for (let i = 0; i < nx; i++) {
       const c2 = k * nx + i, h = colH[c2], co = colC[c2], w = colW[c2], x = bx0 + i * dx, z = bz0 + k * dx;
@@ -184,13 +186,15 @@ const rockface = {
     // (where it meets the ground at the box's sides) stays put.
     if (s.smooth > 0 && tris.length) {
       const nv = P.length / 3, edges = new Map();
+      mem.reserve(30 * tris.length, "the smoothing's edges (a map, about forty bytes an edge)");
       for (const [a, b, c] of tris) for (const [u, v] of [[a, b], [b, c], [c, a]]) { const k = u < v ? u * nv + v : v * nv + u; edges.set(k, (edges.get(k) ?? 0) + 1); }
-      const deg = new Uint32Array(nv + 1), rim = new Uint8Array(nv);
+      const deg = mem.alloc(Uint32Array, nv + 1, "the points' neighbour counts"), rim = mem.alloc(Uint8Array, nv, 'the rim');
       for (const [k, c] of edges) { const u = Math.floor(k / nv), v = k - u * nv; deg[u + 1]++; deg[v + 1]++; if (c === 1) { rim[u] = 1; rim[v] = 1; } }
       for (let i = 0; i < nv; i++) deg[i + 1] += deg[i];
-      const nb = new Uint32Array(deg[nv]), fill = deg.slice(0, nv);
+      const nb = mem.alloc(Uint32Array, deg[nv], "the points' neighbours"), fill = deg.slice(0, nv);
+      mem.reserve(nv, "the neighbour lists' ends (a copy of their starts)");
       for (const k of edges.keys()) { const u = Math.floor(k / nv), v = k - u * nv; nb[fill[u]++] = v; nb[fill[v]++] = u; }
-      const Q = Float64Array.from(P), R2 = new Float64Array(Q.length);
+      const Q = mem.alloc(Float64Array, P.length, 'the smoothed points'), R2 = mem.alloc(Float64Array, P.length, 'the smoothed points'); Q.set(P);
       const pass = f => {
         for (let i = 0; i < nv; i++) {
           const a = deg[i], b = deg[i + 1];
@@ -206,7 +210,7 @@ const rockface = {
     // (the points' eleven numbers each, the triangles' corners and the field's faceSink layer, before they are made)
     const np = P.length / 3;
     plannedFits(ctx.limits, { points: np, prims: tris.length, vertices: 3 * tris.length, values: 11 * np + fnx * fnz }, `rockface (${np} points, ${tris.length} triangles)`);
-    const N = new Float32Array(np * 3), ledge = new Float32Array(np), over = new Float32Array(np), crack = new Float32Array(np), bedA = new Float32Array(np), steep = new Float32Array(np);
+    const N = new Float32Array(np * 3), A1 = what => mem.alloc(Float32Array, np, `the points' ${what}`), ledge = A1('ledges'), over = A1('overhangs'), crack = A1('cracks'), bedA = A1('beds'), steep = A1('steepness');
     const tri3 = (x, y, z) => { const fx = Math.max(0, Math.min(nx - 1.0001, (x - bx0) / dx)), fy = Math.max(0, Math.min(ny - 1.0001, (y - by0) / dx)), fz = Math.max(0, Math.min(nz - 1.0001, (z - bz0) / dx)), i = Math.floor(fx), j = Math.floor(fy), k = Math.floor(fz), u = fx - i, v = fy - j, w = fz - k;
       const l = (jj, kk) => at(i, jj, kk) * (1 - u) + at(i + 1, jj, kk) * u; return (l(j, k) * (1 - v) + l(j + 1, k) * v) * (1 - w) + (l(j, k + 1) * (1 - v) + l(j + 1, k + 1) * v) * w; };
     for (let q = 0; q < np; q++) {

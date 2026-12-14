@@ -25,13 +25,16 @@ async function rivulets(jobs, o) {
   if (!Worker) return jobs.map(j => wallRivulets(j, o));
   // the biggest walls first, pulled one at a time from a shared counter
   const order = jobs.map((j, i) => i).sort((a, b) => jobs[b].edges.length * jobs[b].nv - jobs[a].edges.length * jobs[a].nv);
-  const next = new SharedArrayBuffer(4), out = new Array(jobs.length);
-  await Promise.all(Array.from({ length: Math.min(n, jobs.length) }, () => new Promise((resolve, reject) => {
+  // (the results' list, one a wall, reserved by the op; one worker a thread: the machine's threads, at most eight unless
+  // DAEDALA_THREADS asks for more, nothing a setting sizes)
+  const next = new SharedArrayBuffer(4), out = new Array(jobs.length), runs = [];
+  for (let k = 0; k < Math.min(n, jobs.length); k++) runs.push(new Promise((resolve, reject) => {
     const w = new Worker(new URL('./weather-worker.js', import.meta.url), { workerData: { jobs, order, o, next } });
     w.on('message', m => { for (const r of m) out[r.i] = r; });
     w.once('error', reject);
     w.once('exit', code => (code ? reject(new Error(`a weather worker stopped with code ${code}`)) : resolve()));
-  })));
+  }));
+  await Promise.all(runs);
   return out;
 }
 
@@ -128,6 +131,7 @@ const weather = {
     for (const w of walls) w.hole = mem.alloc(Uint8Array, w.nu * w.nv, `wall ${w.id}'s openings (${w.nu} x ${w.nv} texels)`);
     mem.reserve(3 * texels, "the rivulets' wet, dirt and rust (three numbers a texel of every wall)");
     mem.reserve(8 * (texels / 4 + 16 * edges + 8 * walls.length), "the walls' openings and edges sent to each worker thread (eight at most)");
+    mem.reserve(2 * walls.length + 1, "the rivulets' results (a list, one a wall) and the job counter");
     for (let q = 0; q < openings.length; q += 5) {
       const w = openings[q], [v0, v1, u0, u1] = openings.slice(q + 1, q + 5);
       for (let iv = v0; iv < v1; iv++) for (let iu = u0; iu < u1; iu++) w.hole[iv * w.nu + iu] = 1;

@@ -4,7 +4,7 @@
 import { Geometry } from '../geo/geometry.js';
 import { meshQuery } from '../geo/query.js';
 import { codeHelpers } from './code.js';
-import { GEO_LIMITS, overLimit, workOf, WORK_CEILING } from '../geo/limits.js';
+import { GEO_LIMITS, nodeMemory, overLimit, workOf, WORK_CEILING } from '../geo/limits.js';
 
 const sub = (a, b) => [a[0] - b[0], a[1] - b[1], a[2] - b[2]], dot = (a, b) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
 const cross = (a, b) => [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]];
@@ -27,11 +27,27 @@ const onPlaneEps = (P, vol, area) => {
 // has the polygon's area), only in thinner triangles.
 export const FRACTURE_WORK = 2 ** 33, EAR_WORK = 2 ** 27;
 
+// The working arrays of one call (a cut's loops and their ear clipping, a part's weld): each call's are gone before the next
+// call's are made, so mem, the node's account, holds the most one call has made, counted as each array is made (begin() at
+// a call's start). A caller with no account (a test) counts them on one of its own.
+function scratchOf(mem = nodeMemory(undefined, 'fracture')) {
+  let now = 0, most = 0;
+  return {
+    begin() { now = 0; },
+    alloc(Type, n, what) {
+      if (!Number.isInteger(n) || n < 0) overLimit(`fracture: ${what} asks for ${n} elements`);
+      now += Math.ceil(n * Type.BYTES_PER_ELEMENT / 4);
+      if (now > most) { mem.reserve(now - most, what); most = now; }
+      return new Type(n);
+    },
+  };
+}
+
 // A triangle soup: tris = [[a, b, c, inside]...] over points P (array of [x, y, z]). Clip to the side dot(n, x) <= d, and cap.
 // A point within eps of the plane is on it: it stays, and it is its own crossing for the edges from it to the other side
 // (a crossing a hair from it would be a second point in the same place once written as float32, with triangles of no
 // area between them, and no ear of the cap could be cut past the pair).
-function clip(P, tris, n, d, eps, tick = () => {}) {
+function clip(P, tris, n, d, eps, tick = () => {}, S = scratchOf()) {
   tick(P.length + tris.length);
   const side = P.map(p => dot(n, p) - d), out = [], cut = new Map(), segs = [];
   const u = Math.abs(n[0]) < 0.9 ? cross(n, [1, 0, 0]) : cross(n, [0, 1, 0]), ul = Math.hypot(...u), U = u.map(x => x / ul), V = cross(n, U);
@@ -63,7 +79,7 @@ function clip(P, tris, n, d, eps, tick = () => {}) {
     if (exit !== enter) segs.push([enter, exit]);
   }
   // cap: chain the segments into loops (capLoops) and triangulate each (ear clipping in the plane)
-  const loops = capLoops(segs, P, U, V, tick);
+  const loops = capLoops(segs, P, U, V, tick, S);
   for (const loop of loops) {
     if (loop.length < 3) continue;
     // 2D coordinates; ear clipping (the loop is counter-clockwise seen from +n when the cap faces +n)
@@ -76,12 +92,12 @@ function clip(P, tris, n, d, eps, tick = () => {}) {
     // along it leaves such slivers at the end), again, taking the best-shaped ear each time, which leaves none
     // (a cap of so many points that the first ear clipping ran out of its work, EAR_WORK, goes straight to the fan below:
     // the others would run out too)
-    const first = earClip(q, idx, 1e-14, false, 0, tick), clean = !first.rest && first.tris.every(t => !flatQ(q, t, eps));
-    const second = clean || first.over ? first : earClip(q, idx, eps, true, eps, tick);
+    const first = earClip(q, idx, 1e-14, false, 0, tick, S), clean = !first.rest && first.tris.every(t => !flatQ(q, t, eps));
+    const second = clean || first.over ? first : earClip(q, idx, eps, true, eps, tick, S);
     for (const t of second.tris) emit(t);
     // where that stalls too (a thin spike of the cap, all of whose ears are thinner than eps), the best ears of any area; then,
     // with no ear at all (every point left on one line), a fan, which keeps the cap closed
-    const third = second.rest && !second.over ? earClip(q, second.rest, 1e-14, true, 0, tick) : null;
+    const third = second.rest && !second.over ? earClip(q, second.rest, 1e-14, true, 0, tick, S) : null;
     for (const t of third?.tris ?? []) emit(t);
     const rest = third ? third.rest : second.rest;
     if (rest) for (let i = 1; i + 1 < rest.length; i++) emit([rest[0], rest[i], rest[i + 1]]);
@@ -92,7 +108,8 @@ function clip(P, tris, n, d, eps, tick = () => {}) {
 // The cap's loops: the cut's segments ([from, to] point indices, the cap's way round) chained into closed loops of point
 // indices, P the points and U, V the plane's axes (to turn by at a point the cut passes through twice). Exported for the
 // tests.
-export function capLoops(segs, P, U, V, tick = () => {}) {
+export function capLoops(segs, P, U, V, tick = () => {}, S = scratchOf()) {
+  S.begin();
   const from = new Map(); segs.forEach(([s], k) => { const l = from.get(s); if (l) l.push(k); else from.set(s, [k]); });
   // the segment after segment k: the only one leaving its end, or where the cut passes through a point twice (a point on the
   // plane where two parts of the cut touch), the one turning furthest left, which keeps each loop to its own side
@@ -104,7 +121,7 @@ export function capLoops(segs, P, U, V, tick = () => {}) {
     if (o) return o;
     tick(l.length * 16);
     const a = l.map(m => { const w = sub(P[segs[m][1]], P[e]); return Math.atan2(dot(w, V), dot(w, U)); });
-    const order = l.map((_, i) => i).sort((x, y) => a[x] - a[y] || x - y), A = order.map(i => a[i]), firstOf = new Int32Array(A.length);
+    const order = l.map((_, i) => i).sort((x, y) => a[x] - a[y] || x - y), A = order.map(i => a[i]), firstOf = S.alloc(Int32Array, A.length, "a cut point's segments by angle");
     for (let i = 1; i < A.length; i++) firstOf[i] = A[i] === A[i - 1] ? firstOf[i - 1] : i;
     sorted.set(e, o = { A, M: order.map(i => l[i]), firstOf });
     return o;
@@ -134,7 +151,7 @@ export function capLoops(segs, P, U, V, tick = () => {}) {
   // is never dropped for meeting another at a point. A path that does not close (where the mesh itself is not closed) is
   // left uncapped, and the loops that do close are capped all the same.
   const chain = (next, strict) => {
-    const used = new Uint8Array(segs.length), loops = [];
+    const used = S.alloc(Uint8Array, segs.length, "a cut's segments used"), loops = [];
     for (let first = 0; first < segs.length; first++) {
       if (used[first]) continue;
       const loop = []; let k = first;
@@ -163,8 +180,10 @@ export function capLoops(segs, P, U, V, tick = () => {}) {
 // the same place). best: each time the ear with the largest area for its longest edge (from those still known to be ears;
 // when none is, every point is looked at again), else the first one from the start of the loop. At most EAR_WORK points
 // tested (and looked at for the best), then what is left is the rest (over: true); tick: the fracture's own count of its work.
-function earClip(q, idx, tol, best, band = 0, tick = () => {}) {
-  const n = idx.length, prev = Int32Array.from({ length: n }, (_, i) => (i + n - 1) % n), next = Int32Array.from({ length: n }, (_, i) => (i + 1) % n);
+function earClip(q, idx, tol, best, band = 0, tick = () => {}, S = scratchOf()) {
+  S.begin();
+  const n = idx.length, prev = S.alloc(Int32Array, n, "a cap loop's links"), next = S.alloc(Int32Array, n, "a cap loop's links");
+  for (let i = 0; i < n; i++) { prev[i] = (i + n - 1) % n; next[i] = (i + 1) % n; }
   const tris = [];
   let left = n, head = 0, spent = 0;
   const quality = i => {
@@ -179,7 +198,8 @@ function earClip(q, idx, tol, best, band = 0, tick = () => {}) {
       if (d1 >= e1 && d2 >= e2 && d3 >= e3 && !(band && [a, b, c].some(v => Math.hypot(p[0] - v[0], p[1] - v[1]) <= band))) return -1; }
     return cr / Math.max((b[0] - a[0]) ** 2 + (b[1] - a[1]) ** 2, (c[0] - b[0]) ** 2 + (c[1] - b[1]) ** 2, (a[0] - c[0]) ** 2 + (a[1] - c[1]) ** 2);
   };
-  const Q = best ? Float64Array.from({ length: n }, (_, i) => quality(i)) : null;
+  let Q = null;
+  if (best) { Q = S.alloc(Float64Array, n, "a cap loop's ears"); for (let i = 0; i < n; i++) Q[i] = quality(i); }
   const cut = i => {
     tris.push([idx[prev[i]], idx[i], idx[next[i]]]);
     left--; const p = prev[i], x = next[i]; next[p] = x; prev[x] = p;
@@ -252,7 +272,7 @@ const MAX_SEEDS = 5000;
 // Q: their positions (x, y, z each), n of them; alloc: the node's typed arrays (ctx.alloc); tick: the fracture's work.
 // Returns within(lo, hi): the seeds inside those bounds (on them counts), in their order, from the cells the bounds touch
 // only: each part looks at the seeds near it, not at every seed, and a seed repeated many times is looked at once.
-export function seedGrid(Q, n, alloc = (T, k) => new T(k), tick = () => {}) {
+export function seedGrid(Q, n, alloc = nodeMemory(undefined, 'fracture').alloc, tick = () => {}) {
   const lo = [Infinity, Infinity, Infinity], hi = [-Infinity, -Infinity, -Infinity];
   for (let i = 0; i < n; i++) for (let c = 0; c < 3; c++) { const v = Q[i * 3 + c]; if (v < lo[c]) lo[c] = v; if (v > hi[c]) hi[c] = v; }
   // (cells of one size on every axis, as many as a quarter of the seeds; one across an axis the seeds do not spread along)
@@ -302,11 +322,12 @@ export function seedGrid(Q, n, alloc = (T, k) => new T(k), tick = () => {}) {
   };
 }
 // A typed array the pieces grow into (doubling): 4 bytes a number where a plain array takes 8, and more for a triangle's own
-// array, so the pieces' memory stays near the output's own while the node's limits are checked as each piece is added
-function grown(Type) {
+// array, so the pieces' memory stays near the output's own while the node's limits are checked as each piece is added. Each
+// time it grows, what it grows by is counted on mem, the node's account, first (the array it leaves is dropped)
+function grown(Type, mem) {
   let a = new Type(1024), n = 0;
   return {
-    push(...v) { if (n + v.length > a.length) { const b = new Type(Math.max(a.length * 2, n + v.length)); b.set(a); a = b; } for (const x of v) a[n++] = x; },
+    push(...v) { if (n + v.length > a.length) { const m = Math.max(a.length * 2, n + v.length); mem.reserve((m - a.length) * Type.BYTES_PER_ELEMENT / 4, "the pieces' arrays as they grow"); const b = new Type(m); b.set(a); a = b; } for (const x of v) a[n++] = x; },
     get length() { return n; },
     array: () => a.slice(0, n),
   };
@@ -344,9 +365,10 @@ function fanOf(P, poly, eps, tick = () => {}) {
 // part welded flat, or a thin one whose faces were welded together, is cut as it came instead). Its work is bounded: the
 // splits are no more than the triangles there were at first (a mesh made so that each split makes more triangles of no
 // area, and each of those more, is cut as it came), so each of the 20 passes looks at no more than twice as many.
-function soundPart(P, polys, eps, vol, tick = () => {}) {
+function soundPart(P, polys, eps, vol, tick = () => {}, S = scratchOf()) {
+  S.begin();
   // points within eps of each other: one
-  const rep = new Int32Array(P.length), grid = new Map(), cell = p => p.map(x => Math.floor(x / eps));
+  const rep = S.alloc(Int32Array, P.length, "a part's points welded"), grid = new Map(), cell = p => p.map(x => Math.floor(x / eps));
   let welded = 0;
   P.forEach((p, i) => {
     const [x, y, z] = cell(p); let r = -1;
@@ -407,7 +429,7 @@ function soundPart(P, polys, eps, vol, tick = () => {}) {
   for (const [a, b, c] of out) for (const [u, v] of [[a, b], [b, c], [c, a]]) { const kk = ek(u, v); if (seen.has(kk)) return null; seen.set(kk, 1); }
   for (const kk of seen.keys()) { const [u, v] = kk.split(','); if (!seen.has(ek(v, u))) return null; }
   // the points the triangles use, in their old order
-  const used = new Int32Array(P.length).fill(-1), Q = [];
+  const used = S.alloc(Int32Array, P.length, "a part's points used").fill(-1), Q = [];
   for (const t of out) for (let q = 0; q < 3; q++) if (used[t[q]] < 0) used[t[q]] = 1;
   P.forEach((p, i) => { if (used[i] > 0) { used[i] = Q.length; Q.push(p); } });
   const T = out.map(t => [used[t[0]], used[t[1]], used[t[2]], 0]);
@@ -438,18 +460,20 @@ const fracture = {
     let work = 0;
     const tick = (k = 1) => { if ((work += k) > budget) overLimit(`fracture: more than ${budget} units of work (points tested, triangles clipped, steps along the cuts, rays cast)`, `Fewer seeds or neighbours, or a simpler mesh: one made of fewer triangles, or without thousands of them meeting at one point; or raise every budget for this cook from a script: cook(g, { limits: { work: N } }), at most ${WORK_CEILING}.`); };
     // the parts: by attribute, or connected components of the polygons
-    const np = g.primCount, partOf = new Int32Array(np);
+    const mem = ctx.alloc ? ctx : nodeMemory(ctx.limits, 'fracture'), scratch = scratchOf(mem);
+    const np = g.primCount, partOf = mem.alloc(Int32Array, np, "the prims' parts");
     if (s.by) {
       if (!g.prims.has(s.by)) ctx.fail('missing_attribute', `There is no prim attribute '${s.by}'.`);
       const a = g.prims.data(s.by), ids = new Map(); for (let p = 0; p < np; p++) { const k = a[p]; if (!ids.has(k)) ids.set(k, ids.size); partOf[p] = ids.get(k); }
     } else {
-      const par = Int32Array.from({ length: g.pointCount }, (_, i) => i), find = i => { while (par[i] !== i) { par[i] = par[par[i]]; i = par[i]; } return i; };
+      const par = mem.alloc(Int32Array, g.pointCount, "the points' parents"), find = i => { while (par[i] !== i) { par[i] = par[par[i]]; i = par[i]; } return i; };
+      for (let i = 0; i < g.pointCount; i++) par[i] = i;
       for (let p = 0; p < np; p++) { const a = find(g.vertPoint[g.primStart[p]]); for (let k = g.primStart[p] + 1; k < g.primStart[p + 1]; k++) { const b = find(g.vertPoint[k]); if (a !== b) par[b] = a; } }
       const ids = new Map(); for (let p = 0; p < np; p++) { const r = find(g.vertPoint[g.primStart[p]]); if (!ids.has(r)) ids.set(r, ids.size); partOf[p] = ids.get(r); }
     }
     const nparts = partOf.reduce((m, v) => (v > m ? v : m), -1) + 1,   // (not Math.max(...): a big mesh overflows the stack)
      Pin = g.P, { randf } = codeHelpers(s.seed);
-    const outP = grown(Float32Array), outT = grown(Uint32Array), piece = grown(Int32Array), inside = grown(Int32Array), part = grown(Int32Array), centres = grown(Float32Array);
+    const outP = grown(Float32Array, mem), outT = grown(Uint32Array, mem), piece = grown(Int32Array, mem), inside = grown(Int32Array, mem), part = grown(Int32Array, mem), centres = grown(Float32Array, mem);
     const added = () => {
       const np = outP.length / 3, nt = outT.length / 3;
       if (np > L.points) overLimit(`fracture's pieces have ${np} points, more than the ${L.points} a node may have (GEO_LIMITS.points)`, 'Fewer seeds, or a simpler mesh.');
@@ -458,10 +482,10 @@ const fracture = {
     // (seed points: finite, or a NaN would be dropped without a word)
     if (seeds?.pointCount) for (let i = 0; i < seeds.pointCount * 3; i++) if (!Number.isFinite(seeds.P[i])) ctx.fail('bad_input', `Seed point ${Math.floor(i / 3)} has the coordinate ${seeds.P[i]}: seed points must be finite.`);
     // (and sorted once into cells for every part: seedGrid)
-    const grid = seeds?.pointCount ? seedGrid(seeds.P, seeds.pointCount, ctx.alloc, tick) : null;
+    const grid = seeds?.pointCount ? seedGrid(seeds.P, seeds.pointCount, mem.alloc, tick) : null;
     let volIn = 0, volOut = 0, pieces = 0, empty = 0, mended = 0;
     // (each part's closed polygons, in their order, found in one pass: not a look at every polygon for each part)
-    const byPart = Array.from({ length: nparts }, () => []);
+    const byPart = mem.alloc(Array, nparts, "the parts' polygons"); for (let k = 0; k < nparts; k++) byPart[k] = [];
     for (let p = 0; p < np; p++) if (g.primClosed[p]) byPart[partOf[p]].push(p);
     tick(np + nparts);
     for (let pi = 0; pi < nparts; pi++) {
@@ -480,7 +504,7 @@ const fracture = {
       if (!tris.length) continue;
       tick(P.length + tris.length);
       const vol = volumeOf(P, tris); volIn += Math.abs(vol);
-      const eps = onPlaneEps(P, vol, areaOf(P, tris)), sound = soundPart(P, polys, eps, vol, tick);
+      const eps = onPlaneEps(P, vol, areaOf(P, tris)), sound = soundPart(P, polys, eps, vol, tick, scratch);
       if (sound) { P = sound.P; tris = sound.tris; mended++; }
       // wound inward: turn it outward (a part still open after mending has no inside: as it came)
       if (vol < 0 && (sound || isClosed(tris))) for (const t of tris) { const x = t[1]; t[1] = t[2]; t[2] = x; }
@@ -519,7 +543,7 @@ const fracture = {
         const PP = P.map(p => p.slice()); let T = tris.map(t => t.slice());
         for (const [j] of near) {
           const n = sub(S[j], S[i]), l = Math.hypot(...n), nn = n.map(x => x / l), mid = S[i].map((v, c) => (v + S[j][c]) / 2);
-          T = clip(PP, T, nn, dot(nn, mid), eps, tick);
+          T = clip(PP, T, nn, dot(nn, mid), eps, tick, scratch);
           if (!T.length) break;
         }
         if (!T.length) { empty++; continue; }

@@ -107,13 +107,17 @@ const vat = {
     const ids = new Map(); for (const k of pid) if (!ids.has(k)) ids.set(k, ids.size);
     const pieceOf = ctx.alloc(Int32Array, n, "the points' pieces"), np = ids.size;
     pid.forEach((k, i) => { pieceOf[i] = ids.get(k); });
-    const members = Array.from({ length: np }, () => []); for (let i = 0; i < n; i++) members[pieceOf[i]].push(i);
+    const members = ctx.alloc(Array, np, "the pieces' lists"); for (let p = 0; p < np; p++) members[p] = [];
+    for (let i = 0; i < n; i++) members[pieceOf[i]].push(i);
     let kind = s.kind, fit = null;
     if (kind !== 'soft' && np >= 1) {
       // per piece: pivot at rest (centroid), and per frame its centroid and rotation (Float64: two values a number, every
       // piece in every frame kept); the worst point's miss
       const c0 = ctx.alloc(Float32Array, np * 3, "the pieces' pivots"), local = members.map(() => null);
       ctx.reserve(6 * n, "the pieces' points about their pivots");
+      // (and a piece's points about its centre in a frame, one piece at a time: the largest piece's, once)
+      let most = 0; for (const idx of members) most = Math.max(most, idx.length);
+      ctx.reserve(6 * most, "a piece's points about its centre in a frame");
       const C = ctx.alloc(Float64Array, F * np * 3, `the pieces' centres (${np} pieces in ${F} frames)`), Q = ctx.alloc(Float64Array, F * np * 4, `the pieces' rotations (${np} pieces in ${F} frames)`);
       members.forEach((idx, p) => {
         for (const i of idx) for (let c = 0; c < 3; c++) c0[p * 3 + c] += rest[i * 3 + c] / idx.length;

@@ -229,20 +229,20 @@ const needles = {
     const { randf } = codeHelpers(s.seed), n = gr.pointCount, Pn = gr.P, rad = gr.points.data('pscale'), par = gr.points.data('parent');
     const A = k => (gr.points.has(k) ? gr.points.data(k) : null), dead = A('dead'), path = A('path'), ord = A('order');
     let y0 = Infinity, y1 = -Infinity; for (let i = 0; i < n; i++) { y0 = Math.min(y0, Pn[i * 3 + 1]); y1 = Math.max(y1, Pn[i * 3 + 1]); }
-    const kids = new Int32Array(n); for (let i = 0; i < n; i++) if (par[i] >= 0) kids[par[i]]++;
+    const mem = ctx.reserve ? ctx : nodeMemory(ctx.limits, 'needles');
+    const kids = mem.alloc(Int32Array, n, "the points' children"); for (let i = 0; i < n; i++) if (par[i] >= 0) kids[par[i]]++;
     const at = i => [Pn[i * 3], Pn[i * 3 + 1], Pn[i * 3 + 2]];
     const out = { P: [], axis: [], N: [], size: [], variant: [], h: [], path: [], order: [], tree: [] };
     const treeOf = A('tree');
     // (each card counted before it is made: nineteen numbers in plain arrays (these, then depth and Nc) and its place in the
     // list of those kept, eight bytes each; budget thins them only once they are all made)
-    const mem = ctx.reserve ? ctx : nodeMemory(ctx.limits, 'needles');
     const push = (p, ax, nr, size, i, c) => {
       mem.reserve(2 * 20, 'the cards (plain arrays, twenty numbers a card)');
       out.tree.push(treeOf ? treeOf[i] : 0); out.P.push(...p); out.axis.push(...ax); out.N.push(...nr); out.size.push(size); out.variant.push(Math.floor(randf(i * 3.7 + c) * s.variants));
       out.h.push((p[1] - y0) / Math.max(1e-6, y1 - y0)); out.path.push(path ? path[i] : 0); out.order.push(ord ? ord[i] : 0);
     };
     // distance along the shoot from its tip (so sprays are spaced and tufts sit at the tips)
-    const fromTip = new Float64Array(n).fill(-1);
+    const fromTip = mem.alloc(Float64Array, n, 'the distances from the tips').fill(-1);
     for (let i = n - 1; i >= 0; i--) { if (kids[i] === 0) fromTip[i] = 0; const p = par[i]; if (p >= 0 && fromTip[i] >= 0) { const d = Math.hypot(Pn[i * 3] - Pn[p * 3], Pn[i * 3 + 1] - Pn[p * 3 + 1], Pn[i * 3 + 2] - Pn[p * 3 + 2]); const v = fromTip[i] + d; if (fromTip[p] < 0 || v < fromTip[p]) fromTip[p] = v; } }
     for (let i = 1; i < n; i++) {
       if (rad[i] > s.shoot || (dead && dead[i]) || par[i] < 0) continue;
@@ -289,8 +289,8 @@ const needles = {
     for (let k = 0; k < m; k++) { const t = out.tree[k], y = out.P[k * 3 + 1]; const sp = span.get(t) ?? [Infinity, -Infinity]; sp[0] = Math.min(sp[0], y); sp[1] = Math.max(sp[1], y); span.set(t, sp); }
     const band = (t, y) => { const [a, b] = span.get(t); return Math.min(NB - 1, Math.max(0, Math.floor((y - a) / Math.max(b - a, 1e-6) * NB))); };
     const radial = k => { const r0 = roots.get(out.tree[k]) ?? [0, 0, 0]; const cx = out.P[k * 3] + out.axis[k * 3] * out.size[k] * 0.5 - r0[0], cz = out.P[k * 3 + 2] + out.axis[k * 3 + 2] * out.size[k] * 0.5 - r0[2]; return [cx, cz, Math.hypot(cx, cz)]; };
-    for (let k = 0; k < m; k++) { const t = out.tree[k]; if (!reach.has(t)) reach.set(t, new Float64Array(NB)); const R = reach.get(t), b = band(t, out.P[k * 3 + 1]); R[b] = Math.max(R[b], radial(k)[2]); }
-    for (const [t, R] of reach) { const S2 = Float64Array.from(R); for (let b = 0; b < NB; b++) R[b] = Math.max(S2[b], 0.85 * Math.max(S2[Math.max(0, b - 1)], S2[Math.min(NB - 1, b + 1)])); void t; }
+    for (let k = 0; k < m; k++) { const t = out.tree[k]; if (!reach.has(t)) reach.set(t, mem.alloc(Float64Array, NB, "a tree's reach")); const R = reach.get(t), b = band(t, out.P[k * 3 + 1]); R[b] = Math.max(R[b], radial(k)[2]); }
+    for (const [t, R] of reach) { const S2 = mem.alloc(Float64Array, NB, "a tree's reach"); S2.set(R); for (let b = 0; b < NB; b++) R[b] = Math.max(S2[b], 0.85 * Math.max(S2[Math.max(0, b - 1)], S2[Math.min(NB - 1, b + 1)])); void t; }
     out.depth = []; out.Nc = [];
     for (let k = 0; k < m; k++) {
       const t = out.tree[k], [cx, cz, r] = radial(k), R = reach.get(t)[band(t, out.P[k * 3 + 1])], [a, b] = span.get(t);

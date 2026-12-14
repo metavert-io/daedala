@@ -60,29 +60,35 @@ export function liquidMemory([NX, NY, NZ], NP, W, { bodies = false, track = 0, c
   ];
 }
 
-// The work a run does, in cell passes (WORK_LIMITS.liquid), counted from its settings before anything is made. Each substep
-// (as many as a frame may take: maxSubsteps, or substeps if more), every cell once for each pressure iteration (mgpcg) or
+// The work a run does, in cell passes (WORK_LIMITS.liquid). Each substep, every cell once for each pressure iteration (mgpcg) or
 // cycle (multigrid) and LIQUID_STEP times more (the rest of the substep's passes), a small grid counted as LIQUID_FLOOR cells
 // (what a substep's dispatches cost however small the grid), and every particle of the capacity LIQUID_PARTICLE times (to
 // the grid, back and moved); each frame, whitewater's pool and its tries once; each time the particles are read back and
 // gone through (track's frames, a cache's, the sea's start and run-up, the end), each particle LIQUID_READ times, and each
-// time the grid is (track's frames, the sea's measures, the end), each cell twice that; filling a mesh, LIQUID_RAY a ray.
-// Measured on an Apple M5 Pro, its GPU shared with other work: a cell pass takes 0.4 to 1.5 ns (the most with 1.25 million
-// cells at four substeps a frame, or with many pressure iterations), a ray cast 150 to 500 ns, a particle read back and
-// measured about 25 ns. WORK_LIMITS.liquid is ten times what the largest real run plans (liquid-lab's notch at sea: 3,840
-// frames of up to four substeps, 7.4e10): a run that takes every substep it may, at the slowest rate measured, may take
-// some 15 to 20 minutes. Real runs take far fewer substeps than they may (the notch about one of its four), and so a
-// fraction of the time their count says. { units, product }
-export const LIQUID_FLOOR = 1 << 17, LIQUID_STEP = 16, LIQUID_PARTICLE = 4, LIQUID_READ = 24, LIQUID_RAY = 512;
-export function liquidWork({ cells, particles = 0, frames, substeps, iterations, whitewater = 0, readParticles = 0, readGrid = 0, rays = 0 }) {
-  const C = Math.max(cells, LIQUID_FLOOR);
-  const units = frames * substeps * (C * (iterations + LIQUID_STEP) + particles * LIQUID_PARTICLE) + frames * whitewater
-    + LIQUID_READ * (readParticles * particles + 2 * readGrid * cells) + rays * LIQUID_RAY;
+// time the grid is (track's frames, the sea's measures, the end), each cell twice that; filling a mesh, LIQUID_RAY a ray; at
+// sea, the search for the biggest sets LIQUID_WAVE for each wave at each of its samples.
+// The substeps are counted as they are taken: before anything is made, the fewest every frame takes (`substeps`), so a run
+// that cannot fit even so fails at once; then, frame by frame, each substep a frame takes past those, before it is run
+// (liquidSubstep, a work counter), so a run that is fast for long fails as soon as its budget is spent. What a frame takes
+// depends only on the settings and the simulation (the fastest particle of the last frame), never on a clock.
+// Measured on an Apple M5 Pro, its GPU shared with other work: a cell pass takes 0.4 to 2.6 ns (the most in long runs at sea,
+// which measure the sea every few frames), a ray cast 150 to 500 ns, a particle read back and measured about 25 ns.
+// WORK_LIMITS.liquid is about eleven times the largest real run as it is taken (liquid-lab's notch at sea: 3,840 frames at
+// 1.05 substeps a frame on average, 2.2e10, about a minute here), so the most it allows takes some 4 to 11 minutes: ten
+// times the notch cannot fit in three, the notch alone taking about one. { units, product }
+export const LIQUID_FLOOR = 1 << 17, LIQUID_STEP = 16, LIQUID_PARTICLE = 4, LIQUID_READ = 24, LIQUID_RAY = 512, LIQUID_WAVE = 16;
+// a substep's cell passes: every cell (a small grid as LIQUID_FLOOR) for each iteration and LIQUID_STEP more, and every
+// particle of the capacity LIQUID_PARTICLE times
+export const liquidSubstep = ({ cells, particles = 0, iterations }) => Math.max(cells, LIQUID_FLOOR) * (iterations + LIQUID_STEP) + particles * LIQUID_PARTICLE;
+export function liquidWork({ cells, particles = 0, frames, substeps, iterations, whitewater = 0, readParticles = 0, readGrid = 0, rays = 0, waveSamples = 0 }) {
+  const units = frames * substeps * liquidSubstep({ cells, particles, iterations }) + frames * whitewater
+    + LIQUID_READ * (readParticles * particles + 2 * readGrid * cells) + rays * LIQUID_RAY + waveSamples * LIQUID_WAVE;
   const terms = [`${frames} frames x ${substeps} substeps x (${cells} cells${cells < LIQUID_FLOOR ? `, counted as ${LIQUID_FLOOR},` : ''} x (${iterations} + ${LIQUID_STEP})${particles ? ` + ${particles} particles x ${LIQUID_PARTICLE}` : ''})`];
   if (whitewater) terms.push(`${frames} frames x ${whitewater} of whitewater's pool and tries`);
   if (readParticles && particles) terms.push(`${readParticles} reads x ${particles} particles x ${LIQUID_READ}`);
   if (readGrid) terms.push(`${readGrid} reads x ${cells} cells x ${2 * LIQUID_READ}`);
   if (rays) terms.push(`${rays} rays filling a mesh x ${LIQUID_RAY}`);
+  if (waveSamples) terms.push(`${waveSamples} wave samples searching for the biggest sets x ${LIQUID_WAVE}`);
   return { units, product: `cell passes (${terms.join(' + ')})` };
 }
 
@@ -121,6 +127,25 @@ const checkJets = (v, key, op, node) => v.map((e, k) => {
 // the longest spinup (as long as a run may be) and the longest stretch of the sea's clock searched for its biggest sets (a day)
 const SEA_MAX_SPINUP = 3600, SEA_MAX_SEARCH = 86400;
 const SEA_KEYS = ['waves', 'ocean', 'depth', 'anchor', 'breaking', 'level', 'sides', 'band', 'rate', 'tolerance', 'time', 'search', 'settle', 'spinup', 'runup', 'gauges'];
+// sea.ocean: what createOcean (src/solvers/ocean.js) takes, held as the ocean op holds its own (at most 512 wind-sea waves,
+// and 64 of swell): every wave is evaluated at every sample of the search for the biggest sets and at every column of the
+// sea's zone, every frame
+const OCEAN_NUMBERS = ['wind', 'fetch', 'heading', 'choppiness', 'seed', 'gravity', 'depth', 'tile'];
+function checkOcean(o, bad) {
+  if (!o || typeof o !== 'object' || Array.isArray(o)) bad('ocean: an object (wind, fetch, heading, choppiness, seed, swell, components...).');
+  for (const k of Object.keys(o)) {
+    if (OCEAN_NUMBERS.includes(k)) { if (!Number.isFinite(o[k])) bad(`ocean.${k}: a number.`); }
+    else if (k === 'components') { if (!(Number.isInteger(o[k]) && o[k] >= 4 && o[k] <= 512)) bad('ocean.components: a whole number from 4 to 512.'); }
+    else if (k === 'swellComponents') { if (!(Number.isInteger(o[k]) && o[k] >= 0 && o[k] <= 64)) bad('ocean.swellComponents: a whole number from 0 to 64.'); }
+    else if (k === 'swell') {
+      const w = o[k];
+      if (!w || typeof w !== 'object' || Array.isArray(w) || Object.keys(w).some(q => !['height', 'period', 'heading'].includes(q)) || !Object.values(w).every(Number.isFinite)) bad('ocean.swell: { height, period, heading }, numbers.');
+    } else bad(`ocean: unknown key '${k}' (${[...OCEAN_NUMBERS, 'components', 'swellComponents', 'swell'].join(', ')}).`);
+  }
+  if (o.tile !== undefined && !(o.tile > 0)) bad('ocean.tile: metres, more than 0.');
+  if (o.gravity !== undefined && !(o.gravity > 0)) bad('ocean.gravity: more than 0.');
+  if (o.depth !== undefined && !(o.depth > 0)) bad('ocean.depth: metres, more than 0.');
+}
 function checkSea(v, key, op, node) {
   const bad = m => fail('setting_type', `sea (node '${node}'): ${m}`, { node, op: op.name });
   if (!v || typeof v !== 'object') bad('an object.');
@@ -129,7 +154,8 @@ function checkSea(v, key, op, node) {
   if (!!v.waves === !!v.ocean) bad('give waves (one wave) or ocean (a sea).');
   if (v.waves && !(v.waves.height >= 0 && v.waves.period > 0)) bad('waves needs height (m) and period (s).');
   if (v.depth !== undefined && !(v.depth > 0 && v.ocean)) bad('depth (> 0) goes with ocean: the sea brought to that depth.');
-  if (v.sides !== undefined && !(Array.isArray(v.sides) && v.sides.length && v.sides.every(sd => ['x0', 'x1', 'z0', 'z1', 'y0'].includes(sd)))) bad("sides: a list of 'x0', 'x1', 'z0', 'z1', 'y0'.");
+  if (v.sides !== undefined && !(Array.isArray(v.sides) && v.sides.length && v.sides.every(sd => ['x0', 'x1', 'z0', 'z1', 'y0'].includes(sd)) && new Set(v.sides).size === v.sides.length)) bad("sides: a list of 'x0', 'x1', 'z0', 'z1', 'y0', each at most once.");
+  if (v.ocean !== undefined) checkOcean(v.ocean, bad);
   if (v.time !== undefined && v.time !== 'biggest' && !Number.isFinite(v.time)) bad("time: seconds, or 'biggest'.");
   if (v.anchor !== undefined && !vec(v.anchor, 2)) bad('anchor: [x, z].');
   // (spinup is run as frames before the first kept, as seconds are; search is sampled every quarter second, a number each)
@@ -218,7 +244,12 @@ const liquid = {
     const seaReads = seaOn ? Math.ceil((steps + spinSteps) / Math.max(1, Math.round(s.fps / 20))) : 0, trackReads = s.track ? steps : 0;
     const readParticles = trackReads + (s.cache.dir ? Math.floor(steps / (s.fps / cfps)) + 1 : 0) + (seaOn ? 1 + (s.sea.runup ? seaReads : 0) : 0) + 1;
     const readGrid = trackReads + seaReads + 1;
-    const work = (particles, rays = 0) => liquidWork({ cells: NC, particles, frames: steps + spinSteps, substeps: Math.max(s.substeps, s.maxSubsteps), iterations: s.pressure === 'mgpcg' ? s.iterations : s.cycles, whitewater: WW + tries, readParticles, readGrid, rays });
+    // (the fewest substeps every frame takes, before anything is made: those it takes past them are counted as it goes; at
+    // sea, the search for the biggest sets: its samples, every wave of the sea at each)
+    const iters = s.pressure === 'mgpcg' ? s.iterations : s.cycles;
+    const waves = seaOn && s.sea.ocean ? (s.sea.ocean.components ?? 48) + (s.sea.ocean.swellComponents ?? 8) : 1;
+    const waveSamples = seaOn && s.sea.time === 'biggest' ? Math.ceil(((s.sea.search ?? 600) + s.seconds) / 0.25) * waves : 0;
+    const work = (particles, rays = 0) => liquidWork({ cells: NC, particles, frames: steps + spinSteps, substeps: s.substeps, iterations: iters, whitewater: WW + tries, readParticles, readGrid, rays, waveSamples });
     const ask = 'Fewer seconds or frames per second, fewer substeps (maxSubsteps) or pressure iterations, or fewer cells (a larger dx or a smaller box)';
     const workBase = work(0);
     plannedWork(ctx.limits, 'liquid', workBase.units, { where: 'liquid', product: workBase.product, ask });
@@ -227,8 +258,9 @@ const liquid = {
     const sdfField = obstacles ? [...obstacles.fields.values()].find(f => f.kind === 'volume' && f.layers.has('sdf')) : null;
     const { createSdf } = await import('../solvers/sdf.js');
     let sdf = sdfField ? createSdf({ data: sdfField.layer('sdf'), dims: sdfField.dims, origin: sdfField.origin, dx: sdfField.dx }) : null;
-    mem.reserve(NC, "the obstacles' cells");
-    const solid = solidCells(obstacles, { dims, min: s.min, dx, sdf });
+    // (the obstacles' cells through the node's account, and every ray they cast counted before it is cast)
+    const rays0 = workCounter(ctx.limits, 'obstacleRays', { where: 'liquid', product: "rays cast finding the obstacles' cells (and their triangles placed in a tree)", ask: 'Fewer cells (a larger dx or a smaller box), or simpler obstacles' });
+    const solid = solidCells(obstacles, { dims, min: s.min, dx, sdf, work: rays0, mem });
     if (!sdf && solid.some(v => v > 0.5)) { mem.reserve(3 * NC, "the obstacles' distances (two passes and the result)"); sdf = createSdf({ data: sdfFromSolid(solid, dims, dx), dims, origin: s.min, dx }); }
     // starting liquid from the first input: loose points as particles; closed meshes filled on the rest lattice
     let startP = null, startV = null, rays = 0, gpu = null, capGpu = null;
@@ -318,6 +350,8 @@ const liquid = {
       const { getRapier } = await import('../host/physics.js');
       const { createRigidWorld } = await import('../solvers/rigid.js');
       const R = await getRapier();
+      // (the third input's parts (two numbers a point, and the root of each) and each body's points about its centre, three)
+      mem.reserve(5 * bodyIn.pointCount, "the bodies' parts and points about their centres");
       const parts = connectedParts(bodyIn), groups = new Map();
       for (let i = 0; i < bodyIn.pointCount; i++) { const k = parts[i]; if (!groups.has(k)) groups.set(k, []); groups.get(k).push(i); }
       const dens = bodyIn.points.has('density') ? bodyIn.points.data('density', { type: 'f32', size: 1 }) : null;
@@ -341,7 +375,10 @@ const liquid = {
         }
       }
       if (obstacles?.primCount) {
-        const { triangulate } = await import('../geo/geometry.js'), { tri } = triangulate(obstacles), I = new Uint32Array(tri.length);
+        const { triangulate } = await import('../geo/geometry.js'), { tri } = triangulate(obstacles);
+        // (Rapier's copy of the obstacles: their triangles' corners and points)
+        mem.reserve(tri.length + 3 * obstacles.pointCount, "the obstacles' triangles and points for the bodies' world");
+        const I = new Uint32Array(tri.length);
         for (let k = 0; k < tri.length; k++) I[k] = obstacles.vertPoint[tri[k]];
         world.addStatic(Float32Array.from(obstacles.P), I);
       }
@@ -351,8 +388,15 @@ const liquid = {
     // and what it and its solver hold while it cooks (liquidMemory), and the work at its capacity (with the rays a mesh's fill
     // cast), counted before the GPU is asked for
     for (const [v, what] of liquidMemory(dims, NP, WW, { bodies: bodyList.length > 0, track: s.track ? steps : 0, cache: s.cache.dir ? s.cache : null, sdf: sdf ? sdf.data.length : 0 })) mem.reserve(v, what);
+    // (and what the run makes again each time it measures, once: track's densities a cell, the run-up's columns)
+    if (s.track) mem.reserve(NC, "a measure's densities");
+    if (seaOn && s.sea.runup) mem.reserve(Math.ceil(2.25 * NX * NZ), "the run-up's columns");
     const workAll = work(NP, rays);
     plannedWork(ctx.limits, 'liquid', workAll.units, { where: 'liquid', product: workAll.product, ask });
+    // (and as it runs: what that counted, then each substep a frame takes past the fewest, before it is run)
+    const runWork = workCounter(ctx.limits, 'liquid', { where: 'liquid', product: `cell passes (the run, its substeps counted as they are taken: ${s.substeps} to ${Math.max(s.substeps, s.maxSubsteps)} a frame over ${steps + spinSteps} frames, ${NX} x ${NY} x ${NZ} cells, ${NP} particles)`, ask });
+    runWork.add(workAll.units);
+    const perSubstep = liquidSubstep({ cells: NC, particles: NP, iterations: iters });
     gpu ??= await ctx.gpu();
     const { createLiquid } = await import('../solvers/liquid.js');
     // (within what the GPU may hold, before anything is allocated: a capacity given or needed past it is refused; the
@@ -545,6 +589,7 @@ const liquid = {
         jets.forEach((j, q) => { j.on = t >= s.jets[q].start && t < s.jets[q].stop; });
         if (world) coupler.sync();
         const n = sim.substepsFor(1 / s.fps); subsUsed += n; subsMax = Math.max(subsMax, n);
+        if (n > s.substeps) runWork.add((n - s.substeps) * perSubstep);
         sim.step(1 / s.fps, n);
         if (world) {
           await coupler.apply();

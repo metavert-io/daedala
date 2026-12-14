@@ -5,7 +5,7 @@
 import { Geometry, Field, triangulate } from '../geo/geometry.js';
 import { VIEWS, toView, rasterize, occlusion, dilate } from '../geo/raster.js';
 import { fail, suggest } from '../errors.js';
-import { plannedFits } from '../geo/limits.js';
+import { plannedFits, nodeMemory, plannedWork } from '../geo/limits.js';
 
 const BUILTIN = ['alpha', 'normal', 'height', 'thickness', 'occlusion'];
 // occlusion's own values: a radius and slab of metres, and the directions and elevations each texel looks along (every
@@ -74,7 +74,9 @@ const bake = {
     const chans = want.reduce((a, l) => a + (l === 'normal' ? 3 : BUILTIN.includes(l) ? 1 : attrOf(l).size), 0) + s.sums.length;
     plannedFits(ctx.limits, { values: W * H * chans }, `bake (${W} x ${H} texels, ${chans} channels)`);
     const { tri: tv, prim } = triangulate(src);
-    const nt = prim.length, tris = new Uint32Array(nt * 3);
+    // (its working arrays, a few numbers a triangle or a texel, on the node's account)
+    const mem = ctx.alloc ? ctx : nodeMemory(ctx.limits, 'bake');
+    const nt = prim.length, tris = mem.alloc(Uint32Array, nt * 3, "the triangles' corners");
     for (let i = 0; i < tv.length; i++) tris[i] = src.vertPoint[tv[i]];
     const P = src.pointCount ? src.P : new Float32Array(0), view = VIEWS[s.view], pts = toView(P, s.view);
     let dmin = Infinity; for (let i = 0; i < nt * 3; i++) dmin = Math.min(dmin, pts.D[tris[i]]);
@@ -84,7 +86,7 @@ const bake = {
     if (want.includes('normal') || want.includes('occlusion')) {
       let N = null;
       if (src.points.has('N')) {
-        const n = src.points.data('N', { type: 'f32', size: 3 }); N = new Float32Array(n.length);
+        const n = src.points.data('N', { type: 'f32', size: 3 }); N = mem.alloc(Float32Array, n.length, 'the normals in view space');
         for (let i = 0; i < n.length; i += 3) { N[i] = n[i] * view.u[0] + n[i + 1] * view.u[1] + n[i + 2] * view.u[2]; N[i + 1] = n[i] * view.v[0] + n[i + 1] * view.v[1] + n[i + 2] * view.v[2]; N[i + 2] = n[i] * view.d[0] + n[i + 1] * view.d[1] + n[i + 2] * view.d[2]; }
       }
       normal = want.includes('normal') ? { data: N, twoSided: s.twoSided } : null;
@@ -97,8 +99,26 @@ const bake = {
     let cellOf = null, outside = 0;
     if (s.mode === 'atlas') {
       if (!known.has(s.cellAttrib)) ctx.fail('missing_attribute', `An atlas needs a cell for every piece: the input has no attribute '${s.cellAttrib}'.`, { hint: "Give each piece a prim attribute cell (0 = top-left), or name another with cellAttrib." });
-      const c = attrOf(s.cellAttrib); cellOf = new Int32Array(nt);
+      const c = attrOf(s.cellAttrib); cellOf = mem.alloc(Int32Array, nt, "the triangles' cells");
       for (let t = 0; t < nt; t++) { const v = c.at === 'prim' ? c.data[prim[t] * c.size] : c.data[tris[t * 3] * c.size]; cellOf[t] = Math.round(v); if (!(cellOf[t] >= 0 && cellOf[t] < cols * rows)) outside++; }
+    }
+    // (its work, before the first cell is drawn: WORK_LIMITS.bake): every triangle's box in samples as its cell clips it (a
+    // tile's three images across, for its wrap), each cell's own (its triangles picked out, its tiles of samples: some
+    // 16,384), every layer's texels, and occlusion's looks (each texel along every direction, and at every elevation with a
+    // slab: six a look, each up to twelve steps)
+    {
+      const S = s.samples, SW = cw * S, SH = ch * S, sx = SW / (u1 - u0), sy = SH / (v1 - v0), wrap = s.mode === 'tile';
+      const xlo = wrap ? -SW : 0, xhi = wrap ? 2 * SW : SW, ylo = wrap ? -SH : 0, yhi = wrap ? 2 * SH : SH, U = pts.U, V = pts.V;
+      let boxes = 0;
+      for (let t = 0; t < nt; t++) {
+        if (cellOf && !(cellOf[t] >= 0 && cellOf[t] < cols * rows)) continue;
+        const a = tris[t * 3], b = tris[t * 3 + 1], c = tris[t * 3 + 2];
+        const w = Math.min(xhi - 1, Math.floor((Math.max(U[a], U[b], U[c]) - u0) * sx - 0.5)) - Math.max(xlo, Math.ceil((Math.min(U[a], U[b], U[c]) - u0) * sx - 0.5)) + 1;
+        const h = Math.min(yhi - 1, Math.floor((Math.max(V[a], V[b], V[c]) - v0) * sy - 0.5)) - Math.max(ylo, Math.ceil((Math.min(V[a], V[b], V[c]) - v0) * sy - 0.5)) + 1;
+        if (w > 0 && h > 0) boxes += w * h;
+      }
+      const looks = want.includes('occlusion') ? (s.occlusion.dirs ?? 16) * ((s.occlusion.slab ?? 0) > 0 ? 1 + (s.occlusion.elevations ?? 8) : 1) : 0;
+      plannedWork(ctx.limits, 'bake', boxes + cols * rows * ((cellOf ? 2 * nt : 0) + 16384) + W * H * (chans + 8 + 6 * looks), { where: 'bake', product: `samples (${boxes} in the triangles' boxes at ${S} x ${S} a texel, ${cols * rows} cells, ${W} x ${H} texels of ${chans} channels${looks ? `, ${looks} occlusion looks a texel` : ''})`, ask: 'Fewer samples, cells, texels or occlusion dirs and elevations, or fewer or smaller triangles' });
     }
     const field = new Field({ kind: 'atlas', dims: [W, H], origin: [u0, v0, 0], dx: (u1 - u0) / cw });
     const alpha = field.addLayer('alpha'), coverage = [];
@@ -108,7 +128,7 @@ const bake = {
       let sel = tris, selPrim = prim;
       if (cellOf) {
         let m = 0; for (let t = 0; t < nt; t++) if (cellOf[t] === c) m++;
-        sel = new Uint32Array(m * 3); selPrim = new Uint32Array(m); m = 0;
+        sel = mem.alloc(Uint32Array, m * 3, "a cell's triangles"); selPrim = mem.alloc(Uint32Array, m, "a cell's triangles' prims"); m = 0;
         for (let t = 0; t < nt; t++) if (cellOf[t] === c) { sel[m * 3] = tris[t * 3]; sel[m * 3 + 1] = tris[t * 3 + 1]; sel[m * 3 + 2] = tris[t * 3 + 2]; selPrim[m++] = prim[t]; }
       }
       const r = rasterize({ pts, tris: sel, triPrim: selPrim, frame: s.frame, w: cw, h: ch, samples: s.samples, wrap: s.mode === 'tile', channels, normal, height: want.includes('height') || want.includes('occlusion'), sums });
@@ -116,7 +136,7 @@ const bake = {
       if (r.layers.has('height')) { const hl = r.layers.get('height'); for (let i = 0; i < hl.length; i++) if (!(a[i] > 0)) hl[i] = dmin; }
       if (want.includes('occlusion')) r.layers.set('occlusion', occlusion(r.layers.get('height'), a, cw, ch, { radius: occR, dirs: s.occlusion.dirs ?? 16, texel, wrap: s.mode === 'tile', slab: s.occlusion.slab ?? 0, elevations: s.occlusion.elevations ?? 8 }));
       if (!want.includes('height')) r.layers.delete('height');
-      if (s.dilate) { const wt = Float32Array.from(a, v => (v >= 0.05 ? v : 0)); for (const [k, l] of r.layers) r.layers.set(k, dilate(l, wt, cw, ch)); }
+      if (s.dilate) { const wt = mem.alloc(Float32Array, a.length, "a cell's weights"); for (let i = 0; i < a.length; i++) wt[i] = a[i] >= 0.05 ? a[i] : 0; for (const [k, l] of r.layers) r.layers.set(k, dilate(l, wt, cw, ch)); }
       // into the sheet: cell column c % cols, row floor(c / cols) from the top (field rows run up)
       const ox = (c % cols) * cw, oy = (rows - 1 - Math.floor(c / cols)) * ch;
       const put = (name, d) => { const L = field.layers.get(name) ?? field.addLayer(name); for (let y = 0; y < ch; y++) L.set(d.subarray(y * cw, (y + 1) * cw), (oy + y) * W + ox); };

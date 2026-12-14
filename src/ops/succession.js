@@ -4,7 +4,7 @@ import { Geometry } from '../geo/geometry.js';
 import { fail } from '../errors.js';
 import { pickField, sampler } from './code.js';
 import { createSuccession, kernelOf, resolveSpecies, SPECIES_ORDER, SPECIES_PARAMS, ORIGINS } from '../solvers/succession.js';
-import { plannedFits } from '../geo/limits.js';
+import { plannedFits, plannedWork } from '../geo/limits.js';
 
 const REGIONS = ['all', 'burned', 'severe', 'unburned'];
 const NB = 9;   // the light's height bands (src/solvers/succession.js)
@@ -64,7 +64,10 @@ function successionArrays(f, s, species, standN) {
   }
   out.push([1026 * NS, 'light response tables, one a species'], [5 * seeded * gx * gz, `seed grids (five of ${gx} x ${gz} for each of ${seeded} species)`]);
   out.push([8 * NS * (s.years + 1), 'cover by species and region, every year (plain arrays)'], [40 * NS * s.years, 'sprouts, deaths and seed by species, every year (plain arrays)'], [4 * (NS + 1) * (s.years + 1), 'cover history, copied']);
-  return { arrays: out, plants };
+  // (and its work a year: WORK_LIMITS.succession: each patch for each species, and for each pair of them (a species' seedlings
+  // look at the others' records in their sites; measured), eight a plant alive, and each flying species' seed rain transforms)
+  const perYear = NP * (NS + 16 + NS * NS / 8) + 8 * plants + (flying.length ? flying.length * 4 * M * M * Math.log2(M) : 0);
+  return { arrays: out, plants, work: { perYear, NP, NS } };
 }
 const round = x => +(+x).toPrecision(4);
 
@@ -115,6 +118,7 @@ const succession = {
     // what the node may come out with (the plants alive at one year, fifteen numbers each) and what the model holds while it
     // runs (and the stand's trees, plain objects of some twenty values each), before it is made
     const standN = stand?.pointCount ?? 0, plan = successionArrays(f, s, species, standN);
+    plannedWork(ctx.limits, 'succession', s.years * plan.work.perYear, { where: 'succession', product: `patch steps (${s.years} years of ${plan.work.NP} patches and ${plan.work.NS} species, up to ${plan.plants} plants)`, ask: 'Fewer years or species, a larger dx, or a smaller field' });
     if (s.output === 'plants') plannedFits(ctx.limits, { points: plan.plants, values: 15 * plan.plants }, `succession (up to ${plan.plants} plants alive at once)`);
     for (const [v, what] of plan.arrays) ctx.reserve(v, `succession's ${what}`);
     ctx.reserve(20 * standN, "the stand's trees");

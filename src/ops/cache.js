@@ -4,6 +4,7 @@
 import { join } from 'node:path';
 import { createCacheWriter } from '../cache/writer.js';
 import { opOutDir } from '../project/outdir.js';
+import { nodeMemory } from '../geo/limits.js';
 
 const cacheOp = {
   name: 'cache', version: 1, category: 'export', sideEffect: true,
@@ -37,8 +38,10 @@ const cacheOp = {
       const lo = [Infinity, Infinity, Infinity], hi = [-Infinity, -Infinity, -Infinity];
       for (let k = 0; k < count; k++) { const a = frameP(k); for (let i = 0; i < n; i++) for (let c = 0; c < 3; c++) { lo[c] = Math.min(lo[c], a[i * 3 + c]); hi[c] = Math.max(hi[c], a[i * 3 + c]); } }
       const w = createCacheWriter(dir, { root, kind: 'points', fps, box: [lo, hi.map((h, c) => Math.max(h, lo[c] + 1e-6))], framesPerChunk: s.framesPerChunk });
+      // (a frame's velocities each, on the node's account: all of them together are the size of the input's frames)
+      const mem = ctx.alloc ? ctx : nodeMemory(ctx.limits, 'cache');
       for (let k = 0; k < count; k++) {
-        const a = frameP(k), b = frameP(Math.min(k + 1, count - 1)), v = new Float32Array(n * 3);
+        const a = frameP(k), b = frameP(Math.min(k + 1, count - 1)), v = mem.alloc(Float32Array, n * 3, "a frame's velocities");
         if (count > 1) for (let i = 0; i < n * 3; i++) v[i] = (b[i] - a[i]) * fps * (k + 1 < count ? 1 : 0);
         w.add({ P: a, v });
       }

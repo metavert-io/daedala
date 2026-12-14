@@ -1,7 +1,7 @@
 // Trees: growth by space colonisation, and the skeleton that turns a grown graph into sized branch curves.
 import { Geometry } from '../geo/geometry.js';
 import { codeHelpers } from './code.js';
-import { GEO_LIMITS, overLimit, plannedFits, workCounter } from '../geo/limits.js';
+import { GEO_LIMITS, nodeMemory, overLimit, plannedFits, plannedWork, workCounter } from '../geo/limits.js';
 
 // A hash grid of points for "nearest within a radius" queries.
 class PointGrid {
@@ -70,7 +70,9 @@ const colonize = {
     }
     // (each point's children, in one pass: parents come before their children, so each list is in order, its first the
     // lowest-numbered child)
-    const children = Array.from({ length: n0 }, () => []);
+    const cmem = ctx.alloc ? ctx : nodeMemory(ctx.limits, 'colonize');
+    cmem.reserve(2 * n0, "the starting graph's children (a list a point, one entry a child)");
+    const children = cmem.alloc(Array, n0, "the starting graph's children"); for (let i = 0; i < n0; i++) children[i] = [];
     for (let j = 0; j < n0; j++) if (parent[j] >= 0) children[parent[j]].push(j);
     for (let i = 0; i < n0; i++) {
       dir.push(parent[i] >= 0 ? norm([0, 1, 2].map(c => P[i][c] - P[parent[i]][c])) : [0, 1, 0]);
@@ -228,22 +230,27 @@ const treeskeleton = {
   example: "g.treeskeleton('wood_curves', grown, { baseRadius: 0.115, trunkNodes: 40, sag: 0.1 })",
   cook(ctx, [src], s) {
     if (!src.points.has('parent')) ctx.fail('missing_attribute', 'treeskeleton needs a parent attribute (from colonize).');
+    // (its smoothing, every pass over every node, before anything is made: WORK_LIMITS.treeskeleton)
+    plannedWork(ctx.limits, 'treeskeleton', s.smoothIterations * src.pointCount, { where: 'treeskeleton', product: `node moves (${s.smoothIterations} smoothing passes over ${src.pointCount} nodes)`, ask: 'Fewer smoothIterations, or a skeleton of fewer nodes' });
     const n = src.pointCount, pa = src.points.data('parent'), parent = Int32Array.from(pa, v => Math.round(v));
-    let P = Array.from({ length: n }, (_, i) => [src.P[i * 3], src.P[i * 3 + 1], src.P[i * 3 + 2]]);
+    // (its working arrays on the node's account: the points' places as lists of three numbers, and a smoothing pass's copy)
+    const mem = ctx.alloc ? ctx : nodeMemory(ctx.limits, 'treeskeleton');
+    mem.reserve(12 * n, "the points' places (three numbers each, and a smoothing pass's copy)");
+    let P = mem.alloc(Array, n, "the points' places"); for (let i = 0; i < n; i++) P[i] = [src.P[i * 3], src.P[i * 3 + 1], src.P[i * 3 + 2]];
     for (let i = 0; i < n; i++) if (parent[i] >= i) ctx.fail('setting_range', `Point ${i} has parent ${parent[i]}: parents must come before their children.`);
     let trunkNodes = s.trunkNodes;
     if (trunkNodes < 0) { trunkNodes = 0; if (src.points.has('age')) { const ag = src.points.data('age'); while (trunkNodes < n && ag[trunkNodes] === 0) trunkNodes++; } }
     const smooth = (a, b, x) => { const t = Math.min(Math.max((x - a) / (b - a), 0), 1); return t * t * (3 - 2 * t); };
     const lerp = (a, b, t) => a + (b - a) * t, dist = (a, b) => Math.hypot(a[0] - b[0], a[1] - b[1], a[2] - b[2]);
     // the pipe model from the tips down: r_parent^e = sum r_child^e (plus a little per segment); e solved for the trunk's girth
-    const area = new Float64Array(n), nchild = new Int32Array(n);
+    const area = mem.alloc(Float64Array, n, "the pipe model's areas"), nchild = new Int32Array(n);
     for (let i = n - 1; i >= 0; i--) {
       if (nchild[i] === 0) area[i] = 1;
       area[i] += s.segmentGain;
       if (parent[i] >= 0) { area[parent[i]] += area[i]; nchild[parent[i]] += 1; }
     }
     const e = Math.min(Math.max(Math.log(area[0]) / Math.log(s.baseRadius / s.tipRadius), s.minExponent), s.maxExponent);
-    const r0 = s.tipRadius * area[0] ** (1 / e), fix = s.baseRadius / r0, rad = new Float64Array(n);
+    const r0 = s.tipRadius * area[0] ** (1 / e), fix = s.baseRadius / r0, rad = mem.alloc(Float64Array, n, 'the radii');
     for (let i = 0; i < n; i++) { const r = s.tipRadius * area[i] ** (1 / e); rad[i] = r * (1 + (fix - 1) * (r - s.tipRadius) / (r0 - s.tipRadius || 1)); }
     for (let i = 0; i < n; i++) { const h = P[i][1] - P[0][1]; rad[i] *= 1 + s.rootFlare * Math.exp(-h / s.flareHeight) * (rad[i] / rad[0]); }   // the foot flares
     // main child = the thickest; the branch curve continues through it
@@ -258,7 +265,7 @@ const treeskeleton = {
       }
       P = Q;
     }
-    const path = new Float64Array(n), order = new Int32Array(n);
+    const path = mem.alloc(Float64Array, n, 'the path lengths'), order = new Int32Array(n);
     for (let i = 1; i < n; i++) { const p = parent[i]; if (p < 0) continue; path[i] = path[p] + dist(P[i], P[p]); order[i] = order[p] + (mainc[p] === i ? 0 : 1); }
     if (s.sag > 0) for (let i = trunkNodes; i < n; i++) { const t = Math.min(Math.max(1 - rad[i] / s.sagRadius, 0), 1); P[i][1] -= s.sag * t * t; }
 

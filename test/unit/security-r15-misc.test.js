@@ -179,7 +179,7 @@ test("export's folder is made where its check put it: a link come onto the path 
 });
 
 test('every folder made for a project\'s or an op\'s files goes through makeFolder: no mkdirSync left in their writers', () => {
-  for (const f of ['src/graph/cook.js', 'src/ops/export.js', 'src/project/cacheindex.js', 'src/project/log.js', 'src/project/outputs.js', 'src/tracks/writer.js']) {
+  for (const f of ['src/graph/cook.js', 'src/ops/export.js', 'src/ops/machine.js', 'src/project/cacheindex.js', 'src/project/log.js', 'src/project/outputs.js', 'src/tracks/writer.js']) {
     const code = codeOf(readFileSync(join(ROOT, f), 'utf8'));
     assert.equal(/\bmkdirSync\b/.test(code), false, `${f} makes a folder with mkdirSync`);
     assert.ok(/\bmakeFolder\(/.test(code), `${f} makes its folder with makeFolder`);

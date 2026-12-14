@@ -127,7 +127,7 @@ const crag = {
         }
       }
       let chunks = 0, tris0 = T.length;
-      const M = C + 3, val = new Float32Array(M * M * M), vid = new Int32Array(M * M * M);
+      const M = C + 3, val = mem.alloc(Float32Array, M * M * M, "a chunk's samples"), vid = mem.alloc(Int32Array, M * M * M, "a chunk's samples' points");
       for (const [cx, cy, cz] of keys.values()) {
         // (the base surface must cross the chunk)
         const ox = cx * size - dx, oy = cy * size - dx, oz = cz * size - dx;
@@ -205,7 +205,7 @@ const crag = {
       const mx = sum[v * 3] / cnt[v] - Pn[v * 3], my = sum[v * 3 + 1] / cnt[v] - Pn[v * 3 + 1], mz = sum[v * 3 + 2] / cnt[v] - Pn[v * 3 + 2], el = elen[v] / cnt[v] || 1;
       edge[v] = smooth(0.06, 0.32, -(mx * Nn[v * 3] + my * Nn[v * 3 + 1] + mz * Nn[v * 3 + 2]) / el);
     }
-    const pick = a => { const o = new Float32Array(np); for (let v = 0; v < np0; v++) if (used[v] >= 0) o[used[v]] = a[v]; return o; };
+    const pick = a => { const o = mem.alloc(Float32Array, np, "the points' kept values"); for (let v = 0; v < np0; v++) if (used[v] >= 0) o[used[v]] = a[v]; return o; };
     // ---- the drips: icicle sites under roofs (facing down) where the rock is wet, and on ice lips, on the finest level
     const drips = [], taken = new Set(), dg = s.drips;
     const lod0 = mem.alloc(Uint8Array, np, 'the finest level\'s points'); for (let t = 0; t < Tn.length / 3; t++) if (primLod[t] === 0) { lod0[Tn[t * 3]] = 1; lod0[Tn[t * 3 + 1]] = 1; lod0[Tn[t * 3 + 2]] = 1; }

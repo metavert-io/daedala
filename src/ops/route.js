@@ -39,12 +39,14 @@ const route = {
     if (!F) ctx.fail('missing_layer', `The input has no height field with a '${s.layer}' layer.`);
     const layers = {};
     for (const role of LAYERS) { const name = s.layers[role] ?? role; if (F.layers.has(name)) layers[role] = F.layer(name); else if (s.layers[role]) ctx.fail('missing_layer', `The height field has no layer '${name}' (for ${role}).`, { hint: `Layers: ${[...F.layers.keys()].join(', ')}` }); }
-    const G = makeGround({ nx: F.dims[0], nz: F.dims[1], dx: F.dx, origin: [F.origin[0] + F.dx / 2, F.origin[2] + F.dx / 2], height: F.layer(s.layer), layers });
+    // (the ground's grids, a few a cell of the field, made on the node's account: solvers/route.js makeGround)
+    const mem = ctx.alloc ? ctx : nodeMemory(ctx.limits, 'route');
+    const G = makeGround({ nx: F.dims[0], nz: F.dims[1], dx: F.dx, origin: [F.origin[0] + F.dx / 2, F.origin[2] + F.dx / 2], height: F.layer(s.layer), layers, mem });
     const o = { waypoints: [s.start, ...s.via, s.summit] };
     for (const k of Object.keys(DEFAULTS)) if (s[k] !== undefined) o[k] = s[k];
     // (its searches held to a work budget, and its line and samples, one every step metres of the way through every
     // waypoint, counted against the node's account before they are made: solvers/route.js planRoute)
-    o.limits = ctx.limits; o.mem = ctx.alloc ? ctx : nodeMemory(ctx.limits, 'route');
+    o.limits = ctx.limits; o.mem = mem;
     const plan = planRoute(G, o);
     if (!plan.ok) ctx.fail('no_route', `No way from waypoint ${plan.failedLeg} (${plan.from.join(', ')}) to the next (${plan.to.join(', ')}): open crevasses, seracs or the cornice close it off.`, { hint: 'Move the waypoint, give the crevasse a snowbridge (bridge layer), or widen margin.' });
     plan.step = o.step ?? DEFAULTS.step;

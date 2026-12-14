@@ -4,7 +4,7 @@
 import { Geometry } from '../geo/geometry.js';
 import { pickField, sampler } from './code.js';
 import { createLightning, strikeDistance } from '../solvers/lightning.js';
-import { GEO_LIMITS, plannedFits, workCounter } from '../geo/limits.js';
+import { GEO_LIMITS, nodeMemory, plannedFits, workCounter } from '../geo/limits.js';
 
 // What one bolt holds while it is solved, buffer by buffer, in values (src/solvers/lightning.js createLightning and its
 // grower, for a lattice of nx x ny x nz sites): the potential (Float64) and kind (a byte) of every site and the ground per
@@ -87,7 +87,7 @@ const lightning = {
     }
 
     const P = [], width = [], main = [], order = [], parent = [], branch = [], time = [], bolt = [], polys = [], pMain = [], pOrder = [], pBolt = [];
-    const strikes = [], struck = new Array(objects ? objects.pointCount : 0).fill(0);
+    const strikes = [], struck = (ctx.alloc ? ctx : nodeMemory(ctx.limits, 'lightning')).alloc(Array, objects ? objects.pointCount : 0, "the objects' strikes").fill(0);
     let first = null, branches = 0;
     // (each bolt's points, ten numbers each, at most what the node may still have: the solver stops before one more is made)
     const L = ctx.limits ?? GEO_LIMITS, most = Math.min(L.points, Math.floor(L.values / 10));

@@ -8,6 +8,7 @@
 // holds, for the node's account (`mem`: ctx, or a nodeMemory): the grid it returns, and the meshes' ray tree (meshTreeWords).
 import { meshQuery } from '../geo/query.js';
 import { sampler as fieldSampler } from './code.js';
+import { nodeMemory } from '../geo/limits.js';
 
 // the triangles a geometry's closed polygons make (what triangulate() and meshQuery() make of them), counted without making them
 export const meshTriangles = g => { let n = 0; for (let p = 0; p < g.primCount; p++) if (g.primClosed[p]) n += Math.max(0, g.primStart[p + 1] - g.primStart[p] - 2); return n; };
@@ -19,7 +20,8 @@ export const meshTreeWords = nt => 49 * nt + 32;
 // obstacles: a Geometry (closed polygons and/or a height field with a height layer, and/or a volume field with an sdf layer)
 // -> Float32Array (1 solid, 0 free) per cell, i + nx (j + ny k). work, mem: optional (see above)
 export function solidCells(obstacles, { dims, min, dx, sdf = null, work = null, mem = null }) {
-  const [NX, NY, NZ] = dims, NC = NX * NY * NZ, solid = mem ? mem.alloc(Float32Array, NC, 'the solid cells') : new Float32Array(NC);
+  // (a caller with no account counts the grid on one of its own)
+  const [NX, NY, NZ] = dims, NC = NX * NY * NZ, solid = (mem ?? nodeMemory(undefined, 'obstacles')).alloc(Float32Array, NC, 'the solid cells');
   if (!obstacles && !sdf) return solid;
   const cell = (i, j, k) => [min[0] + (i + 0.5) * dx, min[1] + (j + 0.5) * dx, min[2] + (k + 0.5) * dx];
   const hf = obstacles ? [...obstacles.fields.values()].find(f => f.kind === 'height' && f.layers.has('height')) : null;
@@ -54,15 +56,17 @@ export function sdfFromSolid(solid, [NX, NY, NZ], dx) {
     for (let c = 0; c < N; c++) d[c] = (solid[c] > 0.5) === inside ? BIG : 0;
     const nb = []; for (let a = -1; a <= 1; a++) for (let b = -1; b <= 1; b++) for (let e = -1; e <= 1; e++) { const m = Math.abs(a) + Math.abs(b) + Math.abs(e); if (m) nb.push([a, b, e, m === 1 ? 3 : m === 2 ? 4 : 5]); }
     const fwd = nb.filter(([a, b, e]) => e < 0 || (e === 0 && (b < 0 || (b === 0 && a < 0)))), bwd = nb.filter(n => !fwd.includes(n));
-    const pass = (list, order) => {
-      for (const k of order(NZ)) for (const j of order(NY)) for (const i of order(NX)) {
+    // (back: the cells the other way round, last first)
+    const at = (q, n, back) => (back ? n - 1 - q : q);
+    const pass = (list, back) => {
+      for (let kq = 0; kq < NZ; kq++) for (let jq = 0; jq < NY; jq++) for (let iq = 0; iq < NX; iq++) {
+        const k = at(kq, NZ, back), j = at(jq, NY, back), i = at(iq, NX, back);
         const c = i + NX * (j + NY * k); let v = d[c]; if (!v) continue;
         for (const [a, b, e, w] of list) { const ii = i + a, jj = j + b, kk = k + e; if (ii < 0 || jj < 0 || kk < 0 || ii >= NX || jj >= NY || kk >= NZ) continue; const u = d[ii + NX * (jj + NY * kk)] + w; if (u < v) v = u; }
         d[c] = v;
       }
     };
-    const up = n => Array.from({ length: n }, (_, q) => q), down = n => Array.from({ length: n }, (_, q) => n - 1 - q);
-    pass(fwd, up); pass(bwd, down);
+    pass(fwd, false); pass(bwd, true);
     return d;
   };
   const out = dist(false), inn = dist(true), sd = new Float32Array(N);

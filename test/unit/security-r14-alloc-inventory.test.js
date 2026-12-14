@@ -2,13 +2,25 @@
 // texture), held against the list below, file by file and kind by kind (alloc-sites.js finds them by reading the code). An
 // op's settings can come from a caller it does not trust, so what it allocates is counted before it is made: its output
 // with plannedFits, its own typed arrays with ctx.alloc, what a solver or the GPU will allocate with ctx.reserve
-// (geo/limits.js). A raw allocation is safe when what sizes it is held already: counts checked above it, an input's own
-// size (an input is a node's output, held to the limits), a fixed size, or a browser page's own data.
+// (geo/limits.js). A raw allocation is safe when what sizes it is held already: counts checked above it, a fixed size, or a
+// browser page's own data.
 //
 // So a new raw allocation anywhere in these folders fails this test until someone has looked at it: count it first, or,
 // when what sizes it is already held, raise its count here and say why. The counts are exact, so one removed is taken off
 // the list too. A file whose why ends "not yet counted: see NOT_YET_COUNTED" holds allocations a setting or an input can
 // make large before anything counts them; NOT_YET_COUNTED says which, and the file comes off it once they are counted.
+//
+// In src/ops a why alone is not enough: the scan reads what sizes each raw allocation (alloc-sites.js sizeOf), and one may
+// stay raw only if it is fixed in size (constant arguments) or part of the op's output as it is made (an argument of an
+// output call, or assigned to a name its function passes whole to one: plannedFits and the cook's checkGeometry hold the
+// output to the node's limits). An array an op works in, sized by its input or its settings (a copy, a query, scratch,
+// flags, a map, a buffer shared with worker threads, a copy for the GPU), goes through ctx.alloc, or is counted with
+// ctx.reserve before it is made: that is the one kind of raw site an entry lists by hand there, as `reserved: n`, in a
+// file that calls ctx.reserve (or a helper module whose why names the op, ops/<name>.js, that reserves them for it), its
+// why saying what that reserve counts. "Sized by its input" is no reason: an input is
+// held to the node's limits, but an op that holds several copies of it beside its output can hold far more than it may
+// return (occlusion, before it counted them: its queries, results and every occluder's tree, and shared copies of them,
+// some 2 GB).
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { existsSync } from 'node:fs';
@@ -18,62 +30,60 @@ import { COUNTED, RAW, byFile, codeOf, scan, sitesIn } from './alloc-sites.js';
 
 const ROOT = fileURLToPath(new URL('../..', import.meta.url));
 
-const INPUT = "sized by its input (points, prims, vertices or cells, a few numbers each, or a copy of an input's arrays), which is a node's output already held to the limits";
 const PAGE = who => `a browser page's module (${who}); no op makes it: sized by the page's own data`;
 const NOT_YET = 'not yet counted: see NOT_YET_COUNTED';
 
-// file -> { why, <kind>: count } (kinds: alloc-sites.js RAW)
+// file -> { why, <kind>: count, reserved: count } (kinds: alloc-sites.js RAW; reserved: in src/ops, the raw sites neither
+// fixed in size nor part of the output that the op counts with ctx.reserve before making them)
 const ALLOWED = {
   // ------------------------------------------------------------------ ops: counted first, an input's size, or fixed
-  'src/ops/bake.js': { why: "the sheet's weights are part of the W x H x channels plannedFits holds first; the triangle list, cell selections, cell map and normals are the input's triangles and points; one empty array; the sheet's field and its layers are its W x H cells, held by that plannedFits", typed: 6, from: 1, layer: 3 },
-  'src/ops/boids.js': { why: "the column's 1 m slices, after plannedFits for them (the boids' own arrays go through ctx.alloc, the solver's through ctx.reserve)", typed: 1 },
-  'src/ops/cables.js': { why: "the nodes (at most GEO_LIMITS.builder) and the frames, all held by plannedFits and ctx.reserve (the frames twice, the nodes' plain arrays and copies, the solver's own: cablesBuffers) before any is made", typed: 2, from: 10 },
-  'src/ops/cache.js': { why: "one frame's velocities at a time: the input's points x 3", typed: 1 },
+  'src/ops/bake.js': { why: "an empty input's placeholder; the sheet's field and its layers, its W x H cells held by the plannedFits for its texels and channels first (the triangle list, the normals in view space, the cell map, a cell's triangles and weights through ctx.alloc)", typed: 1, layer: 3 },
+  'src/ops/cables.js': { why: "the output's places, velocities, pins, frames joined and times, after plannedFits for the nodes (at most GEO_LIMITS.builder) and frames; reserved: the nodes' masses, inverse masses and the copies handed to the solver (6 values a node, 3 a link), and each frame recorded, counted with ctx.reserve with the frames joined and the solver's own (cablesBuffers) before any is made", typed: 2, from: 10, reserved: 7 },
   'src/ops/campfire.js': { why: 'the live segments: CAMPFIRE_LIMITS holds the fuel to 256 pieces of at most 16 segments (4,096 points, 9 values each)', from: 3 },
-  'src/ops/caustics.js': { why: "the surface's copy for the GPU and three layers a depth, after plannedFits (3 x res^2 x depths, at most 64 depths) and ctx.reserve for every buffer of the solver, the arrays three.js keeps of them and both read-backs (causticsMemory); the result field's res x res cells, held by that plannedFits", typed: 3, from: 1, layer: 1 },
+  'src/ops/caustics.js': { why: "three layers a depth, after plannedFits (3 x res^2 x depths, at most 64 depths); the result field's res x res cells, held by that plannedFits; reserved: the surface's copy for the GPU, with every buffer of the solver, the arrays three.js keeps of them and both read-backs (causticsMemory)", typed: 3, from: 1, layer: 1, reserved: 1 },
   'src/ops/cloth.js': { why: "the frames and their joined copy after ctx.reserve, and their times after plannedFits (the solver's own arrays and a step's are reserved first: clothArrays; the pin flags through ctx.alloc)", typed: 1, from: 2 },
   'src/ops/code.js': { why: 'fixed: a one-number Float64Array and its Uint32 view (for hashing), and an empty array for an input with no points', typed: 3 },
   'src/ops/combustion.js': { why: "the volume's field, its cells held by plannedFits after the 8e6-cell cap (its arrays, the ground and the burning summed a layer through ctx.alloc; the solver's buffers, the profiles' tops and a profile read back through ctx.reserve)", layer: 1 },
-  'src/ops/crag.js': { why: "the chunk grids, (chunk + 3)^3 with chunk at most 128; the output's arrays (the points' places, normals, edge and attributes, the triangles' corners, starts, flags and attributes), its points and triangles held by plannedFits as each triangle is kept; the plain arrays they are made from go through ctx.reserve as they grow, its working arrays through ctx.alloc", typed: 8, from: 4 },
+  'src/ops/crag.js': { why: "the output's arrays (the points' places, normals, edge and attributes, the triangles' corners, starts, flags and attributes), its points and triangles held by plannedFits as each triangle is kept; the plain arrays they are made from go through ctx.reserve as they grow, its working arrays (a level's chunk grids, (chunk + 3)^3 with chunk at most 128, the points' kept values) through ctx.alloc", typed: 5, from: 4 },
   'src/ops/creature.js': { why: "one body from buildCreature: fixed by its DETAIL tables (at most 84 rings x 44 sides) and shape numbers within 1000", typed: 1, from: 1 },
-  'src/ops/curves.js': { why: "each curve's stations and polyline, and P, after plannedFits for every curve's points and values so far", typed: 1, array: 2 },
-  'src/ops/desert.js': { why: "copies of a PlantMesh held to GEO_LIMITS.builder points and GEO_LIMITS.prims triangles as it grows, and desertscatter's plants, at most DESERT_SCATTER_LIMITS.plants (checked as each is placed)", typed: 5, from: 3 },
-  'src/ops/fields.js': { why: `heightfield's layers and field, and sample's points, after plannedFits for them; fieldnoise's layer one a cell of the input field; fieldwrangle's x and z, one a cell of the input field, and its written layers, after plannedFits for the field's layers (the copies of the layers it reads after ctx.reserve)`, typed: 4, layer: 3 },
-  'src/ops/fracture.js': { why: "the pieces grow into typed arrays (grown, doubling) held to the node's points and prims as each piece is added, and to the fracture's work; seedGrid's arrays through ctx.alloc (new T(k) is its default for a caller with none); the rest are one part's points, prims, polygons or cut loops: an input's own size", typed: 6, dynamic: 3, from: 6, array: 1 },
+  'src/ops/curves.js': { why: "each curve's polyline and P, after plannedFits for every curve's points and values so far (its stations through ctx.alloc)", typed: 1, array: 1 },
+  'src/ops/desert.js': { why: "copies of a PlantMesh held to GEO_LIMITS.builder points and GEO_LIMITS.prims triangles as it grows, and desertscatter's plants' places, at most DESERT_SCATTER_LIMITS.plants (checked as each is placed; their attributes through ctx.alloc)", typed: 4, from: 3 },
+  'src/ops/fields.js': { why: "heightfield's layers and field, and sample's points, after plannedFits for them; fieldnoise's and fieldwrangle's new layers, after plannedFits for the field's layers (fieldwrangle's cell places through ctx.alloc, its copies of the layers it reads through ctx.reserve)", typed: 2, layer: 3 },
+  'src/ops/fracture.js': { why: "the output's topology, and a part's points for its ray tree, held to the node's limits as each piece is added and to the fracture's work; reserved: the pieces' typed arrays as they grow (grown: what each doubling adds, counted on the node's account first) and one call's working arrays at a time (scratchOf: a cut's loops and ear clipping, a part's weld, the most one call has made counted as each is made); the parts' arrays and seedGrid's through ctx.alloc", typed: 1, dynamic: 3, from: 2, reserved: 2 },
   'src/ops/generate.js': { why: "a copy of the P the node's own code returned (a function only a scene script gives)", from: 1 },
-  'src/ops/hydrology.js': { why: "the rivers' and lakes' points and prims after plannedFits (the reaches counted before they are traced) and ctx.reserve for their plain arrays; the receivers and area copies after ctx.reserve", from: 12 },
-  'src/ops/impostor.js': { why: "the used flags (the input's points), the unshared corners (its triangles' corners) and the map texture (the second input's atlas cells x 4); the baked atlas is held by plannedFits; the atlas's field and its ten layers, held by that plannedFits", typed: 7, texture: 1, layer: 2 },
-  'src/ops/leaf.js': { why: 'sized by a Shape held to GEO_LIMITS.builder points and GEO_LIMITS.prims quads as it grows', typed: 8, from: 2 },
-  'src/ops/lightning.js': { why: "the result's arrays after plannedFits and ctx.reserve for its points, polylines and attributes; the struck counter, one a point of the second input", from: 11, array: 1 },
-  'src/ops/liquid.js': { why: "the grid's layers, a measure's densities, the columns and the particles of the result and of each cache frame, after the 16e6-cell cap, plannedFits (the grid's six layers, the particles, whitewater) and ctx.reserve for the solver's buffers, read-backs and cache frames (liquidMemory); a body's and the obstacles' arrays are an input's own, a box 24 numbers; the result's grid field, its six layers counted by plannedFits", typed: 23, from: 3, layer: 1 },
-  'src/ops/load.js': { why: "every size is the model file's own count, held before anything is made to GLTF_LIMITS (bytes, one accessor, all accessors, points x numbers a point, triangles); mul is 16 numbers", typed: 17, dynamic: 3, array: 1, buffer: 2 },
+  'src/ops/hydrology.js': { why: "the rivers' and lakes' points and prims after plannedFits (the reaches counted before they are traced) and ctx.reserve for their plain arrays; reserved: the receivers' directions and the area copied for channelStats (ctx.reserve, a quarter value and a value a cell)", from: 12, reserved: 2 },
+  'src/ops/impostor.js': { why: "the map's texels for its texture; the atlas's field and its ten layers, held by the plannedFits for the baked atlas; reserved: the map's texels and its texture on the GPU, counted before the GPU is asked for (the used flags and the unshared corners through ctx.alloc, their copies on the GPU through ctx.reserve)", typed: 1, texture: 1, layer: 2, reserved: 2 },
+  'src/ops/leaf.js': { why: 'the output of a Shape held to GEO_LIMITS.builder points and GEO_LIMITS.prims quads as it grows (the coverage check\'s triangles through ctx.alloc)', typed: 6, from: 2 },
+  'src/ops/lightning.js': { why: "the result's arrays after plannedFits and ctx.reserve for its points, polylines and attributes (the objects' strikes, one a point of the second input, through ctx.alloc)", from: 11 },
+  'src/ops/liquid.js': { why: "the grid's layers, the particles and whitewater of the result after plannedFits (the grid's six layers, the particles, whitewater); a box 24 numbers; reserved: a measure's densities and the run-up's columns (once, before the run), each cache frame's particles, surface and whitewater and the result's grid layers (liquidMemory, before the GPU is asked for), the bodies' parts and points about their centres, and the obstacles' triangles and points for the bodies' world (each reserved before it is made)", typed: 23, from: 3, layer: 1, reserved: 20 },
+  'src/ops/load.js': { why: "the output's float copies, attributes and topology, the model file's own counts held to GLTF_LIMITS first; mul is 16 numbers; reserved: the model file and its buffer files as they are read (kept whole, or a megabyte at a time for the cache key), counted with ctx.reserve before each is made (the accessors' numbers, the placed and joined copies and the weld's arrays through ctx.alloc)", typed: 6, array: 1, buffer: 2, reserved: 2 },
   'src/ops/index.js': { why: "fixed: one entry an edition of Daedala (LATEST_EDITION), for an op's description", array: 1 },
   'src/ops/medium.js': { why: 'fixed: three lookup layers of 256 x 3; the lookup\'s field fixed at 256 x 3', from: 1, layer: 1 },
-  'src/ops/modify.js': { why: `merge's attributes and topology after plannedFits for every input's points, prims, vertices, values and characters; noise, normal, blast, subset and smooth are ${INPUT}; blast's and subset's copies of the input's points, vertices and prims kept (at most the input's own)`, typed: 13, dynamic: 1, from: 4, array: 2, select: 3 },
-  'src/ops/moss.js': { why: 'copies of plain arrays held to GEO_LIMITS.builder as each piece is added and before shoots are laid out; the leaf and wave tables are fixed', typed: 2, from: 5, array: 3 },
+  'src/ops/modify.js': { why: "merge's attributes and topology after plannedFits for every input's points, prims, vertices, values and characters; subset's topology and its copies of the points, vertices and prims kept (at most the input's own; noise's displacements, normal's normals, blast's flags, subset's numbers and lists, smooth's neighbours and places through ctx.alloc and ctx.reserve)", typed: 3, dynamic: 1, from: 3, array: 1, select: 3 },
+  'src/ops/moss.js': { why: 'copies of plain arrays held to GEO_LIMITS.builder as each piece is added and before shoots are laid out; the leaf tables fixed', typed: 2, from: 5, array: 2 },
   'src/ops/pattern.js': { why: "the atlas field of the pattern's W x W texels (its two layers the solver's read-back, reserved first)", layer: 1 },
-  'src/ops/obstacles.js': { why: "the solid grid of a caller that gives no account (smoke gives its own, ctx.alloc), and sdfFromSolid's distances and index lists, one value a cell of the caller's grid, after its cell cap and plannedFits; the meshes' ray tree goes through the account's reserve when one is given", typed: 3, array: 2 },
-  'src/ops/occlusion.js': { why: "the ray trees' triangles (meshTree: nine numbers a triangle) and a height field's points and topology (fieldTriangles, triGeo), each tree's kept arrays and the largest one's building reserved by the op first (snow's and rime's are counted by their ops); the shared copies of the trees, queries and results (SharedArrayBuffers and views on them: the op reserves them, whether or not threads take the job, before measureAll makes them; each worker thread takes views, nothing copied); the worker list at most the thread count, the job counter 4 bytes (the normals, queries, results and the share of sky seen through ctx.alloc)", typed: 5, dynamic: 1, from: 2, array: 1, buffer: 3 },
-  'src/ops/rigid.js': { why: "the connected parts, the pieces' local points, the colliders' points and corners and the frames after ctx.reserve, and the frames' times after plannedFits (the glue map and the glued bodies through ctx.alloc)", typed: 4, from: 5 },
+  'src/ops/obstacles.js': { why: "reserved: sdfFromSolid's two distance passes and the distances it returns, three values a cell, reserved by its caller (ops/liquid.js: 3 x cells) before it is called (the solid grid through the caller's account, or one of its own; the meshes' ray tree through the account's reserve when one is given)", typed: 2, reserved: 2 },
+  'src/ops/occlusion.js': { why: "a height field's topology for its ray tree (triGeo) and the job counter (4 bytes); reserved: the ray trees' triangles (meshTree, nine numbers a triangle) and a height field's points (fieldTriangles), counted with each tree's kept arrays and the largest one's building before any is made (snow's and rime's by their ops), and the shared copies of the trees, queries and results and the view on the results (SharedArrayBuffers: measureAll reserves them, whether or not threads take the job, before it makes them; each worker thread takes views, nothing copied); the normals, queries, results and the share of sky seen through ctx.alloc", typed: 5, dynamic: 1, from: 2, buffer: 3, reserved: 6 },
+  'src/ops/rigid.js': { why: "the frames' times after plannedFits; reserved: the connected parts, the pieces' points about their centres, the colliders' points and corners and the frames recorded, counted with ctx.reserve before any is made (the glue map and the glued bodies through ctx.alloc)", typed: 4, from: 5, reserved: 7 },
   'src/ops/rope.js': { why: "the output (15 values a node, one a line) after plannedFits for the nodes and lines ropeNodes works out before the rope is made, and ctx.reserve for the rope's own (ropeMemory)", typed: 7, from: 4 },
   'src/ops/sdf.js': { why: "the volume's field, its cells held by plannedFits before it is made", layer: 1 },
   'src/ops/settle.js': { why: "an empty topology; the kept candidates' P, orient, scale and moves: the candidate points, a few numbers each; the kept candidates' points (at most the candidates)", typed: 2, from: 7, select: 1 },
-  'src/ops/sim.js': { why: "fill's points, velocities and material after plannedFits; mpm's frames, read-backs and times after plannedFits and ctx.reserve (with the solver's buffers, both copies: mpmBuffers)", typed: 7, from: 2 },
+  'src/ops/sim.js': { why: "fill's points, velocities and material, and mpm's output, after plannedFits; reserved: mpm's frames and the views on its read-backs, counted with ctx.reserve with the solver's buffers, both copies (mpmBuffers), before any is made", typed: 7, from: 2, reserved: 4 },
   'src/ops/smoke.js': { why: "the deposit layer's copy, which smokeBuffers reserves (the deposit's copy) before the solver is made; the result's field, its cells counted by plannedFits (8 to 9 x cells); the sources, faces, scalars, starting velocity, result layers and vorticity go through ctx.alloc, the probes' record and series through ctx.reserve and ctx.alloc", from: 1, layer: 1 },
-  'src/ops/snow.js': { why: "the wind's ground (at most 3e6 under the 24e6-cell cap); the rest one value a cell of the input field, after plannedFits ((layers + adds) x cells)", typed: 5, from: 11 },
-  'src/ops/sources.js': { why: 'grid, box, sphere and line after plannedFits for what they make; points copies its own settings (at most SETTING_LIMITS.entries)', typed: 8, array: 1 },
-  'src/ops/strands.js': { why: "the output points, strand ids and polylines after plannedFits; dirs, lengths, roots and the ground's copy an input's size; the tips' read-back a vec4 a frame", typed: 5, from: 2, array: 1 },
-  'src/ops/streambed.js': { why: `${INPUT} (the flow and ground fields' cells, the solids' points and prims, the curve's points); the gravel at most its setting's 2,000,000 points; the ground field's 17 added layers, one a cell each, after plannedFits for the field's layers`, typed: 8, from: 9, layer: 17 },
-  'src/ops/streampower.js': { why: "channelStats' receivers, donor counts and longest paths, after ctx.reserve in the op that calls it (streampower, hydrology)", typed: 3 },
+  'src/ops/snow.js': { why: "the field's layers, one value a cell, after plannedFits ((layers + adds) x cells); reserved: the arrays handed to the solvers, which copy them (the wind's ground, a value a column of its box, at most 3e6 under the 24e6-cell cap, and the snow at the start), counted with ctx.reserve with the solvers' buffers before the GPU is asked for", typed: 5, from: 11, reserved: 3 },
+  'src/ops/sources.js': { why: "grid, box, sphere and line after plannedFits for what they make; points copies its own settings (at most SETTING_LIMITS.entries; line's own points through ctx.alloc and ctx.reserve)", typed: 8 },
+  'src/ops/strands.js': { why: "the output points, strand ids and polylines after plannedFits; reserved: the ground's copy for the GPU (strandsBuffers) and a view on the tips' read-back, a vec4 a frame (the directions, lengths and roots' copy through ctx.alloc)", typed: 3, from: 1, array: 1, reserved: 2 },
+  'src/ops/streambed.js': { why: "the gravel's points and attributes, at most its setting's 2,000,000 points; the ground field's 17 added layers, one a cell each, after plannedFits for the field's layers (the flow's and the ground's working grids, the solids' pieces and the gravel's running density through ctx.alloc)", typed: 1, from: 5, layer: 17 },
+  'src/ops/streampower.js': { why: "reserved: channelStats' receivers, donor counts and longest paths, counted with ctx.reserve by the op that calls it (streampower; and ops/hydrology.js) before it is called", typed: 3, reserved: 3 },
   'src/ops/succession.js': { why: "the snags' and the plants' arrays, each after plannedFits for those points and values", typed: 2, from: 6 },
-  'src/ops/trees.js': { why: "colonize's output, held to the node's limits and GEO_LIMITS.builder as each node is added (plannedFits); children and treeskeleton are the input graph's points (curves at most twice them)", typed: 6, from: 13, array: 2 },
-  'src/ops/uv.js': { why: `${INPUT}: its vertices and points, two uv numbers an output point; the points of the unshared vertices (one a chart corner of the input's vertices), after plannedFits for them with every point attribute`, typed: 2, from: 1, select: 1 },
-  'src/ops/vat.js': { why: 'after ctx.reserve for the connected parts, the pieces, the points about their pivots and the polygon normals; the per-frame copy is one piece\'s points at a time; the texture\'s field (W x H, its layers through ctx.alloc)', typed: 1, from: 4, array: 1, layer: 1 },
+  'src/ops/trees.js': { why: "colonize's output, held to the node's limits and GEO_LIMITS.builder as each node is added (plannedFits); treeskeleton's graph and curves (curves at most twice the input graph's points; the starting graph's children, the skeleton's places, areas, radii and path lengths through ctx.alloc)", typed: 3, from: 13 },
+  'src/ops/uv.js': { why: "the unshared vertices' points (one a chart corner of the input's vertices) and their uvs, after plannedFits for them with every point attribute (the used flags through ctx.alloc)", typed: 1, from: 1, select: 1 },
+  'src/ops/vat.js': { why: "the texture's field (W x H, its layers through ctx.alloc); reserved: the connected parts' arrays, the polygon normals (a frame's at a time and the rest pose's), the pieces' points about their pivots and a piece's points about its centre in a frame (the largest piece's, once), counted with ctx.reserve before any is made", typed: 1, from: 4, layer: 1, reserved: 5 },
   'src/ops/water.js': { why: `the spill points' places, directions and attributes, after plannedFits for them (fourteen values a point, with the field's layers); a dry ground's water layer, one a cell, within the (layers + adds) x cells plannedFits holds; its arrays of one value a cell (bed, sources, held cells, sea weights, momenta, velocities, copies) go through ctx.alloc`, typed: 3, from: 1, layer: 1 },
   'src/ops/wind.js': { why: "the volume's field it writes (its cells counted with the box's buffers before anything is made)", layer: 1 },
-  'src/ops/weather-walls.js': { why: "one wall's wet, dirt and rust grids, three numbers a texel, reserved by the weather op for every wall (and held by its plannedFits, 10 values a texel) before the rivulets run", typed: 3 },
-  'src/ops/weather-worker.js': { why: 'a view on the 4-byte shared job counter', typed: 1 },
-  'src/ops/weather.js': { why: `a wall's wet texels sorted for its scale, the largest wall's reserved once; the shared counter 4 bytes, the worker list and the results' list at most the thread count and one a wall; the atlas field and its five layers, after plannedFits for the atlas as the shelves pack it (the openings' flags and the points' atlas places through ctx.alloc; the rivulets' grids, the copies each worker thread is sent, and the openings and edges found through ctx.reserve)`, from: 1, array: 2, buffer: 1, layer: 2 },
+  'src/ops/weather-walls.js': { why: "reserved: one wall's wet, dirt and rust grids, three numbers a texel, reserved by ops/weather.js for every wall (and held by its plannedFits, 10 values a texel) before the rivulets run", typed: 3, reserved: 3 },
+  'src/ops/weather-worker.js': { why: 'reserved: a view on the 4-byte shared job counter, reserved by ops/weather.js with the results before the rivulets run', typed: 1, reserved: 1 },
+  'src/ops/weather.js': { why: "the shared job counter, 4 bytes; the atlas field and its five layers, after plannedFits for the atlas as the shelves pack it; reserved: the rivulets' results (a list, one a wall) and a wall's wet texels sorted for its scale (the largest wall's, once), counted with ctx.reserve (the openings' flags and the points' atlas places through ctx.alloc; the rivulets' grids, the copies each worker thread is sent, the counter and the openings and edges found through ctx.reserve)", from: 1, array: 1, buffer: 1, layer: 2, reserved: 2 },
 
   // ------------------------------------------------------------------ solvers: their op counts or reserves them first
   'src/solvers/campfire.js': { why: 'held by CAMPFIRE_LIMITS: 4,096 segments, the pieces with what breaks off them, the records checked before they are kept; blackbodyTable and runCampfire are pages\' and tests\'', typed: 5, from: 5, array: 2 },
@@ -90,7 +100,7 @@ const ALLOWED = {
   'src/solvers/ocean.js': { why: "bake()'s two res x res textures: only pages call bake (no op does)", texture: 2 },
   'src/solvers/pattern.js': { why: "ops/pattern.js reserves meshNeighbours' arrays and createPattern's start, GPU pair and the arrays three.js keeps of it, neighbour copies and read-back first; the default start is for a page that gives none", typed: 5, from: 6, array: 1, gpu: 5 },
   'src/solvers/rigid.js': { why: 'from ops/rigid.js, the shrunk hulls are reserved first; the index list one a piece; a floater 27 samples a piece; ops/liquid.js adds at most 64 bodies', typed: 2, from: 4, array: 1 },
-  'src/solvers/route.js': { why: 'grids of the input height field (slope, gradients, surface, distances, costs, one search a leg)', typed: 13, from: 2 },
+  'src/solvers/route.js': { why: "from ops/route.js, the cells' costs and a leg's search (its costs, parents and cells done, one leg at a time) are reserved by planRoute on the op's account (o.mem) before the first is made; the ground's grids go through its alloc (makeGround's mem; a page's or a test's ground counts them on an account of its own)", typed: 4 },
   'src/solvers/sdf.js': { why: "the GPU copy of the distances it is given (an input's sdf layer, or liquid's obstacle grid, counted in liquidMemory)", gpu: 1 },
   'src/solvers/streampower.js': { why: 'ops/streampower.js reserves its copies, every GPU buffer and the array three.js keeps of it, and both read-backs (streampowerBuffers) before it makes one', typed: 14, from: 6, gpu: 17 },
   'src/solvers/tectonics.js': { why: 'ops/tectonics.js reserves its four layers and both warp lattices before it runs', typed: 6 },
@@ -112,31 +122,31 @@ const ALLOWED = {
   'src/ops/blades.js': { why: "the empty input's placeholder is fixed (the blades' points, attributes and quads go through ctx.alloc after plannedFits)", typed: 1 },
   'src/ops/build.js': { why: "the storeys' P, part, level, source and the footprints' carried prim attributes, after plannedFits for every footprint's points, prims, vertices and values so far", dynamic: 1, from: 4 },
   'src/ops/city.js': { why: "network, blocks, streets, traffic, centrality and economy build their networks counted as they grow (ctx.reserve: each node, edge and cell of the hash a segment covers), streets' streamlines, parcels' lots and the economy's sites, decades and flows the same, and their outputs after plannedFits; skeleton, roofs and buildings are linear in the input's polygons (inset's, parcels' and the footprints' outputs after plannedFits); traffic's cars (its 'cars' output) each counted as it is placed, with every junction's table, and centrality's searches before they start (ctx.reserve)", typed: 2, from: 18 },
-  'src/ops/conifer.js': { why: "conifer's arrays follow points counted as they grow (plannedFits); needles' cards are counted as each is made (ctx.reserve), and those kept held by plannedFits before their arrays; kids, fromTip and fuel are the input's points, the crown bands 24 a tree", typed: 7, from: 5 },
-  'src/ops/coral.js': { why: "polyps' arrays after plannedFits; lsystem's graph at most expand's 2e6 symbols; trunks and attraction points fixed (at most 17,600); latticed's one colony's; the colonies' merge after plannedFits holds them together, before each is kept", typed: 5, dynamic: 1, from: 11, array: 4 },
-  'src/ops/cornice.js': { why: "the crest flags are the input field's cells; the sections after plannedFits ((2 x stations + 6) x cells), the column scratch at most 4,200; each crest's sdf volume, its layer and its crack slots after plannedFits for its voxels, before any section is grown; the mesh's copies and topology after marchingTets (held to the node's limits as it is made) and plannedFits for every crest's points, triangles and numbers so far (and GEO_LIMITS.builder)", typed: 11, from: 6, layer: 2 },
+  'src/ops/conifer.js': { why: "conifer's arrays follow points counted as they grow (plannedFits); needles' cards are counted as each is made (ctx.reserve), and those kept and their fuel held by plannedFits before their arrays (the children, the distances from the tips and each tree's reach through ctx.alloc)", typed: 4, from: 4 },
+  'src/ops/coral.js': { why: "polyps' arrays after plannedFits; lsystem's graph at most expand's 2e6 symbols; attraction points fixed (at most 17,600); a colony's ages and colony numbers, and latticed's bridges, part of the colonies' merge that plannedFits holds before each is kept (the roots' places, latticed's branch map and polyps' order through ctx.alloc)", typed: 4, dynamic: 1, from: 11 },
+  'src/ops/cornice.js': { why: "the mesh's copies and topology after marchingTets (held to the node's limits as it is made) and plannedFits for every crest's points, triangles and numbers so far (and GEO_LIMITS.builder); reserved: each crest's sdf volume and its crack slots, one crest at a time, the largest crest's counted with ctx.reserve before the first is made (after plannedFits for its voxels); the crest points' groups and the sections' cells, sags, tops and distance fields through ctx.alloc, within four times the plannedFits for the sections ((2 x stations + 6) x cells)", typed: 4, from: 6, layer: 2, reserved: 3 },
   'src/ops/ecoscatter.js': { why: "the plants' arrays after plannedFits; the scatter keeps no more than the node's points and values allow (most), checked as each is kept", typed: 2, from: 1 },
-  'src/ops/export.js': { why: `matrices and the GLB's headers fixed (16 numbers; 12 and 8 bytes), bone matrices at most 1,024 x 16; vertex tables, indices, attribute copies and field grids ${INPUT}; the points of the unshared vertices: the input's vertices; morph targets (a part's points x 3, twice with normals, and the writer's two copies) and their normals' working arrays after ctx.reserve`, typed: 15, dynamic: 1, from: 9, array: 6, buffer: 4, select: 1 },
+  'src/ops/export.js': { why: "matrices and the GLB's headers and padding fixed (16 numbers; 12, 8 and 3 bytes); the points of the unshared vertices and their attributes (splitCorners, at most the input's vertices); reserved: a part's arrays (partArrays: its points, attributes, skin, morph targets and indices, the most one part has made counted on the node's account as each is made) and the morph normals' working normals, made target by target and reserved once a part; the vertex tables, indices, attribute copies and field grids of the flat file, splitCorners' working arrays and the bones' matrices through ctx.alloc, and the writer's copies (each buffer view in the file's chunks, the chunks joined, the file) through ctx.reserve", dynamic: 3, array: 2, buffer: 5, select: 1, reserved: 2 },
   'src/ops/facade.js': { why: "copies of plain arrays held to the node's points and values (17 a point and every carried prim attribute's) as each quad or triangle is emitted", from: 12 },
-  'src/ops/glacier.js': { why: "erodeBed's arrays and the start-bed and erosion copies after ctx.reserve (glacierArrays), the crevasse lines after plannedFits (and held to the node's points as they are traced: solvers/glacier.js), the seracs' drop layer one an input cell; the seracs' mesh copies after their points and triangles, and the numbers they hold with the field, were held to the node's limits (and GEO_LIMITS.builder) as each was added", typed: 8, from: 12 },
-  'src/ops/gpu.js': { why: "a vec3's copy padded to four for the GPU, and a typed view on a written attribute's read-back, after plannedFits for the attributes it adds and ctx.reserve for every bound attribute's copy and GPU buffer and the largest read-back, before the GPU is asked for", typed: 1, dynamic: 1 },
+  'src/ops/glacier.js': { why: "the crevasse lines after plannedFits (and held to the node's points as they are traced: solvers/glacier.js), the seracs' drop layer, one a cell of the field the output keeps; the seracs' mesh copies after their points and triangles, and the numbers they hold with the field, were held to the node's limits (and GEO_LIMITS.builder) as each was added; reserved: erodeBed's erosion and talus arrays (one erosion step at a time) and the start bed's and the erosion's copies, counted with ctx.reserve (glacierArrays: erosion's layers) before the model is made", typed: 8, from: 12, reserved: 4 },
+  'src/ops/gpu.js': { why: "reserved: a vec3's copy padded to four for the GPU, and a typed view on a written attribute's read-back, counted with ctx.reserve for every bound attribute's copy and GPU buffer and the largest read-back (and plannedFits for the attributes it adds) before the GPU is asked for", typed: 1, dynamic: 1, reserved: 2 },
   'src/ops/ice.js': { why: "the icicles' copies, after plannedFits for each icicle's points (twelve numbers each) and triangles with those before it (and GEO_LIMITS.builder), before it is made", from: 6 },
-  'src/ops/instance.js': { why: "scatter's points, copytopoints' copies and sweep's tubes after plannedFits for each; scatter's cdf is the input's triangles; copytopoints' variant pieces, made as targets pick them, are the shape's own prims, vertices and points once each, through one map of its points (their copies of its fields counted first)", typed: 18, dynamic: 1, from: 3, select: 3 },
-  'src/ops/machine.js': { why: "a region's fill handed to its solver (a liquid's points, a sand region's with their material and velocity), a sand region's particles read back each frame and a cache frame's particles, all reserved before the run with everything a region holds (regionMemory: its solver's buffers, both copies, its boxes, fill, read-backs and cache; a box more for each it is given past its walls' as it starts); the tracks, the cloths' and ropes' points and frames, the pins and the result go through ctx.alloc after plannedFits, the colliders, hulls and meshes, the cloths' solvers (clothArrays), the chains and the audit through ctx.reserve as they are made", typed: 4, from: 2 },
+  'src/ops/instance.js': { why: "scatter's points, copytopoints' copies and sweep's tubes after plannedFits for each; an empty shape's placeholder; copytopoints' variant pieces, made as targets pick them, are the shape's own prims, vertices and points once each (their copies of its fields counted first; scatter's running areas, normals and carried attributes and copytopoints' map of the shape's points through ctx.alloc)", typed: 14, dynamic: 1, from: 3, select: 3 },
+  'src/ops/machine.js': { why: "a region's fill handed to its solver (a liquid's points, a sand region's with their material and velocity), a sand region's particles read back each frame and a cache frame's particles, all reserved before the run with everything a region holds (regionMemory: its solver's buffers, both copies, its boxes, fill, read-backs and cache; a box more for each it is given past its walls' as it starts); the tracks, the cloths' and ropes' points and frames, the pins and the result go through ctx.alloc after plannedFits, the colliders, hulls and meshes, the cloths' solvers (clothArrays), the chains and the audit through ctx.reserve as they are made", typed: 4, from: 2, reserved: 6 },
   'src/ops/particles.js': { why: "the living particles' attributes (at most count, 12 values each) after plannedFits, and ctx.reserve for them, the plain arrays they are gathered in, the pool and its read-backs (particlesBuffers)", from: 8 },
-  'src/ops/paths.js': { why: "subdivide's arrays after plannedFits for each level; shortestpath's search and its tree are the input's points, its paths after plannedFits for every route's points (each point's hops from its start counted first, ctx.alloc), and its routes over a field after their work budget (WORK_LIMITS.routes) and plannedFits as each is kept", typed: 16, dynamic: 1, from: 15, array: 1 },
-  'src/ops/remesh.js': { why: "the result after isotropic's and marchingTets' own limits and plannedFits for its points, triangles and every number they hold (P, the carried float attributes, the corners' normals); an empty features list and one point's three numbers (the input's copies, the pieces' points and union-find, the smoothed surface's points through ctx.alloc; the passes' arrays, the pieces' lists and the smoothing's copies through ctx.reserve)", typed: 5, from: 2 },
-  'src/ops/rockface.js': { why: "the grid and its columns after plannedFits (cells + 3 x nx x nz, at most 6e7 cells); the smoothing's arrays and the points' attributes are the surface's points and triangles, held to the node's limits (and GEO_LIMITS.builder) as each is made and by plannedFits before the attributes; sinkL is the input field's cells", typed: 15, from: 2 },
+  'src/ops/paths.js': { why: "subdivide's arrays after plannedFits for each level; shortestpath's tree and its paths after plannedFits for every route's points, and its routes over a field after their work budget (WORK_LIMITS.routes) and plannedFits as each is kept (shortestpath's search, its neighbour sets, heap and the tree's working arrays through ctx.alloc and ctx.reserve)", typed: 4, dynamic: 1, from: 13 },
+  'src/ops/remesh.js': { why: "the result after isotropic's and marchingTets' own limits and plannedFits for its points, triangles and every number they hold (P, the carried float attributes, the corners' normals); an empty features list and one point's three numbers (the input's copies, the pieces' points and union-find, the smoothed surface's points and the carried attributes through ctx.alloc; the passes' arrays, the pieces' lists and the smoothing's copies through ctx.reserve)", typed: 4, from: 2 },
+  'src/ops/rockface.js': { why: "the surface's points and normals and the field's sink layer, after plannedFits for the points, triangles and the layer (the columns, the box's distances, the smoothing's arrays and the points' other attributes through ctx.alloc, the smoothing's edges through ctx.reserve)", typed: 2, from: 1 },
   'src/ops/route.js': { why: "the output's arrays after plannedFits for its route, anchors or lines; planRoute's line and samples (one every step metres) are counted against the node's account before they are made, and its legs' searches held to WORK_LIMITS.routeLegs", from: 22 },
-  'src/ops/snowbridge.js': { why: "the sample flags after the sample budget and plannedFits; each stretch's slab volume and its layer after plannedFits for its voxels; the mesh's copies and topology after plannedFits for the ribbons so far (strip), or after marchingTets (held to the node's limits as it is made) and plannedFits for every bridge's points, triangles and numbers so far (and GEO_LIMITS.builder)", typed: 3, from: 6, layer: 2 },
-  'src/ops/stone.js': { why: "every stone's mesh, and its working arrays (a few numbers a point of it), held to the node's points as it is placed (makeStone); the break tables and straighten's bins fixed; the result's copies, carried attributes and topology after plannedFits for all the stones so far (points, triangles, numbers and characters) and GEO_LIMITS.builder; reduce's arrays and kept points are its input's", typed: 18, dynamic: 1, from: 14, array: 2, select: 1 },
+  'src/ops/snowbridge.js': { why: "each stretch's slab volume (its distances through ctx.alloc, with the sample flags, after the sample budget and plannedFits for its voxels); the mesh's copies and topology after plannedFits for the ribbons so far (strip), or after marchingTets (held to the node's limits as it is made) and plannedFits for every bridge's points, triangles and numbers so far (and GEO_LIMITS.builder)", typed: 2, from: 6, layer: 1 },
+  'src/ops/stone.js': { why: "every stone's mesh held to the node's points as it is placed (makeStone); the break tables fixed; the result's copies, carried attributes and topology after plannedFits for all the stones so far (points, triangles, numbers and characters) and GEO_LIMITS.builder; reduce's topology and kept points (at most its input's); reserved: one stone's working arrays at a time (scratchOf: its outline's bins, the points moved, cut or stood back, the breaks' and chips' reach, its curvature and its points' sources), the most one stone has made counted on the node's account as each is made", typed: 4, dynamic: 2, from: 12, array: 2, select: 1, reserved: 2 },
   'src/solvers/boids.js': { why: "from ops/boids.js, boidsBuffers' ctx.reserve counts the boids' arrays, the GPU state, buckets and sort (each on the GPU and in the array three.js keeps of it), the species' and predators' uniforms (a three.js Vector4 each in a plain array, the uniforms' array and buffer) and the read-backs; near() and view() are pages'", typed: 9, array: 4, gpu: 15 },
   'src/solvers/cables.js': { why: "from ops/cables.js (the nodes held by plannedFits and GEO_LIMITS.builder) and from solvers/rope.js (ops/rope.js: ropeMemory), every array is reserved first (cablesBuffers, with the rope's compliance and tension a link); dragScale is a page's", typed: 8, from: 7 },
   'src/solvers/cloth.js': { why: "from ops/cloth.js and from ops/machine.js's cloths, every lasting buffer is reserved first (clothArrays, with the machine's reactions) and a step's scratch, 2 to 6 values an input point, with it", typed: 11, from: 3 },
   'src/solvers/ecoscatter.js': { why: "the plants kept: from ops/ecoscatter.js at most the node's points (most, checked as each is kept); pages (nodes/forest.js, daedala/solvers/ecoscatter) scatter their own tiles", from: 5 },
   'src/solvers/firespread.js': { why: "ops/firespread.js reserves its cells' arrays and two heaps of two entries a cell (spreadArrays) before it makes one, and a heap's growth past that is counted on its account (mem) before it is made; the stencil's moves and the heaps' first 1024 entries are fixed", typed: 34, from: 4 },
   'src/solvers/lightning.js': { why: "the lattice, ground, candidates and the tree assemble makes of the sites after ops/lightning.js's ctx.reserve (boltBuffers); the refined bolt's points counted on its account (mem) and held to the node's points (most) before each segment's are made; the first lists a fixed 1024; growDBM a page's", typed: 23, dynamic: 1, from: 8, array: 1 },
-  'src/solvers/liquid-ocean.js': { why: `from ops/liquid.js after its ctx.reserve (liquidMemory): the band's counters fixed, biggestSets at most BIGGEST_SAMPLES, regularWaves one wave; ${NOT_YET}`, typed: 3, from: 1, array: 2, gpu: 2 },
+  'src/solvers/liquid-ocean.js': { why: "from ops/liquid.js after its ctx.reserve (liquidMemory): the band's counters fixed, biggestSets at most BIGGEST_SAMPLES (its search counted in the run's work), regularWaves one wave; an inflow carry a sea side (at most five, each named once) and openSea's waves (at most 576: checkSea holds the ocean as the ocean op holds its own)", typed: 3, from: 1, array: 2, gpu: 2 },
   'src/solvers/liquid.js': { why: "from ops/liquid.js, every buffer (both copies) and read-back is reserved first (liquidMemory) after plannedFits, and from ops/machine.js's liquid regions before the run (liquidMemory, and 84 values a box for the most boxes a region may be given: both copies of five vec4s and eight sums, the copy on the CPU and the forces read back); createLiquid refuses more than the device holds; counters, the 8 jets and up to 64 bodies fixed", typed: 10, from: 5, array: 2, gpu: 24 },
   'src/solvers/machine-audit.js': { why: "from ops/machine.js, on its account (o.mem) before each is made: every shape's surface points (at most 400), their copy and the copy placed in the world (20 values a point), a cloth's or a rope's points copied, and a pose's candidates sorted in a copy (the most a pose has had)", typed: 3, from: 1 },
   'src/solvers/machine-drawn.js': { why: "a piece's mesh, uvs or drawing copied for three.js (drawnGeometry: a page's; from ops/machine.js only a piece made into one hull, its points counted from its numbers by checkPiece first, at most MACHINE_LIMITS.hullPoints); a lathe's angles, at most colliderSegments + 1 (257); the colliders and hulls made go on the op's account as each piece's are made", from: 3, array: 1 },
@@ -156,7 +166,6 @@ const ALLOWED = {
 // What a setting or an input can make large before anything counts it, file by file: each comes off once it is counted
 // first (plannedFits for the output, ctx.alloc for the op's own arrays, ctx.reserve for a solver's or the GPU's).
 const NOT_YET_COUNTED = {
-  'src/solvers/liquid-ocean.js': "an inflow carry for each sea.sides entry (repeats allowed) and openSea's waves (sea.ocean.components, not checked)",
 };
 
 const sites = scan(ROOT), by = byFile(sites);
@@ -165,14 +174,14 @@ test('every raw allocation in src/ops and src/solvers is one this list knows', (
   const problems = [], s = n => (n === 1 ? '' : 's');
   for (const [file, kinds] of by) for (const kind of RAW) {
     const lines = kinds[kind] ?? [], want = ALLOWED[file]?.[kind] ?? 0;
-    if (lines.length > want) problems.push(`${file}:${lines.join(',')}: ${lines.length} raw ${kind} allocation${s(lines.length)}, ${want} known. Count it first (plannedFits for the output, ctx.alloc for the op's own arrays, ctx.reserve for what a solver or the GPU will allocate: geo/limits.js), or, when what sizes it is already held (counts checked above it, an input's own size, a fixed size), set ALLOWED['${file}'].${kind} to ${lines.length} and say why.`);
+    if (lines.length > want) problems.push(`${file}:${lines.join(',')}: ${lines.length} raw ${kind} allocation${s(lines.length)}, ${want} known. Count it first (plannedFits for the output, ctx.alloc for the op's own arrays, ctx.reserve for what a solver or the GPU will allocate: geo/limits.js), or, when what sizes it is already held (counts checked above it, a fixed size, the output's own arrays after plannedFits), set ALLOWED['${file}'].${kind} to ${lines.length} and say why.`);
     // (none left at all: the check below says to take the kind off)
     if (lines.length && lines.length < want) problems.push(`${file}:${lines.join(',')}: ${lines.length} raw ${kind} allocation${s(lines.length)}, ${want} listed: set ALLOWED['${file}'].${kind} to ${lines.length}.`);
   }
   for (const [file, allowed] of Object.entries(ALLOWED)) {
     assert.ok(typeof allowed.why === 'string' && allowed.why.length > 10, `${file}: say why`);
     for (const [kind, n] of Object.entries(allowed)) {
-      if (kind === 'why') continue;
+      if (kind === 'why' || kind === 'reserved') continue;
       assert.ok(RAW.includes(kind), `${file}: '${kind}' is not a kind alloc-sites.js finds (${RAW.join(', ')})`);
       if (n > 0 && !by.get(file)?.[kind]) problems.push(`${file}: no raw ${kind} allocation any more, ${n} listed: take ${kind} off ALLOWED['${file}'].`);
     }
@@ -192,6 +201,28 @@ test('what is not yet counted is listed, and only for files that still allocate'
   }
 });
 
+// In src/ops, every raw allocation the scan cannot read as fixed in size or as part of the output (alloc-sites.js size) is
+// one the op works in: it is made through ctx.alloc, or counted with ctx.reserve first and listed as reserved, exactly.
+test('in src/ops, a raw allocation is fixed in size or part of the output; an array the op works in is counted first', () => {
+  const problems = [], s = n => (n === 1 ? '' : 's');
+  for (const [file, kinds] of by) {
+    if (!file.startsWith('src/ops/')) continue;
+    const lines = sites.filter(x => x.file === file && RAW.includes(x.kind) && !x.size).map(x => x.line), want = ALLOWED[file]?.reserved ?? 0;
+    if (lines.length > want) problems.push(`${file}:${lines.join(',')}: ${lines.length} raw allocation${s(lines.length)} neither fixed in size nor part of the output as made, ${want} listed as reserved. An array the op works in, sized by its input or its settings (a copy, a query, scratch, flags, a map, a buffer shared with worker threads, a copy for the GPU), goes through ctx.alloc (ctx.alloc(Array, n) for a plain array); a buffer, a GPU buffer or a solver's is counted with ctx.reserve before it is made, and then ALLOWED['${file}'].reserved is ${lines.length}, its why saying what that reserve counts. (An output array the scan cannot follow, made in a helper or put in the output later, can go through ctx.alloc too: the node holds it while it cooks.)`);
+    if (lines.length < want) problems.push(`${file}:${lines.join(',')}: ${lines.length} raw allocation${s(lines.length)} neither fixed in size nor part of the output as made, ${want} listed as reserved: set ALLOWED['${file}'].reserved to ${lines.length}${lines.length ? '' : ' (take it off)'}.`);
+    // (a helper module an op calls, its arrays reserved by that op: its why names the op's file, ops/<name>.js, which calls it)
+    const reservedBy = [...(ALLOWED[file]?.why ?? '').matchAll(/ops\/([\w-]+)\.js/g)].map(m => `src/ops/${m[1]}.js`).filter(f => f !== file && by.get(f)?.reserve);
+    if (want && !kinds.reserve && !reservedBy.length) problems.push(`${file}: ALLOWED lists ${want} reserved, but the file never calls ctx.reserve (nor does its why name the op, ops/<name>.js, that reserves them for it)`);
+    if (want && !/reserv/.test(ALLOWED[file].why)) problems.push(`${file}: ALLOWED lists ${want} reserved: its why must say what ctx.reserve counts for them`);
+  }
+  for (const [file, allowed] of Object.entries(ALLOWED)) {
+    if (allowed.reserved === undefined) continue;
+    if (!file.startsWith('src/ops/')) problems.push(`${file}: reserved is for src/ops entries (a solver's why names the op that counts it)`);
+    if (!(Number.isInteger(allowed.reserved) && allowed.reserved > 0)) problems.push(`${file}: reserved must be a count above zero`);
+  }
+  assert.deepEqual(problems, [], `\n${problems.join('\n')}`);
+});
+
 // The ops that count what they and their solvers will hold before they allocate it, and the calls each makes for it:
 // plannedFits (fits) for its output, ctx.alloc (alloc) for its own typed arrays, ctx.reserve (reserve) for its solver's and
 // the GPU's buffers. None of them may lose one. (That each count comes before what it counts is made is what
@@ -200,14 +231,16 @@ test('what is not yet counted is listed, and only for files that still allocate'
 const COUNTING = {
   boids: 'fits alloc reserve', caustics: 'fits reserve', climate: 'fits alloc reserve', cloth: 'fits alloc reserve',
   combustion: 'fits alloc reserve', erode: 'fits alloc reserve', firespread: 'fits alloc reserve', glacier: 'fits alloc reserve',
-  hydrology: 'fits alloc reserve', lightning: 'fits reserve', liquid: 'fits alloc reserve', ocean: 'fits alloc', particles: 'fits reserve', pattern: 'fits alloc reserve',
+  hydrology: 'fits alloc reserve', lightning: 'fits alloc reserve', liquid: 'fits alloc reserve', ocean: 'fits alloc', particles: 'fits reserve', pattern: 'fits alloc reserve',
   remesh: 'fits alloc reserve', rigid: 'fits alloc reserve', sdf: 'fits alloc reserve', sim: 'fits alloc reserve', smoke: 'fits alloc reserve', snow: 'fits reserve', strands: 'fits alloc reserve',
   streampower: 'fits alloc reserve', succession: 'fits reserve', tectonics: 'fits alloc reserve', vat: 'fits alloc reserve', water: 'fits alloc reserve', wind: 'fits alloc reserve',
-  cables: 'fits reserve', export: 'reserve', gpu: 'fits reserve', rope: 'fits reserve',
-  fields: 'fits reserve', streambed: 'fits', uv: 'fits', weather: 'fits alloc reserve', occlusion: 'fits alloc reserve',
-  cornice: 'fits', ice: 'fits', rockface: 'fits', snowbridge: 'fits', stone: 'fits',
-  build: 'fits', city: 'fits reserve', paths: 'fits alloc', route: 'fits',
-  blades: 'fits alloc', conifer: 'fits reserve', coral: 'fits', ecoscatter: 'fits',
+  cables: 'fits reserve', export: 'alloc reserve', gpu: 'fits reserve', rope: 'fits reserve',
+  fields: 'fits alloc reserve', streambed: 'fits alloc reserve', uv: 'fits alloc', weather: 'fits alloc reserve', occlusion: 'fits alloc reserve',
+  cornice: 'fits alloc reserve', ice: 'fits', rockface: 'fits alloc reserve', snowbridge: 'fits alloc', stone: 'fits alloc reserve',
+  build: 'fits', city: 'fits reserve', paths: 'fits alloc reserve', route: 'fits',
+  blades: 'fits alloc', conifer: 'fits alloc reserve', coral: 'fits alloc reserve', ecoscatter: 'fits',
+  bake: 'fits alloc', cache: 'alloc', curves: 'fits alloc', desert: 'alloc', fracture: 'alloc reserve', impostor: 'fits alloc reserve',
+  instance: 'fits alloc', leaf: 'alloc', load: 'alloc reserve', modify: 'fits alloc reserve', sources: 'fits alloc reserve', trees: 'fits alloc reserve', facade: 'alloc',
   crag: 'fits alloc reserve', machine: 'fits alloc reserve',
 };
 const CALL ={ fits: 'plannedFits', alloc: 'ctx.alloc', reserve: 'ctx.reserve' };
@@ -241,6 +274,8 @@ test('the scan reads code, not words: comments, strings and regular expressions 
     "ctx.alloc(Float32Array, n, 'x'); mem.reserve(n); (ctx.alloc ? ctx : mem).alloc(Int32Array, n); plannedFits(L, { points: n }); alloc(Uint8Array, n);",
     // (a field and its layers, an attribute table's copy for a list of indices)
     "const fld = new Field({ kind: 'height', dims: [n, n] }), lay = fld.addLayer('h'), sel = g.points.select(idx), has = fld.layers.has('h');",
+    // (after a spread's three dots, as anywhere; a member of something else is not one)
+    "const sp = [...Array(n).keys()], sq = f(...new Float32Array(n)), notOne = x.Array(n);",
   ].join('\n');
   const got = sitesIn('x.js', src).map(s => `${s.line}:${s.kind}`).sort();
   const want = [
@@ -253,10 +288,70 @@ test('the scan reads code, not words: comments, strings and regular expressions 
     '12:dynamic', '12:dynamic', '12:dynamic', '12:dynamic',
     '14:alloc', '14:reserve', '14:alloc', '14:fits', '14:alloc',
     '15:layer', '15:layer', '15:select',
+    '16:array', '16:typed',
   ].sort();
   assert.deepEqual(got, want);
   assert.equal(codeOf("a('new Float32Array(n) // y'); new Float32Array(2)").includes('new Float32Array(2)'), true);
   // every kind is one the scan finds, and the counted calls are kinds of their own
   for (const k of [...RAW, ...COUNTED]) assert.equal(typeof k, 'string');
   assert.equal(RAW.some(k => COUNTED.includes(k)), false);
+});
+
+test('the scan reads what sizes a raw allocation: fixed, part of the output as made, or an array the op works in', () => {
+  const op = [
+    "import { GEO_LIMITS } from '../geo/limits.js'; import { Geometry, Field } from '../geo/geometry.js';",
+    'const SIDE = 64, CELLS = SIDE * SIDE, TABLE = Object.freeze({ rings: 12 });',
+    'export function op(ctx, g, n, s) {',
+    // (fixed: constants, a module's constant names and imported ones in capitals, a view on an array's own buffer)
+    '  const a = new Float32Array(16), b = new Uint8Array(CELLS), c = new Float64Array(GEO_LIMITS.builder), d = Array.from({ length: TABLE.rings }, () => 0), view = new Uint32Array(a.buffer);',
+    // (output: an output call's argument, or a name its function passes whole to one; a list pushed and passed; frames)
+    "  const out = Geometry.fromPositions(new Float32Array(n * 3)); out.points.set('w', 'f32', 1, Float32Array.from(s.w));",
+    "  const N = new Float32Array(n * 3).fill(0), start = new Uint32Array(n + 1), vp = new Uint32Array(n); out.points.set('N', 'f32', 3, N); out.setTopology(start, vp, new Uint8Array(n).fill(1));",
+    '  const polys = []; for (let i = 0; i < n; i++) polys.push(Array.from({ length: s.k }, (_, k) => k)); out.setPolys(polys);',
+    "  const times = new Float32Array(s.frames), data = new Float32Array(s.frames * n * 3); out.frames = { fps: 30, times, attribs: new Map([['P', { size: 3, data }]]) };",
+    "  const A = k => new Float32Array(n); out.points.set('a', 'f32', 1, A(0)); out.points = g.points.select(s.keep);",
+    // (a field: new Field holds no cells; a layer added to one in the output is output, to one the op keeps is not)
+    "  const f = new Field({ kind: 'height', dims: [n, n] }); f.addLayer('h'); out.fields.set('h', f); const vol = new Field({ kind: 'volume', dims: [n, n, n] }); vol.addLayer('sdf', 1);",
+    // (neither: what the op works in, an array passed to another function first, one made and at once changed into another)
+    "  const tmp = new Float32Array(n * 3), copy = Float32Array.from(g.P), flags = new Uint8Array(n), nb = Array.from({ length: n }, () => []);",
+    "  out.points.set('s', 'f32', 1, smooth(new Float32Array(n))); const m = new Float32Array(n).map(v => v + 1); out.points.set('m', 'f32', 1, m);",
+    '  return out;',
+    '}',
+    // occlusion as it was before it counted them: its ray trees' triangles, the results, the shared copies of the trees, queries and
+    // results, a view on them, the worker list and its queries (the result's own share of sky, ao, is output)
+    'export function meshTree(g) {',
+    '  const P = g.P, { tri, prim } = triangulate(g), nt = prim.length, T = new Float32Array(nt * 9);',
+    '  return { bvh: buildBVH(T), triangles: nt };',
+    '}',
+    'async function measureAll(occ, dirs, o, Q, total) {',
+    '  const out = new Float64Array(total), work = total * o.rays * occ.length, n = work >= MIN_RAYS() ? Math.min(await threads(), Math.ceil(total / 64)) : 1;',
+    '  const share = a => { const b = new SharedArrayBuffer(a.byteLength); new a.constructor(b).set(a); return b; };',
+    '  const qs = share(Q), res = new SharedArrayBuffer(total * 8), next = new SharedArrayBuffer(4), chunk = Math.max(16, Math.min(1024, Math.ceil(total / (n * 16))));',
+    '  const counts = await Promise.all(Array.from({ length: n }, () => new Promise((resolve, reject) => { })));',
+    '  out.set(new Float64Array(res));',
+    '  return { out, rays: counts.reduce((a, b) => a + b, 0) };',
+    '}',
+    'async function cook(ctx, inputs, s) {',
+    "  const ao = new Float32Array(n), Q = new Float64Array(n * 7); const m = await measureAll(occ, dirs, o, Q, n); out.points.set('ao', 'f32', 1, ao);",
+    '}',
+  ].join('\n');
+  const got = sitesIn('x.js', op).filter(x => RAW.includes(x.kind)).map(x => `${x.line}:${x.kind}:${x.size ?? '-'}`);
+  assert.deepEqual(got, [
+    '4:typed:fixed', '4:typed:fixed', '4:typed:fixed', '4:typed:fixed', '4:array:fixed',
+    '5:typed:output', '5:from:output',
+    '6:typed:output', '6:typed:output', '6:typed:output', '6:typed:output',
+    '7:array:output',
+    '8:typed:output', '8:typed:output',
+    '9:typed:output', '9:select:output',
+    '10:layer:fixed', '10:layer:fixed', '10:layer:output', '10:layer:-',
+    '11:typed:-', '11:typed:-', '11:from:-', '11:array:-',
+    '12:typed:-', '12:typed:-',
+    '16:typed:-',
+    '20:typed:-',
+    '21:buffer:-', '21:dynamic:-',
+    '22:buffer:-', '22:buffer:fixed',
+    '23:array:-',
+    '24:typed:-',
+    '28:typed:output', '28:typed:-',
+  ]);
 });

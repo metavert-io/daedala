@@ -6,9 +6,10 @@
 // order, so a scene can prove its machine works. Plain JavaScript with no three.js: the machine op runs it in Node (with
 // the GPU couplings: liquid, sand and cloth) and a page can run one live (pass it the loaded Rapier module).
 //
-// createMachine(R, spec, { rate, work: { contacts, pieces }, mem }) -> machine (work: counters, { add(n) }, that the contacts'
-// colliders tried and the broken pieces' pairs and corners, and the planes of the shapes they are measured against, are
-// counted on as the run goes: geo/limits.js workCounter; mem: an account, { reserve(n, what) }, that what the run keeps as it
+// createMachine(R, spec, { rate, work: { contacts, pieces, steps }, mem }) -> machine (work: counters, { add(n) }, that the
+// contacts' colliders tried and the broken pieces' pairs and corners, and the planes of the shapes they are measured
+// against, are counted on as the run goes, and each step the colliders of the bodies awake and not fixed:
+// geo/limits.js workCounter; mem: an account, { reserve(n, what) }, that what the run keeps as it
 // goes is counted on: its hits, events and loads). spec (all optional but bodies):
 //   gravity (9.81), rate (steps per second, 600), materials: { name: { friction, restitution, rolling, density } } (added to
 //   MACHINE_MATERIALS), bodies: [{ name, kind: 'dynamic' | 'fixed' | 'kinematic', at: [x, y, z], rotate: [x, y, z] degrees
@@ -174,7 +175,7 @@ export function createMachine(R, spec, opts = {}) {
   const ownerOf = (body, shape, sh, extra) => { let f; return { body, shape, r: shapeRadius(sh), rs: shapeRadius({ ...sh, at: undefined }), ...extra, get sdf() { return f === undefined ? (f = shapeSdf(sh)) : f; } }; };
   // (the work contacts and broken pieces do as the run goes, each counted: opts.work = { contacts, pieces }, each { add(n) };
   // and what the run keeps as it goes, its hits, events and loads, about 64 values each, on opts.mem)
-  const workContacts = opts.work?.contacts ?? null, workPieces = opts.work?.pieces ?? null, keep = opts.mem ? (what => opts.mem.reserve(64, what)) : null;
+  const workContacts = opts.work?.contacts ?? null, workPieces = opts.work?.pieces ?? null, workSteps = opts.work?.steps ?? null, keep = opts.mem ? (what => opts.mem.reserve(64, what)) : null;
   // a shape's reach from its body's origin (a bound, for culling)
   const shapeRadius = s => {
     const at = vlen(s.at ?? [0, 0, 0]);
@@ -934,6 +935,15 @@ export function createMachine(R, spec, opts = {}) {
     applyLoads();
     rollingResistance();
     solveConstraints();
+    // (the colliders the step moves and solves contacts for: those of the bodies and broken pieces awake and not fixed)
+    if (workSteps) {
+      let n = 0;
+      for (const e of bodies) {
+        if (!e.pieces) { if (!e.rb.isFixed() && !e.rb.isSleeping()) n += e.cols.length; continue; }
+        for (const pc of e.pieces) { const rb = pc.free ? pc.rb : e.rb; if (!rb.isFixed() && !rb.isSleeping()) n += pc.cols?.length ?? 1; }
+      }
+      workSteps.add(n);
+    }
     if (hooks) world.step(queue, hooks); else world.step(queue);
     queue.drainCollisionEvents(() => {});
     step++; time = step * dt;

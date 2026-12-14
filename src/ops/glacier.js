@@ -6,7 +6,7 @@ import { Geometry } from '../geo/geometry.js';
 import { pickField } from './code.js';
 import { createGlacier, strainField, crevasseLines, bergschrund, RHO, GRAV } from '../solvers/glacier.js';
 import { perlin3, hash01 } from '../rand.js';
-import { GEO_LIMITS, loopGuard, overLimit, plannedFits } from '../geo/limits.js';
+import { GEO_LIMITS, loopGuard, overLimit, plannedFits, plannedWork, workCounter } from '../geo/limits.js';
 import * as SH from './shapes.js';
 
 // the most bed updates erode makes in one run (each a solve of the ice): deep time at its default step is a few hundred
@@ -119,7 +119,12 @@ const glacier = {
     // against GLACIER_MAX_STEPS
     const dtMost = Math.min(s.dtMax, s.cfl * dx / s.maxSpeed), most = E ? 2 * s.years + Math.ceil(E.years / E.every) * E.relax : s.years;
     if (!(most / dtMost <= GLACIER_MAX_STEPS)) ctx.fail('setting_range', `glacier: ${most} years at steps of at most ${+dtMost.toPrecision(4)} yr is ${Math.ceil(most / dtMost)} time steps, more than ${GLACIER_MAX_STEPS}.`, { hint: 'Fewer years (it stops sooner once steady), a longer dtMax, a larger cfl, a lower maxSpeed or a coarser field.' });
-    const onStep = loopGuard('glacier: time steps', GLACIER_MAX_STEPS);
+    // and the cells every step works (WORK_LIMITS.glacier), counted as they go: at least the steps its first run takes before
+    // it may stop (minYears, or all its years with steady 0) at the longest step, refused before the first
+    const cellsStep = Math.max(N, 1024), ask = 'Fewer years or minYears, a longer dtMax, or a coarser field';
+    plannedWork(ctx.limits, 'glacier', Math.floor((s.steady > 0 ? Math.min(s.years, s.minYears) : s.years) / s.dtMax) * cellsStep, { where: 'glacier', product: `cell steps (at least ${Math.floor((s.steady > 0 ? Math.min(s.years, s.minYears) : s.years) / s.dtMax)} steps of at most ${s.dtMax} yr over ${nx} x ${nz} cells)`, ask });
+    const steps = loopGuard('glacier: time steps', GLACIER_MAX_STEPS), work = workCounter(ctx.limits, 'glacier', { where: 'glacier', product: `cell steps (${nx} x ${nz} cells a step)`, ask });
+    const onStep = () => { steps(); work.add(cellsStep); };
     // what the field comes out with (the layers it has and the ones the glacier adds) and what the cook holds while it runs
     // (the model's arrays; the layers here), before the model is made
     const writes = [...GLACIER_LAYERS, ...(E ? ['height', 'erosion'] : [])], adds = writes.filter(k => !f.layers.has(k)).length;
@@ -378,7 +383,10 @@ const seracs = {
     const inRegion = (x, z) => !s.region.length || s.region.some(([[a, b], [c, d]]) => x >= Math.min(a, c) && x <= Math.max(a, c) && z >= Math.min(b, d) && z <= Math.max(b, d));
     const inGrid = (x, z) => x >= ox + dx && z >= oz + dx && x <= ox + (nx - 1) * dx && z <= oz + (nz - 1) * dx;
     const icefallAt = (x, z) => inGrid(x, z) && inRegion(x, z) && bil(ice, x, z) >= s.minIce && slopeAt(x, z) >= s.slope;
-    const corridorDist = (x, z) => { let d = Infinity; for (const { points, width } of s.corridor) for (let j = 0; j + 1 < points.length; j++) { const [ax, az] = points[j], [bx, bz] = points[j + 1], ex = bx - ax, ez = bz - az, L2 = ex * ex + ez * ez || 1e-9, t = Math.max(0, Math.min(1, ((x - ax) * ex + (z - az) * ez) / L2)); d = Math.min(d, Math.hypot(x - ax - ex * t, z - az - ez * t) - width / 2); } return d; };
+    // (every place tested against the lanes goes over every segment of them: counted as they go, WORK_LIMITS.corridor)
+    let laneSegs = 1; for (const { points } of s.corridor) laneSegs += Math.max(1, points.length - 1);
+    const lanes = workCounter(ctx.limits, 'corridor', { where: 'seracs', product: `lane segments tested (${laneSegs - 1} a place)`, ask: 'Fewer corridor points, or fewer and larger blocks' });
+    const corridorDist = (x, z) => { lanes.add(laneSegs); let d = Infinity; for (const { points, width } of s.corridor) for (let j = 0; j + 1 < points.length; j++) { const [ax, az] = points[j], [bx, bz] = points[j + 1], ex = bx - ax, ez = bz - az, L2 = ex * ex + ez * ez || 1e-9, t = Math.max(0, Math.min(1, ((x - ax) * ex + (z - az) * ez) / L2)); d = Math.min(d, Math.hypot(x - ax - ex * t, z - az - ez * t) - width / 2); } return d; };
     // the icefall: its cells and their mean flow
     let mx = 0, mz = 0, cells = 0;
     const icells = [];

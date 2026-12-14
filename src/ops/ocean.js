@@ -3,7 +3,7 @@
 // and where the crests fold (whitecaps).
 import { Geometry } from '../geo/geometry.js';
 import { fail } from '../errors.js';
-import { plannedFits } from '../geo/limits.js';
+import { plannedFits, plannedWork } from '../geo/limits.js';
 
 const ocean = {
   name: 'ocean', version: 1, category: 'simulate',
@@ -33,6 +33,8 @@ const ocean = {
     const sea = createOcean({ wind: s.wind, heading: s.heading * deg, fetch: s.fetch, depth: s.depth > 0 ? s.depth : Infinity, swell: { height: s.swell[0], period: s.swell[1], heading: s.swell[2] * deg }, choppiness: s.choppiness, components: s.components, tile: s.tile, seed: s.seed });
     const nx = Math.max(1, Math.round(s.size[0] / s.dx)), nz = Math.max(1, Math.round(s.size[1] / s.dx));
     if ((nx + 1) * (nz + 1) > 4e6) fail('setting_range', `The grid would have ${(nx + 1) * (nz + 1)} points; use a coarser dx or a smaller size.`);
+    // (every point sums every wave, a few times over: WORK_LIMITS.ocean, before any point is made)
+    plannedWork(ctx.limits, 'ocean', (nx + 1) * (nz + 1) * sea.waves.length, { where: 'ocean', product: `wave terms (${(nx + 1) * (nz + 1)} points x ${sea.waves.length} waves)`, ask: 'Fewer components, or a coarser dx or a smaller size' });
     const x0 = s.center[0] - s.size[0] / 2, z0 = s.center[1] - s.size[1] / 2, n = (nx + 1) * (nz + 1), nq = nx * nz;
     // (the grid's points with their eleven numbers and its quads, held to the node's limits before any is made)
     plannedFits(ctx.limits, { points: n, prims: nq, vertices: 4 * nq, values: 11 * n }, `ocean (a grid of ${nx + 1} x ${nz + 1} points)`);

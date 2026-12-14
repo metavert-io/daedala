@@ -81,12 +81,13 @@ export const mpmBuffers = (n, NG) => [[4 * n, 'positions'], [4 * n, 'velocities'
   .flatMap(([v, what]) => [[v, `${what} on the GPU`], [v, `${what} (the array three.js keeps of it)`]]);
 // The work the material point solver does (src/solvers/mpm.js), in cell and particle substeps: every substep of every frame,
 // each grid node once (cleared, updated: a small grid counted as MPM_FLOOR nodes, what a substep's dispatches cost however
-// small it is) and each particle MPM_PARTICLE times (its 27 nodes scattered to twice and gathered from, and moved). The
-// machine op's sand regions'. { units, product }
-export const MPM_FLOOR = 1 << 16, MPM_PARTICLE = 4;
-export function mpmWork({ cells, particles, frames, substeps }) {
-  return { units: frames * substeps * (Math.max(cells, MPM_FLOOR) + MPM_PARTICLE * particles),
-    product: `cell and particle substeps (${frames} frames x ${substeps} substeps x (${cells} cells${cells < MPM_FLOOR ? `, counted as ${MPM_FLOOR},` : ''} + ${particles} particles x ${MPM_PARTICLE}))` };
+// small it is) and each particle MPM_PARTICLE times (its 27 nodes scattered to twice and gathered from, and moved); and
+// each time the particles are read back and gone through (reads), each MPM_READ times. The mpm op's (WORK_LIMITS.mpm) and
+// the machine op's sand regions' (machineSand). { units, product }
+export const MPM_FLOOR = 1 << 16, MPM_PARTICLE = 4, MPM_READ = 24;
+export function mpmWork({ cells, particles, frames, substeps, reads = 0 }) {
+  return { units: frames * substeps * (Math.max(cells, MPM_FLOOR) + MPM_PARTICLE * particles) + reads * particles * MPM_READ,
+    product: `cell and particle substeps (${frames} frames x ${substeps} substeps x (${cells} cells${cells < MPM_FLOOR ? `, counted as ${MPM_FLOOR},` : ''} + ${particles} particles x ${MPM_PARTICLE})${reads ? ` + ${reads} reads x ${particles} particles x ${MPM_READ}` : ''})` };
 }
 
 const mpm = {
@@ -143,6 +144,10 @@ const mpm = {
     // GPU is asked for
     const steps = Math.round(s.seconds * s.fps), every = s.bakeFps ? s.fps / s.bakeFps : 0, nf = every ? Math.floor(steps / every) + 1 : 0;
     plannedFits(ctx.limits, { points: n, values: 7 * n + nf * n * 3 + nf }, `mpm (${n} particles${nf ? `, ${nf} frames of them` : ''})`);
+    // (and the work its steps will do, every substep's grid and particles, and the frames and the end read back: before
+    // anything is made or the GPU is asked for)
+    const work = mpmWork({ cells, particles: n, frames: steps, substeps: s.substeps, reads: nf + 2 });
+    plannedWork(ctx.limits, 'mpm', work.units, { where: 'mpm', product: work.product, ask: 'Fewer seconds or steps a second (fps), fewer substeps, a larger dx or a smaller box, or fewer particles' });
     for (const [v, what] of mpmBuffers(n, cells)) ctx.reserve(v, `the material solver's ${what} (${n} particles, a grid of ${dims.join(' x ')})`);
     if (nf) { ctx.reserve(nf * n * 3, `the frames (${nf} of ${n} particles)`); ctx.reserve(nf * n * 3, 'the frames joined'); ctx.reserve(4 * n, 'a frame read back'); }
     for (const what of ['positions read back', 'velocities read back']) ctx.reserve(4 * n, `the particles' ${what}`);

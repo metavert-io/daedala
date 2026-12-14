@@ -10,7 +10,7 @@ import { Geometry, Field } from '../geo/geometry.js';
 import { marchingTets } from '../geo/remesh.js';
 import { heightSampler } from '../solvers/wind.js';
 import { rng, fbm3 } from '../rand.js';
-import { GEO_LIMITS, overLimit, plannedFits } from '../geo/limits.js';
+import { GEO_LIMITS, nodeMemory, overLimit, plannedFits } from '../geo/limits.js';
 
 /** The bridge across a gap of width w (m) at a point a share x across it (-1..1, 0 mid-gap): the sag of its top below the
  *  lips (m) and its thickness (m). Sag grows with the square of the span (a beam under its own weight); thickness from the
@@ -57,6 +57,8 @@ const snowbridge = {
     // (the places it samples in all, along the crevasses at the voxel and in their slabs' volumes, each a noise or two:
     // counted before each is walked, against GEO_LIMITS.iterations)
     let work = 0;
+    // (the samples' flags and the slabs' distances on the node's account: all of them together at most those samples)
+    const mem = ctx.alloc ? ctx : nodeMemory(ctx.limits, 'snowbridge');
     const walks = (n, what) => { if (!((work += n) <= GEO_LIMITS.iterations)) overLimit(`snowbridge: more than ${GEO_LIMITS.iterations} samples in all (${what})`, 'A larger voxel, or fewer or shorter crevasses.'); };
     for (let p = 0; p < cv.primCount; p++) {
       const a = cv.primStart[p], b = cv.primStart[p + 1]; if (b - a < 2) continue;
@@ -87,7 +89,7 @@ const snowbridge = {
       // (the crevasse sampled at the voxel along its length: held to the node's limits before the samples are made)
       walks(NSd, `${NSd} along crevasse ${p}`);
       plannedFits(ctx.limits, { values: NSd }, `snowbridge (crevasse ${p}: ${NSd} samples along it)`);
-      const on = new Uint8Array(NSd); for (let k = 0; k < NSd; k++) on[k] = bridged(k * V);
+      const on = mem.alloc(Uint8Array, NSd, 'the samples along a crevasse'); for (let k = 0; k < NSd; k++) on[k] = bridged(k * V);
       const stretches = []; for (let k = 0; k < NSd;) { if (!on[k]) { k++; continue; } let e = k; while (e + 1 < NSd && on[e + 1]) e++; if ((e - k + 1) * V >= 1) stretches.push([k * V, e * V]); k = e + 1; }
       const holes = [];
       for (const [d0, d1] of stretches) if (R() < s.holes && d1 - d0 > 2) {
@@ -132,7 +134,7 @@ const snowbridge = {
         plannedFits(ctx.limits, { values: NS * NV * NN }, `snowbridge (${NS} x ${NV} x ${NN} voxels)`);
         walks(NS * NV * NN, `${NS} x ${NV} x ${NN} voxels of crevasse ${p}`);
         const fld = new Field({ kind: 'volume', dims: [NS, NV, NN], origin: [S0, vBot, -half], dx: V });
-        const sd = fld.addLayer('sdf', 1);
+        const sd = mem.alloc(Float32Array, fld.count, "a slab's distances").fill(1); fld.setLayer('sdf', sd);
         const frame = [];
         for (let i = 0; i < NS; i++) {
           const d = Math.min(len, Math.max(0, S0 + i * V)), q = along(d);

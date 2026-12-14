@@ -6,6 +6,7 @@ import { Geometry } from '../geo/geometry.js';
 import { parse, compileElement } from '../expr.js';
 import { leastCostRoute, profile, bilinear, mask } from '../city/route.js';
 import { nodeMemory, plannedFits, plannedWork } from '../geo/limits.js';
+import { plannedTerms } from './fields.js';
 
 // a binary heap of (key, id)
 class Heap {
@@ -55,16 +56,21 @@ const shortestpath = {
     if (s.over === 'field') return routeOverField(ctx, src, terrain, s);
     const g = src, n = g.pointCount, P = g.P;
     if (!g.primCount) ctx.fail('no_polygons', 'shortestpath needs a mesh (polygons): its edges are the graph.');
+    // (from on every point twice at most, to on every point once, before either is evaluated)
+    plannedTerms(ctx.limits, 'shortestpath', [[s.from, 2 * g.pointCount, 'points (from)'], [s.to, g.pointCount, 'points (to)']], 'Shorter from and to expressions');
     const isFrom = compileElement(parse(s.from), g.points), isTo = compileElement(parse(s.to), g.points);
     let cost = null;
     if (s.cost) { if (!g.points.has(s.cost)) ctx.fail('missing_attribute', `There is no point attribute '${s.cost}' for the cost.`, { hint: `Point attributes: ${[...g.points.map.keys()].join(', ')}` }); cost = g.points.data(s.cost); }
-    // adjacency from polygon edges (and polyline segments)
-    const nb = Array.from({ length: n }, () => new Set());
+    // adjacency from polygon edges (and polyline segments), and the search: on the node's account (the neighbour sets and
+    // the heap, at most a point and two entries an edge each, about sixteen bytes an entry)
+    const mem = ctx.alloc ? ctx : nodeMemory(ctx.limits, 'shortestpath');
+    mem.reserve(8 * (n + 2 * g.vertCount), "the neighbour sets and the search's heap");
+    const nb = mem.alloc(Array, n, 'the neighbour sets'); for (let i = 0; i < n; i++) nb[i] = new Set();
     for (let p = 0; p < g.primCount; p++) {
       const a = g.primStart[p], b = g.primStart[p + 1], m = b - a;
       for (let e = 0; e < m; e++) { if (!g.primClosed[p] && e === m - 1) break; const u = g.vertPoint[a + e], v = g.vertPoint[a + (e + 1) % m]; if (u !== v) { nb[u].add(v); nb[v].add(u); } }
     }
-    const dist = new Float64Array(n).fill(Infinity), len = new Float64Array(n), parent = new Int32Array(n).fill(-1), rootOf = new Int32Array(n).fill(-1), done = new Uint8Array(n), heap = new Heap();
+    const dist = mem.alloc(Float64Array, n, "the points' costs").fill(Infinity), len = mem.alloc(Float64Array, n, "the points' lengths"), parent = mem.alloc(Int32Array, n, "the points' parents").fill(-1), rootOf = mem.alloc(Int32Array, n, "the points' starts").fill(-1), done = mem.alloc(Uint8Array, n, 'the points done'), heap = new Heap();
     let starts = 0;
     for (let i = 0; i < n; i++) if (isFrom(i)) { dist[i] = 0; rootOf[i] = i; heap.push(0, i); starts++; }
     if (!starts) ctx.fail('no_starts', `No point matches from: ${s.from}.`);
@@ -86,7 +92,7 @@ const shortestpath = {
     if (s.output === 'paths') {
       // (each end's route is its own polyline, start to end: on a long chain of points that is about n^2 / 2 points in all.
       // Each point's hops from its start, found once along the parents, give their count, held to the node's limits first)
-      const hops = (ctx.alloc ? ctx : nodeMemory(ctx.limits, 'shortestpath')).alloc(Int32Array, n, "the routes' hops").fill(-1), up = [];
+      const hops = mem.alloc(Int32Array, n, "the routes' hops").fill(-1), up = [];
       let total = 0;
       for (const e of ends) {
         let w = e; while (w >= 0 && hops[w] < 0) { up.push(w); w = parent[w]; }
@@ -104,19 +110,21 @@ const shortestpath = {
       const out = Geometry.fromPositions(Float32Array.from(Pout));
       for (const a of floats) { const d = new Float32Array(srcs.length * a.size); srcs.forEach((w, k) => { for (let c = 0; c < a.size; c++) d[k * a.size + c] = a.data[w * a.size + c]; }); out.points.set(a.name, 'f32', a.size, d); }
       out.points.set('cost', 'f32', 1, Float32Array.from(cs)); out.points.set('length', 'f32', 1, Float32Array.from(ls)); out.points.set('source', 'i32', 1, Int32Array.from(srcs));
-      out.setPolys(polys, false); out.prims.add('end', 'i32', 1).data.set(Int32Array.from(endOf));
+      out.setPolys(polys, false); out.prims.add('end', 'i32', 1).data.set(endOf);
       out.detail = { ...structuredClone(g.detail), shortestpath: { starts, ends: ends.length, unreached, maxCost: Math.max(...ends.map(e => dist[e])), maxLength: Math.max(...ends.map(e => len[e])) } };
       return out;
     }
 
     // tree: every point on a route, once; flow = ends at or beyond it
-    const flow = new Float64Array(n), on = new Uint8Array(n), isEnd = new Uint8Array(n);
+    const flow = mem.alloc(Float64Array, n, "the points' flow"), on = mem.alloc(Uint8Array, n, 'the points on a route'), isEnd = mem.alloc(Uint8Array, n, 'the ends');
     for (const e of ends) { isEnd[e] = 1; for (let w = e; w >= 0; w = parent[w]) { flow[w]++; on[w] = 1; } }
-    const order = [...Array(n).keys()].filter(i => on[i]).sort((a, b) => dist[a] - dist[b]);   // parents before children
-    const heir = new Int32Array(n).fill(-1), heirFlow = new Float64Array(n).fill(-1), depth = new Int32Array(n);
+    mem.reserve(2 * n, 'the points on a route, in order');
+    const order = []; for (let i = 0; i < n; i++) if (on[i]) order.push(i);
+    order.sort((a, b) => dist[a] - dist[b]);   // parents before children
+    const heir = mem.alloc(Int32Array, n, "the points' heirs").fill(-1), heirFlow = mem.alloc(Float64Array, n, "the heirs' flow").fill(-1), depth = mem.alloc(Int32Array, n, "the points' depths");
     for (const p of order) { const q = parent[p]; if (q >= 0 && flow[p] > heirFlow[q]) { heirFlow[q] = flow[p]; heir[q] = p; } }
     for (const p of order) { const q = parent[p]; depth[p] = q < 0 ? 0 : depth[q] + (heir[q] === p ? 0 : 1); }
-    const idx = new Int32Array(n).fill(-1); order.forEach((p, k) => { idx[p] = k; });
+    const idx = mem.alloc(Int32Array, n, "the points' new numbers").fill(-1); order.forEach((p, k) => { idx[p] = k; });
     const m = order.length, polys = [], pdepth = [];
     for (const p of order) {
       const q = parent[p];
@@ -134,7 +142,7 @@ const shortestpath = {
     out.points.set('source', 'i32', 1, col(p => p, Int32Array));
     out.points.set('cost', 'f32', 1, col(p => dist[p])); out.points.set('length', 'f32', 1, col(p => len[p])); out.points.set('flow', 'f32', 1, col(p => flow[p]));
     out.points.set('depth', 'f32', 1, col(p => depth[p])); out.points.set('tip', 'f32', 1, col(p => (heir[p] < 0 ? 1 : 0))); out.points.set('end', 'f32', 1, col(p => isEnd[p]));
-    out.setPolys(polys, false); out.prims.add('depth', 'i32', 1).data.set(Int32Array.from(pdepth));
+    out.setPolys(polys, false); out.prims.add('depth', 'i32', 1).data.set(pdepth);
     out.detail = { ...structuredClone(g.detail), shortestpath: { starts, ends: ends.length, unreached, points: m, curves: polys.length, maxCost: Math.max(...ends.map(e => dist[e])), maxLength: Math.max(...ends.map(e => len[e])), maxFlow: Math.max(...order.map(p => flow[p])), maxDepth: Math.max(...pdepth) } };
     return out;
   },
@@ -147,6 +155,7 @@ function routeOverField(ctx, pts, terrain, s) {
   if (!F) ctx.fail('missing_layer', `The second input has no height field with a '${s.layer}' layer.`);
   const grid = name => ({ nx: F.dims[0], nz: F.dims[1], dx: F.dx, origin: [F.origin[0], F.origin[2]], data: F.layer(name) });
   const H = grid(s.layer), W = s.water ? grid(s.water) : null;
+  plannedTerms(ctx.limits, 'shortestpath', [[s.from, pts.pointCount, 'points (from)'], [s.to, pts.pointCount, 'points (to)']], 'Shorter from and to expressions');
   const isFrom = compileElement(parse(s.from), pts.points), isTo = compileElement(parse(s.to), pts.points), P = pts.P;
   const starts = [], ends = [];
   for (let i = 0; i < pts.pointCount; i++) { if (isFrom(i)) starts.push(i); else if (isTo(i)) ends.push(i); }

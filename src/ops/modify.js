@@ -3,8 +3,9 @@ import { Geometry, AttribTable, TYPES } from '../geo/geometry.js';
 import { parse, compileElement } from '../expr.js';
 import { fbm3, hash01 } from '../rand.js';
 import { fail } from '../errors.js';
-import { plannedFits } from '../geo/limits.js';
+import { nodeMemory, plannedFits, plannedWork } from '../geo/limits.js';
 import { codeHelpers, inputsFor, HELPER_NAMES } from './code.js';
+import { plannedTerms } from './fields.js';
 
 // ------------------------------------------------------------------ transform
 function rotMatrix([rx, ry, rz]) {   // degrees, applied X then Y then Z
@@ -75,13 +76,13 @@ const noise = {
     const at = (i, k) => fbm3((P[i * 3] + o[0]) * f + k * 31.7, (P[i * 3 + 1] + o[1]) * f, (P[i * 3 + 2] + o[2]) * f, { seed: s.seed, octaves: s.octaves, gain: s.roughness });
     if (s.attrib === 'P') {
       if (s.direction === 'normal') {
-        const N = g.points.data('N', { type: 'f32', size: 3 }), d = new Float32Array(n);
+        const N = g.points.data('N', { type: 'f32', size: 3 }), d = (ctx.alloc ? ctx : nodeMemory(ctx.limits, 'noise')).alloc(Float32Array, n, 'the displacements');
         for (let i = 0; i < n; i++) d[i] = at(i, 0) * s.amplitude;
         for (let i = 0; i < n; i++) for (let c = 0; c < 3; c++) P[i * 3 + c] += N[i * 3 + c] * d[i];
       } else if (s.direction === 'y') {
         for (let i = 0; i < n; i++) P[i * 3 + 1] += at(i, 0) * s.amplitude;
       } else {
-        const d = new Float32Array(n * 3);
+        const d = (ctx.alloc ? ctx : nodeMemory(ctx.limits, 'noise')).alloc(Float32Array, n * 3, 'the displacements');
         for (let i = 0; i < n; i++) for (let c = 0; c < 3; c++) d[i * 3 + c] = at(i, c) * s.amplitude;
         for (let i = 0; i < n * 3; i++) P[i] += d[i];
       }
@@ -94,8 +95,9 @@ const noise = {
 };
 
 // ------------------------------------------------------------------ normal
-export function pointNormals(g) {
-  const n = g.pointCount, P = g.P, N = new Float32Array(n * 3);
+// (mem: the node's account the normals are counted on; a caller with none counts them on one of its own)
+export function pointNormals(g, mem = nodeMemory(undefined, 'normal')) {
+  const n = g.pointCount, P = g.P, N = mem.alloc(Float32Array, n * 3, 'the point normals');
   for (let p = 0; p < g.primCount; p++) {
     if (!g.primClosed[p]) continue;
     const a = g.primStart[p], b = g.primStart[p + 1];
@@ -121,7 +123,7 @@ const normal = {
   cook(ctx, [src]) {
     const g = src.clone();
     g.points.delete('N');
-    g.points.set('N', 'f32', 3, pointNormals(g));
+    g.points.set('N', 'f32', 3, pointNormals(g, ctx.alloc ? ctx : nodeMemory(ctx.limits, 'normal')));
     return g;
   },
 };
@@ -217,28 +219,32 @@ const blast = {
   example: "g.blast('above_water', terrain, { select: 'P.y < 0', class: 'point' })",
   pitfalls: ["Use && and || (or and/or); a single & or | is an error, never a silent change of meaning."],
   cook(ctx, [src], s) {
-    const g = src, ast = parse(s.select);
+    const g = src, ast = parse(s.select), mem = ctx.alloc ? ctx : nodeMemory(ctx.limits, 'blast');
+    // (the expression on every element of its class, before the first)
+    plannedTerms(ctx.limits, 'blast', [[s.select, s.class === 'point' ? g.pointCount : g.primCount, `${s.class}s`]], 'A shorter select expression');
     if (s.class === 'point') {
-      const f = compileElement(ast, g.points), keepPt = new Uint8Array(g.pointCount);
+      const f = compileElement(ast, g.points), keepPt = mem.alloc(Uint8Array, g.pointCount, 'the points kept');
       for (let i = 0; i < g.pointCount; i++) keepPt[i] = (!!f(i)) === s.keep ? 1 : 0;
-      return subset(g, keepPt, null);
+      return subset(g, keepPt, null, mem);
     }
-    const f = compileElement(ast, g.prims), keepPr = new Uint8Array(g.primCount);
+    const f = compileElement(ast, g.prims), keepPr = mem.alloc(Uint8Array, g.primCount, 'the prims kept');
     for (let i = 0; i < g.primCount; i++) keepPr[i] = (!!f(i)) === s.keep ? 1 : 0;
     let keepPt = null;
     if (s.removeUnused) {
-      const usedBefore = new Uint8Array(g.pointCount), usedAfter = new Uint8Array(g.pointCount);
+      const usedBefore = mem.alloc(Uint8Array, g.pointCount, 'the points used before'), usedAfter = mem.alloc(Uint8Array, g.pointCount, 'the points used after');
       for (let p = 0; p < g.primCount; p++) for (let v = g.primStart[p]; v < g.primStart[p + 1]; v++) { usedBefore[g.vertPoint[v]] = 1; if (keepPr[p]) usedAfter[g.vertPoint[v]] = 1; }
-      keepPt = new Uint8Array(g.pointCount);
+      keepPt = mem.alloc(Uint8Array, g.pointCount, 'the points kept');
       for (let i = 0; i < g.pointCount; i++) keepPt[i] = usedAfter[i] || !usedBefore[i] ? 1 : 0;
     }
-    return subset(g, keepPt, keepPr);
+    return subset(g, keepPt, keepPr, mem);
   },
 };
 
-// Keep the flagged points and prims (null = keep all). Prims that lose a point are dropped.
-export function subset(g, keepPt, keepPr) {
-  const np = g.pointCount, remap = new Int32Array(np).fill(-1), ptIdx = [];
+// Keep the flagged points and prims (null = keep all). Prims that lose a point are dropped. mem: the node's account its
+// working arrays are counted on (the index lists at most the input's points, vertices and prims, eight bytes each).
+export function subset(g, keepPt, keepPr, mem = nodeMemory(undefined, 'subset')) {
+  mem.reserve(2 * (g.pointCount + g.vertCount + 2 * g.primCount + 1), "the lists of the points, vertices and prims kept");
+  const np = g.pointCount, remap = mem.alloc(Int32Array, np, "the points' new numbers").fill(-1), ptIdx = [];
   for (let i = 0; i < np; i++) if (!keepPt || keepPt[i]) { remap[i] = ptIdx.length; ptIdx.push(i); }
   const primIdx = [], vertIdx = [], starts = [0], closed = [];
   for (let p = 0; p < g.primCount; p++) {
@@ -334,13 +340,19 @@ const smooth = {
   example: "g.smooth('weathered', stones, { iterations: 12 })",
   pitfalls: ['Separate pieces (copies) are smoothed separately: neighbours come from shared points only.', 'Point normals N are recomputed if the input had them.'],
   cook(ctx, [src], s) {
-    const g = src.clone(), n = g.pointCount, P = g.P;
-    const nb = Array.from({ length: n }, () => new Set());
+    // (its passes, each a point and its neighbours, at most two an edge, before anything is made: WORK_LIMITS.smooth)
+    const passes = s.iterations * (s.keepVolume ? 2 : 1);
+    plannedWork(ctx.limits, 'smooth', passes * (src.pointCount + 2 * src.vertCount), { where: 'smooth', product: `point reads (${passes} passes over ${src.pointCount} points and up to ${2 * src.vertCount} neighbours)`, ask: 'Fewer iterations, or a mesh of fewer points' });
+    const g = src.clone(), n = g.pointCount, P = g.P, mem = ctx.alloc ? ctx : nodeMemory(ctx.limits, 'smooth');
+    // (a point's neighbours: a set each, at most two entries an edge, about sixteen bytes a set or an entry, then a list each)
+    mem.reserve(4 * (n + 2 * g.vertCount), 'the neighbour sets');
+    const nb = mem.alloc(Array, n, 'the neighbour sets'); for (let i = 0; i < n; i++) nb[i] = new Set();
     for (let p = 0; p < g.primCount; p++) {
       const a = g.primStart[p], b = g.primStart[p + 1], nv = b - a, loop = g.primClosed[p] === 1;
       for (let k = 0; k < (loop ? nv : nv - 1); k++) { const u = g.vertPoint[a + k], v = g.vertPoint[a + ((k + 1) % nv)]; if (u !== v) { nb[u].add(v); nb[v].add(u); } }
     }
-    const lists = nb.map(x => Int32Array.from(x)), tmp = new Float32Array(n * 3);
+    const lists = mem.alloc(Array, n, 'the neighbour lists'), tmp = mem.alloc(Float32Array, n * 3, 'the smoothed places');
+    for (let i = 0; i < n; i++) { const L = mem.alloc(Int32Array, nb[i].size, 'the neighbour lists'); let k = 0; for (const j of nb[i]) L[k++] = j; lists[i] = L; }
     const pass = f => {
       for (let i = 0; i < n; i++) {
         const L = lists[i];
@@ -354,7 +366,7 @@ const smooth = {
     };
     const mu = s.strength > 0 ? 1 / (0.1 - 1 / s.strength) : 0;   // Taubin's pass-band 0.1
     for (let it = 0; it < s.iterations; it++) { pass(s.strength); if (s.keepVolume) pass(mu); }
-    if (g.points.has('N')) g.points.set('N', 'f32', 3, pointNormals(g));
+    if (g.points.has('N')) g.points.set('N', 'f32', 3, pointNormals(g, mem));
     return g;
   },
 };

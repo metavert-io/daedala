@@ -22,16 +22,9 @@ const ROOT = fileURLToPath(new URL('../..', import.meta.url));
 const OWN = "Daedala's own files (its package.json, docs, src), never a project's";
 const HOME = "Daedala's home (~/.daedala: registry, trust stores, console config and sessions): its own files, 0600";
 const WORKER = "Daedala's own worker modules (a fixed URL next to the code)";
-// (the folders for a project's state, the cook's cache, export's .glb and the tracks are made at the real path their check
-// returned (statePath, confine, opFile) with confine.js makeFolder, each missing folder in its real parent: a link come onto
-// the path since is refused, never made through. None of them is a raw call. Machine's out folder is still made so:)
-// a folder made with mkdirSync({ recursive: true }) at the real path a check returned for a project's or an op's files
-// (statePath, confine, opFile, opOutDir), before the files are written in it, each named with fileIn real and written with
-// writeFileExclusive real (or appendPlainFile real), which refuse a folder on the path swapped for a link since the check:
-// such a swap gets at most empty folders made where the link leads (confine.js makeFolder, which makes each folder in its
-// real parent with mkdirIn, is the checked way; demo, init, plugin new, render, the cache writer, graph snapshots and the
-// writers a program calls within an MCP call use it)
-const FOLDER = what => `${what}: its folder made where the check put it (mkdirSync recursive); every file in it written with fileIn real, so a link swapped onto the path since gets at most empty folders made where it leads, never a file`;
+// (the folders for a project's state, the cook's cache, export's .glb, machine's out folder and the tracks are made at the
+// real path their check returned (statePath, confine, opFile, opOutDir) with confine.js makeFolder, each missing folder in
+// its real parent: a link come onto the path since is refused, never made through. None of them is a raw call.)
 
 // file -> { why, <api>: count }
 const ALLOWED = {
@@ -83,7 +76,6 @@ const ALLOWED = {
   // program calls itself (host/image.js, host/vat.js, host/impostor.js) use writeFileExclusive, inside an MCP root when
   // called in one (scriptFile): none of them makes a raw call of its own any more)
   'src/cache/writer.js': { why: "a cache folder confine put inside the caller's root (createCacheWriter requires one; the ops name their scene's project through project/outdir.js) and, through MCP, the server's root, made with makeFolder: only the cache's own plain files in it are listed and removed (never a folder, never recursively); every file is written by an exclusive temporary file (opened 'wx' at a random name, its mode set on the descriptor, and for a confined path checked once made, after the data, before and after the rename: its folder still the one checked, its one name; else emptied through the descriptor and refused) and a rename (writeFileExclusive, which the cook's disk cache, tracks/writer.js, ops/machine.js, ops/export.js, the CLI's render, the image, VAT and impostor writers and Daedala's home use), never through a link, a pipe or a device; a temporary file that is refused or not renamed is removed while it is still the file made (its inode) in the folder checked; the cache's own old files removed with removePlainFile; writeFilesIn (init, plugin new, demo) makes its folders with mkdirIn, names every file it writes with fileIn and writes it with writeFileExclusive", openSync: 1, readdirSync: 1, renameSync: 1, unlinkSync: 1, writeFileSync: 1, ftruncateSync: 1, fchmodSync: 1 },
-  'src/ops/machine.js': { why: FOLDER("machine's out folder, where opOutDir put it"), mkdirSync: 1 },
   'src/host/image.js': { why: "scriptFolder: outside an MCP call, the folder of the file a program named itself (a bake script's own choice), as it gave it; within one, the real path scriptFile checked inside the root, made with makeFolder", mkdirSync: 1 },
   'src/collide/index.js': { why: WORKER, Worker: 1 },
   'src/ops/occlusion.js': { why: WORKER, Worker: 1 },

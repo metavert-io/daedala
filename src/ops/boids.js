@@ -4,7 +4,7 @@ import { Geometry } from '../geo/geometry.js';
 import { fail } from '../errors.js';
 import { trapGpuErrors } from '../host/gpu.js';
 import { SPECIES } from '../solvers/boids-species.js';
-import { plannedFits, plannedWork, workCounter } from '../geo/limits.js';
+import { nodeMemory, plannedFits, plannedWork, workCounter } from '../geo/limits.js';
 
 /** A column's empty levels: the agents' places along its axis (al, sorted) between lo and hi (its 5th and 95th
  *  percentiles) counted in 1 m slices, and the slices holding under a fifth of the mean. The slices are as many as the
@@ -14,7 +14,8 @@ export function columnGaps(al, lo, hi, limits, checks = null) {
   const nb = Math.max(1, Math.round(hi - lo));
   plannedFits(limits, { values: nb }, `boids (a column ${nb} m tall, in 1 m slices)`);
   checks?.add(nb / 8);
-  const bins = new Uint32Array(nb);
+  // (one column's at a time: each held to the node's limits as it is made, on an account of its own)
+  const bins = nodeMemory(limits, 'boids').alloc(Uint32Array, nb, `a column's slices (${nb} m)`);
   for (const a of al) if (a >= lo && a <= hi) bins[Math.min(nb - 1, Math.floor((a - lo) / (hi - lo || 1) * nb))]++;
   const meanBin = bins.reduce((t, b) => t + b, 0) / nb;
   return bins.filter(b => b < meanBin * 0.2).length;

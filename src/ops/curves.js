@@ -1,6 +1,6 @@
 // Curves: resample polylines by length, optionally smoothed as subdivision (B-spline) curves.
 import { Geometry } from '../geo/geometry.js';
-import { GEO_LIMITS, plannedFits } from '../geo/limits.js';
+import { GEO_LIMITS, nodeMemory, plannedFits } from '../geo/limits.js';
 
 // Uniform cubic B-spline through control values (dim numbers per point): open curves keep their end points (ends tripled),
 // loops wrap around. Returns dense samples, `per` per span.
@@ -54,10 +54,11 @@ function at(vals, dim, cum, stations) {
   }
   return out;
 }
-// Where the points go: n even segments, or as many even segments as make them about `len` long.
-function stations(L, n, len) {
-  const m = n || Math.max(1, Math.round(L / len));
-  return Array.from({ length: m + 1 }, (_, i) => L * i / m);
+// Where the points go: n even segments, or as many even segments as make them about `len` long (on mem, the node's account).
+function stations(L, n, len, mem) {
+  const m = n || Math.max(1, Math.round(L / len)), out = mem.alloc(Array, m + 1, "a curve's stations");
+  for (let i = 0; i <= m; i++) out[i] = L * i / m;
+  return out;
 }
 
 const resample = {
@@ -74,7 +75,7 @@ const resample = {
   cook(ctx, [src], s) {
     const attrs = src.points.names().filter(a => src.points.get(a).type === 'f32' && a !== 'P').map(a => src.points.get(a));
     const dim = 3 + attrs.reduce((t, a) => t + a.size, 0);
-    const pts = [], polys = [];
+    const pts = [], polys = [], mem = ctx.alloc ? ctx : nodeMemory(ctx.limits, 'resample');
     let planned = 0;
     for (let p = 0; p < src.primCount; p++) {
       const a = src.primStart[p], b = src.primStart[p + 1];
@@ -90,7 +91,7 @@ const resample = {
       // (the points every curve so far makes, held to the node's limits before this one's are made)
       planned += (s.segments || Math.max(1, Math.round(L / s.length))) + 1;
       plannedFits(ctx.limits, { points: planned, values: planned * dim }, `resample (${planned} points so far)`);
-      const st = stations(L, s.segments, s.length), n = st.length - 1;
+      const st = stations(L, s.segments, s.length, mem), n = st.length - 1;
       const out = at(dense, dim, cum, st);
       const base = pts.length / dim, count = loop ? n : n + 1;
       for (let i = 0; i < count; i++) for (let c = 0; c < dim; c++) pts.push(out[i * dim + c]);

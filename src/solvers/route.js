@@ -26,10 +26,12 @@
 //   made. A page gives neither.
 // makeGround({ nx, nz, dx, origin: [x, z] (first cell's centre), height, layers: { surface, glacier, crevasse, bridge,
 //   schrund, serac, cornice, blocked (water, private ground: never entered), icefall (1 in the icefall's zone), snowDepth, ledge,
-//   weakness } }) -> ground
+//   weakness }, mem }) -> ground: its grids (slope, gradients, surface and snow depth where not given, the distances to
+//   crevasses and seracs, weakness and ledges where not given) made on mem, the node's account (an op's: ctx), else on one of
+//   its own
 
 import { anchorFrame, ropePoint, throughPoint, toWorld } from '../geo/gear.js';
-import { plannedWork } from '../geo/limits.js';
+import { nodeMemory, plannedWork } from '../geo/limits.js';
 
 export const SURFACE = { rock: 0, ice: 1, firn: 2, snow: 3, glacier: 4, moraine: 5 };
 export const SURFACE_NAMES = ['rock', 'ice', 'firn', 'snow', 'glacier ice', 'moraine'];
@@ -63,7 +65,7 @@ export const DEFAULTS = {
 };
 
 // --------------------------------------------------------------------------------------------------------- the ground
-export function makeGround({ nx, nz, dx, origin, height, layers = {} }) {
+export function makeGround({ nx, nz, dx, origin, height, layers = {}, mem = nodeMemory(undefined, 'route') }) {
   const N = nx * nz, x0 = origin[0], z0 = origin[1];
   const L = name => (layers[name] && layers[name].length === N ? layers[name] : null);
   const H = height;
@@ -74,25 +76,28 @@ export function makeGround({ nx, nz, dx, origin, height, layers = {} }) {
     return (A[k] * (1 - u) + A[k + 1] * u) * (1 - v) + (A[k + nx] * (1 - u) + A[k + nx + 1] * u) * v;
   };
   // slope (deg) per cell from central differences
-  const slope = new Float32Array(N), gx = new Float32Array(N), gz = new Float32Array(N);
+  const grid = what => mem.alloc(Float32Array, N, `the ground's ${what}`);
+  const slope = grid('slope'), gx = grid('gradients'), gz = grid('gradients');
   for (let j = 0; j < nz; j++) for (let i = 0; i < nx; i++) {
     const k = j * nx + i, a = H[j * nx + Math.max(i - 1, 0)], b = H[j * nx + Math.min(i + 1, nx - 1)], c = H[Math.max(j - 1, 0) * nx + i], d = H[Math.min(j + 1, nz - 1) * nx + i];
     gx[k] = (b - a) / (dx * (Math.min(i + 1, nx - 1) - Math.max(i - 1, 0)) || 1); gz[k] = (d - c) / (dx * (Math.min(j + 1, nz - 1) - Math.max(j - 1, 0)) || 1);
     slope[k] = Math.atan(Math.hypot(gx[k], gz[k])) * DEG;
   }
   // surface: given, or rock where steep and snow elsewhere
-  const surface = L('surface') ? L('surface') : Float32Array.from(slope, s => (s > 40 ? SURFACE.rock : SURFACE.snow));
-  const zero = new Float32Array(N);
+  let surface = L('surface');
+  if (!surface) { surface = grid('surface'); for (let k = 0; k < N; k++) surface[k] = slope[k] > 40 ? SURFACE.rock : SURFACE.snow; }
+  const zero = grid('empty layer');
   const glacier = L('glacier') ?? zero, icefall = L('icefall') ?? zero, crevasse = L('crevasse') ?? zero, bridge = L('bridge') ?? zero, schrund = L('schrund') ?? zero, serac = L('serac') ?? zero, cornice = L('cornice') ?? zero, blocked = L('blocked') ?? zero;
-  const snowDepth = L('snowDepth') ?? Float32Array.from(surface, s => (s === SURFACE.snow ? 2 : s === SURFACE.firn ? 4 : 0));
+  let snowDepth = L('snowDepth');
+  if (!snowDepth) { snowDepth = grid('snow depth'); for (let k = 0; k < N; k++) { const s = surface[k]; snowDepth[k] = s === SURFACE.snow ? 2 : s === SURFACE.firn ? 4 : 0; } }
   // distances (m) to open crevasses (the bergschrund's gap counts) and to serac blocks
-  const crevDist = distanceTo(nx, nz, dx, k => (crevasse[k] > 0.5 || schrund[k] > 0.5) && bridge[k] < 0.5);
-  const seracDist = distanceTo(nx, nz, dx, k => serac[k] > 0.5);
+  const crevDist = distanceTo(nx, nz, dx, k => (crevasse[k] > 0.5 || schrund[k] > 0.5) && bridge[k] < 0.5, mem);
+  const seracDist = distanceTo(nx, nz, dx, k => serac[k] > 0.5, mem);
   // weakness and ledges where not given: concave across the fall line (grooves, cracks) and flatter than the face round it
   let weakness = L('weakness'), ledge = L('ledge');
   if (!weakness || !ledge) {
-    const W = new Float32Array(N), Lg = new Float32Array(N), r = Math.max(1, Math.round(6 / dx));
-    const around = boxMean(slope, nx, nz, r);
+    const W = grid('weakness'), Lg = grid('ledges'), r = Math.max(1, Math.round(6 / dx));
+    const around = boxMean(slope, nx, nz, r, mem);
     for (let j = 1; j < nz - 1; j++) for (let i = 1; i < nx - 1; i++) {
       const k = j * nx + i, g = Math.hypot(gx[k], gz[k]);
       if (around[k] < 35) continue;
@@ -118,16 +123,16 @@ export function makeGround({ nx, nz, dx, origin, height, layers = {} }) {
   return g;
 }
 
-function boxMean(A, nx, nz, r) {
-  const tmp = new Float32Array(A.length), out = new Float32Array(A.length);
+function boxMean(A, nx, nz, r, mem) {
+  const tmp = mem.alloc(Float32Array, A.length, "the slope's mean (a pass)"), out = mem.alloc(Float32Array, A.length, "the slope's mean");
   for (let j = 0; j < nz; j++) { let s = 0, c = 0; for (let i = -r; i < nx + r; i++) { if (i + r < nx && i + r >= 0) { s += A[j * nx + i + r]; c++; } if (i - r - 1 >= 0 && i - r - 1 < nx) { s -= A[j * nx + i - r - 1]; c--; } if (i >= 0 && i < nx) tmp[j * nx + i] = s / c; } }
   for (let i = 0; i < nx; i++) { let s = 0, c = 0; for (let j = -r; j < nz + r; j++) { if (j + r < nz && j + r >= 0) { s += tmp[(j + r) * nx + i]; c++; } if (j - r - 1 >= 0 && j - r - 1 < nz) { s -= tmp[(j - r - 1) * nx + i]; c--; } if (j >= 0 && j < nz) out[j * nx + i] = s / c; } }
   return out;
 }
 
 // distance (m) from every cell to the nearest cell where inside(k): two chamfer passes (3-4 weights: within 8 % of Euclidean)
-export function distanceTo(nx, nz, dx, inside) {
-  const D = new Float32Array(nx * nz).fill(1e9), a = dx, b = dx * Math.SQRT2;
+export function distanceTo(nx, nz, dx, inside, mem = nodeMemory(undefined, 'route')) {
+  const D = mem.alloc(Float32Array, nx * nz, 'the distances').fill(1e9), a = dx, b = dx * Math.SQRT2;
   for (let k = 0; k < nx * nz; k++) if (inside(k)) D[k] = 0;
   for (let j = 0; j < nz; j++) for (let i = 0; i < nx; i++) {
     const k = j * nx + i; let d = D[k];
@@ -281,6 +286,9 @@ export function planRoute(G, opts) {
     let cells = 0; for (let k = 0; k + 1 < wp.length; k++) { const [i0, i1, j0, j1] = legBox(G, wp[k], wp[k + 1], o); cells += (i1 - i0 + 1) * (j1 - j0 + 1); }
     plannedWork(o.limits, 'routeLegs', cells, { where: 'route', product: `cells searched (${wp.length - 1} legs, each over its box of the ${G.nx} x ${G.nz} grid)`, ask: 'Fewer waypoints, a smaller margin or a coarser field' });
   }
+  // (the cells' costs, and a leg's search, one leg at a time: its costs, parents and cells done, a cell each, on the account)
+  o.mem?.reserve(G.nx * G.nz, "the cells' costs");
+  o.mem?.reserve(Math.ceil(13 * G.nx * G.nz / 4), "a leg's search (one leg at a time)");
   const C = cellCosts(G, o);
   // 1. the line, leg by leg
   let xz = [], cost = 0;

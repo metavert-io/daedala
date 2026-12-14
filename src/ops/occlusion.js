@@ -44,11 +44,14 @@ async function measureAll(occ, dirs, o, Q, total, mem) {
   const occluders = occ.map(q => ({ opacity: q.opacity, nodes: q.bvh.nodes, tris: share(q.bvh.tris), bounds: share(q.bvh.bounds), links: share(q.bvh.links) }));
   const qs = share(Q), res = new SharedArrayBuffer(total * 8), next = new SharedArrayBuffer(4), chunk = Math.max(16, Math.min(1024, Math.ceil(total / (n * 16))));
   const data = { occluders, dirs: share(dirs), o, queries: qs, results: res, next, chunk, total };
-  const counts = await Promise.all(Array.from({ length: n }, () => new Promise((resolve, reject) => {
+  // (one a worker thread: the machine's threads, at most eight unless DAEDALA_THREADS asks for more; nothing a setting sizes)
+  const runs = [];
+  for (let k = 0; k < n; k++) runs.push(new Promise((resolve, reject) => {
     const w = new Worker(new URL('../geo/occlude-worker.js', import.meta.url), { workerData: data });
     w.once('message', m => resolve(m.rays)); w.once('error', reject);
     w.once('exit', code => { if (code) reject(new Error(`an occlusion worker stopped with code ${code}`)); });
-  })));
+  }));
+  const counts = await Promise.all(runs);
   out.set(new Float64Array(res));
   return { out, rays: counts.reduce((a, b) => a + b, 0) };
 }

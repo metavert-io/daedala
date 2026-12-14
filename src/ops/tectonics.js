@@ -3,7 +3,7 @@
 import { pickField } from './fields.js';
 import { fail } from '../errors.js';
 import { tectonics } from '../solvers/tectonics.js';
-import { plannedFits } from '../geo/limits.js';
+import { plannedFits, plannedWork } from '../geo/limits.js';
 
 const uplift = {
   name: 'uplift', version: 1, category: 'fields',
@@ -39,6 +39,9 @@ const uplift = {
     // about 250 m, two values a node; the plate layer here), before any is made
     const adds = ['uplift', 'plate', 'convergence', 'boundary'].filter(k => !f.layers.has(k)).length;
     plannedFits(ctx.limits, { values: (f.layers.size + adds) * N }, `uplift (${f.layers.size + adds} layers of ${nx} x ${nz} cells)`);
+    // (every cell tests every plate and every segment of every spine, with its belt's noise as some sixteen more: WORK_LIMITS.uplift)
+    let segments = 0; for (const sp of s.spines) segments += Math.max(1, sp.points.length - 1);
+    plannedWork(ctx.limits, 'uplift', N * (16 + s.plates + segments), { where: 'uplift', product: `cell tests (${N} cells x (16 + ${s.plates} plates + ${segments} spine segments))`, ask: 'Fewer spine points or plates, or a coarser field' });
     const step = Math.max(1, Math.round(250 / f.dx)), lattice = (Math.ceil(nx / step) + 2) * (Math.ceil(nz / step) + 2);
     for (const [v, what] of [[N, 'uplift'], [N, 'convergence'], [N, 'boundary'], [N / 4, 'plates'], [lattice, "warp's x"], [lattice, "warp's z"]]) ctx.reserve(v, `the uplift model's ${what} (${nx} x ${nz} cells)`);
     const r = tectonics({ nx, nz, dx: f.dx, origin: [f.origin[0], f.origin[2]], seed: s.seed, plates: s.plates, rate: s.rate, width: s.width, warp: s.warp, rift: s.rift, background: s.background, edge: s.edge, spines: s.spines });

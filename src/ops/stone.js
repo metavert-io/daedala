@@ -22,7 +22,7 @@ import { codeHelpers } from './code.js';
 import { triangulate } from '../geo/geometry.js';
 import * as M from '../geo/trimesh.js';
 import * as SH from './shapes.js';
-import { GEO_LIMITS, overLimit, plannedFits, workCounter } from '../geo/limits.js';
+import { GEO_LIMITS, nodeMemory, overLimit, plannedFits, workCounter } from '../geo/limits.js';
 
 export const STONE_KINDS = { boulder: 0, tall: 1, flat: 2, step: 3, pebble: 4, block: 5 };
 // A stone's work in point passes (what one round of weathering costs a point: a pass over its neighbours, there and back,
@@ -32,6 +32,21 @@ export const STONE_KINDS = { boulder: 0, tall: 1, flat: 2, step: 3, pebble: 4, b
 // after (the curvature, the thinning and the split along sharp edges): each a point of the stone. A stone of more points
 // than fit the caches costs more a point: past placedBig placings each placing counts placed / placedBig times, and past
 // pointsBig points every pass over them points / pointsBig times. (WORK_LIMITS.stone)
+// One stone's working arrays (its outline's bins, the points moved, cut or stood back, the breaks' and chips' reach, its
+// curvature): each stone's are gone before the next stone is made, so mem, the node's account, holds the most one stone has
+// made, counted as each array is made (begin() a stone). A caller with no account (a test) counts them on one of its own.
+function scratchOf(mem = nodeMemory(undefined, 'stone')) {
+  let now = 0, most = 0;
+  return {
+    begin() { now = 0; },
+    alloc(Type, n, what) {
+      if (!Number.isInteger(n) || n < 0) overLimit(`stone: ${what} asks for ${n} elements`);
+      now += Math.ceil(n * (Type.BYTES_PER_ELEMENT ?? 8) / 4);
+      if (now > most) { mem.reserve(now - most, `a stone's ${what}`); most = now; }
+      return Type === Array ? new Array(n) : new Type(n);
+    },
+  };
+}
 export const STONE_WORK = { place: 150, round: 1, breaks: 130, straight: 8, dress: 32, after: 330, placedBig: 2 ** 19, pointsBig: 2 ** 18 };
 const KIND_NAMES = Object.keys(STONE_KINDS);
 
@@ -39,7 +54,8 @@ const KIND_NAMES = Object.keys(STONE_KINDS);
  *  seed, thin, fine, breaks }; s: the op's settings; most: the most points its even mesh may place (the op's: a node's
  *  points), else no limit; work: a counter ({ add(units) }: the op's, geo/limits.js workCounter) its work is counted on
  *  before each part of it is done (STONE_WORK), else none. Returns { P, T, S, layer, own }. */
-export function makeStone(sp, s, dress = null, most = Infinity, work = null) {
+export function makeStone(sp, s, dress = null, most = Infinity, work = null, scratch = scratchOf()) {
+  scratch.begin();
   const { noise, randf: rand, smooth, lerp } = codeHelpers(0);
   const clamp = (x, a, b) => Math.min(Math.max(x, a), b);
   const k = sp.kind, sd = sp.seed, size = sp.size;
@@ -95,12 +111,12 @@ export function makeStone(sp, s, dress = null, most = Infinity, work = null) {
   const tilt = (k === 2 ? ln * 3 : k === 1 ? (rand(sd + 0.59) < 0.5 ? lerp(60, 84, ln) : lerp(20, 40, ln)) : lerp(6, 36, ln)) * Math.PI / 180;
   const BED = k < 3 ? [Math.sin(tilt) * Math.cos(az), Math.cos(tilt), Math.sin(tilt) * Math.sin(az)] : [0, 1, 0];
 
-  if (breaking) { work?.add(passes * (STONE_WORK.breaks + (2 * s.splits + 3 * s.chips) / 8)); ({ P, T } = breakStone(P, T, { k, sd, size, S, BED, tilt, s, noise, rand, smooth, lerp, clamp, head: sp.head ?? true })); M.despike(P, T); }
+  if (breaking) { work?.add(passes * (STONE_WORK.breaks + (2 * s.splits + 3 * s.chips) / 8)); ({ P, T } = breakStone(P, T, { k, sd, size, S, BED, tilt, s, noise, rand, smooth, lerp, clamp, head: sp.head ?? true, scratch })); M.despike(P, T); }
 
   // ---- straight sides below the middle
-  if (s.straight) straighten(P, T, S, smooth, L, lerp);
+  if (s.straight) straighten(P, T, S, smooth, L, lerp, scratch);
   let dressed = null;
-  if (dress) { work?.add(passes * (STONE_WORK.dress + (dress.chips ?? 14))); dressed = dressStone(P, T, dress, { sd, noise, rand, smooth, lerp }); M.despike(P, T); }
+  if (dress) { work?.add(passes * (STONE_WORK.dress + (dress.chips ?? 14))); dressed = dressStone(P, T, dress, { sd, noise, rand, smooth, lerp, scratch }); M.despike(P, T); }
   return { P, T, S, layer: BED, own: rand(sd + 0.77), dressed };
 }
 
@@ -110,12 +126,12 @@ export function makeStone(sp, s, dress = null, most = Infinity, work = null) {
  *  Each height of the stone is widened about the axis by what its outline lacks there, so the stone's own lumps and chips
  *  ride on the straightened side and nothing folds. Deep down (past 0.6 of the way to the lowest point, well in the ground)
  *  the widening is held back, so a narrow foot is not blown out into a flange. */
-function straighten(P, T, S, smooth, L, lerp) {
+function straighten(P, T, S, smooth, L, lerp, scratch) {
   const n = P.length / 3;
   let low = 0; for (let i = 1; i < P.length; i += 3) low = Math.min(low, P[i]);
   const deep = Math.max(-low, 1e-6), NA = 64, NY = Math.min(40, Math.max(4, Math.round(deep / L)));      // (heights no finer than the triangles)
   const az = (x, z) => ((Math.atan2(z, x) / (2 * Math.PI) + 1) % 1) * NA;
-  let out = new Float64Array(NA * NY).fill(NaN);
+  let out = scratch.alloc(Float64Array, NA * NY, "the outline's bins").fill(NaN);
   for (let i = 0; i < n; i++) {
     const y = P[i * 3 + 1]; if (y > 0.04 * S[1]) continue;
     const k = Math.floor(az(P[i * 3], P[i * 3 + 2])) % NA * NY + Math.min(NY - 1, Math.max(0, Math.floor(-y / deep * NY))), r = Math.hypot(P[i * 3], P[i * 3 + 2]);
@@ -132,16 +148,16 @@ function straighten(P, T, S, smooth, L, lerp) {
     }
     out = next; if (!empty) break;
   }
-  const soft = new Float64Array(NA * NY);                                // (the outline at a height: the furthest of its own and the next directions)
+  const soft = scratch.alloc(Float64Array, NA * NY, "the outline's bins");                                // (the outline at a height: the furthest of its own and the next directions)
   for (let a = 0; a < NA; a++) for (let j = 0; j < NY; j++) { let m = 0; for (let da = -1; da <= 1; da++) for (let dj = -1; dj <= 1; dj++) { const jj = j + dj; if (jj >= 0 && jj < NY) m = Math.max(m, out[((a + da + NA) % NA) * NY + jj]); } soft[a * NY + j] = m; }      // (and of the heights next to it: a slice that caught only the inside of the stone's foot is not its outline)
   // how much wider each height must be: the largest outline above it over its own
-  const widen = new Float64Array(NA * NY);
+  const widen = scratch.alloc(Float64Array, NA * NY, "the outline's bins");
   for (let a = 0; a < NA; a++) { let top = 0; for (let j = 0; j < NY; j++) { const t = (j + 0.5) / NY, o = soft[a * NY + j]; top = Math.max(top, o); widen[a * NY + j] = o > 1e-9 ? Math.min(4, Math.max(1, top * (1 - 0.02 * t) / o)) : 1; } }
   for (let pass = 0; pass < 2; pass++) for (let a = 0; a < NA; a++) {                // (softened up and down, never below what it was: no jag between heights)
     const col = widen.slice(a * NY, a * NY + NY);
     for (let j = 0; j < NY; j++) widen[a * NY + j] = Math.max(col[j], (col[Math.max(j - 1, 0)] + 2 * col[j] + col[Math.min(j + 1, NY - 1)]) / 4);
   }
-  const moved = new Uint8Array(n);
+  const moved = scratch.alloc(Uint8Array, n, 'the points moved');
   for (let i = 0; i < n; i++) {
     const y = P[i * 3 + 1]; if (y >= 0) continue;
     const t = -y / deep, fy = Math.min(Math.min(t, 0.85) * NY - 0.5, NY - 1), fa = az(P[i * 3], P[i * 3 + 2]) - 0.5;   // (the foot below 0.85 widened as the side just above it: no flange)
@@ -163,7 +179,7 @@ function straighten(P, T, S, smooth, L, lerp) {
  *  lean (m back for every metre down), level (m: everything this close under the highest point is cut level), channels:
  *  [[t, half width, depth]] (t along side), rough (m), ledge (m), wear (m), chips (count), chip ([min, max] radius, m) }.
  *  Returns { face, top, channels: the lowest point of each channel's floor, cut: points moved }. */
-function dressStone(P, T, d, { sd, noise, rand, smooth, lerp }) {
+function dressStone(P, T, d, { sd, noise, rand, smooth, lerp, scratch }) {
   const n = P.length / 3, { o, dir, side, up } = d;
   const S_ = i => (P[i * 3] - o[0]) * dir[0] + (P[i * 3 + 1] - o[1]) * dir[1] + (P[i * 3 + 2] - o[2]) * dir[2];
   const T_ = i => (P[i * 3] - o[0]) * side[0] + (P[i * 3 + 1] - o[1]) * side[1] + (P[i * 3 + 2] - o[2]) * side[2];
@@ -171,7 +187,7 @@ function dressStone(P, T, d, { sd, noise, rand, smooth, lerp }) {
   let top = -Infinity; for (let i = 0; i < n; i++) top = Math.max(top, H_(i));
   const rough = d.rough ?? 0.014, ledge = d.ledge ?? 0.008, wear = d.wear ?? 0.022, level = d.level ?? 0.07, ch = d.channels ?? [];
   const cutOf = t => { let c = 0; for (const [tc, hw, dp] of ch) if (dp > 0) c = Math.max(c, dp * (1 - smooth(hw, hw * 2.1 + 0.05, Math.abs(t - tc)))); return c; };   // (a worn dish, not a sawn slot)
-  const cut = new Uint8Array(n), onFace = new Uint8Array(n), Q = new Float64Array(n * 3);
+  const cut = scratch.alloc(Uint8Array, n, 'the points cut'), onFace = scratch.alloc(Uint8Array, n, 'the points on the face'), Q = scratch.alloc(Float64Array, n * 3, 'the dressed places');
   const floors = ch.map(() => Infinity);
   for (let i = 0; i < n; i++) {
     let s = S_(i), t = T_(i), h = H_(i);
@@ -210,7 +226,7 @@ function dressStone(P, T, d, { sd, noise, rand, smooth, lerp }) {
   return { face: d.face, top, channels: floors.map(f => +(top - f).toFixed(4)), cut: moved, chips: nch };
 }
 
-function breakStone(P, T, { k, sd, size, S, BED, tilt, s, noise, rand, smooth, lerp, clamp, head: headBreak = true }) {
+function breakStone(P, T, { k, sd, size, S, BED, tilt, s, noise, rand, smooth, lerp, clamp, head: headBreak = true, scratch }) {
   const NS = s.splits, NC = s.chips, NB = NS + NC, nchips = clamp(Math.floor(6 + 12 * size), Math.min(6, NC), NC);
   const tdeg = tilt * 180 / Math.PI;
   let SHN = BED;
@@ -241,7 +257,7 @@ function breakStone(P, T, { k, sd, size, S, BED, tilt, s, noise, rand, smooth, l
   const unitOf = (x, y, z) => { const ux = x / S[0], uy = y / S[1], uz = z / S[2], l = Math.hypot(ux, uy, uz) || 1; return [ux / l, uy / l, uz / l]; };
   // 1. how far the stone reaches along each split, and how high it stands along the shelves' facing
   let n = P.length / 3, top = -1e9;
-  const sup = new Float64Array(NB).fill(-1e9);
+  const sup = scratch.alloc(Float64Array, NB, "the breaks' reach").fill(-1e9);
   for (let i = 0; i < n; i++) {
     const q = [P[i * 3], P[i * 3 + 1], P[i * 3 + 2]], U = unitOf(...q);
     top = Math.max(top, dot(q, SHN));
@@ -288,7 +304,7 @@ function breakStone(P, T, { k, sd, size, S, BED, tilt, s, noise, rand, smooth, l
   // 4. the ledges: each bed stands back in its own plane, straight in from the face it shows on (nothing where the face lies
   // along the layers; layers standing on end hardly step: on a face they would show as splinters; a thin stone steps less).
   // Only some joints have opened (`open` of them): the layers between two open joints are one bed and stand back together
-  const N = M.vertexNormals(P, T), Q = new Float64Array(n * 3);
+  const N = M.vertexNormals(P, T), Q = scratch.alloc(Float64Array, n * 3, 'the places stood back');
   const amp = lerp(s.bed[0], s.bed[1], Math.pow(rand(sd + 0.83), 1.4)) * clamp(size, 0.45, 1.2) * smooth(0.25, 0.8, BED[1]) * clamp(Math.min(S[0], S[2]) / 0.35, 0.35, 1);
   let tlo = Infinity; for (let i = 0; i < n; i++) tlo = Math.min(tlo, layerAt(P[i * 3], P[i * 3 + 1], P[i * 3 + 2]));
   const j0 = Math.floor(tlo) - 2, bedOf = new Map();
@@ -296,7 +312,7 @@ function breakStone(P, T, { k, sd, size, S, BED, tilt, s, noise, rand, smooth, l
     if (!bedOf.size) { let b = 0; for (let q = j0; q < j0 + 400; q++) { if (rand(sd * 5.9 + q * 7.13) < s.open) b++; bedOf.set(q, b); } }
     return smooth(0.35, 1, rand(sd * 3.1 + (bedOf.get(Math.min(Math.max(j, j0), j0 + 399)) ?? 0) * 12.9898));
   };
-  const best = new Float64Array(NB).fill(-2), HIT = new Float64Array(NB * 3);
+  const best = scratch.alloc(Float64Array, NB, "the chips' best").fill(-2), HIT = scratch.alloc(Float64Array, NB * 3, "the chips' places");
   for (let i = 0; i < n; i++) {
     const q = [P[i * 3], P[i * 3 + 1], P[i * 3 + 2]], t = layerAt(...q), joint = Math.floor(t + 0.5);
     // (and no ledge runs the whole way round: where a bed stands out fades in and out over the stone, a hand or two at a time)
@@ -311,7 +327,7 @@ function breakStone(P, T, { k, sd, size, S, BED, tilt, s, noise, rand, smooth, l
   }
   // 5. a chip takes a small patch round the point where its direction meets the stone, cut back from how far that patch
   // reaches along the chip's own facing
-  const csup = new Float64Array(NB).fill(-1e9), dist = (i, j) => Math.hypot(Q[i * 3] - HIT[j * 3], Q[i * 3 + 1] - HIT[j * 3 + 1], Q[i * 3 + 2] - HIT[j * 3 + 2]);
+  const csup = scratch.alloc(Float64Array, NB, "the chips' reach").fill(-1e9), dist = (i, j) => Math.hypot(Q[i * 3] - HIT[j * 3], Q[i * 3 + 1] - HIT[j * 3 + 1], Q[i * 3 + 2] - HIT[j * 3 + 2]);
   for (let i = 0; i < n; i++) for (let j = NS; j < NS + nchips; j++) if (dist(i, j) < BW[j]) csup[j] = Math.max(csup[j], Q[i * 3] * BN[j][0] + Q[i * 3 + 1] * BN[j][1] + Q[i * 3 + 2] * BN[j][2]);
   const out = [];
   for (let i = 0; i < n; i++) {
@@ -391,6 +407,7 @@ const stone = {
     let chars = 0;
     // (the work of all the stones on one count, each part counted on a stone's points before it is done: makeStone)
     const work = workCounter(ctx.limits, 'stone', { where: 'stone', product: `point passes (${n} stones)`, ask: 'Fewer or smaller stones, a larger edge (or 0: by size), fewer dress chips, or a lower weather' });
+    const scratch = scratchOf(ctx.alloc ? ctx : nodeMemory(ctx.limits, 'stone'));
     for (let i = 0; i < n; i++) {
       const sp = { kind: kindOf(i), size: size(i), squash: squash(i), seed: Math.round(seed(i)), thin: thin(i), fine: fine(i), breaks: breaks(i) > 0.5, head: head(i) > 0.5 };
       if (!(sp.size > 0) || !(sp.squash > 0) || !(sp.thin > 0)) ctx.fail('setting_range', `Stone ${i}: size, squash and thin must be above 0 (got ${sp.size}, ${sp.squash}, ${sp.thin}).`);
@@ -409,17 +426,17 @@ const stone = {
         const RT = [R[0], R[3], R[6], R[1], R[4], R[7], R[2], R[5], R[8]], dd = Math.hypot(dw.dir[0], dw.dir[1]) || 1, dx = dw.dir[0] / dd, dz = dw.dir[1] / dd;
         dl = { ...dw, o: apply(RT, (dw.origin?.[0] ?? px) - px, 0, (dw.origin?.[1] ?? pz) - pz), dir: apply(RT, dx, 0, dz), side: apply(RT, -dz, 0, dx), up: apply(RT, 0, 1, 0), face: dw.face ?? 0, lean: dw.lean ?? 0 };
       }
-      let { P, T, S, layer, own, dressed } = makeStone(sp, s, dl, most, work);
+      let { P, T, S, layer, own, dressed } = makeStone(sp, s, dl, most, work, scratch);
       // thinned to the budget
       let area = 0; { const { A } = M.faceNormals(P, T); for (const a of A) area += a; }
       // how sharp an edge or deep a crease each point sits on: the mean curvature of the even mesh (softened over its
       // neighbours), measured before thinning, where every part of the stone has points of one size; the points that stay
       // keep their own
       let H = M.meanCurvature(P, T);
-      { const { start, list } = M.neighbours(P.length / 3, T), h2 = new Float64Array(H.length); for (let v = 0; v < H.length; v++) { let sum = H[v] * 2, c = 2; for (let k = start[v]; k < start[v + 1]; k++) { sum += H[list[k]]; c++; } h2[v] = sum / c; } H = h2; }
+      { const { start, list } = M.neighbours(P.length / 3, T), h2 = scratch.alloc(Float64Array, H.length, 'the curvature softened'); for (let v = 0; v < H.length; v++) { let sum = H[v] * 2, c = 2; for (let k = start[v]; k < start[v + 1]; k++) { sum += H[list[k]]; c++; } h2[v] = sum / c; } H = h2; }
       if (s.density > 0) {
         const target = Math.max(sp.kind === 3 || sp.kind === 4 ? 200 : 1600, Math.round(s.density * area));   // (a small stone seen close still needs its triangles)
-        if (T.length / 3 > target) { const r = M.reduceMesh(P, T, { target }), h = new Float64Array(r.P.length / 3); for (let v = 0; v < r.map.length; v++) if (r.map[v] >= 0) h[r.map[v]] = H[v]; ({ P, T } = r); H = h; }
+        if (T.length / 3 > target) { const r = M.reduceMesh(P, T, { target }), h = scratch.alloc(Float64Array, r.P.length / 3, 'the curvature kept'); for (let v = 0; v < r.map.length; v++) if (r.map[v] >= 0) h[r.map[v]] = H[v]; ({ P, T } = r); H = h; }
       }
       const sharp = M.sharpEdges(P, T, s.cusp);
       sharpTotal += sharp;
@@ -431,7 +448,7 @@ const stone = {
       // points out: split along sharp edges (each corner its own normal), or welded with the corner normals as a vertex attribute
       let OP = P, OT = T, ON, src, sp2;
       if (s.split_points) { sp2 = M.splitByNormals(P, T, s.cusp); OP = sp2.P; OT = sp2.T; ON = sp2.N; src = sp2.from; }
-      else { ON = Array.from(M.vertexNormals(P, T)); src = Array.from({ length: P.length / 3 }, (_, v) => v); sp2 = M.splitByNormals(P, T, s.cusp); }
+      else { ON = Array.from(M.vertexNormals(P, T)); src = scratch.alloc(Array, P.length / 3, "the points' sources"); for (let v = 0; v < src.length; v++) src[v] = v; sp2 = M.splitByNormals(P, T, s.cusp); }
       const base = outP.length / 3, np = base + src.length, nt = (outT.length + OT.length) / 3;
       for (const a of strs) for (let c = 0; c < a.size; c++) chars += src.length * (typeof a.data[i * a.size + c] === 'string' ? a.data[i * a.size + c].length : 0);
       plannedFits(ctx.limits, { points: np, prims: nt, vertices: 3 * nt, values: perPoint * np + (s.split_points ? 0 : 9 * nt), chars }, `stone (stones 0 to ${i}: ${np} points, ${nt} triangles)`);
@@ -487,10 +504,10 @@ const reduce = {
     const r = M.reduceMesh(P, T, { target, maxError: s.maxError > 0 ? s.maxError : Infinity });
     const keepIdx = []; for (let v = 0; v < r.map.length; v++) if (r.map[v] >= 0) keepIdx[r.map[v]] = v;
     const g = new Geometry(); g.points = src.points.select(keepIdx);
-    g.points.get('P').data.set(Float32Array.from(r.P));
+    g.points.get('P').data.set(r.P);
     const nt = r.T.length / 3, start = new Uint32Array(nt + 1); for (let t = 0; t <= nt; t++) start[t] = t * 3;
     g.setTopology(start, Uint32Array.from(r.T), new Uint8Array(nt).fill(1));
-    if (g.points.has('N')) { const N = M.vertexNormals(r.P, r.T); g.points.get('N').data.set(Float32Array.from(N)); }
+    if (g.points.has('N')) { const N = M.vertexNormals(r.P, r.T); g.points.get('N').data.set(N); }
     g.detail = structuredClone(src.detail); g.detail.reduce = { before: T.length / 3, after: nt };
     return g;
   },

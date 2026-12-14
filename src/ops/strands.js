@@ -96,8 +96,10 @@ const strands = {
     // record's series, the tips' mean every frame (three numbers), in a typed array counted with what the node holds
     const mem = ctx.alloc ? ctx : nodeMemory(ctx.limits, 'strands');
     const series = s.record ? mem.alloc(Float32Array, 3 * steps, "record's series (the tips' mean every frame)") : null;
+    if (s.record) mem.reserve(4, "the tips' read-back (a vec4 a frame, one at a time)");
     const P = src.P, dirA = src.points.has('dir') ? src.points.data('dir') : null, lenA = src.points.has('length') ? src.points.data('length') : null;
-    const dirs = new Float32Array(n * 3), lengths = new Float32Array(n);
+    const dirs = mem.alloc(Float32Array, n * 3, "the strands' directions"), lengths = mem.alloc(Float32Array, n, "the strands' lengths");
+    const roots = mem.alloc(Float32Array, P.length, "the roots' copy"); roots.set(P);
     for (let i = 0; i < n; i++) { if (dirA) dirs.set([dirA[i * 3], dirA[i * 3 + 1], dirA[i * 3 + 2]], i * 3); else dirs[i * 3 + 1] = 1; lengths[i] = lenA ? lenA[i] : s.length; }
     const hf = groundGeo ? [...groundGeo.fields.values()].find(f => f.kind === 'height' && f.layers.has('height')) : null;
     if (groundGeo && !hf) fail('missing_layer', 'The ground input has no height field with a height layer.');
@@ -122,7 +124,7 @@ const strands = {
     }
     const lv = T.uniform(s.level), end = s.tide.to ?? s.level, fall = s.tide.seconds || s.seconds, sw = s.tide.swell ?? [0, 1];
     const levelAt = t => s.level + (end - s.level) * Math.min(1, t / fall) + sw[0] * Math.sin(2 * Math.PI * t / sw[1]);
-    const sim = createStrands(gpu.renderer, { roots: Float32Array.from(P), dirs, lengths, nodes: s.nodes, gravity: s.gravity, buoyancy: s.buoyancy, drag: s.drag, airDrag: s.airDrag, stiffness: s.stiffness, friction: s.friction, wetBand: s.wetBand,
+    const sim = createStrands(gpu.renderer, { roots, dirs, lengths, nodes: s.nodes, gravity: s.gravity, buoyancy: s.buoyancy, drag: s.drag, airDrag: s.airDrag, stiffness: s.stiffness, friction: s.friction, wetBand: s.wetBand,
       restore: s.restore, radius: s.radius, sdf, surge: { amplitude: s.surge.slice(0, 3), period: s.surge[3], wavelength: s.surgeLength },
       level: () => lv, flow: () => T.vec3(...s.flow), wind: () => T.vec3(...s.wind), ground });
     const h = 1 / (s.fps * s.substeps);

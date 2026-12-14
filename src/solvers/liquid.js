@@ -865,9 +865,26 @@ export function createLiquid(renderer, o) {
     if (spec.sphere) { E.centre.value.set(...spec.sphere.centre); E.radius.value = spec.sphere.radius; }
     E.vel.value.set(...(spec.velocity ?? [0, 0, 0]));
     const B = o.fillBatch ?? 1 << 20;
-    if (total > B) throw new Error(`fill: ${total} lattice points; at most ${B} per call (split the box)`);
-    E.count.value = total; E.seed.value = (seed = (seed + 1) % 100003) + 0.5;
-    renderer.compute([fillPass, fixTop]); touched = true;
+    // (a lattice past what one dispatch fills is filled a block at a time: whole layers of it, or rows of a layer, or runs of
+    // a row, each block's corner on the same lattice, so every point is where one fill of the whole would put it)
+    const blocks = [];
+    if (total <= B) blocks.push([[0, 0, 0], n]);
+    else {
+      const [n0, n1, n2] = n;
+      const dz = Math.max(1, Math.floor(B / (n0 * n1))), dy = Math.max(1, Math.min(n1, Math.floor(B / n0))), dX = Math.min(n0, B);
+      for (let k = 0; k < n2; k += dz) {
+        if (n0 * n1 <= B) { blocks.push([[0, 0, k], [n0, n1, Math.min(dz, n2 - k)]]); continue; }
+        for (let j = 0; j < n1; j += dy) {
+          if (n0 <= B) { blocks.push([[0, j, k], [n0, Math.min(dy, n1 - j), 1]]); continue; }
+          for (let i = 0; i < n0; i += dX) blocks.push([[i, j, k], [Math.min(dX, n0 - i), 1, 1]]);
+        }
+      }
+    }
+    for (const [at, size] of blocks) {
+      E.lo.value.set(...lo.map((v, c) => v + at[c] * spacing)); E.n.value.set(size[0], size[1], size[2]);
+      E.count.value = size[0] * size[1] * size[2]; E.seed.value = (seed = (seed + 1) % 100003) + 0.5;
+      renderer.compute([fillPass, fixTop]); touched = true;
+    }
     return total;
   }
   function emit(spec) {

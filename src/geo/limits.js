@@ -53,7 +53,7 @@ export const WORK_LIMITS = Object.freeze({
   strandsRecord: 2 ** 32,   // strands' record: its search's terms (half the frames x frequencies) + frames read x 32,768
   smokeProbes: 2 ** 32,     // smoke's probes: their search's terms, probes x half the frames x frequencies
   smoke: 7e11,              // smoke: cell passes, max(cells, 65,536) x frames x substeps x (iterations + 32)
-  liquid: 8e11,             // liquid: cell passes, (max(cells, 131,072) x (iterations + 16) + particles x 4) x frames x substeps...
+  liquid: 2.5e11,           // liquid: cell passes, each substep counted as it is taken, (max(cells, 131,072) x (iterations + 16) + particles x 4) a substep, and read-backs, whitewater, a mesh fill's rays, the sea's search (liquidWork)
   firebrands: 2 ** 31,      // firespread's embers: the firebrands its torching and crowning cells send, each spotted (counted as they come)
   crevasses: 2 ** 33,       // glacier's crevasse lines: cells looked at for their spacing, round each seed and traced point (counted as they go)
   routeLegs: 2 ** 26,       // route's searches: the cells of every leg's box, summed (each an A* over 16 headings)
@@ -98,6 +98,21 @@ export const WORK_LIMITS = Object.freeze({
   machineRegionBodies: 2 ** 46, // machine's liquid and sand regions' boxes: (cells + particles) x boxes, each frame (a sand region's each substep: counted as they go)
   machineAudit: 2 ** 34,    // machine's interpenetration audit: shapes' points spread, poses, pairs tried and points measured over their planes (counted as they go)
   machineAuditParticles: 2 ** 28, // machine's audit of its particles: particles, the colliders round them and their planes (counted as they go)
+  machineSteps: 4e10,       // machine: body steps, steps x (max(colliders, 64) + conditions, measures, joints, 6 a gear or rack, fuses x heat, 27 a float...) + 64 a step for each collider awake and moving (counted as it goes)
+  mpm: 8e11,                // mpm: cell and particle substeps, frames x substeps x (max(cells, 65,536) + 4 x particles) + 24 a particle read back (sim.js mpmWork)
+  expressions: 2 ** 33,     // heightfield's layers, blast's select, shortestpath's from and to: each expression's terms past its first 16 x the elements it is evaluated on
+  smooth: 2 ** 36,          // smooth: point reads, passes x (points + two neighbours an edge)
+  treeskeleton: 2 ** 29,    // treeskeleton: node moves, smoothIterations x nodes
+  ocean: 2 ** 29,           // ocean: wave terms, the grid's points x its waves (components and swell)
+  uplift: 2 ** 33,          // uplift: cell tests, cells x (16 + plates + every spine's segments)
+  glacier: 1.2e10,          // glacier: cell steps, its time steps x max(cells, 1,024), every run's (counted as they go)
+  settle: 2 ** 35,          // settle: its tries (eight, and one a sphere placed) and looks in its hash (one a cell, one a sphere in it) (counted as they go)
+  bake: 2 ** 36,            // bake: samples, the triangles' boxes + cells x (16,384 + 2 x triangles in an atlas) + texels x (channels + 8 + 6 an occlusion look)
+  campfire: 2 ** 35,        // campfire: segment pairs, steps x (segments^2 + 64 x segments + 1,024 + wind and blow rows) for the most its fuel makes, + 40 a pair each time its view factors are made (counted as they are)
+  gravel: 2 ** 33,          // streambed's gravel: stones looked at round each stone as the stones are moved apart, and nine cells each (counted a round at a time)
+  roofs: 2 ** 34,           // facade's roofs: corners looked at in their ear clipping, a pass over the corners and each corner tested inside an ear (counted as they go)
+  succession: 2 ** 34,      // succession: patch steps, years x (patches x (species + 16 + species^2 / 8) + 8 a plant + each flying species' seed rain transforms)
+  corridor: 2 ** 33,        // seracs' corridors: lane segments, every segment of every lane for each place tested against them (sites, blocks' corners) (counted as they go)
 });
 // The most the cook's own limits.work may multiply them by
 export const WORK_CEILING = 64;

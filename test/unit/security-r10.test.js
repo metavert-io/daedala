@@ -143,14 +143,11 @@ test('every reader and writer of a file a project or a caller chose goes through
     'project/home.js': 'Daedala\'s home itself (made 0700)',
     'host/image.js': 'scriptFolder: outside an MCP call, the folder of a file the program named itself, as it gave it (within one, makeFolder)',
   };
-  // (the folders a check returned for a project's state, the cook's cache, export's .glb and the tracks are made with
-  // confine.js makeFolder, each missing folder in its real parent, never through a link come onto the path since)
-  // files whose only raw write makes the folder a check returned, before every file in it is written with fileIn real
-  // (which refuses a folder on the path swapped for a link since): at most empty folders made where such a link leads
-  // (security-fs-inventory.test.js says each; confine.js makeFolder is the checked way)
-  const FOLDERS = { 'ops/machine.js': "machine's out folder" };
+  // (the folders a check returned for a project's state, the cook's cache, export's .glb, machine's out folder and the
+  // tracks are made with confine.js makeFolder, each missing folder in its real parent, never through a link come onto the
+  // path since: no raw mkdirSync is excused any more)
   const WRITES = new Set(KINDS.write), sites = scan(ROOT);
-  const raw = [...new Set(sites.filter(x => (WRITES.has(x.api) || x.api === 'import(fs)' || x.api === 'fs[]') && !ALLOWED[x.file.slice('src/'.length)] && !(x.api === 'mkdirSync' && FOLDERS[x.file.slice('src/'.length)])).map(x => `${x.file}:${x.line} ${x.api}`))];
+  const raw = [...new Set(sites.filter(x => (WRITES.has(x.api) || x.api === 'import(fs)' || x.api === 'fs[]') && !ALLOWED[x.file.slice('src/'.length)]).map(x => `${x.file}:${x.line} ${x.api}`))];
   assert.deepEqual(raw, [], 'write a project\'s or a person\'s files with writeFileExclusive(fileIn(..., { real: true }), ..., { real: true }) or writeFilesIn, make their folders with makeFolder or mkdirIn, remove them with removePlainFile; or add the file to ALLOWED with why no project, caller or person chose its paths');
   // a file read by a stream: from the descriptor openPlainFile opened (createReadStream(null, { fd })), never by its path
   // again, except Daedala's own files (the console's app)

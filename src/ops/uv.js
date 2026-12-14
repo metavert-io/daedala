@@ -2,7 +2,7 @@
 // marks, a conformal flattening per chart (least-squares conformal maps), packed into the unit square with padding, turned
 // to fit, at one texel density. Self-contained: everything this op needs is in this file and the geometry modules it imports.
 import { unwrap } from '../geo/uvunwrap.js';
-import { plannedFits } from '../geo/limits.js';
+import { nodeMemory, plannedFits } from '../geo/limits.js';
 
 const uv = {
   name: 'uv', version: 4, category: 'modify',
@@ -49,7 +49,7 @@ const uv = {
         vp[v] = id;
       }
       // loose points (on no polygon) stay too
-      const used = new Uint8Array(n); for (let v = 0; v < src.vertCount; v++) used[src.vertPoint[v]] = 1;
+      const used = (ctx.alloc ? ctx : nodeMemory(ctx.limits, 'uv')).alloc(Uint8Array, n, 'the points used'); for (let v = 0; v < src.vertCount; v++) used[src.vertPoint[v]] = 1;
       for (let i = 0; i < n; i++) if (!used[i]) { from.push(i); U.push(0, 0); }
       // (the points it comes out with, each with every point attribute of the input and the uv, and what the vertices and
       // prims keep, held to the node's limits before the copy is made)

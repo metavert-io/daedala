@@ -209,8 +209,10 @@ const wall = g => g.fieldwrangle('wall', g.heightfield('f', { size: [80, 200], d
   }
 } });
 test('route counts its line and its samples (one every step metres) before they are made, and holds its searches to a work budget', { timeout: 120000 }, async () => {
-  // (a sample every 0.1 m of the climb, some 2,000: their records, anchors and lines, even when only the anchors are wanted)
-  await refused(g => { g.route('r', wall(g), { start: [0, -90], summit: [0, 90], step: 0.1, output: 'anchors' }); }, { ...TIGHT, values: 60000 }, /route's samples \(one every 0\.1 m of its/);
+  // (a sample every 0.1 m of the climb, some 2,000: their records, anchors and lines, even when only the anchors are wanted;
+  // values 70,000, since the ground's grids are on the node's account too, some 230,000 values for its 80 x 200 cells: at
+  // 60,000 the node's four times that is used up before the samples, and the dense line is what is refused)
+  await refused(g => { g.route('r', wall(g), { start: [0, -90], summit: [0, 90], step: 0.1, output: 'anchors' }); }, { ...TIGHT, values: 70000 }, /route's samples \(one every 0\.1 m of its/);
   // (heights of ten thousand kilometres up and down every few metres: a line billions of metres long)
   refusedInChild("g => { const f = g.heightfield('f', { size: [64, 64], dx: 1, layers: { height: '1e7 * sin(x * 1.3) * cos(z * 0.7)' } }); g.route('r', f, { start: [-20, -20], summit: [20, 20], output: 'anchors' }); }", /route's samples/);
   // (300 waypoints back and forth across a 512 x 512 field, each leg's search over all of it)

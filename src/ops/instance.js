@@ -22,7 +22,8 @@ const scatter = {
     const { tri, prim } = triangulate(src), nt = prim.length;
     if (!nt) ctx.fail('no_surface', 'scatter needs closed polygons to scatter on; the input has none.', { hint: 'Polylines and loose points have no area.' });
     const P = src.P, vp = src.vertPoint, dens = s.densityAttrib ? src.points.data(s.densityAttrib, { type: 'f32', size: 1 }) : null;
-    const cdf = new Float64Array(nt), triN = new Float32Array(nt * 3);
+    const mem = ctx.alloc ? ctx : nodeMemory(ctx.limits, 'scatter');
+    const cdf = mem.alloc(Float64Array, nt, "the triangles' running areas"), triN = mem.alloc(Float32Array, nt * 3, "the triangles' normals");
     let total = 0;
     for (let t = 0; t < nt; t++) {
       const a = vp[tri[t * 3]] * 3, b = vp[tri[t * 3 + 1]] * 3, c = vp[tri[t * 3 + 2]] * 3;
@@ -37,7 +38,7 @@ const scatter = {
     const floats = [...src.points.map.values()].filter(a => a.type === 'f32' && a.name !== 'P' && a.name !== 'N');
     // (what it is about to make, P, N, sourceprim and every float attribute carried over, within the node's limits first)
     plannedFits(ctx.limits, { points: s.count, values: s.count * (7 + floats.reduce((a, f) => a + f.size, 0)) }, `scatter (${s.count} points)`);
-    const n = s.count, out = new Float32Array(n * 3), N = new Float32Array(n * 3), sp = new Int32Array(n), extra = floats.map(a => new Float32Array(n * a.size));
+    const n = s.count, out = new Float32Array(n * 3), N = new Float32Array(n * 3), sp = new Int32Array(n), extra = floats.map(a => mem.alloc(Float32Array, n * a.size, `the ${a.name} attribute carried over`));
     const r = rng(s.seed);
     for (let i = 0; i < n; i++) {
       const x = r() * total;
@@ -105,7 +106,7 @@ const copytopoints = {
       let fieldValues = 0;
       for (const f of shape.fields.values()) for (const d of f.layers.values()) fieldValues += d.length;
       const mem = fieldValues ? (ctx.reserve ? ctx : nodeMemory(ctx.limits, 'copytopoints')) : null;
-      const remap = new Int32Array(shape.pointCount).fill(-1);
+      const remap = (ctx.alloc ? ctx : nodeMemory(ctx.limits, 'copytopoints')).alloc(Int32Array, shape.pointCount, "the shape's points' numbers in a piece").fill(-1);
       const piece = prims => {
         mem?.reserve(fieldValues, "a variant's copy of the shape's fields");
         const pts = [], vertIdx = [], starts = [0], closed = [];

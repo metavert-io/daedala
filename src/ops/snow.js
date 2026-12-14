@@ -98,6 +98,9 @@ async function runField(ctx, src, s, drift) {
   const mem = ctx.alloc ? ctx : nodeMemory(ctx.limits, drift ? 'drift' : 'snowcover');
   if (box) for (const [v, what] of windSolverBuffers(box.WX, box.WY, box.WZ, false, { readback: false })) mem.reserve(v, `the wind solver's ${what} (a box of ${box.WX} x ${box.WY} x ${box.WZ} cells)`);
   for (const [v, what] of snowpackBuffers(N)) mem.reserve(v, `the snowpack's ${what} (${nx} x ${nz} cells)`);
+  // (and the arrays handed to them, which they copy: the wind's ground, a value a column of its box, and the snow at the start)
+  if (box) mem.reserve(box.WX * box.WZ, "the wind's ground (a value a column of its box)");
+  mem.reserve(N, 'the snow at the start');
   const gpu = await ctx.gpu();
   const { createWind } = await import('../solvers/wind.js');
   const { createSnowpack } = await import('../solvers/snowpack.js');

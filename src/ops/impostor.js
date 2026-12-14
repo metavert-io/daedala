@@ -5,7 +5,7 @@
 // loadImpostorAtlas, and atlasFromBake turns the result into textures directly.
 import { Geometry, Field, triangulate } from '../geo/geometry.js';
 import { trapGpuErrors } from '../host/gpu.js';
-import { plannedFits } from '../geo/limits.js';
+import { nodeMemory, plannedFits } from '../geo/limits.js';
 import * as SH from './shapes.js';
 
 const fromSrgb = x => (x <= 0.04045 ? x / 12.92 : Math.pow((x + 0.055) / 1.055, 2.4));
@@ -48,7 +48,8 @@ const impostor = {
     // the bounding sphere
     let center = s.center;
     if (center.length && center.length !== 3) ctx.fail('setting_type', `center must be [x, y, z] or empty, got ${JSON.stringify(center)}.`);
-    const used = new Uint8Array(src.pointCount); for (let k = 0; k < tri.length; k++) used[src.vertPoint[tri[k]]] = 1;
+    const mem = ctx.alloc ? ctx : nodeMemory(ctx.limits, 'impostor');
+    const used = mem.alloc(Uint8Array, src.pointCount, 'the points used'); for (let k = 0; k < tri.length; k++) used[src.vertPoint[tri[k]]] = 1;
     if (!center.length) {
       const lo = [Infinity, Infinity, Infinity], hi = [-Infinity, -Infinity, -Infinity];
       for (let i = 0; i < src.pointCount; i++) if (used[i]) for (let c = 0; c < 3; c++) { lo[c] = Math.min(lo[c], P[i * 3 + c]); hi[c] = Math.max(hi[c], P[i * 3 + c]); }
@@ -80,11 +81,15 @@ const impostor = {
       for (const l of [m.alpha, ...(Array.isArray(m.color) ? m.color : m.color ? [m.color] : [])]) if (l && !f.layers.has(l)) ctx.fail('missing_layer', `The atlas has no layer '${l}'.`, { hint: `Layers: ${[...f.layers.keys()].join(', ')}.` });
       map = { ...m, f, uvA };
     }
+    // unshared vertices (prim attributes and uvs per corner), as three draws them, and their copies on the GPU (with the
+    // normals three.js works out for a mesh with none); the map's texture, its texels here and on the GPU: on the node's
+    // account before the GPU is asked for
+    const n = tri.length, pos = mem.alloc(Float32Array, n * 3, "the corners' places"), nor = mem.alloc(Float32Array, n * 3, "the corners' normals"), col = mem.alloc(Float32Array, n * 3, "the corners' colours"), ext = mem.alloc(Float32Array, n * 2, "the corners' roughness and translucency"), uvs = map ? mem.alloc(Float32Array, n * 2, "the corners' uvs") : null;
+    mem.reserve(n * (map ? 13 : 11) + (src.points.has('N') ? 0 : 6 * n), 'the corners on the GPU');
+    if (map) mem.reserve(2 * 4 * map.f.count, "the map's texture (its texels, and on the GPU)");
     const gpu = await ctx.gpu(), { THREE, renderer } = gpu;
     const tsl = await import('three/tsl');
     const imp = await import('../nodes/impostor.js');
-    // unshared vertices (prim attributes and uvs per corner), as three draws them
-    const n = tri.length, pos = new Float32Array(n * 3), nor = new Float32Array(n * 3), col = new Float32Array(n * 3), ext = new Float32Array(n * 2), uvs = map ? new Float32Array(n * 2) : null;
     const N = src.points.has('N') ? src.points.data('N', { type: 'f32', size: 3 }) : null, Cd = attr(s.color), Ro = attr('roughness'), Tr = attr('translucency');
     if (Cd && Cd.a.size !== 3) ctx.fail('attribute_size', `color '${s.color}' needs 3 values; it has ${Cd.a.size}.`);
     const val = (A, k, p, t, size = 1, c = 0) => (A.at === 'point' ? A.a.data[p * size + c] : A.at === 'prim' ? A.a.data[prim[t] * size + c] : A.a.data[tri[k] * size + c]);

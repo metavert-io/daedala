@@ -201,7 +201,11 @@ test("firespread counts its firebrands before it sends them, and spots each as i
   // a fire with embers as scenes give it: the same fire, brands and spot fires as before
   const { values } = await cookIt(g => { g.firespread('burn', forest(g), { ...crowning, brands: 3 }); });
   const d = values.get('burn').detail.firespread;
-  assert.deepEqual([d.cells, d.brands, d.spots, d.crownCells], [7117, 40179, 181, 7117]);
+  // (Node 22 gives 7117 cells, 40179 brands, 181 spots; Node 24's Math differs in the last bits and gives 7120, 40119, 183:
+  // the same fire within a fraction of a per cent, so it is held to that, not to one Node's digits)
+  const near = (v, want, tol, what) => assert.ok(Math.abs(v - want) <= want * tol, `${what}: ${v}, expected ${want} ± ${tol * 100} %`);
+  near(d.cells, 7117, 0.005, 'cells'); near(d.brands, 40179, 0.01, 'brands'); near(d.spots, 181, 0.05, 'spots');
+  assert.equal(d.crownCells, d.cells, 'every burnt cell crowned');
 });
 
 test("firespread's model keeps no list of what happened when asked not to, and counts a heap's growth past two entries a cell", () => {

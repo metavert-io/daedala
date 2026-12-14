@@ -29,7 +29,14 @@ may change the stable interface described in the README, and a patch version (0.
   edition (`editions: { 2: value }`); the resolved value is in the node's cache key, and a setting a scene gives always wins.
   `daedala project edition` shows a project's edition, `--set N --dry-run` lists the nodes whose defaults would change and
   what to check again, and `--set N` writes it. `daedala describe` shows each setting's default by edition. The built-in
-  examples stay at edition 1, and every edition-1 output is as it was.
+  examples stay at edition 1, and every edition-1 output is as it was: every example and test scene's node outputs are the
+  same as Daedala 0.1.1's, the machine's `out` files too (what edition 2 adds to the machine waits for edition 2 or the
+  setting that asks: thin sand walls for `contain` or a region's `margin`, a fractured body's piece meshes and `draw` in
+  machine.json for `collideAsDrawn`, a wall listed twice still given twice). Each graph's edition is its own, fixed when it
+  is built (`graph.edition`): `graph(name, build, { edition })` and `loadGraph(file, { edition })` give it for that graph or
+  that load only (never the whole process's), a scene loaded again after its project moves edition is built at the new one
+  (in the MCP server and the console too), and a project nested in another is its own (its own `daedala.json`'s edition,
+  else 1). A plugin's op settings may declare `editions` too.
 - `machine` at edition 2: collisions and containment on. A body's `draw` (pieces in its frame: primitives, rings, tubes,
   lathes, extrusions, meshes; `daedala/solvers/machine-drawn`) is both what a page draws and what the machine collides with
   (`collideAsDrawn`): primitives exactly, rings and tubes as capsules, a lathe's outline cut into convex pieces turned into
@@ -38,7 +45,8 @@ may change the stable interface described in the README, and a patch version (0.
   way and dangle in two when cut (`ropeContacts`); liquid and sand are kept out of every body in their box (`contain`);
   small dynamic bodies get continuous collision (`ccd: 'auto'`); and every run is audited for anything passing through
   anything (`audit`: `detail.machine.penetration`, parts at every frame and halfway between, cloth, ropes and particles,
-  failing the scene's checks past 3 mm unless declared `joined`). Rapier's ball-against-hull contacts and point projections
+  failing the scene's checks past 3 mm unless declared `joined`, whether the run was cooked or read from the cache: an
+  op's `reports(value, settings)` gives checks its result carries). Rapier's ball-against-hull contacts and point projections
   go wrong for some small flat hulls, so lathes collide as boxes and hulls are measured from their own planes
   (`daedala/solvers/hull`). `daedala/solvers/cloth` takes an opt-in `contact` hook.
 - `machine`: the audit gives each finding (and `worst`) `point`, the world point of its deepest overlap, next to `pair`,
@@ -239,6 +247,25 @@ may change the stable interface described in the README, and a patch version (0.
 
 ### Security
 
+- `machine`: what a machine may ask for and the work its run may do are bounded (`daedala/solvers/machine-limits`). Its
+  bodies' shapes and draw pieces are checked when the graph is built (`MACHINE_LIMITS`: a piece's segments, rings, radial
+  and collider segments, a torus's arc, a lathe's profile of at most 512 points, a tube's points, an extrusion's outline
+  and holes, `decompose.maxHulls`, a hull of at most 65,536 points, a mesh's triangles, 65,536 colliders in all, 1,024
+  ropes), and what they make is counted as it is made (a lathe's boxes and a mesh's convex pieces stop at the room the
+  machine has; a fractured input's pieces and triangles). A rope's beads (up to 400 a rope with `ropeContacts`) are counted
+  before its recorded points are allocated; before, it counted two points a rope, and a long run could allocate a hundred
+  times what `plannedFits` allowed. A liquid or sand region may be given at most 16,384 boxes and a sand region 4,096
+  substeps a frame, checked before a GPU is asked for. The work found as the run goes is counted against `MACHINE_WORK`
+  (cloth and rope contacts, broken pieces, the regions' boxes, a sand region's substeps, the ropes' beads, the audit and its
+  particles), each budget at least ten times what the largest machine made with Daedala so far asks; a script raises them all
+  with `cook(g, { limits: { work: N } })`, at most 64, and no scene setting can. A shape's surface points are made without
+  making all of them first (a 100 m floor at 2 mm was some 10^10 points before thinning, out of memory at once), and a
+  hull's planes are merged through a grid instead of against every plane kept (65,000 points: a second or two, not a minute and more); both
+  give the points and planes they gave before. The audit tries only parts side by side along one axis (a sweep and prune),
+  keeps each pair under its own key (past 4,096 parts two pairs shared one, and an overlap was read from another pair's
+  result), keeps track of at most 2^20 pairs, and past its budget stops where it is (`penetration.stopped`, not ok) instead
+  of running for hours. When a liquid or sand region stops, its push ends on every body it was given, those `contain` gave
+  it included (they kept their last push for the rest of the run).
 - No writer follows a link at its file's own name. The cache index (which `daedala cache --prune` writes for a project
   that is not trusted, through MCP too), the outputs record, graph snapshots, the run log, the cook's cache files,
   streamed caches, tracks, `machine.json`, render's picture (MCP's `--out` check included), export's file and the files

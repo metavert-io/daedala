@@ -302,15 +302,17 @@ whose default changed with an edition takes, when a scene leaves it out, the def
 value it resolved to is part of the node's cache key, so results at two editions never share a cache entry. A setting a
 scene gives always wins.
 
-- **Edition 1** is Daedala 0.1's defaults. A project whose `daedala.json` has no `"edition"`, and a folder that is a project
-  without one (by its `package.json`, say), is edition 1.
+- **Edition 1** is Daedala 0.1's defaults, and its `machine` makes what Daedala 0.1 made, output for output. A project
+  whose `daedala.json` has no `"edition"`, and a folder that is a project without one (by its `package.json`, say), is
+  edition 1. A project nested in another is its own: its own `daedala.json`'s edition, else 1, never the enclosing one's.
 - **Edition 2** turns collisions and containment on in the `machine` op: a body that has `draw` collides as it is drawn (its
   colliders are made from what it draws: primitives exactly, rings and tubes as capsules, a lathe's outline cut into convex
   pieces and turned into boxes sector by sector, meshes as hulls), cloth collides with the bodies both ways, ropes hang as
   chains of beads that sag, wrap their pulleys, go round what is in their way and dangle when cut, liquid and sand are kept
   out of every body in their box, small fast bodies get continuous collision, and every run is audited for parts passing
   through each other (`detail.machine.penetration`, each finding with the world `point` of its deepest overlap, which fails
-  the scene's checks past 3 mm unless a pair is declared `joined`). A body a rule acts on wakes with everything attached to
+  the scene's checks past 3 mm unless a pair is declared `joined`, whether the run was cooked now or read from the cache).
+  A body a rule acts on wakes with everything attached to
   it (`wakeOnRule`), so a part that moves only late needs no `canSleep: false`. `daedala describe machine` shows each
   setting's default at each edition.
 
@@ -322,7 +324,14 @@ daedala project edition --set 2 --dry-run   # the nodes whose defaults would cha
 daedala project edition --set 2             # write it to daedala.json
 ```
 
-then bake again, run the tests, and look at what the audit says. Daedala never moves a project by itself.
+then bake again, run the tests, and look at what the audit says. Daedala never moves a project by itself. A script can build
+one graph at another edition, `graph(name, build, { edition })` or `loadGraph(file, { edition })`, for that graph only.
+
+A machine's sizes are held to `MACHINE_LIMITS` and its work to `MACHINE_WORK` (`daedala/solvers/machine-limits`), sized
+at ten times what the largest machine made with Daedala asks: a draw piece's segments and outlines, a hull's points, the
+colliders in all, a region's boxes, a rope's beads, the contacts, the broken pieces and the audit. Past one, the cook fails
+with `over_limit` and says which; the audit instead stops where it is, fails its check and keeps the run
+(`detail.machine.penetration.stopped`). A script may raise every budget for one cook: `cook(g, { limits: { work: 4 } })`.
 
 ## 7. Plugins
 

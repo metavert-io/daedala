@@ -329,7 +329,10 @@ with `daedala guide 5`). This skill is the short version; where they differ, the
   world point of its deepest overlap: frame a camera on it); declare parts made to touch in `joined: [{ a, b, why }]`. A
   body a rule acts on wakes with what is attached to it (`wakeOnRule`): leave out `canSleep: false` for parts that only
   move late. A small part that spins fast (a shard) wants `trackFps: 2 * fps`. A hinge motor's `speed` is in degrees a
-  second, not radians.
+  second, not radians. Its sizes and work are bounded (`MACHINE_LIMITS`, `MACHINE_WORK` in `daedala/solvers/machine-limits`:
+  a draw piece's segments up to 2,048, a lathe's profile 512 points, 65,536 colliders in all, 16,384 boxes a region): an
+  `over_limit` names the one it hit; an audit past its budget says `penetration.stopped` and fails its check. Edition 1
+  (no `"edition"` in daedala.json) is Daedala 0.1's machine exactly; a nested project has its own edition.
 - **A replay of a quick moment:** `createDirector({ ..., options: { replays: [{ from, to, at, speed: 0.2, shot, focus }] } })`
   plays `from`..`to` again from another angle once the run reaches `at` (`at(r).replay` is its index there).
 - **A pour drawn as one stream:** `createLiquidSurface(renderer, player, { stretch: 0.016, thin: [0.25, 1.1, 0.4] })` (the

@@ -70,11 +70,11 @@ export function gripPose(rig, side, { kind = 'power', radius = 0.015 } = {}) {
   if (byRig.has(key)) return byRig.get(key);
   const S = rig.roles.sides[side], out = new Map(), D = Math.PI / 180;
   const set = (i, flex, abd = 0) => { if (i >= 0) out.set(i, fromAngles(rig, i, { flex: flex * D, abd: abd * D })); };
-  if (kind === 'open') { for (const ch of Object.values(S.fingers)) for (const i of ch) set(i, 2); }
-  else if (kind === 'relaxed' || kind === 'cup') {
+  if (kind === 'relaxed' || kind === 'cup' || kind === 'open') {
     // a hand at rest: the fingers drawn together (each turned toward the middle finger's line, keeping a little of
-    // their spread) and curled more toward the little finger; cupped round a flame, curled further
-    const c = kind === 'cup' ? 1.5 : 1;
+    // their spread) and curled more toward the little finger; cupped round a flame, curled further; open (laid flat on
+    // the ground, a treat on the palm), together and all but straight
+    const c = kind === 'cup' ? 1.5 : kind === 'open' ? 0.2 : 1;
     const mid = S.fingers.middle;
     const restDir = (i) => { const H = posedHand(rig, side, new Map()); return normalize(sub(H.tip(i), H.head(i))); };
     const md = mid ? restDir(mid[0]) : null;

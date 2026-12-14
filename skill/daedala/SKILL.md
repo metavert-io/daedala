@@ -327,7 +327,9 @@ with `daedala guide 5`). This skill is the short version; where they differ, the
   onFrame(t, pose, info) })` (info.holds: item, hand, offset: an item's pose is the hand bone's pose x offset). Kinds:
   walk { path }, turn { facing }, crouch, kneel { knee }, sit { at, facing }, stand, pick { pieces | prop, hand 'L' |
   'R' | 'both', hold 'one-hand' (gathered into the left hand) | 'armful' | 'two-hands' }, place { piece, hand, pose }
-  (released at 72% of the action), give | take { item }, strike, shield { point }, blow { point }, look-at. Bake with
+  (released at 72% of the action; a piece carried in that hand is turned in the fingers to its setting grip on the
+  way, and `info.holds`' offset changes with it, so record each hold's offset per frame or as a blend), give | take
+  { item } (to: 'dog': held out low at `extra.meet`), strike, shield { point }, blow { point }, look-at. Bake with
   `character/clip` (`clipRecorder`, `finish({ tolerance })`, `packClip`; pages `unpackClip` + `createSampler`: any time,
   any order, so a page can jump). A planted foot whose target cannot be kept is the usual sign of a posture asking too
   much: kneel nearer, or give the reach a hip hinge. Dogs: `character/dog` (`dogSkeleton`, `dogParts` for `buildBody`,

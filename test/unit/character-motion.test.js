@@ -30,7 +30,7 @@ function perform() {
   if (run) return run;
   const P = createPerformer(rig, { actions, objects: { stick }, start: { pos: [0, 0], facing: [1, 0.6] }, seed: 2 });
   const frames = [], rec = clipRecorder(rig.count, 30, 0);
-  let slide = 0, crossed = 0, kneeMin = Infinity, trunkMin = Infinity, carryMax = 0, placed = null, prev = { L: null, R: null };
+  let slide = 0, crossed = 0, kneeMin = Infinity, trunkMin = Infinity, carryMax = 0, placed = null, prev = { L: null, R: null }, setRot = 0, setPos = 0;
   P.run({
     t0: 0, t1: 14.3, fps: 30,
     onFrame: (t, pose, info) => {
@@ -60,9 +60,15 @@ function perform() {
         if (t > 12.0 && t < 12.03) placed = sp;
       }
       if (!info.holds.length && t > 12.2 && !placed) placed = P.objPose('stick');
+      // setting it in (the last fifth of the way down to the release): the hand where and turned as the stick's place
+      // needs (the elbow's swing chosen for it)
+      if (t > 10.2 + 0.55 * 2.8 && t < 10.2 + 0.72 * 2.8) {
+        const T = info.hands.R.target, hr = w.rot[S.R.hand];
+        setRot = Math.max(setRot, qangle(hr, T.rot)); setPos = Math.max(setPos, dist(w.pos[S.R.hand], T.pos));
+      }
     },
   });
-  run = { frames, rec, slide, crossed, kneeMin, trunkMin, carryMax, placed: P.objPose('stick'), P };
+  run = { frames, rec, slide, crossed, kneeMin, trunkMin, carryMax, placed: P.objPose('stick'), P, setRot, setPos };
   return run;
 }
 
@@ -79,6 +85,23 @@ test('motion: the hand stays on the stick while it is carried, and the stick end
   // the hand bone's head is the wrist: a grip is about a hand's length (0.12 m) from it
   assert.ok(r.carryMax < 0.3, `the stick ${r.carryMax.toFixed(3)} m from the hand`);
   assert.ok(dist(r.placed.pos, placeAt.pos) < 1e-6 && qangle(r.placed.rot, placeAt.quat) < 1e-6, 'put down exactly where it was to go');
+  assert.ok(r.setPos < 0.02 && r.setRot < 0.2, `setting it in, the hand ${(r.setPos * 1000).toFixed(0)} mm and ${(r.setRot * 57.3).toFixed(0)} degrees off its target`);
+});
+
+test('motion: a treat held out to a dog, sitting: the hand comes to where its muzzle will be, stays, and lets go', () => {
+  const meet = [-0.12, 0.6, 0.5];
+  const P = createPerformer(rig, { actions: [
+    { t0: 0, t1: 1.5, kind: 'sit', target: { at: [0, 0, 0], facing: [0, 1] } },
+    { t0: 1.5, t1: 7.5, kind: 'give', target: { item: 'treat', to: 'dog', hand: 'L' } },
+  ], objects: {}, seed: 1 });
+  let worst = 0, gripAtEnd = null;
+  P.run({ t0: 0, t1: 7.5, fps: 30, extraAt: (t) => (t >= 1.5 ? { meet } : {}), onFrame: (t, pose, info) => {
+    const u = (t - 1.5) / 6;
+    if (u > 0.32 && u < 0.72) worst = Math.max(worst, dist(info.world.pos[S.L.hand], meet));
+    if (u > 0.7 && u < 0.72) gripAtEnd = info.hands.L.target.gripW;
+  } });
+  assert.ok(worst < 0.03, `the hand ${(worst * 1000).toFixed(0)} mm from where the treat is taken`);
+  assert.ok(gripAtEnd != null && gripAtEnd < 0.05, 'let go before the hand goes back');
 });
 
 test('clip: the baked keyframes play back within tolerance, in any order', () => {

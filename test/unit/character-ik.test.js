@@ -116,3 +116,21 @@ test('hand: a power grip closes every finger onto the cylinder until it touches 
     assert.ok(off.pos.every(Number.isFinite));
   }
 });
+
+test('hand: an open hand lies flat: the fingers not spread past their rest and all but straight', () => {
+  for (const s of ['L', 'R']) {
+    const F = rig.roles.sides[s].fingers, names = Object.keys(F).filter(f => f !== 'thumb' && F[f]?.length);
+    const tips = grip => {
+      const p = restPose(rig); if (grip) for (const [i, q] of grip) p.d[i] = q;
+      const w = fk(rig, p);
+      return Object.fromEntries(names.map(f => [f, { tip: tailOf(rig, w, F[f][F[f].length - 1]), base: w.pos[F[f][0]] }]));
+    };
+    const rest = tips(null), open = tips(gripPose(rig, s, { kind: 'open' }));
+    const spread = T => dist(T[names[0]].tip, T[names[names.length - 1]].tip);
+    assert.ok(spread(open) <= spread(rest) + 3e-3, `${s}: fingertips ${(spread(open) * 1000).toFixed(0)} mm apart, ${(spread(rest) * 1000).toFixed(0)} at rest`);
+    for (const f of names) {
+      const k = dist(open[f].tip, open[f].base) / dist(rest[f].tip, rest[f].base);
+      assert.ok(k > 0.93, `${s} ${f}: curled to ${(k * 100).toFixed(0)}% of its straight length`);
+    }
+  }
+});

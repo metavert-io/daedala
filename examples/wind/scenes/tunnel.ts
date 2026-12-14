@@ -20,7 +20,7 @@ export const WAKE_PROBES = [2.5, 3.5].flatMap(x => [1, 1.5, 1.9].flatMap(y => [-
 export function buildTunnel(g: any) {
   return g.once('tunnel', () => {
     const wind = g.param('wind', { type: 'number', default: 2, min: 0.5, max: 8, step: 0.1, doc: 'Wind speed in the tunnel (m/s). The flow keeps its shape and plays faster; the page scales its own wind slider from it.' });
-    const cell = g.param('cell', { type: 'number', default: 0.04, min: 0.025, max: 0.1, step: 0.005, doc: 'The tunnel\'s cell size (m): finer resolves smaller eddies in the wake. Time grows about as 1 / cell^4 (0.04: 3.7 million cells, two to three minutes on an M-series GPU; 0.05: 1.9 million cells, about a minute, a smoother wake).' });
+    const cell = g.param('cell', { type: 'number', default: 0.04, min: 0.035, max: 0.1, step: 0.005, doc: 'The tunnel\'s cell size (m): finer resolves smaller eddies in the wake (0.035 is the finest whose buffers fit a GPU\'s default limits). Time grows about as 1 / cell^4 (0.04: 3.7 million cells, two to three minutes on an M-series GPU; 0.05: 1.9 million cells, about a minute, a smoother wake).' });
     // six steps between slices; substeps so the air moves at most a cell a substep
     const every = LOOP.travel / wind, fps = Math.round(6 / every), substeps = Math.max(2, Math.ceil(wind / (fps * cell) / 1.0));
     return g.windslices('tunnel', buildSdf(g), {

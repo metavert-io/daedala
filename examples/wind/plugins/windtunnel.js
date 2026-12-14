@@ -28,7 +28,19 @@ export const WIND_LIMITS = Object.freeze({ cells: 16e6, values: 1 << 28, steps: 
 
 // The run a node's settings ask for (the tunnel's and the grid's dims, the steps), or a DaedalaError 'setting_range' saying
 // which setting asks for too much. The op's check calls it when the graph is built, and its cook again.
-export function plan(s, node = 'windslices') {
+// The numbers a run holds in all, worked out from its buffers: the smoke solver's (each once on the CPU and once on the GPU:
+// two velocities a face, its MacCormack fields, four a face more, and 20 a cell), the probes' record, the slices' grid and
+// one velocity read back. Held to the node's values (ctx.limits, else GEO_LIMITS.values: 2^28) when the graph is built, as
+// the run's other bounds are.
+export function runValues({ NC, NU, NV, NW, GC, slices, records }) {
+  const faces = NU + NV + NW;
+  return faces * 2 + faces * 4 + NC * 20 + records * 4 + GC * (4 * slices + 1) + faces;
+}
+// The largest of those buffers, in bytes (one storage buffer each): the sources (a vec4 a cell), a MacCormack field (a vec2
+// a face), the probes' record (a vec4 each)
+export const largestBuffer = ({ NC, NU, NV, NW, records }) => Math.max(NC * 16, Math.max(NU, NV, NW) * 8, records * 16);
+
+export function plan(s, node = 'windslices', limits = undefined) {
   const bad = (m, hint) => { throw new DaedalaError('setting_range', `windslices (node '${node}'): ${m}`, { node, op: 'windslices', hint }); };
   const L = WIND_LIMITS;
   const dims = s.max.map((v, c) => Math.round((v - s.min[c]) / s.dx)), NC = dims[0] * dims[1] * dims[2];
@@ -48,7 +60,10 @@ export function plan(s, node = 'windslices') {
   if (NPR && n * n * (NPR + 1) > L.spectrum) bad(`the probes' spectra would take ${n} samples squared times ${NPR + 1}, more than ${L.spectrum}.`, 'Use fewer probes, a shorter measure or a lower fps.');
   for (const p of s.probes) if (!point(p) || p.some((v, c) => !(v > s.min[c] && v < s.max[c]))) bad(`probe ${JSON.stringify(p)?.slice(0, 80)} is not a point [x, y, z] inside the tunnel.`);
   if (!(Array.isArray(s.wake) && s.wake.length === 2 && s.wake.every(point))) bad('wake must be a box [[x0, y0, z0], [x1, y1, z1]].');
-  return { dims, NC, per0, first, steps, gd, GC, n };
+  const [NX, NY, NZ] = dims, NU = (NX + 1) * NY * NZ, NV = NX * (NY + 1) * NZ, NW = NX * NY * (NZ + 1), records = NPR * steps;
+  const values = runValues({ NC, NU, NV, NW, GC, slices: s.slices, records }), most = limits?.values ?? L.values;
+  if (values > most) throw new DaedalaError('over_limit', `windslices (node '${node}'): the run would hold ${values} values (the solver's buffers, the probes' record and the slices), more than the ${most} a node may have.`, { node, op: 'windslices', hint: 'Use a larger dx or gridDx, a smaller box or grid, or fewer slices.' });
+  return { dims, NC, per0, first, steps, gd, GC, n, NU, NV, NW, records };
 }
 
 // The probes' statistics from their record (rec: a vec4 per probe per step, from step 0), over the n = steps - first steps
@@ -121,7 +136,7 @@ const windslices = {
   pitfalls: ['A box symmetric about the obstacle never sheds: offset the box by a fraction of a cell across the stream.', 'every * fps must be a whole number of steps.', 'The shedding needs at least 24 steps after the spin-up (a probe\'s frequency 8); it is null with fewer. Its measure needs about fifteen cycles.', 'Bounded (WIND_LIMITS): 100 000 steps in all, 256 probes, 16 million cells in the tunnel and in the grid.'],
   check(s, node) { plan(s, node); },
   async cook(ctx, [obst], s) {
-    const { dims, NC, per0, first, steps, gd, GC } = plan(s, ctx.node), [NX, NY, NZ] = dims, dx = s.dx, o = s.min;
+    const pl = plan(s, ctx.node, ctx.limits), { dims, NC, per0, first, steps, gd, GC } = pl, [NX, NY, NZ] = dims, dx = s.dx, o = s.min;
     const vf = [...obst.fields.values()].find(f => f.kind === 'volume' && f.layers.has('sdf'));
     if (!vf) ctx.fail('missing_field', 'windslices needs a volume field with an sdf layer (the sdf op\'s output).');
     const sd = createSdf({ data: vf.layer('sdf'), dims: vf.dims, origin: vf.origin, dx: vf.dx });
@@ -142,6 +157,9 @@ const windslices = {
 
     const probes = s.probes.map(p => p.map((v, c) => (v - o[c]) / dx));
     const gpu = await ctx.gpu();
+    // (each of the solver's buffers within what one storage buffer of this GPU may hold: 128 MiB unless it allows more)
+    const lim = gpu.device?.limits ?? {}, B = Math.min(lim.maxStorageBufferBindingSize ?? 2 ** 27, lim.maxBufferSize ?? 2 ** 28);
+    if (largestBuffer(pl) > B) ctx.fail('too_big', `The tunnel's buffers would be up to ${largestBuffer(pl)} bytes; this GPU holds at most ${B} in one.`, { hint: 'Use a larger dx, a smaller box, or fewer probes or steps.' });
     const sim = createSmoke(gpu.renderer, {
       nx: NX, ny: NY, nz: NZ, dx, origin: o, solid, inflow: s.inflow, u: new Float32Array((NX + 1) * NY * NZ).fill(s.inflow),
       buoyancy: 0, weight: 0, openTop: true, iterations: s.iterations, probes, probeFrames: probes.length ? steps : 0,
@@ -175,20 +193,20 @@ const windslices = {
       // the vorticity: the length of the curl, central differences between the grid's cells (one-sided at its faces)
       const at = (a, i, j, k2) => a[Math.min(GX - 1, Math.max(0, i)) + GX * (Math.min(GY - 1, Math.max(0, j)) + GY * Math.min(GZ - 1, Math.max(0, k2)))];
       const d = (a, i, j, k2, ax) => { const n = gd[ax], q = [i, j, k2][ax], lo = Math.max(0, q - 1), hi = Math.min(n - 1, q + 1); const A = [i, j, k2], B = [i, j, k2]; A[ax] = hi; B[ax] = lo; return (at(a, ...A) - at(a, ...B)) / ((hi - lo) * h || 1); };
-      let rev = 0, nf = 0, wn = 0, deficit = 0, wsq = 0, vsq = 0, maxDev = 0; const cs = [];
+      let rev = 0, nf = 0, wn = 0, deficit = 0, wsq = 0, vsq = 0, maxDev = 0; const cs = new Float32Array(GC);
       for (let kk = 0; kk < GZ; kk++) for (let j = 0; j < GY; j++) for (let i = 0; i < GX; i++) {
         const c = i + GX * (j + GY * kk);
         if (gsolid[c]) continue;
         curl[c] = Math.hypot(d(vz, i, j, kk, 1) - d(vy, i, j, kk, 2), d(vx, i, j, kk, 2) - d(vz, i, j, kk, 0), d(vy, i, j, kk, 0) - d(vx, i, j, kk, 1));
         const x = s.gridMin[0] + (i + 0.5) * h, y = s.gridMin[1] + (j + 0.5) * h, z = s.gridMin[2] + (kk + 0.5) * h;
-        nf++; if (vx[c] < 0) rev++; maxDev = Math.max(maxDev, Math.hypot(vx[c] - U, vy[c], vz[c])); cs.push(curl[c]);
+        nf++; if (vx[c] < 0) rev++; maxDev = Math.max(maxDev, Math.hypot(vx[c] - U, vy[c], vz[c])); cs[nf - 1] = curl[c];
         if (x >= W[0][0] && x <= W[1][0] && y >= W[0][1] && y <= W[1][1] && z >= W[0][2] && z <= W[1][2]) { wn++; deficit += U - vx[c]; wsq += vz[c] ** 2; vsq += vy[c] ** 2; }
       }
-      cs.sort((a, b) => a - b);
+      const csn = cs.subarray(0, nf).sort();
       const tag = String(slice).padStart(2, '0');
       field.setLayer(`vx_${tag}`, vx); field.setLayer(`vy_${tag}`, vy); field.setLayer(`vz_${tag}`, vz); field.setLayer(`curl_${tag}`, curl);
       const r = x => +x.toPrecision(5);
-      stats.push({ wakeDeficit: r(deficit / Math.max(wn, 1) / U), wakeSideways: r(Math.sqrt(wsq / Math.max(wn, 1)) / U), wakeVertical: r(Math.sqrt(vsq / Math.max(wn, 1)) / U), reversed: r(rev / nf), maxDeviation: r(maxDev / U), curlP99: r(cs[Math.floor(cs.length * 0.99)]), curlMax: r(cs[cs.length - 1]) });
+      stats.push({ wakeDeficit: r(deficit / Math.max(wn, 1) / U), wakeSideways: r(Math.sqrt(wsq / Math.max(wn, 1)) / U), wakeVertical: r(Math.sqrt(vsq / Math.max(wn, 1)) / U), reversed: r(rev / nf), maxDeviation: r(maxDev / U), curlP99: r(csn[Math.floor(csn.length * 0.99)]), curlMax: r(csn[csn.length - 1]) });
     }
     const seconds = (performance.now() - t0) / 1000;
 

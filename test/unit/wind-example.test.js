@@ -15,7 +15,7 @@ import { tempDir } from './helpers.js';
 
 const PLUGIN = fileURLToPath(new URL('../../examples/wind/plugins/windtunnel.js', import.meta.url));
 const INDEX = fileURLToPath(new URL('../../src/index.js', import.meta.url));
-const { default: plugin, plan, spectra, WIND_LIMITS } = await import(PLUGIN);
+const mod = await import(PLUGIN), { default: plugin, plan, spectra, WIND_LIMITS } = mod;
 const op = plugin.ops.find(o => o.name === 'windslices');
 
 // a small tunnel round a ball, a probe behind it; `extra` changes it
@@ -96,4 +96,26 @@ console.log(JSON.stringify(out)); await closeGpu();`], { encoding: 'utf8', timeo
     if (out.code === 'gpu_unavailable') return;
     assert.deepEqual(out, { shedding: null, frequency: null }, `measure ${measure}`);
   }
+});
+
+test('what a run holds in all is worked out from its buffers and held to the node\'s values; each buffer to what the GPU holds in one', () => {
+  const { runValues, largestBuffer } = mod;
+  // (before: 16 M tunnel cells and 16 M grid cells just inside the counts' limits allocated some 7 GB, and the sources' buffer
+  // alone, 256 MB, was past the 128 MiB WebGPU holds in one by default)
+  const big = { min: [0, 0, 0], max: [4, 2, 2], dx: 0.01, gridMin: [0, 0, 0], gridMax: [4, 2, 2], gridDx: 0.01, slices: 3, every: 1, fps: 9, spinup: 3600, measure: 0, probes: Array.from({ length: 256 }, () => [1, 1, 1]) };
+  assert.throws(() => settings(big), e => e.code === 'over_limit');
+  // the node's own limits, when the cook gives them
+  const ex = settings({ measure: 1 });
+  assert.throws(() => plan(ex, 'w', { values: 1000 }), e => e.code === 'over_limit');
+  // a run within the values, one of whose buffers is past what one storage buffer holds at the default 128 MiB
+  const p = plan({ ...ex, min: [0, 0, 0], max: [3, 2, 2], dx: 0.01, probes: [] }, 'w', { values: 2 ** 31 });
+  assert.ok(largestBuffer(p) > 2 ** 27, `${largestBuffer(p)} bytes`);
+  assert.equal(runValues({ NC: 1, NU: 0, NV: 0, NW: 0, GC: 0, slices: 1, records: 0 }), 20);
+});
+
+test('the wind scene\'s finest cell fits: its run within the node\'s values and each buffer within 128 MiB', async () => {
+  // (the tunnel's box and grid as the scene has them, at its finest cell)
+  const cell = 0.035, wind = 2, every = 0.4 / wind, fps = Math.round(6 / every);
+  const p = plan(settings({ min: [-2.5, 0, -2.5 + cell / 5], max: [7, 5, 2.5 + cell / 5], dx: cell, fps, every: 6 / fps, spinup: 20 / wind, slices: 25, measure: 60 / wind, gridMin: [-1.6, 0, -1.8], gridMax: [5.2, 3.6, 1.8], gridDx: 0.1, probes: Array.from({ length: 42 }, () => [3, 1.5, 0]) }));
+  assert.ok(mod.largestBuffer(p) <= 2 ** 27);
 });

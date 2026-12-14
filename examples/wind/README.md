@@ -82,14 +82,15 @@ Controls:
 
 - Params (`daedala params set name=value`, then `daedala bake`):
   - `wind`: the tunnel's speed in m/s, default 2. The page scales its slider and colours from it.
-  - `cell`: the tunnel's cell size in m, default 0.04. 0.05 takes about half the time and gives a smoother wake. 0.03
-    takes about four times as long.
+  - `cell`: the tunnel's cell size in m, default 0.04. 0.05 takes about half the time and gives a smoother wake. 0.035,
+    the finest (its solver's buffers within a GPU's default limits and the node's values), takes about 1.7 times as long.
 - The sculpture's shape is `FORM` in `scenes/sculpture.ts`: the loops' sizes, the weave at the crossing, the twist, the
   turn from the wind and the lean. The plinth is `PLINTH`.
 - The loop, its grid and where the wake is measured are `LOOP`, `GRID`, `WAKE` and `WAKE_PROBES` in `scenes/tunnel.ts`
   (`LOOP.measure`: the metres of air the probes record after the spin-up). The op bounds what one run may ask for when the
   graph is built (`WIND_LIMITS` in `plugins/windtunnel.js`: 100,000 steps in all, 256 probes, 16 million cells in the
-  tunnel and in the grid); a record too short for a spectrum (fewer than 24 steps after the spin-up) gives a shedding of
+  tunnel and in the grid, and what the run holds in all, worked out from its buffers, within the node's values), and each
+  of the solver's buffers within what the GPU holds in one; a record too short for a spectrum (fewer than 24 steps after the spin-up) gives a shedding of
   null.
   `GRID.dx` is the slices' cell size: 8 cm keeps a little more of the finest eddies and makes `velocity.bin` 14 MB; 12 cm
   makes it 4 MB and the wake starts to look thin.

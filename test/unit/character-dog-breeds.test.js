@@ -102,3 +102,24 @@ test('motion: a dropped ear moves only a little of what an erect one does', () =
   assert.equal(erect.ears.sleepy.out, 0.4); assert.equal(erect.earGive, 0.07);
   assert.ok(Math.abs(drop.ears.sleepy.out) < 0.4 * 0.3 && drop.earGive < 0.07 * 0.3 && Math.abs(drop.earsAsleep.fwd) < 0.7 * 0.3);
 });
+
+test('motion: a relaxed carriage, nose a little down and never quite still; a curled tail kept curled standing', async () => {
+  const { createDogMotion } = await import('../../src/character/dog.js'), { fk } = await import('../../src/character/rig.js');
+  const ref = dogMotionSpec(createRig(dogSkeleton({})));
+  assert.ok(ref.carriage < -0.05 && ref.headIdle > 0 && ref.tailRest === 0);
+  const rig = createRig(dogSkeleton(dogBreed('husky').proportions)), M = createDogMotion(rig);
+  assert.ok(M && dogMotionSpec(rig).tailRest > 0.9);
+  const plan = M.plan([{ t: 0, kind: 'stand', at: [0, 0], facing: 0, mood: 'content' }], { ground: () => 0, seed: 2 });
+  const tipAt = t => { const W = fk(rig, M.pose(plan, t, {}).pose), b = rig.bones.findIndex(x => x.name === 'tail5'), r = rig.bones.findIndex(x => x.name === 'tail0'), q = W.rot[b], y = [2 * (q[0] * q[1] - q[3] * q[2]), 1 - 2 * (q[0] * q[0] + q[2] * q[2]), 2 * (q[1] * q[2] + q[3] * q[0])]; return { tip: W.pos[b].map((v, k) => v + y[k] * rig.bones[b].length), root: W.pos[r] }; };
+  const a = tipAt(5);
+  assert.ok(a.tip[1] > a.root[1] + 0.05, 'the husky\'s tail up over its back standing');
+  // (the head moves a little while it stands)
+  const h = t => fk(rig, M.pose(plan, t, {}).pose).rot[rig.bones.findIndex(x => x.name === 'head')];
+  const q1 = h(5), q2 = h(9); assert.ok(Math.abs(q1[0] - q2[0]) + Math.abs(q1[1] - q2[1]) + Math.abs(q1[2] - q2[2]) > 1e-3, 'not quite still');
+});
+
+test('the mask by value: near-black at the nose and the lips, browner over the bridge', () => {
+  const g = dogCoatPattern(DOG_BREEDS['german-shepherd'].coat), lum = c => c[0] * 0.3 + c[1] * 0.6 + c[2] * 0.1;
+  const bridge = lum(g([0, 0.742, 0.545], [0, 1, 0.15], 0)), lips = lum(g([0.014, 0.686, 0.6], [0.7, -0.2, 0.6], 0));
+  assert.ok(bridge > 1.4 * lips, `bridge ${bridge.toFixed(4)} over lips ${lips.toFixed(4)}`);
+});

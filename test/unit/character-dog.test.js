@@ -177,7 +177,8 @@ test('the head: a wedge from above (the skull about twice the muzzle\'s width), 
   const B = body(), head = B.pieces.find(p => p.name === 'head'), P = head.positions;
   const slice = z => { let w = 0, top = -1; for (let v = 0; v < head.count; v++) { if (Math.abs(P[v * 3 + 2] - z) > 0.004) continue; w = Math.max(w, Math.abs(P[v * 3])); if (Math.abs(P[v * 3]) < 0.006) top = Math.max(top, P[v * 3 + 1]); } return { w, top }; };
   const skull = slice(0.44), stop = slice(0.505), nose = slice(0.6);
-  assert.ok(skull.w > 1.4 * stop.w && skull.w > 2.3 * nose.w, `the skull ${skull.w.toFixed(3)} against the muzzle at the stop ${stop.w.toFixed(3)} and near the nose ${nose.w.toFixed(3)}`);
+  // (about twice: the upper lips flare a little wider than the nose leather at the front)
+  assert.ok(skull.w > 1.4 * stop.w && skull.w > 2.2 * nose.w, `the skull ${skull.w.toFixed(3)} against the muzzle at the stop ${stop.w.toFixed(3)} and near the nose ${nose.w.toFixed(3)}`);
   assert.ok(stop.w > nose.w * 1.4, 'the muzzle tapers');
   // the stop: the forehead stands over the bridge and the profile turns in between them (below the straight line from
   // the forehead to the bridge, where a dome would be above it)

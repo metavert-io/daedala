@@ -128,13 +128,13 @@ export const COAT_DEFAULTS = {
   under: { color: [0.6, 0.44, 0.26], amount: 0 }, legsInside: { color: [0.52, 0.27, 0.1], amount: 0 },
   nape: { color: [0.05, 0.024, 0.009], amount: 0 },
   saddle: { color: [0.011, 0.0085, 0.0075], amount: 0, low: 0.425 },
-  mask: { color: [0.024, 0.0185, 0.0155], amount: 0, reach: 1 },
+  mask: { color: [0.024, 0.0185, 0.0155], brown: [0.062, 0.032, 0.014], vary: 1, amount: 0, reach: 1 },
   cap: { color: [0.05, 0.024, 0.009], amount: 0, goggles: 0 },
   points: { color: [0.52, 0.27, 0.1], amount: 0 },
   white: { color: [0.62, 0.6, 0.55], blaze: 0, collar: 0, chest: 0, belly: 0, socks: 0, tailTip: 0, face: 0 },
   tail: { top: [0.011, 0.0085, 0.0075], topAmount: 0, tip: [0.011, 0.0085, 0.0075], tipAmount: 0, under: [0.52, 0.27, 0.1], underAmount: 0 },
   ears: { color: [0.011, 0.0085, 0.0075], amount: 1 },
-  tips: { dark: 0, color: [0.011, 0.0085, 0.0075], lighten: 0.16 },
+  tips: { dark: 0, color: [0.011, 0.0085, 0.0075], lighten: 0.16, grizzle: 0, grizzleColor: [0.11, 0.06, 0.028] },
 };
 const deepMerge = (a, b) => { if (!b) return a; const o = Array.isArray(a) ? a.slice() : { ...a }; for (const [k, v] of Object.entries(b)) o[k] = v && typeof v === 'object' && !Array.isArray(v) && a?.[k] && typeof a[k] === 'object' ? deepMerge(a[k], v) : v; return o; };
 export function dogCoatPattern(spec = {}) {
@@ -162,21 +162,27 @@ export function dogCoatPattern(spec = {}) {
     if (z > 0.36 && y > 0.6) {
       const dE = Math.hypot(ax - EYE[0], y - EYE[1], z - EYE[2]);
       // the cap: the crown and the forehead dark, coming down round the eyes (goggles) and to the ears' bases
-      c = mixc(c, S.nape.color, sm(0.71, 0.765, y) * 0.75 * S.nape.amount);
+      c = mixc(c, S.nape.color, sm(0.73, 0.775, y) * 0.75 * S.nape.amount);
       const crown = sm(0.735, 0.78, y) * sm(-0.1, 0.4, n[1]) * (1 - sm(0.47, 0.5, z) * 0.3) * (0.45 + 0.55 * sm(0.022, 0.0, ax));
       const goggles = sm(0.03, 0.016, dE) * S.cap.goggles;
       c = mixc(c, S.cap.color, Math.max(crown, goggles) * 0.8 * S.cap.amount);
       // the mask: black from the nose back over the muzzle, fading into the head's colour from mid-muzzle to the eyes (no
       // line), lighter low on the cheeks behind the mouth; a darker band up the bridge between the eyes; dark round the eyes
       const reach = S.mask.reach, along = sm(0.47 - 0.02 * reach, 0.575 - 0.02 * reach, z + nz * 0.03);
-      const sides = sm(0.022, 0.042, ax) * sm(0.56, 0.5, z) * sm(0.72, 0.69, y);
+      // (lighter on the cheeks: below the eyes and back from the corners of the mouth the head's own colour, the mask a
+      // muzzle's, not a block over the lower face)
+      const sides = Math.max(sm(0.022, 0.042, ax) * sm(0.56, 0.5, z) * sm(0.72, 0.69, y), sm(0.026, 0.04, ax) * sm(0.53, 0.49, z) * sm(0.745, 0.715, y) * 0.8);
       const bridge = sm(0.02, 0.006, ax + nz * 0.006) * sm(0.43, 0.5, z) * sm(0.79, 0.745, y) * reach;
       const round = sm(0.029, 0.0135, dE + nz * 0.006) * reach;
       const under = sm(-0.2, -0.7, n[1]) * sm(0.52, 0.58, z);
-      const mask = clamp(Math.max(along * (1 - 0.55 * sides), bridge * 0.8, round * 0.75, under * along), 0, 1);
-      c = mixc(c, S.mask.color, mask * 0.97 * S.mask.amount);
+      const mask = clamp(Math.max(along * (1 - 0.9 * sides), bridge * 0.8, round * 0.75, under * along), 0, 1);
+      // (by value: near-black at the nose and on the lips, browner over the bridge's top and round the eyes, so the muzzle
+      // has form, not one flat black)
+      const top = sm(0.35, 0.85, n[1]) * sm(0.615, 0.53, z), lips = Math.max(sm(0.6, 0.63, z), sm(0.693, 0.684, y) * sm(0.5, 0.53, z));
+      const maskCol = mixc(mixc(S.mask.color, S.mask.brown, Math.max(top * 0.55, round * 0.7, bridge * 0.5 * sm(0.5, 0.47, z)) * S.mask.vary), S.mask.color.map(v => v * 0.55), lips * S.mask.vary);
+      c = mixc(c, maskCol, mask * 0.97 * S.mask.amount);
       // tan points: the cheeks and spots over the eyes
-      const cheeks = sm(0.024, 0.038, ax) * sm(0.742, 0.712, y) * sm(0.535, 0.47, z) * sm(0.39, 0.43, z);
+      const cheeks = sm(0.024, 0.038, ax) * sm(0.745, 0.712, y) * sm(0.56, 0.48, z) * sm(0.39, 0.43, z);
       const pips = Math.max(0, 1 - Math.hypot(ax - 0.031, y - 0.761, z - 0.476) / 0.011);
       c = mixc(c, S.points.color, (cheeks * (1 - mask * S.mask.amount * 0.6) + pips * 0.85) * S.points.amount);
       // white on the face: a blaze up the middle from the nose to the forehead; a pale face under a cap
@@ -209,8 +215,12 @@ export function dogCoatPattern(spec = {}) {
 // the colour at a hair's tip from its root's: tipped dark where the coat is sable (tan hairs tipped black), else lighter
 export function dogCoatTip(spec = {}) {
   const T = deepMerge(COAT_DEFAULTS.tips, spec.tips);
-  return root => {
+  // (grizzle: a share of the hairs where the coat is a mask's brown-black (not the saddle's black, not the lips'), picked by
+  // where they grow, tipped lighter: the lighter fur through a mask)
+  const pick = p => { const x = Math.sin(p[0] * 91731.7 + p[1] * 31337.1 + p[2] * 7919.3) * 43758.5453; return x - Math.floor(x); };
+  return (root, p = null) => {
     const lum = root[0] * 0.3 + root[1] * 0.6 + root[2] * 0.1;
+    if (T.grizzle > 0 && p && lum > 0.013 && lum <= 0.03 && pick(p) < T.grizzle) return lerp3(root, T.grizzleColor, 0.85);
     if (T.dark > 0 && lum > 0.025 && lum < 0.11) return lerp3(root, T.color, 0.75 * T.dark);
     return root.map(v => Math.min(1, v * (1 + T.lighten) + 0.006));
   };
@@ -225,21 +235,21 @@ const BLACK = [0.011, 0.0085, 0.0075];
 export const DOG_BREEDS = {
   'german-shepherd': {
     name: 'German Shepherd Dog', standard: 'FCI 166',
-    proportions: { height: 0.57, length: 0.85, legs: 1, girth: 1, bone: 1.1, chest: 0.88, head: 1, muzzle: 1, skull: 1.12, muzzleWidth: 1.05, muzzleDepth: 1.12, stop: 1, neck: { length: 1, carriage: 45, girth: 1.12 }, eyes: { angle: 20 }, ears: { length: 0.96, width: 0.84, fold: 0 }, tail: { length: 1.05, girth: 1, carriage: 0, curl: 0 } },
+    proportions: { height: 0.57, length: 0.85, legs: 1, girth: 1, bone: 1.1, chest: 0.88, head: 1, muzzle: 1, skull: 1.18, muzzleWidth: 1.05, muzzleDepth: 1.12, stop: 1, neck: { length: 1, carriage: 45, girth: 1.05 }, eyes: { angle: 20 }, ears: { length: 0.96, width: 0.84, fold: 0 }, tail: { length: 1.05, girth: 1, carriage: 0, curl: 0 } },
     hair: 1,
-    coat: { base: [0.4, 0.165, 0.045], nape: { amount: 1 }, saddle: { amount: 1, low: 0.425 }, mask: { amount: 1, reach: 1 }, cap: { color: [0.02, 0.012, 0.007], amount: 0.9 }, points: { amount: 1 }, under: { amount: 1 }, legsInside: { amount: 1 }, tail: { topAmount: 1, tipAmount: 1, underAmount: 1 }, ears: { amount: 1 }, tips: { dark: 1 } },
+    coat: { base: [0.4, 0.165, 0.045], nape: { amount: 1 }, saddle: { amount: 1, low: 0.425 }, mask: { amount: 1, reach: 1 }, cap: { color: [0.02, 0.012, 0.007], amount: 0.9 }, points: { amount: 1 }, under: { amount: 1 }, legsInside: { amount: 1 }, tail: { topAmount: 1, tipAmount: 1, underAmount: 1 }, ears: { amount: 1 }, tips: { dark: 1, grizzle: 0.3 } },
     targets: { withers: [0.6, 0.03], trunk: [1.135, 0.04], chest: [0.465, 0.03], head: [0.41, 0.025], skullMuzzle: [1, 0.1], skullWidth: [1, 0.15], muzzleDepthStop: [0.36, 0.04], muzzleDepthNose: [0.24, 0.04], eyeAlong: [0.53, 0.035], eyeAngle: [20, 2], neckCarriage: [45, 3], earLength: [0.95, 0.15], earTip: [0.7, 0.2], tailTip: [-0.62, 0.1] },
   },
   labrador: {
     name: 'Labrador Retriever', standard: 'FCI 122',
-    proportions: { height: 0.52, length: 0.77, legs: 1, girth: 1.15, bone: 1.15, chest: 0.82, head: 1, muzzle: 0.9, skull: 1.22, muzzleWidth: 1.14, muzzleDepth: 1.1, stop: 1.25, neck: { length: 0.92, carriage: 42, girth: 1.2 }, eyes: { angle: 21 }, ears: { length: 0.82, width: 1.2, fold: 1 }, tail: { length: 0.9, girth: 1.8, carriage: 45, curl: 60 } },
+    proportions: { height: 0.52, length: 0.75, legs: 1.05, girth: 1.0, bone: 1.1, chest: 0.86, head: 1.12, muzzle: 0.9, skull: 1.3, muzzleWidth: 1.24, muzzleDepth: 1.22, stop: 1.25, neck: { length: 0.92, carriage: 42, girth: 1.1 }, eyes: { angle: 21 }, ears: { length: 1, width: 1.28, fold: 1 }, tail: { length: 0.9, girth: 1.8, carriage: 45, curl: 60 } },
     hair: 0.4,
     coat: { base: lin(205, 160, 100), under: { color: lin(232, 208, 165), amount: 0.8 }, legsInside: { color: lin(225, 195, 145), amount: 0.6 }, ears: { color: lin(160, 110, 62), amount: 0.3 }, tips: { lighten: 0.1 } },
-    targets: { withers: [0.56, 0.03], trunk: [1.07, 0.05], chest: [0.5, 0.04], head: [0.4, 0.03], skullMuzzle: [1.05, 0.12], skullWidth: [1.15, 0.15], eyeAngle: [21, 2], neckCarriage: [42, 3], earTip: [-0.6, 0.35], tailTip: [-0.15, 0.15] },
+    targets: { withers: [0.56, 0.03], trunk: [1.07, 0.05], chest: [0.5, 0.04], head: [0.43, 0.03], skullMuzzle: [1.05, 0.12], skullWidth: [1.15, 0.15], eyeAngle: [21, 2], neckCarriage: [42, 3], earTip: [-0.6, 0.35], tailTip: [-0.15, 0.15] },
   },
   'border-collie': {
     name: 'Border Collie', standard: 'FCI 297',
-    proportions: { height: 0.505, length: 0.88, legs: 1.02, girth: 0.92, bone: 0.95, chest: 0.92, head: 0.98, muzzle: 0.96, skull: 1.08, muzzleWidth: 0.92, muzzleDepth: 0.95, stop: 1.3, neck: { length: 1, carriage: 40, girth: 0.98 }, eyes: { angle: 20 }, ears: { length: 0.86, width: 0.9, fold: 0.5 }, tail: { length: 1.05, girth: 1, carriage: -5, curl: 40 } },
+    proportions: { height: 0.505, length: 0.88, legs: 1.02, girth: 0.92, bone: 0.95, chest: 0.92, head: 0.98, muzzle: 1, skull: 1.08, muzzleWidth: 0.92, muzzleDepth: 0.95, stop: 1.3, neck: { length: 1, carriage: 40, girth: 0.98 }, eyes: { angle: 20 }, ears: { length: 0.86, width: 0.9, fold: 0.5 }, tail: { length: 1.05, girth: 1, carriage: -5, curl: 40 } },
     hair: 1.4,
     coat: { base: [0.012, 0.0095, 0.009], white: { color: lin(236, 232, 224), blaze: 1, collar: 1, chest: 1, belly: 0.8, socks: 1, tailTip: 1 }, ears: { color: [0.012, 0.0095, 0.009], amount: 0 }, tips: { lighten: 0.3 } },
     targets: { withers: [0.53, 0.03], trunk: [1.1, 0.05], head: [0.4, 0.03], skullMuzzle: [1, 0.12], eyeAngle: [20, 2], neckCarriage: [40, 3], earTip: [0.25, 0.25], tailTip: [-0.55, 0.15] },

@@ -692,6 +692,13 @@ function turnState(a, b, u, dims) {
 function transitionState(a, b, u, dims) {
   const e = smoother(u);
   const s = blendState(a, b, e);
+  // sitting down, the feet settle first and then the body lowers into the chair; getting up, the body comes forward and
+  // up over the feet first, and the feet move after
+  const sitting = b.kind === 'sit', rising = a.kind === 'sit';
+  if (sitting || rising) {
+    const pu = sitting ? smoother((u - 0.35) / 0.65) : smoother(u / 0.7);
+    s.pelvis = lerp(a.pelvis, b.pelvis, pu); s.pelvisPitch = a.pelvisPitch + (b.pelvisPitch - a.pelvisPitch) * pu;
+  }
   // the pelvis leans forward over the feet while rising or lowering (the weight over the base)
   const mid = Math.sin(Math.PI * clamp(u, 0, 1));
   s.spine.flex += mid * 0.25; s.pelvisPitch += mid * 0.15;
@@ -700,8 +707,11 @@ function transitionState(a, b, u, dims) {
     const A = a.feet[f], B = b.feet[f]; if (!A || !B) continue;
     const k = moving.indexOf(f);
     if (k < 0) { s.feet[f] = { ...B, heel: (A.heel ?? 0) + ((B.heel ?? 0) - (A.heel ?? 0)) * e }; continue; }
-    // the first moving foot steps in the first half, the second in the second
-    const u0 = moving.length > 1 ? k * 0.4 : 0.15, u1 = u0 + 0.5, w = smooth((u - u0) / (u1 - u0));
+    // the first moving foot steps in the first half, the second in the second (into a chair, both before the body goes
+    // down; out of one, both after it is up)
+    let u0 = moving.length > 1 ? k * 0.4 : 0.15, u1 = u0 + 0.5;
+    if (sitting) { u0 = k * 0.18; u1 = u0 + 0.22; } else if (rising) { u0 = 0.55 + k * 0.2; u1 = u0 + 0.22; }
+    const w = smooth((u - u0) / (u1 - u0));
     const toes = (w > 0.5 ? B : A).toesDown;
     s.feet[f] = { pos: lerp(A.pos, B.pos, w), yaw: lerpAng(A.yaw ?? a.yaw, B.yaw ?? b.yaw, w), heel: (A.heel ?? 0) + ((B.heel ?? 0) - (A.heel ?? 0)) * w, lift: Math.sin(Math.PI * clamp((u - u0) / (u1 - u0), 0, 1)) * 0.05, planted: w <= 0 || w >= 1, toesDown: toes };
   }

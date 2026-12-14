@@ -3,7 +3,7 @@
 // A node's key is the hash of its op, op version, settings and its inputs' keys (Graph.keys). Results are kept in memory
 // for the process and on disk under <graph folder>/.daedala/cache, so a change re-cooks only the nodes downstream of it.
 // Ops marked `sideEffect` (exports) always run. Ops marked `noDiskCache` are kept in memory only.
-import { closeSync, mkdirSync, readSync, renameSync, rmSync, writeFileSync, existsSync } from 'node:fs';
+import { closeSync, mkdirSync, readSync, existsSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { asDaedalaError, DaedalaError, fail } from '../errors.js';
 import { Geometry, encode, decode } from '../geo/geometry.js';
@@ -12,8 +12,9 @@ import { registry } from '../ops/index.js';
 import { getGpu, gpuErrorCount } from '../host/gpu.js';
 import { findProjectRoot } from '../project/manifest.js';
 import { startCook } from '../project/track.js';
-import { openPlainFile, statePath } from '../project/confine.js';
-import { DGEO_LIMITS, dgeoHeader, dgeoHeaderLength, dgeoShape } from '../geo/geometry.js';
+import { openPlainFile, realish, statePath } from '../project/confine.js';
+import { writeFileExclusive } from '../cache/writer.js';
+import { DGEO_LIMITS, dgeoHeader, dgeoHeaderLength, dgeoHeaderScan, dgeoShape } from '../geo/geometry.js';
 
 const memo = new Map();   // key -> Geometry, for the life of the process
 const memoBytes = new Map();   // key -> its cache file's size, when known
@@ -38,7 +39,8 @@ export async function cook(graph, opts = {}) {
   // and through MCP inside the server's root (project/confine.js); a cache folder a script names itself is its own
   // (checked once: the files are read and written in the folder this returns, not through the path again)
   const cacheDir = opts.cacheDir ?? cacheDirFor(graph);
-  const cacheAt = opts.cacheDir ? cacheDir : statePath(cacheDir, "The project's cache");
+  // (a script's own folder resolved once too, realish: the real path the cache files are then opened at, and checked at)
+  const cacheAt = opts.cacheDir ? realish(cacheDir) : statePath(cacheDir, "The project's cache");
   const targets = opts.targets?.length ? opts.targets : graph.outputs.length ? graph.outputs : graph.leaves();
   // the run log and the registry (see src/project/track.js): never allowed to break or slow the cook
   const track = startCook(graph, { cacheDir, explicit: !!opts.cacheDir, targets, force });
@@ -117,12 +119,12 @@ async function cookNodes(graph, { force, keepGoing, log, cacheDir, targets, trac
         if (!op.noDiskCache) {
           const buf = encode(value);
           // (a result larger than a cache file may be stays in memory: written, it would never be read back)
-          if (buf.length <= DGEO_LIMITS.bytes) {
+          // (only a file its reader would take back: within DGEO_LIMITS, its header's text and structure included)
+          if (buf.length <= DGEO_LIMITS.bytes && fitsDgeo(buf)) {
             mkdirSync(cacheDir, { recursive: true });
-            const tmp = `${file}.${process.pid}.tmp`;
-            rmSync(tmp, { force: true });
-            writeFileSync(tmp, buf, { flag: 'wx' });
-            renameSync(tmp, file);
+            // (by an exclusive temporary file and a rename, the folder checked again as it is written: it is the real
+            // path statePath or realish gave)
+            writeFileExclusive(file, buf, { real: true });
           }
           memoBytes.set(key, bytes = buf.length);
         }
@@ -143,12 +145,16 @@ export function clearMemo() { memo.clear(); memoBytes.clear(); }
 // DGEO_LIMITS.bytes and its header (length, JSON, every blob inside the file: geometry.js dgeoHeader) before its body is
 // read, so a file that is not one this cook wrote (a huge one, one that claims more than it holds) is refused before
 // anything is allocated for it. Then read in full: decode checks the rest. Anything wrong is bad_cache_file.
-// check(header), when given, is called with the parsed header before the body is read (cook: the node's limits).
-export function readCacheFile(file, check = null) {
-  const what = 'A cache file', { fd, size } = openPlainFile(file, { code: 'bad_cache_file', what });
+// check(header), when given, is called with the parsed header before the body is read (cook: the node's limits; the
+// console's preview: GEO_LIMITS). max: the most bytes the file may be (DGEO_LIMITS.bytes, or less). The one reader of a
+// .dgeo file: the cook's disk cache and the console's preview both read through it. `file` is a real path in a cache
+// folder statePath checked: opened as it is, and still that file once open (confine.js openPlainFile real).
+export function readCacheFile(file, check = null, { max = DGEO_LIMITS.bytes } = {}) {
+  const what = 'A cache file', { fd, size } = openPlainFile(file, { code: 'bad_cache_file', what, real: true });
   const at = (buf, off, pos, n) => { for (let got = 0, k; got < n; got += k) { k = readSync(fd, buf, off + got, n - got, pos + got); if (!k) fail('bad_cache_file', `${what} (${file}) ended early.`); } };
   try {
-    if (size > DGEO_LIMITS.bytes) fail('bad_cache_file', `${what} (${file}) is ${size} bytes, more than the ${DGEO_LIMITS.bytes} a cache file may be (DGEO_LIMITS.bytes).`, { hint: 'Delete it (daedala cache --prune); the node cooks again.' });
+    const cap = Math.min(max, DGEO_LIMITS.bytes);
+    if (size > cap) fail('bad_cache_file', `${what} (${file}) is ${size} bytes, more than the ${cap} a cache file may be here (DGEO_LIMITS.bytes).`, { hint: 'Delete it (daedala cache --prune); the node cooks again.' });
     const head = Buffer.alloc(Math.min(size, 10));
     at(head, 0, 0, head.length);
     const hl = dgeoHeaderLength(head, size), text = Buffer.alloc(hl);
@@ -162,3 +168,7 @@ export function readCacheFile(file, check = null) {
   } finally { closeSync(fd); }
 }
 export { DaedalaError };
+// would readCacheFile take this encoded geometry back? (its header's length, text and structure within DGEO_LIMITS)
+function fitsDgeo(buf) {
+  try { const hl = dgeoHeaderLength(buf, buf.length); dgeoHeaderScan(buf.subarray(10, 10 + hl)); return true; } catch { return false; }
+}

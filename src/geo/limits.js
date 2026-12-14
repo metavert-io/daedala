@@ -70,8 +70,8 @@ export function plannedFits(limits, planned, where = 'this op') {
 
 /**
  * Throws over_limit unless g (a Geometry, or the shape of one: geometry.js dgeoShape) is within `limits`: points, prims,
- * vertices; the numbers it holds (every attribute's values, every field layer's, and its recorded frames' times and
- * values); and the characters of its str attributes' strings.
+ * vertices; the numbers it holds (every attribute's values, every field layer's (a field with none, its cells once), and
+ * its recorded frames' times and values); and the characters of its str attributes' strings.
  */
 export function checkGeometry(g, limits = GEO_LIMITS, where = 'the output') {
   const L = { ...GEO_LIMITS, ...limits };
@@ -83,7 +83,8 @@ export function checkGeometry(g, limits = GEO_LIMITS, where = 'the output') {
     values += a.data.length;
     if (a.type === 'str') for (const x of a.data) chars += typeof x === 'string' ? x.length : 0;
   }
-  for (const f of g.fields?.values() ?? []) for (const d of f.layers.values()) values += d.length;
+  // (a field with no layers yet still counts its cells once: the first layer an op adds is that size)
+  for (const f of g.fields?.values() ?? []) { if (!f.layers.size) values += f.count ?? 0; for (const d of f.layers.values()) values += d.length; }
   if (g.frames) { values += g.frames.times?.length ?? 0; for (const a of g.frames.attribs?.values() ?? []) values += a.data.length; }
   if (values > L.values) overLimit(`${where} holds ${values} values (attributes, field layers and frames), more than the ${L.values} a node may have (GEO_LIMITS.values)`);
   if (chars > L.chars) overLimit(`${where} holds ${chars} characters in its str attributes, more than the ${L.chars} a node may have (GEO_LIMITS.chars)`);

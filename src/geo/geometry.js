@@ -6,6 +6,7 @@
 // Attribute types are strict: 'f32', 'i32', 'u32' or 'str', with a fixed number of components. Writing the wrong type or
 // size is an error, never a silent conversion.
 import { DaedalaError, fail, suggest } from '../errors.js';
+import { GEO_CEILING } from './limits.js';
 
 export const TYPES = { f32: Float32Array, i32: Int32Array, u32: Uint32Array, str: Array };
 const typeOfArray = a => (a instanceof Float32Array ? 'f32' : a instanceof Int32Array ? 'i32' : a instanceof Uint32Array ? 'u32' : Array.isArray(a) ? 'str' : null);
@@ -211,10 +212,12 @@ export class Geometry {
 // ---------------------------------------------------------------- binary form (cache files)
 // 'DGEO1\n', u32 header length, JSON header, then 8-byte-aligned blobs listed in the header.
 const MAGIC = Buffer.from('DGEO1\n');
-// What a cache file may be: its bytes in all, and its JSON header's (which holds the detail and the str attributes). A
-// reader checks them, and the header against the file's size, before it reads the body (graph/cook.js readCacheFile); a
-// cook does not write a result larger than this to the disk cache (it is kept in memory for the process only).
-export const DGEO_LIMITS = Object.freeze({ bytes: 2 ** 30, header: 2 ** 28 });
+// What a cache file may be: its bytes in all, and its JSON header's (which holds the detail and the str attributes): its
+// bytes, the objects and arrays in it and how deeply they nest, counted in its text before it is parsed (a parse makes
+// many times the text's size of memory from small objects). A reader checks them, and the header against the file's size,
+// before it reads the body (graph/cook.js readCacheFile); a cook does not write a result past them to the disk cache (it
+// is kept in memory for the process only).
+export const DGEO_LIMITS = Object.freeze({ bytes: 2 ** 30, header: 2 ** 25, containers: 2 ** 20, depth: 256 });
 // (no prototype: a header's ctor 'constructor' or 'toString' names nothing)
 const CTORS = Object.freeze(Object.assign(Object.create(null), { Float32Array, Int32Array, Uint32Array, Uint8Array }));
 
@@ -258,26 +261,73 @@ export function dgeoHeaderLength(head, size) {
 // A cache file's header (its JSON text) parsed and checked against a file of `size` bytes before its body is read: every
 // blob it lists is an array type it may be, at an offset and of a length inside the payload, and all of them together no
 // more than the payload holds. Returns { header, base (where the payload starts) }. decode checks the rest.
+// The objects and arrays a header's JSON text holds, and how deeply they nest, counted in the text (strings skipped)
+// before it is parsed: past DGEO_LIMITS.containers or DGEO_LIMITS.depth it is bad_cache_file.
+export function dgeoHeaderScan(text) {
+  let containers = 0, depth = 0, inStr = false;
+  for (let i = 0, n = text.length; i < n; i++) {
+    const c = text[i];
+    if (inStr) { if (c === 0x5c) i++; else if (c === 0x22) inStr = false; continue; }
+    if (c === 0x22) inStr = true;
+    else if (c === 0x7b || c === 0x5b) {
+      if (++containers > DGEO_LIMITS.containers) badDgeo(`its header holds more than ${DGEO_LIMITS.containers} objects and arrays (DGEO_LIMITS.containers)`);
+      if (++depth > DGEO_LIMITS.depth) badDgeo(`its header nests deeper than ${DGEO_LIMITS.depth} (DGEO_LIMITS.depth)`);
+    } else if (c === 0x7d || c === 0x5d) depth--;
+  }
+}
+// The array type each blob must be: an attribute's by its type, the topology's and a field's and the frames' fixed.
+const BLOB_CTOR = Object.freeze({ f32: 'Float32Array', i32: 'Int32Array', u32: 'Uint32Array' });
 export function dgeoHeader(text, size) {
   const hl = text.length;
+  if (hl > DGEO_LIMITS.header) badDgeo(`its header is ${hl} bytes, more than the ${DGEO_LIMITS.header} a header may be (DGEO_LIMITS.header)`);
+  dgeoHeaderScan(text);
   let header;
   try { header = JSON.parse(text.toString()); } catch { badDgeo('its header is not JSON'); }
   if (!isObj(header)) badDgeo('its header is not an object');
   const base = 10 + hl + ((8 - ((10 + hl) % 8)) % 8);
   let budget = Math.max(0, size - base);
-  const ref = r => {
-    if (!isObj(r) || typeof r.ctor !== 'string' || !Object.hasOwn(CTORS, r.ctor)) badDgeo(`a blob has the array type ${JSON.stringify(r?.ctor)}`);
+  // each blob: the array type it must be (only), an offset and a length inside the payload, and (length) the number of
+  // values it must hold
+  const ref = (r, only, length) => {
+    if (!isObj(r) || typeof r.ctor !== 'string' || !Object.hasOwn(CTORS, r.ctor) || (only && r.ctor !== only)) badDgeo(`a blob has the array type ${JSON.stringify(r?.ctor)}`);
     const C = CTORS[r.ctor];
     if (!Number.isSafeInteger(r.offset) || !Number.isSafeInteger(r.length) || r.offset < 0 || r.length < 0 || r.offset % C.BYTES_PER_ELEMENT) badDgeo('a blob has a bad offset or length');
+    if (length !== undefined && r.length !== length) badDgeo('a blob holds a number of values its table does not');
     const n = r.length * C.BYTES_PER_ELEMENT;
     if (base + r.offset + n > size) badDgeo('a blob runs past the end of the file');
     if ((budget -= n) < 0) badDgeo('its blobs add up to more than the file holds');
   };
-  const list = x => (Array.isArray(x) ? x : []);
-  for (const t of [header.points, header.verts, header.prims]) for (const a of list(t?.attribs)) if (isObj(a) && a.type !== 'str') ref(a.blob);
-  for (const k of ['primStart', 'vertPoint', 'primClosed']) ref(header[k]);
-  for (const f of list(header.fields)) for (const l of list(f?.layers)) ref(l?.blob);
-  if (header.frames) { ref(header.frames.times); for (const a of list(header.frames.attribs)) ref(a?.blob); }
+  // the topology first: a prim's start for every prim and one past the last, a point for every vertex
+  ref(header.primStart, 'Uint32Array'); ref(header.vertPoint, 'Uint32Array'); ref(header.primClosed, 'Uint8Array');
+  if (header.primStart.length !== header.primClosed.length + 1) badDgeo('its topology arrays do not agree');
+  // the tables: a count, and attributes that hold count x size values each (a str attribute's own strings)
+  const table = (cls, t, count) => {
+    if (!isObj(t) || !Number.isSafeInteger(t.count) || t.count < 0 || !Array.isArray(t.attribs)) badDgeo(`its ${cls} table is malformed`);
+    if (count !== undefined && t.count !== count) badDgeo(`its ${cls} table has ${t.count} rows for ${count}`);
+    for (const a of t.attribs) {
+      if (!isObj(a) || typeof a.name !== 'string' || !Object.hasOwn(TYPES, a.type) || !Number.isInteger(a.size) || a.size < 1 || a.size > 16) badDgeo(`a ${cls} attribute is malformed`);
+      if (a.type === 'str') { if (!Array.isArray(a.values) || a.values.length !== t.count * a.size) badDgeo(`${cls} attribute ${a.name} has the wrong number of strings`); }
+      else ref(a.blob, BLOB_CTOR[a.type], t.count * a.size);
+    }
+  };
+  table('point', header.points); table('vertex', header.verts, header.vertPoint.length); table('prim', header.prims, header.primClosed.length);
+  // fields: a kind, its dims (positive whole numbers, cells no more than GEO_CEILING.values), and layers of one float a cell
+  if (header.fields !== undefined && !Array.isArray(header.fields)) badDgeo('its fields are malformed');
+  for (const f of header.fields ?? []) {
+    if (!isObj(f) || typeof f.name !== 'string' || !Array.isArray(f.layers) || !['height', 'volume', 'atlas'].includes(f.kind)) badDgeo('a field is malformed');
+    const want = f.kind === 'volume' ? 3 : 2;
+    if (!Array.isArray(f.dims) || f.dims.length !== want || !f.dims.every(n => Number.isSafeInteger(n) && n > 0)) badDgeo(`field ${f.name}'s dims are malformed`);
+    const cells = f.dims.reduce((a, b) => a * b, 1);
+    if (!(cells <= GEO_CEILING.values)) badDgeo(`field ${f.name} has ${cells} cells, more than the ${GEO_CEILING.values} any node may have (GEO_CEILING.values)`);
+    for (const l of f.layers) { if (!isObj(l) || typeof l.name !== 'string') badDgeo('a field layer is malformed'); ref(l.blob, 'Float32Array', cells); }
+  }
+  // frames: a frame rate (a number, when there is one), times and attributes of floats
+  if (header.frames !== undefined && header.frames !== null) {
+    const fr = header.frames;
+    if (!isObj(fr) || !Array.isArray(fr.attribs) || (fr.fps !== undefined && fr.fps !== null && !(typeof fr.fps === 'number' && Number.isFinite(fr.fps)))) badDgeo('its frames are malformed');
+    ref(fr.times, 'Float32Array');
+    for (const a of fr.attribs) { if (!isObj(a) || typeof a.name !== 'string' || !Number.isInteger(a.size) || a.size < 1 || a.size > 16) badDgeo('a frame attribute is malformed'); ref(a.blob, 'Float32Array'); }
+  }
   return { header, base };
 }
 // What a cache file's header (dgeoHeader's) says the geometry holds, in the shape limits.js checkGeometry counts: its
@@ -289,7 +339,7 @@ export function dgeoShape(h) {
   const points = table(h.points), verts = table(h.verts), prims = table(h.prims);
   return {
     pointCount: points.count, primCount: len(h.primClosed).length, vertCount: len(h.vertPoint).length, points, verts, prims,
-    fields: new Map(list(h.fields).map((f, i) => [i, { layers: new Map(list(f?.layers).map((l, k) => [k, len(l?.blob)])) }])),
+    fields: new Map(list(h.fields).map((f, i) => [i, { count: Array.isArray(f?.dims) ? f.dims.reduce((a, b) => a * b, 1) : 0, layers: new Map(list(f?.layers).map((l, k) => [k, len(l?.blob)])) }])),
     frames: h.frames ? { times: len(h.frames.times), attribs: new Map(list(h.frames.attribs).map((a, k) => [k, { size: a?.size, data: len(a?.blob) }])) } : null,
   };
 }

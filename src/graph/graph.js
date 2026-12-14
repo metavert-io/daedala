@@ -245,30 +245,45 @@ const isVec = (v, n) => Array.isArray(v) && v.length === n && v.every(x => typeo
 //   items:   entries in a list setting (numbers, strings, exprs)
 //   string:  characters in a string, an expression, a list's string, or a string anywhere inside an object, array or any
 //   depth:   how deeply an object, array or any setting nests (objects and arrays inside each other)
-//   entries: values in an object, array or any setting in all (every object, array, string, number..., and each number of
-//            a typed array inside it)
-// An op's `check` then says what its own object, array and any settings may hold (test/unit/security-settings.test.js
+//   entries: values in an object, array or any setting in all (every object, array, string, number..., each number of a
+//            typed array and each byte of an ArrayBuffer inside it, each entry of a Map or a Set)
+//   chars:   characters in all of a setting's strings (and its objects' keys), however many strings hold them
+// An op's `check` then says what its own settings may hold, whatever their type (test/unit/security-settings.test.js
 // lists every setting that has neither a bound nor a reason). Past any of these the error is 'setting_range'.
-export const SETTING_LIMITS = Object.freeze({ items: 1 << 24, string: 1 << 20, depth: 32, entries: 1 << 24 });
+export const SETTING_LIMITS = Object.freeze({ items: 1 << 24, string: 1 << 20, depth: 32, entries: 1 << 24, chars: 1 << 26 });
 function boundedData(v, key, op, nodeName, spec) {
   const L = SETTING_LIMITS, over = what => fail('setting_range', `${op.name} setting '${key}' (node '${nodeName}') ${what}.`, { node: nodeName, op: op.name, hint: spec.doc });
-  let entries = 0;
+  let entries = 0, chars = 0;
+  const many = n => { if ((entries += n) > L.entries) over(`holds more than ${L.entries} values (SETTING_LIMITS.entries)`); };
+  const text = s => {
+    if (s.length > L.string) over(`holds a string of ${s.length} characters, more than ${L.string} (SETTING_LIMITS.string)`);
+    if ((chars += s.length) > L.chars) over(`holds more than ${L.chars} characters in all (SETTING_LIMITS.chars)`);
+  };
   const walk = (x, depth) => {
-    if (++entries > L.entries) over(`holds more than ${L.entries} values (SETTING_LIMITS.entries)`);
-    if (typeof x === 'string') { if (x.length > L.string) over(`holds a string of ${x.length} characters, more than ${L.string} (SETTING_LIMITS.string)`); return; }
+    many(1);
+    if (typeof x === 'string') return text(x);
     if (x === null || typeof x !== 'object') return;
-    if (ArrayBuffer.isView(x)) { if ((entries += x.length ?? x.byteLength) > L.entries) over(`holds more than ${L.entries} values (SETTING_LIMITS.entries)`); return; }
+    if (ArrayBuffer.isView(x)) return many(x.length ?? x.byteLength);
+    if (x instanceof ArrayBuffer || (typeof SharedArrayBuffer !== 'undefined' && x instanceof SharedArrayBuffer)) return many(x.byteLength);
     if (depth >= L.depth) over(`nests deeper than ${L.depth} (SETTING_LIMITS.depth)`);
     if (Array.isArray(x)) { for (let i = 0; i < x.length; i++) walk(x[i], depth + 1); return; }
+    if (x instanceof Map) { for (const [k, y] of x) { walk(k, depth + 1); walk(y, depth + 1); } return; }
+    if (x instanceof Set) { for (const y of x) walk(y, depth + 1); return; }
     const proto = Object.getPrototypeOf(x);
     if (proto !== Object.prototype && proto !== null) return;   // (a value of the scene's own kind: its own to bound)
-    for (const k in x) if (Object.hasOwn(x, k)) { if (k.length > L.string) over(`has a key of ${k.length} characters`); walk(x[k], depth + 1); }
+    for (const k in x) if (Object.hasOwn(x, k)) { if (k.length > L.string) over(`has a key of ${k.length} characters`); text(k); walk(x[k], depth + 1); }
   };
   walk(v, 0);
 }
 const boundedList = (v, key, op, nodeName, spec) => {
-  if (v.length > SETTING_LIMITS.items) fail('setting_range', `${op.name} setting '${key}' (node '${nodeName}') has ${v.length} entries, more than ${SETTING_LIMITS.items} (SETTING_LIMITS.items).`, { node: nodeName, op: op.name, hint: spec.doc });
-  for (const x of v) if (typeof x === 'string' && x.length > SETTING_LIMITS.string) fail('setting_range', `${op.name} setting '${key}' (node '${nodeName}') holds a string of ${x.length} characters, more than ${SETTING_LIMITS.string} (SETTING_LIMITS.string).`, { node: nodeName, op: op.name, hint: spec.doc });
+  const over = what => fail('setting_range', `${op.name} setting '${key}' (node '${nodeName}') ${what}.`, { node: nodeName, op: op.name, hint: spec.doc });
+  if (v.length > SETTING_LIMITS.items) over(`has ${v.length} entries, more than ${SETTING_LIMITS.items} (SETTING_LIMITS.items)`);
+  let chars = 0;
+  for (const x of v) {
+    if (typeof x !== 'string') continue;
+    if (x.length > SETTING_LIMITS.string) over(`holds a string of ${x.length} characters, more than ${SETTING_LIMITS.string} (SETTING_LIMITS.string)`);
+    if ((chars += x.length) > SETTING_LIMITS.chars) over(`holds more than ${SETTING_LIMITS.chars} characters in all (SETTING_LIMITS.chars)`);
+  }
 };
 
 export function validateSettings(op, given, nodeName) {
@@ -293,7 +308,16 @@ export function validateSettings(op, given, nodeName) {
   return out;
 }
 
+// A setting's value checked: its size (SETTING_LIMITS), its type and range, then the op's own check whatever the type (an
+// object or array setting's check stands in for the copy it would otherwise get; any other's sees the checked value and
+// may return a value of its own to use).
 function checkValue(v, spec, key, op, nodeName) {
+  const out = checkType(v, spec, key, op, nodeName);
+  if (!spec.check || spec.type === 'object' || spec.type === 'array') return out;
+  const r = spec.check(out, key, op, nodeName);
+  return r === undefined ? out : r;
+}
+function checkType(v, spec, key, op, nodeName) {
   // (the size of what it holds first, whatever its type: SETTING_LIMITS)
   if (typeof v === 'string' && v.length > SETTING_LIMITS.string) fail('setting_range', `${op.name} setting '${key}' (node '${nodeName}') is a string of ${v.length} characters, more than ${SETTING_LIMITS.string} (SETTING_LIMITS.string).`, { node: nodeName, op: op.name, hint: spec.doc });
   if (Array.isArray(v) && ['numbers', 'strings', 'exprs'].includes(spec.type)) boundedList(v, key, op, nodeName, spec);

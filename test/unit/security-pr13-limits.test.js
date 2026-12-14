@@ -17,6 +17,7 @@ import { parseObj, parseProxy, fitProxy, proxyWeights, parseWeights, MAKEHUMAN_L
 import { resizeImage } from '../../src/host/png.js';
 import { roastHotdog } from '../../src/solvers/campfire.js';
 import { desertScatter } from '../../src/solvers/desertscatter.js';
+import { createStarSky, noiseVolume, STAR_LIMITS } from '../../src/nodes/stars.js';
 import { rejectsWith } from './helpers.js';
 
 const refused = (fn, re) => assert.throws(fn, e => e instanceof Error && !(e instanceof RangeError) && !(e instanceof TypeError) && re.test(e.message), `refused with its own message (${re})`);
@@ -129,6 +130,24 @@ test("desertScatter: an area too large to measure, a species of its own out of b
   refused(() => desertScatter({ area: [0, 0, 4, 4], at, species: dense, competition: 1e-6, between: 1e-6, limits: { checks: 1e5 } }), /DESERT_SCATTER_LIMITS\.checks/);
   // with no spacing at all nothing is checked, and the plants are counted
   refused(() => desertScatter({ area: [0, 0, 4, 4], at, species: dense, competition: 0, between: 0, limits: { plants: 1000 } }), /DESERT_SCATTER_LIMITS\.plants/);
+});
+
+// ------------------------------------------------------------------ 8. the star sky
+
+test("stars: the faint field's magnitude and count, the dome's segments and the noise volume's size are bounded", () => {
+  // (before: a dome of 100,000 segments was made; faint 25 asked for 2.6e12 stars, a noise volume of 4096 for 68 GB)
+  refused(() => createStarSky({ sphere: [100000, 3] }), /createStarSky: sphere/);
+  refused(() => noiseVolume(4096), /noiseVolume: .*STAR_LIMITS\.noise/);
+  refused(() => noiseVolume(96, 1e6), /noiseVolume/);
+  refused(() => createStarSky({ faint: 25 }), /STAR_LIMITS\.faint/);
+  refused(() => createStarSky({ faint: NaN }), /faint/);
+  refused(() => createStarSky({ faint: STAR_LIMITS.faint }), /STAR_LIMITS\.faintCount/);
+  refused(() => createStarSky({ faintCount: 1e9 }), /STAR_LIMITS\.faintCount/);
+  refused(() => createStarSky({ faintCount: 2.5 }), /faintCount/);
+  refused(() => createStarSky({ sphere: [96, 0] }), /createStarSky: sphere/);
+  refused(() => createStarSky({ radius: -1 }), /radius/);
+  // within the limits a sky is made, its faint field as many as asked
+  assert.equal(createStarSky({ faint: STAR_LIMITS.faint, faintCount: 2000, sphere: [STAR_LIMITS.sphere, STAR_LIMITS.sphere] }).count.faint, 2000);
 });
 
 // ------------------------------------------------------------------ the generic guards

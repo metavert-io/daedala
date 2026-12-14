@@ -5,72 +5,235 @@ import { Geometry } from '../geo/geometry.js';
 import { meshQuery } from '../geo/query.js';
 import { codeHelpers } from './code.js';
 
-const EPS = 1e-9;
 const sub = (a, b) => [a[0] - b[0], a[1] - b[1], a[2] - b[2]], dot = (a, b) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
 const cross = (a, b) => [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]];
+// How near a plane a point must be to count as on it (m): a few float32 steps at the part's size. The pieces are written
+// as float32, so a crossing closer than that to a point already there would land on it: two points in one place, and
+// triangles of no area between them.
+const onPlaneEps = P => { let m = 0; for (const p of P) m = Math.max(m, Math.abs(p[0]), Math.abs(p[1]), Math.abs(p[2])); return Math.max(1e-9, m * 2 ** -21); };
 
 // A triangle soup: tris = [[a, b, c, inside]...] over points P (array of [x, y, z]). Clip to the side dot(n, x) <= d, and cap.
-function clip(P, tris, n, d) {
+// A point within eps of the plane is on it: it stays, and it is its own crossing for the edges from it to the other side
+// (a crossing a hair from it would be a second point in the same place once written as float32, with triangles of no
+// area between them, and no ear of the cap could be cut past the pair).
+function clip(P, tris, n, d, eps) {
   const side = P.map(p => dot(n, p) - d), out = [], cut = new Map(), segs = [];
-  const edgePoint = (i, j) => {   // the point where edge i-j crosses the plane, shared by both triangles on that edge
+  const u = Math.abs(n[0]) < 0.9 ? cross(n, [1, 0, 0]) : cross(n, [0, 1, 0]), ul = Math.hypot(...u), U = u.map(x => x / ul), V = cross(n, U);
+  const crossing = (i, j) => {   // i kept, j not: where edge i-j crosses the plane, shared by both triangles on that edge
+    if (side[i] >= -eps) return i;
     const key = i < j ? `${i},${j}` : `${j},${i}`;
     let k = cut.get(key);
     if (k === undefined) { const t = side[i] / (side[i] - side[j]); k = P.length; P.push([0, 1, 2].map(c => P[i][c] + (P[j][c] - P[i][c]) * t)); side.push(0); cut.set(key, k); }
     return k;
   };
   for (const [a, b, c, ins] of tris) {
-    const v = [a, b, c], keep = v.map(i => side[i] <= EPS);
+    const v = [a, b, c], keep = v.map(i => side[i] <= eps);
     const nk = keep.filter(Boolean).length;
     if (nk === 3) { out.push([a, b, c, ins]); continue; }
     if (nk === 0) continue;
-    // walk the triangle's edges, keeping inside vertices and adding crossings: a polygon of 3 or 4 points
-    const poly = [], cuts = [];
+    // walk the triangle's edges, keeping the kept vertices and adding where it leaves the kept side (exit) and comes back
+    // (enter): a polygon of 3 or 4 points, fewer where a kept vertex on the plane is its own crossing
+    const poly = []; let exit = -1, enter = -1;
     for (let k = 0; k < 3; k++) {
       const i = v[k], j = v[(k + 1) % 3];
       if (keep[k]) poly.push(i);
-      if (keep[k] !== keep[(k + 1) % 3]) { const m = side[i] > EPS || side[j] > EPS ? edgePoint(i, j) : (keep[k] ? j : i); poly.push(m); cuts.push(m); }
+      if (keep[k] && !keep[(k + 1) % 3]) poly.push(exit = crossing(i, j));
+      else if (!keep[k] && keep[(k + 1) % 3]) poly.push(enter = crossing(j, i));
     }
-    for (let k = 1; k + 1 < poly.length; k++) out.push([poly[0], poly[k], poly[k + 1], ins]);
-    // the cut edge runs p -> q around this polygon; the cap shares it the other way (q -> p), which keeps the surface closed
-    // and the cap facing out of the kept side
-    if (cuts.length === 2 && cuts[0] !== cuts[1]) {
-      const L = poly.length; let k = 0;
-      while (k < L && !(cuts.includes(poly[k]) && cuts.includes(poly[(k + 1) % L]) && poly[k] !== poly[(k + 1) % L])) k++;
-      if (k < L) segs.push([poly[(k + 1) % L], poly[k]]);
-    }
+    const q = poly.filter((x, k) => x !== poly[(k + poly.length - 1) % poly.length]);
+    for (let k = 1; k + 1 < q.length; k++) out.push([q[0], q[k], q[k + 1], ins]);
+    // the cut edge runs exit -> enter around this polygon; the cap shares it the other way (enter -> exit), which keeps the
+    // surface closed and the cap facing out of the kept side (none where the triangle only touches the plane at a point)
+    if (exit !== enter) segs.push([enter, exit]);
   }
   // cap: chain the segments into loops and triangulate each (ear clipping in the plane)
-  const next = new Map(); for (const [s, e] of segs) next.set(s, e);
-  const used = new Set(), u = Math.abs(n[0]) < 0.9 ? cross(n, [1, 0, 0]) : cross(n, [0, 1, 0]), ul = Math.hypot(...u), U = u.map(x => x / ul), V = cross(n, U);
-  for (const start of next.keys()) {
-    if (used.has(start)) continue;
-    const loop = []; let k = start;
-    while (k !== undefined && !used.has(k)) { used.add(k); loop.push(k); k = next.get(k); }
-    if (k !== start || loop.length < 3) continue;
+  const from = new Map(); segs.forEach(([s], k) => { const l = from.get(s); if (l) l.push(k); else from.set(s, [k]); });
+  // the segment after segment k: the only one leaving its end, or where the cut passes through a point twice (a point on the
+  // plane where two parts of the cut touch), the one turning furthest left, which keeps each loop to its own side
+  const after = k => {
+    const [s, e] = segs[k], l = from.get(e);
+    if (!l || l.length === 1) return l ? l[0] : -1;
+    const back = Math.atan2(dot(sub(P[s], P[e]), V), dot(sub(P[s], P[e]), U));
+    let best = -1, bestTurn = Infinity;
+    for (const m of l) {
+      const w = sub(P[segs[m][1]], P[e]), turn = (((back - Math.atan2(dot(w, V), dot(w, U))) % (2 * Math.PI)) + 2 * Math.PI) % (2 * Math.PI) || 2 * Math.PI;
+      if (turn < bestTurn) { bestTurn = turn; best = m; }
+    }
+    return best;
+  };
+  // the loops: by that rule, or, should it leave a segment out (segments along one line, which have no left), by taking any
+  // unused segment at each point, which still closes every loop
+  const chain = next => {
+    const used = new Uint8Array(segs.length), loops = [];
+    for (let first = 0; first < segs.length; first++) {
+      if (used[first]) continue;
+      const loop = []; let k = first;
+      while (k >= 0 && !used[k]) { used[k] = 1; loop.push(segs[k][0]); k = next(k, used); }
+      if (k !== first) return null;
+      loops.push(loop);
+    }
+    return loops;
+  };
+  const loops = chain(after) ?? chain((k, used) => { const l = from.get(segs[k][1]) ?? []; return l.find(m => !used[m]) ?? l[0] ?? -1; }) ?? [];
+  for (const loop of loops) {
+    if (loop.length < 3) continue;
     // 2D coordinates; ear clipping (the loop is counter-clockwise seen from +n when the cap faces +n)
     const q = loop.map(i => [dot(P[i], U), dot(P[i], V)]);
     let area = 0; for (let i = 0; i < q.length; i++) { const a = q[i], b = q[(i + 1) % q.length]; area += a[0] * b[1] - b[0] * a[1]; }
     const idx = loop.map((_, i) => i); if (area < 0) idx.reverse();
-    const isEar = (ia, ib, ic) => {
-      const a = q[ia], b = q[ib], c = q[ic], cr = (b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0]);
-      if (cr <= 1e-14) return false;
-      for (const j of idx) { if (j === ia || j === ib || j === ic) continue; const p = q[j];
-        const d1 = (b[0] - a[0]) * (p[1] - a[1]) - (b[1] - a[1]) * (p[0] - a[0]), d2 = (c[0] - b[0]) * (p[1] - b[1]) - (c[1] - b[1]) * (p[0] - b[0]), d3 = (a[0] - c[0]) * (p[1] - c[1]) - (a[1] - c[1]) * (p[0] - c[0]);
-        if (d1 >= 0 && d2 >= 0 && d3 >= 0) return false; }
-      return true;
-    };
-    let guard = 0;
-    while (idx.length > 3 && guard++ < 10000) {
-      let cut = false;
-      for (let i = 0; i < idx.length; i++) { const ia = idx[(i + idx.length - 1) % idx.length], ib = idx[i], ic = idx[(i + 1) % idx.length]; if (isEar(ia, ib, ic)) { out.push(area < 0 ? [loop[ia], loop[ic], loop[ib], 1] : [loop[ia], loop[ib], loop[ic], 1]); idx.splice(i, 1); cut = true; break; } }
-      if (!cut) break;   // degenerate: fall back to a fan for what is left
-    }
-    for (let i = 1; i + 1 < idx.length; i++) out.push(area < 0 ? [loop[idx[0]], loop[idx[i + 1]], loop[idx[i]], 1] : [loop[idx[0]], loop[idx[i]], loop[idx[i + 1]], 1]);
+    const emit = ([ia, ib, ic]) => out.push(area < 0 ? [loop[ia], loop[ic], loop[ib], 1] : [loop[ia], loop[ib], loop[ic], 1]);
+    // as it always was, the first ear from the start of the loop each time; where that stalls (what is left has no ear) or
+    // cuts an ear of no area (its middle point within eps of the line through the other two: a cap edge with many points
+    // along it leaves such slivers at the end), again, taking the best-shaped ear each time, which leaves none
+    const first = earClip(q, idx, 1e-14, false), clean = !first.rest && first.tris.every(t => !flatQ(q, t, eps));
+    const second = clean ? first : earClip(q, idx, eps, true, eps);
+    for (const t of second.tris) emit(t);
+    // where that stalls too (a thin spike of the cap, all of whose ears are thinner than eps), the best ears of any area; then,
+    // with no ear at all (every point left on one line), a fan, which keeps the cap closed
+    const third = second.rest ? earClip(q, second.rest, 1e-14, true) : null;
+    for (const t of third?.tris ?? []) emit(t);
+    const rest = third?.rest;
+    if (rest) for (let i = 1; i + 1 < rest.length; i++) emit([rest[0], rest[i], rest[i + 1]]);
   }
   return out;
 }
 
+// Ear clipping of a counter-clockwise loop q (2D points) in the order idx: { tris: [[ia, ib, ic]...], rest: what is left
+// when no ear can be cut, else null }. An ear: convex by more than tol (best: tol times its base, a height), and holding no
+// other point (on its edges counts; within band of them too, unless within band of one of its corners: a second point in
+// the same place). best: each time the ear with the largest area for its longest edge (from those still known to be ears;
+// when none is, every point is looked at again), else the first one from the start of the loop.
+function earClip(q, idx, tol, best, band = 0) {
+  const n = idx.length, prev = Int32Array.from({ length: n }, (_, i) => (i + n - 1) % n), next = Int32Array.from({ length: n }, (_, i) => (i + 1) % n);
+  const tris = [];
+  let left = n, head = 0;
+  const quality = i => {
+    const ia = idx[prev[i]], ib = idx[i], ic = idx[next[i]], a = q[ia], b = q[ib], c = q[ic];
+    const cr = (b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0]);
+    if (cr <= (best ? tol * Math.hypot(c[0] - a[0], c[1] - a[1]) : tol)) return -1;
+    const e1 = -band * Math.hypot(b[0] - a[0], b[1] - a[1]), e2 = -band * Math.hypot(c[0] - b[0], c[1] - b[1]), e3 = -band * Math.hypot(a[0] - c[0], a[1] - c[1]);
+    for (let j = next[next[i]]; j !== prev[i]; j = next[j]) { const p = q[idx[j]];
+      const d1 = (b[0] - a[0]) * (p[1] - a[1]) - (b[1] - a[1]) * (p[0] - a[0]), d2 = (c[0] - b[0]) * (p[1] - b[1]) - (c[1] - b[1]) * (p[0] - b[0]), d3 = (a[0] - c[0]) * (p[1] - c[1]) - (a[1] - c[1]) * (p[0] - c[0]);
+      if (d1 >= e1 && d2 >= e2 && d3 >= e3 && !(band && [a, b, c].some(v => Math.hypot(p[0] - v[0], p[1] - v[1]) <= band))) return -1; }
+    return cr / Math.max((b[0] - a[0]) ** 2 + (b[1] - a[1]) ** 2, (c[0] - b[0]) ** 2 + (c[1] - b[1]) ** 2, (a[0] - c[0]) ** 2 + (a[1] - c[1]) ** 2);
+  };
+  const Q = best ? Float64Array.from({ length: n }, (_, i) => quality(i)) : null;
+  const cut = i => {
+    tris.push([idx[prev[i]], idx[i], idx[next[i]]]);
+    left--; const p = prev[i], x = next[i]; next[p] = x; prev[x] = p;
+    if (head === i) head = x;
+    if (Q) { Q[p] = quality(p); Q[x] = quality(x); }
+  };
+  while (left > 3) {
+    let at = -1;
+    if (best) {
+      for (let pass = 0; pass < 2 && at < 0; pass++) {
+        if (pass) for (let i = head, k = 0; k < left; i = next[i], k++) Q[i] = quality(i);
+        let top = 0; for (let i = head, k = 0; k < left; i = next[i], k++) if (Q[i] > top) { top = Q[i]; at = i; }
+      }
+    } else for (let i = head, k = 0; k < left && at < 0; i = next[i], k++) if (quality(i) >= 0) at = i;
+    if (at < 0) break;
+    cut(at);
+  }
+  const order = []; for (let i = head, k = 0; k < left; i = next[i], k++) order.push(idx[i]);
+  if (left === 3) {   // the last triangle: an ear of no area here means the loop had none to give
+    const [ia, ib, ic] = order, a = q[ia], b = q[ib], c = q[ic], cr = (b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0]);
+    if (!best || cr > tol * Math.hypot(c[0] - a[0], c[1] - a[1])) { tris.push(order); return { tris, rest: null }; }
+  }
+  return { tris, rest: order };
+}
+// a triangle of q whose middle point is within eps of the line through the other two
+const flatQ = (q, [ia, ib, ic], eps) => { const a = q[ia], b = q[ib], c = q[ic]; return (b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0]) <= eps * Math.max(Math.hypot(c[0] - a[0], c[1] - a[1]), Math.hypot(b[0] - a[0], b[1] - a[1]), Math.hypot(c[0] - b[0], c[1] - b[1])); };
+
 const volumeOf = (P, tris) => tris.reduce((v, [a, b, c]) => v + dot(P[a], cross(P[b], P[c])) / 6, 0);
+
+// A triangle with no area to speak of: its height over its longest edge is within eps.
+const flat = (P, a, b, c, eps) => {
+  const ab = sub(P[b], P[a]), ac = sub(P[c], P[a]), bc = sub(P[c], P[b]);
+  return Math.hypot(...cross(ab, ac)) <= eps * Math.max(Math.hypot(...ab), Math.hypot(...ac), Math.hypot(...bc));
+};
+// Each polygon as a fan from its first point (as every op triangulates), or, where that fan has a triangle of no area (a
+// point in the middle of a straight run of edges next to the first, as a boolean or a bevel leaves them), from the first
+// point that gives none.
+function fanOf(P, poly, eps) {
+  const n = poly.length;
+  for (let s = 0; s < n; s++) {
+    let ok = true;
+    for (let k = 1; k + 1 < n && ok; k++) ok = !flat(P, poly[s], poly[(s + k) % n], poly[(s + k + 1) % n], eps);
+    if (ok) { const t = []; for (let k = 1; k + 1 < n; k++) t.push([poly[s], poly[(s + k) % n], poly[(s + k + 1) % n], 0]); return t; }
+  }
+  return null;
+}
+
+// A part made sound to cut, or null when it already is (it is cut as it came) or could not be made so (likewise). Meshes
+// with points in one place (an edge of no length) and faces of no area (every point on one line) are closed by their
+// indices, but every such face the planes cut turns into two crossings in one place, which no ear of the cap can be cut
+// past; the cap falls back to a fan with more triangles of no area, and every later plane makes it worse. So, before
+// cutting: points within eps of each other become one; polygons are triangulated without triangles of no area where they
+// can be; a triangle of no area left (three points on a line) goes, the triangle across its long edge split at its middle
+// point instead; two triangles on the same three points facing opposite ways (a fin) go. The result is used only if it is
+// still closed with every edge between two triangles.
+function soundPart(P, polys, eps) {
+  // points within eps of each other: one
+  const rep = new Int32Array(P.length), grid = new Map(), cell = p => p.map(x => Math.floor(x / eps));
+  let welded = 0;
+  P.forEach((p, i) => {
+    const [x, y, z] = cell(p); let r = -1;
+    for (let a = x - 1; a <= x + 1 && r < 0; a++) for (let b = y - 1; b <= y + 1 && r < 0; b++) for (let c = z - 1; c <= z + 1 && r < 0; c++) for (const j of grid.get(`${a},${b},${c}`) ?? []) if (Math.hypot(...sub(P[j], p)) <= eps) { r = j; break; }
+    if (r >= 0) { rep[i] = r; welded++; } else { rep[i] = i; const k = `${x},${y},${z}`, l = grid.get(k); if (l) l.push(i); else grid.set(k, [i]); }
+  });
+  let changed = welded > 0;
+  const tris = [];
+  for (const poly0 of polys) {
+    const m = poly0.map(i => rep[i]), poly = m.filter((x, k) => x !== m[(k + m.length - 1) % m.length]);
+    if (poly.length !== poly0.length) changed = true;
+    if (poly.length < 3) continue;
+    if (poly.length === 3) { tris.push([...poly, 0]); continue; }
+    const f = fanOf(P, poly, eps);
+    if (f && f[0][0] !== poly[0]) changed = true;
+    for (let k = 1; !f && k + 1 < poly.length; k++) tris.push([poly[0], poly[k], poly[k + 1], 0]);
+    if (f) tris.push(...f);
+  }
+  // triangles of no area left, and fins
+  const edge = new Map(), ek = (a, b) => `${a},${b}`, alive = tris.map(() => true);
+  const link = t => { const [a, b, c] = tris[t]; for (const [u, v] of [[a, b], [b, c], [c, a]]) edge.set(ek(u, v), t); };
+  const unlink = t => { const [a, b, c] = tris[t]; for (const [u, v] of [[a, b], [b, c], [c, a]]) if (edge.get(ek(u, v)) === t) edge.delete(ek(u, v)); };
+  tris.forEach((t, i) => { if (t[0] === t[1] || t[1] === t[2] || t[2] === t[0]) { alive[i] = false; changed = true; } else link(i); });
+  for (let pass = 0; pass < 20; pass++) {
+    let fixed = 0;
+    for (let t = 0; t < tris.length; t++) {
+      if (!alive[t]) continue;
+      const [a, b, c] = tris[t];
+      // a fin: the same three points the other way round
+      const o = edge.get(ek(b, a));
+      if (o !== undefined && o !== t && alive[o] && tris[o].slice(0, 3).includes(c)) { unlink(t); unlink(o); alive[t] = alive[o] = false; fixed++; continue; }
+      if (!flat(P, a, b, c, eps)) continue;
+      // its middle point m (between the other two, x -> y in its own order), and the triangle across x -> y
+      const v = [a, b, c], len = k => Math.hypot(...sub(P[v[(k + 1) % 3]], P[v[k]]));
+      const k = [0, 1, 2].reduce((best, q) => (len(q) > len(best) ? q : best), 0), x = v[k], y = v[(k + 1) % 3], mid = v[(k + 2) % 3];
+      const nb = edge.get(ek(y, x));
+      if (nb === undefined || !alive[nb]) continue;
+      const w = tris[nb], r = w.indexOf(y), z = w[(r + 2) % 3];
+      if (w[(r + 1) % 3] !== x || z === mid) continue;
+      unlink(t); unlink(nb); alive[t] = false;
+      tris[nb] = [y, mid, z, 0]; link(nb);
+      tris.push([mid, x, z, 0]); alive.push(true); link(tris.length - 1);
+      fixed++;
+    }
+    if (!fixed) break;
+    changed = true;
+  }
+  if (!changed) return null;
+  // still closed, every edge between exactly two triangles facing the same way
+  const out = tris.filter((_, i) => alive[i]), seen = new Map();
+  for (const [a, b, c] of out) for (const [u, v] of [[a, b], [b, c], [c, a]]) { const kk = ek(u, v); if (seen.has(kk)) return null; seen.set(kk, 1); }
+  for (const kk of seen.keys()) { const [u, v] = kk.split(','); if (!seen.has(ek(v, u))) return null; }
+  // the points the triangles use, in their old order
+  const used = new Int32Array(P.length).fill(-1), Q = [];
+  for (const t of out) for (let q = 0; q < 3; q++) if (used[t[q]] < 0) used[t[q]] = 1;
+  P.forEach((p, i) => { if (used[i] > 0) { used[i] = Q.length; Q.push(p); } });
+  return { P: Q, tris: out.map(t => [used[t[0]], used[t[1]], used[t[2]], 0]), welded };
+}
 
 const fracture = {
   name: 'fracture', version: 1, category: 'modify',
@@ -101,14 +264,17 @@ const fracture = {
     const nparts = partOf.reduce((m, v) => (v > m ? v : m), -1) + 1,   // (not Math.max(...): a big mesh overflows the stack)
      Pin = g.P, { randf } = codeHelpers(s.seed);
     const outP = [], outT = [], piece = [], inside = [], part = [], centres = [];
-    let volIn = 0, volOut = 0, pieces = 0, empty = 0;
+    let volIn = 0, volOut = 0, pieces = 0, empty = 0, mended = 0;
     for (let pi = 0; pi < nparts; pi++) {
       // this part's triangles over its own point list
-      const map = new Map(), P = [], tris = [];
+      const map = new Map(), polys = [];
+      let P = [], tris = [];
       const at = i => { let k = map.get(i); if (k === undefined) { k = P.length; map.set(i, k); P.push([Pin[i * 3], Pin[i * 3 + 1], Pin[i * 3 + 2]]); } return k; };
-      for (let p = 0; p < np; p++) if (partOf[p] === pi && g.primClosed[p]) { const a = g.primStart[p], b = g.primStart[p + 1]; for (let k = a + 1; k + 1 < b; k++) tris.push([at(g.vertPoint[a]), at(g.vertPoint[k]), at(g.vertPoint[k + 1]), 0]); }
+      for (let p = 0; p < np; p++) if (partOf[p] === pi && g.primClosed[p]) { const a = g.primStart[p], b = g.primStart[p + 1], poly = []; for (let k = a; k < b; k++) poly.push(at(g.vertPoint[k])); polys.push(poly); for (let k = 1; k + 1 < poly.length; k++) tris.push([poly[0], poly[k], poly[k + 1], 0]); }
       if (!tris.length) continue;
       const vol = volumeOf(P, tris); volIn += Math.abs(vol);
+      const eps = onPlaneEps(P), sound = soundPart(P, polys, eps);
+      if (sound) { P = sound.P; tris = sound.tris; mended++; }
       if (vol < 0) for (const t of tris) { const x = t[1]; t[1] = t[2]; t[2] = x; }   // wound inward: turn it outward
       // seeds: given points inside this part, or random ones inside it (ray parity against its triangles)
       const lo = [0, 1, 2].map(c => Math.min(...P.map(p => p[c]))), hi = [0, 1, 2].map(c => Math.max(...P.map(p => p[c])));
@@ -130,7 +296,7 @@ const fracture = {
         const PP = P.map(p => p.slice()); let T = tris.map(t => t.slice());
         for (const [j] of near) {
           const n = sub(S[j], S[i]), l = Math.hypot(...n), nn = n.map(x => x / l), mid = S[i].map((v, c) => (v + S[j][c]) / 2);
-          T = clip(PP, T, nn, dot(nn, mid));
+          T = clip(PP, T, nn, dot(nn, mid), eps);
           if (!T.length) break;
         }
         if (!T.length) { empty++; continue; }
@@ -154,7 +320,7 @@ const fracture = {
     out.prims.add('inside', 'i32', 1).data.set(Int32Array.from(inside));
     out.prims.add('part', 'i32', 1).data.set(Int32Array.from(part));
     out.points.set('centre', 'f32', 3, Float32Array.from(centres));
-    out.detail = { ...structuredClone(g.detail), fracture: { parts: nparts, pieces, emptyCells: empty, volume: volIn, piecesVolume: volOut } };
+    out.detail = { ...structuredClone(g.detail), fracture: { parts: nparts, pieces, emptyCells: empty, volume: volIn, piecesVolume: volOut, mended } };
     return out;
   },
 };

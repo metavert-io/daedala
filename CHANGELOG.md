@@ -127,6 +127,20 @@ may change the stable interface described in the README, and a patch version (0.
   its neighbours were apart, and it stood as a foam at about 15 % of it (a stream poured into a bucket filled the bucket).
   The column collapse still meets Lube et al.'s runout (2.75 m against 2.86).
 
+### Fixed
+
+- `fracture`: pieces no longer come out with triangles of no area, two points in one place, or holes. Where a plane passed
+  through a point of the mesh, the cut added a second point a hair from it (the branch meant to use the point itself never
+  ran); the cap's ear clipping could not cut past such a pair, nor past the end of a long edge with many points along it,
+  and fell back to a fan of slivers, which every later plane cut into more. A 1 m box cut by 20 seeds came out with 162
+  triangles of no area and 80 pairs; a mesh with a face of no area (as a bevel can leave) came out open. Now a point on
+  the plane is its own crossing, a cap that the first ear from its start would leave a sliver in is cut by the best-shaped
+  ear instead, and a part with points in one place or faces of no area is mended before it is cut (`detail.fracture.mended`
+  counts them; a part that cannot be mended is cut as it came). This is what left the destruction example's pieces with
+  edges shared by four triangles once the bevel op's stones had points in one place. For existing projects: pieces cut
+  without any such sliver are unchanged; the rest have the same shapes and volumes in fewer, cleaner triangles (the
+  destruction example's cut, 971 k triangles where it was 1.59 M), so a rigid run of them comes out differently.
+
 ### Security
 
 - `machine`'s `out`, the liquid op's `cache.dir` and the cache op's `dir` are confined: inside the scene's project (links

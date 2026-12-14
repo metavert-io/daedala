@@ -27,7 +27,7 @@ import { profile } from '../project/profile.js';
 import { readManifest as readProjectManifest } from '../project/manifest.js';
 import { setParamOverrides, parseAssignment, paramsFileFor, paramsFileIn, readParamsFile, writeParams } from '../project/params.js';
 import { expandGlobs } from '../project/glob.js';
-import { editionAt, withEdition, isEdition, LATEST_EDITION, EDITIONS } from '../project/edition.js';
+import { editionAt, isEdition, LATEST_EDITION, EDITIONS } from '../project/edition.js';
 import { commandOf, parseCore } from './argv.js';
 import { assertRunnable, projectTrust, requireTrusted, reviewLines, trustProject, trustReview, trustRootOf } from '../project/trust.js';
 
@@ -534,7 +534,7 @@ async function command(args) {
         const files = expandGlobs(root, globs).files.map(f => join(root, f)), changes = [], failed = [], machines = [];
         for (const f of files) {
           let a, b;
-          try { a = (await withEdition(now.edition, () => loadGraph(f))).toJSON(); b = (await withEdition(want, () => loadGraph(f))).toJSON(); } catch (e) { failed.push({ scene: relative(root, f), error: e.message }); continue; }
+          try { a = (await loadGraph(f, { edition: now.edition })).toJSON(); b = (await loadGraph(f, { edition: want })).toJSON(); } catch (e) { failed.push({ scene: relative(root, f), error: e.message }); continue; }
           const before = new Map(a.nodes.map(n => [n.name, n]));
           for (const n of b.nodes) {
             const o = before.get(n.name); if (!o || o.op !== n.op) continue;

@@ -12,12 +12,23 @@
 //
 // New projects (`daedala init`) and loose scene files in no project at all (`--allow-loose`) get the newest edition.
 //
+// A scene's edition is its own project's: the nearest project holding it, as trust draws the line (project/trust.js
+// trustRootOf). A project nested in another (a folder with its own daedala.json, package.json, lockfile or registration)
+// is never the enclosing one's edition: with a daedala.json, that file's; without one, 1.
+//
+// Each graph has its edition, fixed when it is built: graph(name, build, { edition }) or loadGraph(file, { edition }) say it
+// (`daedala project edition --set N --dry-run` builds the scenes at N that way); otherwise its scene's project's. One graph's
+// edition never changes another's: what a loadGraph asked for holds for the scene it imports only (an async-local store,
+// not a setting of the process).
+//
 // An op declares an edition-dependent setting with `editions: { 2: value }` beside (or instead of) its `default`: the value
 // of the highest edition at or below the project's; below the lowest listed, `default` (or the setting is left out).
 import { dirname, resolve } from 'node:path';
 import { existsSync, statSync } from 'node:fs';
+import { AsyncLocalStorage } from 'node:async_hooks';
 import { findProjectRoot, readManifest } from './manifest.js';
 import { trustRootOf } from './trust.js';
+import { realish } from './confine.js';
 
 export const LATEST_EDITION = 2;
 export const EDITIONS = Object.freeze({
@@ -27,21 +38,20 @@ export const EDITIONS = Object.freeze({
 export const isEdition = n => Number.isInteger(n) && n >= 1 && n <= LATEST_EDITION;
 
 // The edition of the project holding `start` (a file or a folder): daedala.json's "edition", else 1 for any project
-// (a manifest without the field, or a folder that is a project by other marks), else the newest (a loose file).
-// { edition, root, from: 'manifest' | 'missing' | 'project' | 'loose' | 'override' }
+// (a manifest without the field, or a folder that is a project by other marks), else the newest (a loose file). The
+// project is the nearest boundary (trustRootOf): a daedala.json further up, past a nested project's own marks, is not its.
+// { edition, root, from: 'manifest' | 'missing' | 'project' | 'loose' }
 export function editionAt(start) {
-  if (override !== null) return { edition: override, root: null, from: 'override' };
   if (!start) return { edition: LATEST_EDITION, root: null, from: 'loose' };
   let dir = resolve(start);
   try { if (existsSync(dir) && !statSync(dir).isDirectory()) dir = dirname(dir); } catch { dir = dirname(dir); }
-  const root = findProjectRoot(dir);
-  if (root) {
+  const root = findProjectRoot(dir), nearest = trustRootOf(dir);
+  if (root && (!nearest || realish(root) === nearest)) {
     let raw = null;
     try { raw = readManifest(root).raw; } catch { /* a broken manifest: as if it had no edition (cooking it fails elsewhere) */ }
     return isEdition(raw?.edition) ? { edition: raw.edition, root, from: 'manifest' } : { edition: 1, root, from: 'missing' };
   }
-  const other = trustRootOf(dir);
-  return other ? { edition: 1, root: other, from: 'project' } : { edition: LATEST_EDITION, root: null, from: 'loose' };
+  return nearest ? { edition: 1, root: nearest, from: 'project' } : { edition: LATEST_EDITION, root: null, from: 'loose' };
 }
 
 // The default a setting's spec gives at an edition: editions[k] for the highest k <= edition, else spec.default.
@@ -53,11 +63,11 @@ export function editionDefault(spec, edition) {
   return spec?.default;
 }
 
-// For `daedala project edition --set N --dry-run` and tests: graphs built while this is set take this edition.
-let override = null;
-export async function withEdition(edition, fn) {
+// The edition a loadGraph asked for, for the graph its scene builds (index.js loadGraph(file, { edition })): held in an
+// async-local store for fn's own work only, so two loads at once, or a load never awaited, cannot change another's edition.
+const asked = new AsyncLocalStorage();
+export function withEdition(edition, fn) {
   if (!isEdition(edition)) throw new Error(`withEdition: ${edition} is not an edition (1 to ${LATEST_EDITION})`);
-  const prev = override; override = edition;
-  try { return await fn(); } finally { override = prev; }
+  return asked.run({ edition }, fn);
 }
-export const editionOverride = () => override;
+export const editionOverride = () => asked.getStore()?.edition ?? null;

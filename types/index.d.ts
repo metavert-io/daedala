@@ -63,8 +63,10 @@ export interface GraphBuilder extends OpMethods {
 }
 
 export declare class Graph {
-  constructor(name: string);
+  constructor(name: string, options?: GraphOptions);
   readonly name: string;
+  /** The edition of Daedala's defaults its settings resolved through, fixed when it was built. */
+  readonly edition: number;
   file: string | null;
   outputs: string[];
   readonly nodes: Map<string, { name: string; op: string; inputs: string[]; settings: { [key: string]: unknown } }>;
@@ -72,16 +74,18 @@ export declare class Graph {
   node(name: string): { name: string; op: string; inputs: string[]; settings: { [key: string]: unknown } };
   leaves(): string[];
   keys(): Map<string, string>;
-  toJSON(): { graph: string; nodes: unknown[]; outputs: string[]; params?: unknown[] };
+  toJSON(): { graph: string; nodes: unknown[]; outputs: string[]; edition: number; params?: unknown[] };
 }
 
+/** How a graph is built: edition, the edition of Daedala's defaults its settings take (else its scene's project's). */
+export interface GraphOptions { edition?: number }
 /** A scene: `export default graph('name', g => { ... })`. */
-export declare function graph(name: string, build: (g: GraphBuilder) => void): Graph;
-export declare function graph(build: (g: GraphBuilder) => void): Graph;
+export declare function graph(name: string, build: (g: GraphBuilder) => void, options?: GraphOptions): Graph;
+export declare function graph(build: (g: GraphBuilder) => void, options?: GraphOptions): Graph;
 export declare const ENGINE_VERSION: number;
 
-/** Load a scene file (.ts, .js or .mjs) whose default export is a graph. */
-export declare function loadGraph(file: string): Promise<Graph>;
+/** Load a scene file (.ts, .js or .mjs) whose default export is a graph; edition: build it at that edition of Daedala's defaults (this load only), else its project's. */
+export declare function loadGraph(file: string, options?: GraphOptions): Promise<Graph>;
 
 export interface CookedNode { name: string; op: string; key: string; ms: number; cached: false | 'memory' | 'disk'; points: number; prims: number }
 export interface AssertResult { node: string; ok: boolean; known?: string; checks?: { expect: string; ok: boolean }[]; values?: { [key: string]: unknown } }
@@ -137,12 +141,10 @@ export declare function setParamOverrides(values: { [name: string]: unknown }): 
 /** Editions of Daedala's defaults (daedala.json's "edition"): the newest, and what each turns on. */
 export declare const LATEST_EDITION: number;
 export declare const EDITIONS: { readonly [edition: number]: string };
-/** The edition of the project holding a file or folder: its daedala.json's, 1 for a project without one, the newest for a loose file. */
-export declare function editionAt(start: string): { edition: number; root: string | null; from: 'manifest' | 'missing' | 'project' | 'loose' | 'override' };
+/** The edition of the project holding a file or folder (the nearest project: a nested one is never its enclosing one's): its daedala.json's, 1 for a project without one, the newest for a loose file. */
+export declare function editionAt(start: string): { edition: number; root: string | null; from: 'manifest' | 'missing' | 'project' | 'loose' };
 /** The default a setting's spec gives at an edition: its editions' value for the highest edition at or below, else its default. */
 export declare function editionDefault(spec: { default?: unknown; editions?: { [edition: number]: unknown } }, edition: number): unknown;
-/** Build graphs (load scenes) at another edition while fn runs. */
-export declare function withEdition<T>(edition: number, fn: () => T | Promise<T>): Promise<T>;
 
 /** A plugin: ops, page modules, commands, presets and checks. The module's default export. */
 export interface PluginSpec {

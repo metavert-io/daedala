@@ -8,7 +8,7 @@ import assert from 'node:assert/strict';
 import { mkdirSync, writeFileSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { loadGraph, describeOp, registry, validateManifest } from '../../src/index.js';
-import { editionAt, editionDefault, LATEST_EDITION, withEdition } from '../../src/project/edition.js';
+import { editionAt, editionDefault, LATEST_EDITION } from '../../src/project/edition.js';
 import { capture } from '../../src/cli/main.js';
 import { tempDir, trusted } from './helpers.js';
 
@@ -52,9 +52,9 @@ test('op defaults resolve through the edition; explicit settings win; the resolv
   assert.deepEqual([o1.run.contain, o1.run.clothContacts], [true, undefined]);
 });
 
-test('withEdition (what --dry-run uses) builds a scene at another edition; editionDefault picks the highest at or below', async () => {
+test('loadGraph(file, { edition }) (what --dry-run uses) builds a scene at another edition; editionDefault picks the highest at or below', async () => {
   const dir = project(undefined);
-  const a = await withEdition(2, () => loadGraph(join(dir, 'scenes', 'm.ts')));
+  const a = await loadGraph(join(dir, 'scenes', 'm.ts'), { edition: 2 });
   assert.equal(a.edition, 2); assert.equal(a.nodes.get('run').settings.contain, true);
   assert.equal((await loadGraph(join(dir, 'scenes', 'm.ts'))).edition, 1);
   const spec = { default: 'a', editions: { 2: 'b', 4: 'c' } };

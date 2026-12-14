@@ -21,7 +21,7 @@ import { createHash } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { dirname, join } from 'node:path';
 import { paramsFileFor, readParamsFile, paramOverrides, loadingFileNow } from '../project/params.js';
-import { editionAt, editionDefault } from '../project/edition.js';
+import { editionAt, editionDefault, editionOverride, isEdition, LATEST_EDITION } from '../project/edition.js';
 import { openPlainFile } from '../project/confine.js';
 
 export const ENGINE_VERSION = 1;   // bump when cooking semantics change in a way that invalidates every cache entry
@@ -74,15 +74,16 @@ class NodeRef {
 }
 
 export class Graph {
-  constructor(name) {
+  constructor(name, { edition } = {}) {
     this.name = name;
     this.nodes = new Map();   // name -> { name, op, inputs: [names], settings }
     this.outputs = [];
     this.file = null;
     this.params = new Map();   // name -> { type, default, min, max, step, options, doc, value, from: 'default' | 'file' | 'set' }
     this.plugins = activeSet();   // the ops (core and the project's plugins) this graph is built against
-    // the edition of Daedala's defaults its settings resolve through (project/edition.js): its project's, as it is built
-    this.edition = sceneEdition();
+    // the edition of Daedala's defaults its settings resolve through (project/edition.js): the one it was built with, else its
+    // project's, as it is built
+    this.edition = edition ?? sceneEdition();
     this.ops = this.plugins.ops;
   }
   node(name) {
@@ -157,10 +158,13 @@ function coerce(v, type, options = []) {
   return v;
 }
 
-export function graph(name, build) {
-  if (typeof name === 'function') { build = name; name = 'graph'; }
+// graph(name, build, { edition }): edition, the edition of Daedala's defaults its settings take (project/edition.js); else
+// its scene's project's
+export function graph(name, build, opts) {
+  if (typeof name === 'function') { opts = build; build = name; name = 'graph'; }
   if (typeof name !== 'string' || typeof build !== 'function') fail('bad_graph', 'Use graph(name, g => { ... }).');
-  const G = new Graph(name);
+  if (opts?.edition !== undefined && !isEdition(opts.edition)) fail('bad_graph', `graph '${name}': edition ${JSON.stringify(opts.edition)} is not an edition this Daedala knows (1 to ${LATEST_EDITION}).`);
+  const G = new Graph(name, { edition: opts?.edition });
   const add = (type, nodeName, inputs, settings) => {
     let op = G.ops.get(type);
     // nothing has chosen a project's plugins yet (a script building graphs itself): try the working folder's, once
@@ -244,9 +248,12 @@ function mergeSettings(base, over) {
 // ------------------------------------------------------------------ settings
 const isVec = (v, n) => Array.isArray(v) && v.length === n && v.every(x => typeof x === 'number' && Number.isFinite(x));
 
-// The edition a graph built now takes: the project of the scene being loaded; for a graph built in code, the running
-// script's project, else the working folder's (as the params file is found); a loose file, the newest.
+// The edition a graph built now takes: the one loadGraph was asked for (loadGraph(file, { edition }), held for that load
+// only); the project of the scene being loaded; for a graph built in code, the running script's project, else the working
+// folder's (as the params file is found); a loose file, the newest.
 function sceneEdition() {
+  const asked = editionOverride();
+  if (asked !== null) return asked;
   const f = loadingFileNow();
   if (f) return editionAt(f).edition;
   const script = process.argv[1] ? editionAt(dirname(process.argv[1])) : null;

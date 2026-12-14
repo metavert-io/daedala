@@ -12,6 +12,7 @@
 // flower and in leaf, Japanese black pine, Phyllostachys bamboo, satsuki azalea and its flowers, Japanese cedar, Japanese
 // painted fern.
 import { rng as mulberry, hash01 } from '../rand.js';
+import { GEO_LIMITS, overLimit, loopGuard } from './limits.js';
 
 const PI = Math.PI, PHI = 0.6180339887498949;
 export const MARGIN = 0.03;     // empty border inside every cell, as a share of the cell
@@ -71,6 +72,9 @@ export class Shape {
   /** Points (array of [x, y, z]), quads (indices into those points), values per point (numbers or arrays). */
   add(pts, quads, at = {}) {
     const base = this.n;
+    // (checked as it grows: a cell never holds more than GEO_LIMITS.builder points or GEO_LIMITS.prims quads)
+    if (base + pts.length > GEO_LIMITS.builder) overLimit(`a twig cell: more than GEO_LIMITS.builder (${GEO_LIMITS.builder}) points`, 'Lower rich, or the counts and lengths in shape.');
+    if (this.q.length / 4 + quads.length > GEO_LIMITS.prims) overLimit(`a twig cell: more than GEO_LIMITS.prims (${GEO_LIMITS.prims}) quads`, 'Lower rich, or the counts and lengths in shape.');
     for (const p of pts) this.co.push(p[0], p[1], p[2]);
     for (const q of quads) this.q.push(q[0] + base, q[1] + base, q[2] + base, q[3] + base);
     for (const k in CH) { const v = at[k] ?? CH[k], a = this.at[k]; if (typeof v === 'number') for (let i = 0; i < pts.length; i++) a.push(v); else for (let i = 0; i < pts.length; i++) a.push(v[i]); }
@@ -684,8 +688,9 @@ export function cherrySpray(geo, rnd, cw, ch, v, rich = 0, bare = false, sp = CH
     if (L < 2.5) return;
     const n = Math.max(10, Math.floor(L * 1.5)), s = lin(0, 1, n), [C] = ribbon(p0, th0, rnd.uniform(-0.03, 0.04), L, s, bend, 0, 1.3);
     const at = q => [interp(q, s, C), th0 + bend * q ** 1.3];
-    const gap = (sp.gap ?? (bloom ? 1.7 : 1.2)) - 0.1 * rich, qs = [];
-    for (let q = level === 0 ? 2.6 : 1.5; q < L - 0.8; q += gap) qs.push(q);
+    // (a gap of at least 3 mm: a rich enough spray, or a shape's gap of 0, would otherwise never move on)
+    const gap = Math.max(0.3, (sp.gap ?? (bloom ? 1.7 : 1.2)) - 0.1 * rich), qs = [], guard = loopGuard('cherry: buds along a twig', GEO_LIMITS.builder);
+    for (let q = level === 0 ? 2.6 : 1.5; q < L - 0.8; q += gap) { guard(); qs.push(q); }
     const qn = qs.map(q => (q + rnd.uniform(-0.3, 0.3)) / L);
     const swell = s.map(x => qn.reduce((t, q) => t + Math.exp(-(((x - q) * L / 0.22) ** 2)), 0));
     tube(geo, C, s.map((x, i) => (r0 + (r1 - r0) * x) * (1 + 0.3 * swell[i]) * (level ? K : 1.0 + 0.5 * (K - 1))), 8, { wood: 1.0, shade: s.map((x, i) => 0.46 + 0.04 * Math.sin(x * L * 8.0) - 0.05 * swell[i]), tau: 0.0 });
@@ -883,7 +888,7 @@ export function cedarPlume(geo, rnd, cw, ch, v, rich = 0, sp = CEDAR[v % 4]) {
     while (d < L - 1.0) {
       const q = d / L, p = interp(q, s, C), side = j % 2 ? 1 : -1, Lc = ((level === 1 ? 6.5 + 7.0 * (1 - q) : 3.2 + 3.5 * (1 - q))) * rnd.uniform(0.7, 1.2);
       rope(p, interp1(q, s, ths) + side * rad(rnd.uniform(24, 52)), interp1(q, s, els) + rad(rnd.uniform(-25, 25)), Lc, level + 1, level === 2 ? lid : null);
-      d += ((level === 1 ? 1.8 : 2.0) - 0.1 * rich) * rnd.uniform(0.7, 1.3); j++;
+      d += Math.max(0.4, (level === 1 ? 1.8 : 2.0) - 0.1 * rich) * rnd.uniform(0.7, 1.3); j++;
     }
   };
   const branch = (p0, th0, L, bend, r0, r1, bare) => {
@@ -895,12 +900,145 @@ export function cedarPlume(geo, rnd, cw, ch, v, rich = 0, sp = CEDAR[v % 4]) {
       const q = d / L, p = interp(q, s, C), side = j % 2 ? 1 : -1, tq = th0 + bend * q ** 1.4, a = sp.spread[0] + (sp.spread[1] - sp.spread[0]) * q + rnd.uniform(-13, 13);
       rope(p, tq + side * rad(a), rad(rnd.uniform(-20, 20)), 26.0 * (1 - 0.45 * q ** 1.6) * rnd.uniform(0.72, 1.1), 1);
       if (d > 6.0) rope(add(p, [0, 0, 0.3]), tq - side * rad(rnd.uniform(6, 34)), rad(rnd.uniform(14, 42)), rnd.uniform(7.0, 13.0), 2);   // one lying over the branch, toward the viewer
-      d += (1.9 - 0.1 * rich) * rnd.uniform(0.72, 1.25); j++;
+      d += Math.max(0.4, 1.9 - 0.1 * rich) * rnd.uniform(0.72, 1.25); j++;
     }
     return [C[39], th0 + bend];
   };
   const fork = sp.fork, [tip, th] = branch([0, stemAt(ch) + 0.18, 0], rad(sp.lean), sp.L, rad(sp.bend), 0.50, fork ? 0.34 : 0.24, fork ? 1.0 : 0.55);
   if (fork) for (const side of [-1, 1]) branch(tip, th + side * rad(fork[0] + rnd.uniform(-3, 3)), fork[1] * rnd.uniform(0.95, 1.05), -side * rad(rnd.uniform(4, 12)), 0.34, 0.2, 0.45);
+}
+
+// ====================================================================== desert sprays (the desertplant op's cards)
+// One atlas for all of them: every cell 20 x 20 cm, the stem at the bottom-centre; each drawn at the scale its card shows it
+// in a plant (a creosote card is about 16 cm across, a palo verde card 30, a mesquite card 34, a brittlebush card 15, an
+// ocotillo card 11), so leaves come out their real size.
+/** A simple blade from p0 at heading th (in the picture) and elevation el: length L, width W, outline w(t) (0..1). */
+function desertBlade(geo, rnd, p0, th, el, L, W, lid, { outline = t => Math.sin(Math.PI * Math.min(1, t * 1.02)) ** 0.8, arc = 0, droop = -0.2, cup = 0.25, shade = 0.72, nu = 12 } = {}) {
+  const s = lin(0, 1, nu), [C, T] = ribbon(p0, th, el, L, s, arc, droop, 1, 1.4);
+  const w = s.map(x => Math.max(0.5 * W * outline(x), x < 0.05 ? 0.02 : 0.003));
+  const [Y, v] = columns([0.55, 1.0], w, w, 0.015);
+  const veinM = s.map(() => v.map(x => (x === 0 ? 1 : 0))), veinS = s.map(() => v.map(() => 0));
+  const Z = Y.map(row => row.map(y => -cup * y * y / Math.max(0.1, W)));
+  geo.grid(sweep(C, T, rnd.uniform(-0.3, 0.3), Y, Z, 0.2), false, { shade: shadeOf(veinM, veinS, 0.1 + 0.0 * shade, 0, shade), leafid: lid, tau: tauOf(veinM, veinS, 0.6, 0), vein: veinOf(veinM, veinS) });
+}
+/** A twig along points C (cm), radii r0 -> r1; wood. dark: nodes darkened every `node` cm (creosote's swollen nodes). */
+function desertTwig(geo, C, r0, r1, { node = 0, sides = 6, shade = 0.55 } = {}) {
+  let acc = 0; const along = C.map((c, i) => (i ? (acc += len(sub(c, C[i - 1]))) : 0));
+  tube(geo, C, C.map((_, i) => r0 + (r1 - r0) * i / (C.length - 1)), sides, { wood: 1.0, tau: 0, shade: along.map(a => shade * (node ? 1 - 0.55 * Math.max(0, 1 - Math.abs(((a / node) % 1) - 0.5) * 7) : 1)) });
+}
+/** A wandering polyline from p along heading th, n steps of L/n, turning by `turn` radians in all. */
+function walk(rnd, p, th, L, n = 8, turn = 0, jitter = 0.08) {
+  const C = [p.slice()]; let q = p, h = th;
+  for (let i = 1; i <= n; i++) { h += turn / n + rnd.uniform(-jitter, jitter); q = add(q, [Math.sin(h) * L / n, Math.cos(h) * L / n, rnd.uniform(-0.04, 0.04)]); C.push(q); }
+  return C;
+}
+// creosote bush: a zigzag twig with swollen dark nodes; at each node two opposite leaves, each two falcate leaflets joined at
+// their base (bifoliate), dark olive and glossy; side twigs; leaves smaller and crowded toward the tips (scale 0.8)
+export function creosoteSpray(geo, rnd, cw, ch, v, rich = 0) {
+  const box = cellBox(cw, ch), ids = new Ids(rnd.random()), k = 1 / 0.8;
+  const twig = (p, th, L, depth) => {
+    const n = Math.max(4, Math.round(L / (1.3 * k))), C = [p.slice()]; let q = p, h = th;
+    for (let i = 1; i <= n; i++) { h += (i % 2 ? 1 : -1) * 0.22 + rnd.uniform(-0.06, 0.06); q = add(q, [Math.sin(h) * L / n, Math.cos(h) * L / n, rnd.uniform(-0.05, 0.05)]); C.push(q); }
+    desertTwig(geo, C, 0.09 * (depth ? 0.7 : 1), 0.04, { node: L / n, sides: 5, shade: 0.5 });
+    for (let i = 1; i <= n; i++) {
+      const c = C[i], t = i / n, d = unit(sub(C[i], C[i - 1])), hd = Math.atan2(d[0], d[1]), size = (1.45 - 0.5 * t) * k * rnd.uniform(0.85, 1.1) * (depth ? 0.9 : 1);
+      for (const side of [-1, 1]) {
+        const lid = ids.next(), a = hd + side * rnd.uniform(0.5, 1.0);
+        for (const sp of [-1, 1]) desertBlade(geo, rnd, c, a + sp * 0.32, rnd.uniform(-0.4, 0.5), 0.85 * size, 0.42 * size, lid, { outline: x => Math.sin(Math.PI * Math.min(1, x * 1.05)) ** 0.7 * (1 - 0.25 * x), arc: sp * 0.35, nu: 8, shade: 0.66 + rnd.uniform(-0.04, 0.05) });
+      }
+      if (depth < 2 && i > 1 && i < n && rnd.random() < (depth ? 0.35 : 0.75) + 0.1 * rich) twig(c, hd + (i % 2 ? -1 : 1) * rnd.uniform(0.4, 0.75), L * rnd.uniform(0.35, 0.6), depth + 1);
+    }
+  };
+  const lean = [0, -0.15, 0.12, 0.05][v % 4];
+  twig([0, stemAt(ch), 0], lean, (box[3] - box[2]) * 0.92, 0);
+}
+// palo verde: stiff green twigs branching alternately at 30-45 degrees, each ending in a spine; sparse tiny leaves (pinnately
+// compound, leaflets a few millimetres) at the nodes (scale 1.5)
+export function paloverdeSpray(geo, rnd, cw, ch, v, rich = 0) {
+  const box = cellBox(cw, ch), ids = new Ids(rnd.random()), k = 1 / 1.5;
+  const twig = (p, th, L, r, depth) => {
+    const C = walk(rnd, p, th, L, 8, rnd.uniform(-0.2, 0.2), 0.03);
+    desertTwig(geo, C, r, r * 0.35, { sides: 5, shade: 0.62 });
+    const n = Math.max(2, Math.round(L / 1.6));
+    for (let i = 1; i < n; i++) {
+      const c = C[Math.round(i / n * 8)], side = i % 2 ? 1 : -1, hd = th + side * rnd.uniform(0.5, 0.8);
+      if (depth < 3 && rnd.random() < 0.85) twig(c, hd, L * rnd.uniform(0.42, 0.65), r * 0.68, depth + 1);
+      // a small leaf: a short rachis with three to six pairs of leaflets
+      if (rnd.random() < 0.55 + 0.1 * rich) {
+        const lid = ids.next(), lh = th - side * rnd.uniform(0.4, 0.9), Lr = rnd.uniform(1.2, 2.2) * k, R = walk(rnd, c, lh, Lr, 4, 0, 0.05);
+        desertTwig(geo, R, 0.035, 0.02, { sides: 4, shade: 0.66 });
+        for (let j = 1; j <= 4; j++) for (const sp of [-1, 1]) desertBlade(geo, rnd, R[j], lh + sp * 1.1, 0.2, 0.42 * k * 1.5, 0.2 * k * 1.5, lid, { nu: 5, shade: 0.7 });
+      }
+    }
+  };
+  twig([0, stemAt(ch), 0], [0, 0.1, -0.1, 0.05][v % 4], (box[3] - box[2]) * 0.95, 0.24, 0);
+}
+// velvet mesquite: twice-pinnate leaves on a short spiny twig: a petiole forking into two (or four) pinnae, each with 12 to 20
+// pairs of narrow leaflets; feathery, grey-green (scale 1.7)
+export function mesquiteSpray(geo, rnd, cw, ch, v, rich = 0) {
+  const box = cellBox(cw, ch), ids = new Ids(rnd.random()), k = 1 / 1.7, H = box[3] - box[2];
+  const C = walk(rnd, [0, stemAt(ch), 0], [0, -0.1, 0.12, 0][v % 4], H * 0.35, 6, 0.1, 0.04);
+  desertTwig(geo, C, 0.13, 0.08, { sides: 5, shade: 0.42 });
+  const leafAt = (c, th) => {
+    const lid = ids.next(), Lp = rnd.uniform(1.2, 2.0) * k * 1.4, P = walk(rnd, c, th, Lp, 3, 0, 0.03), f = P[P.length - 1];
+    desertTwig(geo, P, 0.045, 0.04, { sides: 4, shade: 0.58 });
+    const pairs = rnd.random() < 0.3 ? 2 : 1;
+    for (let q = 0; q < pairs; q++) for (const side of [-1, 1]) {
+      const ph = th + side * rnd.uniform(0.18, 0.4) * (q ? 2.2 : 1), Lpin = rnd.uniform(5, 8) * k * 1.6 * (q ? 0.8 : 1), R = walk(rnd, f, ph, Lpin, 12, side * rnd.uniform(-0.15, 0.25), 0.02);
+      desertTwig(geo, R, 0.035, 0.018, { sides: 4, shade: 0.6 });
+      for (let j = 1; j < R.length; j++) for (const sp of [-1, 1]) desertBlade(geo, rnd, R[j], ph + sp * rnd.uniform(1.0, 1.35), rnd.uniform(-0.1, 0.4), 0.66 * k * 1.6 * (1 - 0.3 * j / R.length), 0.27 * k * 1.6, lid, { nu: 5, shade: 0.7 + rnd.uniform(-0.03, 0.03), outline: x => Math.sin(Math.PI * Math.min(1, x * 1.05)) ** 0.5 });
+    }
+  };
+  const nl = 2 + (v % 2) + (rich > 0 ? 1 : 0);
+  for (let i = 0; i < nl; i++) { const c = C[Math.min(C.length - 1, 2 + i * 2)], th = (i % 2 ? 1 : -1) * rnd.uniform(0.2, 0.7) + rnd.uniform(-0.1, 0.1); leafAt(c, th); }
+  leafAt(C[C.length - 1], rnd.uniform(-0.15, 0.15));
+}
+// brittlebush: a rosette of six to ten ovate leaves on short stalks round a stem tip, felted silver-grey (scale 0.75)
+export function brittlebushSpray(geo, rnd, cw, ch, v, rich = 0) {
+  const box = cellBox(cw, ch), ids = new Ids(rnd.random()), k = 1 / 0.75, H = box[3] - box[2];
+  const c0 = [0, stemAt(ch), 0], tip = [rnd.uniform(-1, 1), stemAt(ch) + H * rnd.uniform(0.35, 0.45), 0.5];
+  desertTwig(geo, [c0, add(mul(add(c0, tip), 0.5), [0.3, 0, 0]), tip], 0.16, 0.12, { sides: 5, shade: 0.5 });
+  const n = 7 + (v % 3) + rich;
+  for (let i = 0; i < n; i++) {
+    const a = i / n * TAU0 + rnd.uniform(-0.2, 0.2), lid = ids.next(), Lk = rnd.uniform(3.6, 5.2) * k * (i < 2 ? 0.7 : 1);
+    const el = rnd.uniform(-0.1, 0.6), th = a, p = add(tip, [Math.sin(th) * 0.4, Math.cos(th) * 0.4, 0]);
+    const lb = madd(p, [Math.sin(th), Math.cos(th), 0], Lk * 0.18);
+    desertTwig(geo, [tip, p, lb], 0.06, 0.05, { sides: 4, shade: 0.6 });
+    desertBlade(geo, rnd, lb, th, el, Lk * 0.82, Lk * 0.5, lid, { outline: x => Math.sin(Math.PI * Math.min(1, x * 1.0)) ** 0.75 * (1.1 - 0.35 * x), cup: 0.15, droop: -0.35, nu: 12, shade: 0.74 + rnd.uniform(-0.04, 0.04) });
+  }
+}
+// ocotillo: a stretch of cane with two or three leaf clusters, each four to six obovate leaves from a spine's foot (scale 0.55)
+export function ocotilloSpray(geo, rnd, cw, ch, v, rich = 0) {
+  const box = cellBox(cw, ch), ids = new Ids(rnd.random()), k = 1 / 0.55, H = box[3] - box[2];
+  const C = walk(rnd, [0, stemAt(ch), -1.2], 0, H * 0.98, 6, 0, 0.01);
+  const nn = 2 + (v % 2);
+  for (let i = 0; i < nn; i++) {
+    const c = C[Math.min(C.length - 1, 1 + Math.round(i * 4.5 / nn))], lid = ids.next(), nl = 4 + Math.floor(rnd.random() * 3) + rich;
+    for (let q = 0; q < nl; q++) {
+      const th = (q / nl - 0.5) * 2.6 + rnd.uniform(-0.25, 0.25) + (i % 2 ? 0.4 : -0.4), L = rnd.uniform(1.8, 3.2) * k;
+      desertBlade(geo, rnd, add(c, [0, 0, 0.3]), th, rnd.uniform(0.05, 0.6), L, L * 0.42, lid, { outline: x => Math.pow(Math.sin(Math.PI * Math.min(1, x * 1.0)), 0.6) * (0.55 + 0.6 * x) * (x > 0.85 ? (1 - x) / 0.15 * 0.9 + 0.1 : 1), cup: 0.2, nu: 10, shade: 0.72 + rnd.uniform(-0.04, 0.04) });
+    }
+  }
+}
+const TAU0 = 2 * PI;
+// A desert spray is drawn at its real size, so a bigger cell grows a longer one (palo verde's twigs branch four deep, each
+// level's count growing with its length): built in a cell of at most DESERT_SPRAY_CELL cm a side and `rich` within
+// +-DESERT_SPRAY_RICH, the work stays bounded whatever the cell; in a bigger cell the spray stands at its foot with room
+// round it.
+export const DESERT_SPRAY_CELL = 40, DESERT_SPRAY_RICH = 8;
+/** Fit a desert spray into its cell: shifted across so its reach is centred, scaled about the stem's foot if it overflows. */
+function fitCell(build) {
+  return (geo, rnd, cw, ch, v, rich) => {
+    const from = geo.co.length, bw = Math.min(cw, DESERT_SPRAY_CELL), bh = Math.min(ch, DESERT_SPRAY_CELL);
+    build(geo, rnd, bw, bh, v, Math.max(-DESERT_SPRAY_RICH, Math.min(DESERT_SPRAY_RICH, rich)));
+    // (built in a smaller cell: its foot moved up to where this cell's stem starts)
+    if (bh < ch) for (let i = from + 1; i < geo.co.length; i += 3) geo.co[i] += stemAt(ch) - stemAt(bh);
+    const box = cellBox(cw, ch, 0.1), [lo, hi] = geo.bounds(from), y0 = stemAt(ch);
+    const shift = -(lo[0] + hi[0]) / 2 * 0.6, k = Math.min(1, (box[1] - box[0]) / Math.max(1e-6, hi[0] - lo[0]), (box[3] - y0) / Math.max(1e-6, hi[1] - y0));
+    for (let i = from; i < geo.co.length; i += 3) { geo.co[i] = (geo.co[i] + shift) * k; geo.co[i + 1] = y0 + (geo.co[i + 1] - y0) * k; geo.co[i + 2] *= k; }
+    const [lo2, hi2] = geo.bounds(from), dx = lo2[0] < box[0] ? box[0] - lo2[0] : hi2[0] > box[1] ? box[1] - hi2[0] : 0;
+    if (dx) for (let i = from; i < geo.co.length; i += 3) geo.co[i] += dx;
+  };
 }
 
 // ====================================================================== presets for the twig op: what a cell holds
@@ -919,4 +1057,10 @@ export const TWIGS = {
   petal: { build: petalSingle, size: [2, 2], levels: 3, seed: 808 },
   azalea_flower: { build: azaleaBloom, size: [9, 9], levels: 3, seed: 909 },
   cedar: { build: cedarPlume, size: [60, 60], levels: 3, seed: 1010 },
+  // the desert sprays: one 20 cm cell each, for the desertplant op's cards (an atlas of 4 x 5 cells in this order)
+  creosote: { build: fitCell(creosoteSpray), size: [20, 20], levels: 2, seed: 1101 },
+  paloverde: { build: fitCell(paloverdeSpray), size: [20, 20], levels: 2, seed: 1202 },
+  mesquite: { build: fitCell(mesquiteSpray), size: [20, 20], levels: 2, seed: 1303 },
+  brittlebush: { build: fitCell(brittlebushSpray), size: [20, 20], levels: 2, seed: 1404 },
+  ocotillo: { build: fitCell(ocotilloSpray), size: [20, 20], levels: 2, seed: 1505 },
 };

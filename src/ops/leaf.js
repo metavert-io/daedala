@@ -2,11 +2,14 @@
 // (leaf) or a whole spray as it fills a cell of a texture atlas (twig), ready for bake. Points carry shade, leafid, wood,
 // thick and woodx (what a line of sight crossing them adds to the thickness of leaf tissue, and of wood), vein, N.
 import { Geometry } from '../geo/geometry.js';
+import { fail } from '../errors.js';
 import { pointNormals } from './modify.js';
 import { toView, rasterize } from '../geo/raster.js';
 import * as PL from '../geo/plants.js';
 
 const CM = 0.01;
+// the largest cell the twig op draws (m a side): the biggest preset's is 0.60
+const TWIG_MAX_SIZE = 2;
 
 /** A Shape (cm) as Geometry (metres): quads, normals, the per-point values; thick and woodx for bake's sums. */
 export function shapeToGeometry(shape, { levels = 2, cell = null } = {}) {
@@ -38,6 +41,23 @@ function coverageOf(shape, w, h, res = 200) {
   return c / r.alpha.length;
 }
 
+// a shape override is plain data: numbers within +-1000 (cm and degrees and counts), short words, true or false, and
+// lists of them a few deep, at most 256 values in all (the twig cell's own budget, GEO_LIMITS.builder, stops the rest)
+function checkShape(v, key, op, node) {
+  let count = 0;
+  const bad = msg => fail('setting_value', `${op.name} setting '${key}': ${msg}.`, { node, op: op.name });
+  const walk = (x, path, depth) => {
+    if (++count > 256) bad('more than 256 values');
+    if (typeof x === 'number') { if (!Number.isFinite(x) || Math.abs(x) > 1000) bad(`${path} must be a number from -1000 to 1000, got ${x}`); return; }
+    if (typeof x === 'boolean') return;
+    if (typeof x === 'string') { if (x.length > 32) bad(`${path} is longer than 32 characters`); return; }
+    if (Array.isArray(x) && depth < 4) { x.forEach((y, i) => walk(y, `${path}[${i}]`, depth + 1)); return; }
+    bad(`${path} must be a number, a word, true or false, or a list of them`);
+  };
+  for (const [k, x] of Object.entries(v)) walk(x, k, 0);
+  return structuredClone(v);
+}
+
 const twig = {
   name: 'twig', version: 1, category: 'grow',
   summary: 'A spray as it fills one cell of a foliage atlas, modelled leaf by leaf (veins in relief, serrate margins, petioles, buds): maple twigs, cherry in blossom and in leaf, pine tufts with their candles, bamboo twigs, clipped azalea shoots and azalea in flower, cedar plumes, fern fronds (with the plan of every pinna), bare winter twigs, single leaves, petals and pinnae. Stem at the bottom-centre of the cell, built in the xy plane facing +z: bake it with view front and mode atlas.',
@@ -46,12 +66,12 @@ const twig = {
     preset: { type: 'enum', values: Object.keys(PL.TWIGS), required: true, doc: 'What the cell holds. maple, cherry (variants 0-1 in blossom, 2-3 in leaf), pine (variant 2 seen from above, stem at the cell centre), bamboo, azalea, azalea_flower, cedar: sprays; maple_bare, cherry_bare: the same twigs in winter; maple_leaf, petal: one leaf or petal face-on filling the cell; fern: one frond (detail.twig.plan); fern_pinna: one pinna lying flat from the left-centre (variants 0-7, lengths 6.6 to 1.4 cm).' },
     variant: { type: 'int', default: 0, min: 0, doc: 'Which of the preset\'s shapes (0-3; fern_pinna 0-7).' },
     cell: { type: 'int', default: -1, min: -1, doc: "The prim attribute cell for bake's atlas mode (-1: the variant)." },
-    size: { type: 'numbers', default: [], doc: 'Cell width and height in metres (default: the preset\'s: maple 0.30, pine 0.16, bamboo 0.24, azalea 0.09, fern 0.14 x 0.56, cedar 0.60, maple_leaf 0.07, petal 0.02, fern_pinna 0.072 x 0.036).' },
+    size: { type: 'numbers', default: [], doc: 'Cell width and height in metres, at most 2 (default: the preset\'s: maple 0.30, pine 0.16, bamboo 0.24, azalea 0.09, fern 0.14 x 0.56, cedar 0.60, maple_leaf 0.07, petal 0.02, fern_pinna 0.072 x 0.036, the desert sprays 0.20; a desert spray in a cell over 0.40 keeps its 0.40 length).' },
     seed: { type: 'int', default: 0 },
-    rich: { type: 'int', default: 0, doc: 'Richer (more leaves, nodes, needles) above 0, sparser below.' },
+    rich: { type: 'int', default: 0, min: -8, max: 8, doc: 'Richer (more leaves, nodes, needles) above 0, sparser below (-8 to 8).' },
     steer: { type: 'bool', default: true, doc: 'Steer the coverage into the preset\'s range (maple 0.47-0.58, pine 0.36-0.48, azalea 0.66-0.74) by rebuilding one step richer or sparser.' },
     coverage: { type: 'numbers', default: [], doc: 'Your own coverage range [lo, hi] (share of the cell\'s texels over half covered).' },
-    shape: { type: 'object', default: {}, doc: "Overrides of the variant's table entry, e.g. maple { lean, bend, L (cm), nodes, leafy, vig, fork }, cherry { lean, bend, L, side, fork, gap }, pine { Ls, nf, L0, spread, ... }, fern { pairs, lean, bend, el0, droop }." },
+    shape: { type: 'object', default: {}, check: checkShape, doc: "Overrides of the variant's table entry (numbers from -1000 to 1000, lists of them, words; at most 256 values), e.g. maple { lean, bend, L (cm), nodes, leafy, vig, fork }, cherry { lean, bend, L, side, fork, gap }, pine { Ls, nf, L0, spread, ... }, fern { pairs, lean, bend, el0, droop }." },
   },
   writes: ['points: P (m), N, shade, leafid, wood (0 leaf, 0.5 petal, 1 wood), vein, thick and woodx (tissue and wood per crossing: thickness sums)', 'prims: cell', 'detail.twig: preset, variant, size, rich, coverage, levels; fern: plan { rachis [[x, y, radius]], pinnae [[foot x, y, tip x, y, length, arc, leafid, side]] } in metres'],
   example: "g.merge('maple_cells', [0, 1, 2, 3].map(v => g.twig(`maple_${v}`, { preset: 'maple', variant: v })))",
@@ -59,6 +79,7 @@ const twig = {
   cook(ctx, _in, s) {
     const P = PL.TWIGS[s.preset], [w, h] = s.size.length ? s.size.map(x => x / CM) : P.size;
     if (!(w > 0 && h > 0)) ctx.fail('setting_range', `size must be two positive numbers (metres), got ${JSON.stringify(s.size)}.`);
+    if (w > TWIG_MAX_SIZE / CM || h > TWIG_MAX_SIZE / CM) ctx.fail('setting_range', `size must be at most ${TWIG_MAX_SIZE} m a side, got ${JSON.stringify(s.size)}.`);
     const table = { maple: PL.MAPLE_SPRAYS, maple_bare: PL.MAPLE_SPRAYS, pine: PL.PINE, bamboo: PL.BAMBOO, cherry: PL.CHERRY, cherry_bare: PL.CHERRY, fern: PL.FERN, cedar: PL.CEDAR, petal: PL.PETALS }[s.preset];
     const sp = table ? { ...table[s.variant % table.length], ...s.shape } : null;
     let plan = null;

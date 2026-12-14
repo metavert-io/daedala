@@ -19,6 +19,7 @@ export { registry, describeOp } from './ops/index.js';
 export { DaedalaError } from './errors.js';
 export { getGpu, closeGpu } from './host/gpu.js';
 export { writeImage } from './host/image.js';
+export { encodePNG, decodePng, resizeImage } from './host/png.js';
 export { writeImpostor } from './host/impostor.js';
 export { writeVat } from './host/vat.js';
 export { parse as parseExpression, evaluate as evaluateExpression } from './expr.js';

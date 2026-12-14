@@ -10,7 +10,7 @@
 import { Geometry, Field, triangulate } from '../geo/geometry.js';
 import { fail } from '../errors.js';
 import { sampler as fieldSampler } from './code.js';
-import { nodeMemory, plannedFits } from '../geo/limits.js';
+import { nodeMemory, plannedFits, plannedWork, workCounter } from '../geo/limits.js';
 
 // the point of triangle abc nearest p (Ericson, Real-Time Collision Detection 5.1.5): the squared distance
 function triDist2(px, py, pz, T, t) {
@@ -89,6 +89,21 @@ function openBorder(T, first, last, alloc) {
   return (t, region) => (region === 'f' ? false : region.length === 1 ? corner[(t - first) * 3 + CORNER[region]] === 1 : edge[(t - first) * 3 + EDGE[region]] === 1);
 }
 
+// The work the sdf op does (geo/limits.js WORK_LIMITS.sdf), in distance tests, for each input on its own: every cell its
+// triangles' bands reach (each triangle's box of cells widened by the band, an exact distance each: band), 56 a cell for
+// each round of sweeping (eight sweeps, seven neighbours each), 8 a cell for its other passes (the roots, inside or out, the
+// union), every row of cells along x its triangles cross (parity: rows) and 128 a triangle (its border found, its boxes and
+// rows worked out). parts: [{ triangles, band, rows }], one an input. The cells no triangle reached are measured against
+// every triangle of their input, counted once they are known. { units, product }
+export function sdfWork(cells, sweeps, parts) {
+  let band = 0, rows = 0, tris = 0;
+  for (const p of parts) { band += p.band; rows += p.rows; tris += p.triangles; }
+  return { units: parts.length * cells * (56 * sweeps + 8) + band + rows + 128 * tris,
+    product: `distance tests (${parts.length} input${parts.length > 1 ? 's' : ''} x ${cells} cells x (56 x ${sweeps} sweeps + 8) + ${band} in the triangles' bands + ${rows} rows along x + 128 x ${tris} triangles)` };
+}
+// The cells of a span first..last (none when it is empty, or not a number)
+const span = (a, b) => (b >= a ? b - a + 1 : 0);
+
 const sdf = {
   name: 'sdf', version: 4, category: 'fields',
   summary: 'A signed-distance volume: for each cell of a box, the distance (m) to the nearest surface of the inputs (closed meshes and height fields, their union), negative inside the solid. The shared shape boids avoid, particles and strands are kept out of, and a flow solver flows round. Pages read it with daedala/solvers/sdf (distance and normal on the CPU and in TSL).',
@@ -147,6 +162,8 @@ const sdf = {
       if (!g.primCount || !g.points.has('P')) ctx.fail('bad_input', `Input ${q} has neither polygons nor a height field.`, { hint: 'Give closed meshes (box, sphere, load, sweep with caps...) or a height field.' });
       const { tri } = triangulate(g), P = g.P, first = NT;
       if (!tri.length) ctx.fail('bad_input', `Input ${q} has no closed polygons to measure.`);
+      // (its triangles' corners and polygons, held until the triangles are built)
+      mem.reserve(tri.length * 4 / 3, `input ${q}'s triangles (${tri.length / 3})`);
       for (let t = 0; t < tri.length; t++) { const a = g.vertPoint[tri[t]] * 3; grow(P[a], P[a + 1], P[a + 2]); }
       NT += tri.length / 3;
       parts.push({ g, tri });
@@ -180,11 +197,36 @@ const sdf = {
       }
     }
     const cxAt = i => lo[0] + (i + 0.5) * dx, cyAt = j => lo[1] + (j + 0.5) * dx, czAt = k => lo[2] + (k + 0.5) * dx;
+    // the work (sdfWork), before the volume's arrays are made: each input's triangles' bands and rows, worked out as the
+    // loops below work them out
+    const B = s.band, plan = solids.map(sol => {
+      let band = 0, rows = 0;
+      const parity = sol.kind === 'mesh' && sol.sign !== 'normals';
+      for (let t = sol.first; t < sol.last; t++) {
+        const o = t * 9;
+        const mn = [Math.min(T[o], T[o + 3], T[o + 6]), Math.min(T[o + 1], T[o + 4], T[o + 7]), Math.min(T[o + 2], T[o + 5], T[o + 8])];
+        const mx = [Math.max(T[o], T[o + 3], T[o + 6]), Math.max(T[o + 1], T[o + 4], T[o + 7]), Math.max(T[o + 2], T[o + 5], T[o + 8])];
+        const i0 = Math.max(0, Math.floor((mn[0] - lo[0]) / dx - 0.5) - B), i1 = Math.min(NX - 1, Math.ceil((mx[0] - lo[0]) / dx - 0.5) + B);
+        const j0 = Math.max(0, Math.floor((mn[1] - lo[1]) / dx - 0.5) - B), j1 = Math.min(NY - 1, Math.ceil((mx[1] - lo[1]) / dx - 0.5) + B);
+        const k0 = Math.max(0, Math.floor((mn[2] - lo[2]) / dx - 0.5) - B), k1 = Math.min(NZ - 1, Math.ceil((mx[2] - lo[2]) / dx - 0.5) + B);
+        band += span(i0, i1) * span(j0, j1) * span(k0, k1);
+        if (parity) {
+          const r0 = Math.max(0, Math.ceil((mn[1] - lo[1]) / dx - 0.5)), r1 = Math.min(NY - 1, Math.floor((mx[1] - lo[1]) / dx - 0.5));
+          const l0 = Math.max(0, Math.ceil((mn[2] - lo[2]) / dx - 0.5)), l1 = Math.min(NZ - 1, Math.floor((mx[2] - lo[2]) / dx - 0.5));
+          rows += span(r0, r1) * span(l0, l1);
+        }
+      }
+      return { triangles: sol.last - sol.first, band, rows };
+    });
+    const work = sdfWork(N, s.sweeps, plan), ask = 'A larger dx or a smaller box, fewer sweeps or a narrower band, or fewer triangles';
+    plannedWork(ctx.limits, 'sdf', work.units, { where: 'sdf', product: work.product, ask });
+    const tests = workCounter(ctx.limits, 'sdf', { where: 'sdf', product: 'distance tests (with the cells no triangle reached, each measured against every triangle)', ask: `${ask} (or give sweeps, so the cells far from every triangle are reached from those near one)` });
+    tests.add(work.units);
     // each input on its own (its triangles, its inside), then their union: the least distance (so a point inside one solid is
     // inside, however near another's surface)
     const A = (Type, what) => mem.alloc(Type, N, what);
     const phi = A(Float32Array, 'the volume').fill(Infinity), inside = A(Uint8Array, 'which cells are inside');
-    const one = A(Float32Array, "each input's distances"), near = A(Int32Array, 'the nearest triangles'), mine = A(Uint8Array, "each input's inside"), B = s.band;
+    const one = A(Float32Array, "each input's distances"), near = A(Int32Array, 'the nearest triangles'), mine = A(Uint8Array, "each input's inside");
     let count = null;
     for (const sol of solids) {
       one.fill(Infinity); near.fill(-1); mine.fill(0);
@@ -213,7 +255,10 @@ const sdf = {
         }
       };
       for (let r = 0; r < s.sweeps; r++) for (const [a, b, c] of [[1, 1, 1], [-1, -1, -1], [1, 1, -1], [-1, -1, 1], [1, -1, 1], [-1, 1, -1], [1, -1, -1], [-1, 1, 1]]) sweep(a, b, c);
-      // cells no triangle reached (sweeps: 0, far from everything): the distance to the nearest triangle, the slow way
+      // cells no triangle reached (sweeps: 0, far from everything): the distance to the nearest triangle, the slow way (counted
+      // first: each against every triangle of this input)
+      let unreached = 0; for (let c = 0; c < N; c++) if (!Number.isFinite(one[c])) unreached++;
+      if (unreached) tests.add(unreached * (sol.last - sol.first));
       for (let c = 0; c < N; c++) if (!Number.isFinite(one[c])) {
         const i = c % NX, j = Math.floor(c / NX) % NY, k = Math.floor(c / (NX * NY));
         let best = Infinity, bt = -1; for (let t = sol.first; t < sol.last; t++) { const d = triDist2(cxAt(i), cyAt(j), czAt(k), T, t); if (d < best) { best = d; bt = t; } }

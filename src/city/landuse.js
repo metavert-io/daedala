@@ -6,6 +6,11 @@
 import { networkDijkstra, MinHeap } from './network.js';
 import { rng } from '../rand.js';
 
+// What betweenness holds while it runs, in 4-byte words (for a caller that counts it, geo/limits.js nodeMemory): its five
+// Float64 arrays and a list of predecessors a node slot, a flag a node slot for each search, and an edge slot's total; the
+// predecessors (two a node at most from each of its edges), the order and the heap of each search, about 24 an edge
+export const betweennessWords = net => 16 * net.x.length + 2 * net.a.length + 24 * net.edgeCount;
+
 // Betweenness centrality of a network's nodes and edges (Brandes 2001), shortest paths by length x weight(attr).
 // samples: use that many random sources (scaled up to all), 0 for exact. Pairs counted once (undirected).
 export function betweenness(net, { samples = 0, weight = null, seed = 1 } = {}) {

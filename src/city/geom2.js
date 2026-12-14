@@ -4,6 +4,17 @@
 
 export const EPS = 1e-9;
 
+// The work counter the polygon work of the city modules (straight skeletons, ear clipping, smallest boxes) is held to while
+// an op cooks: an op's geo/limits.js workCounter, set for the length of one call by withPolygonWork; none for a page, which
+// counts nothing. Each counts its pairs of vertices (a vertex against an edge, a segment against another) before it does
+// them, so one polygon of very many corners cannot run on for hours. A pair is about what the skeleton's network costs to
+// check a segment against another (some 10 to 30 ns); a smallest box's pair, far cheaper, counts as a sixteenth.
+export let polygonTally = null;
+export function withPolygonWork(tally, fn) {
+  const before = polygonTally; polygonTally = tally;
+  try { return fn(); } finally { polygonTally = before; }
+}
+
 export function signedArea(poly) {
   let a = 0;
   for (let i = 0, n = poly.length; i < n; i++) { const p = poly[i], q = poly[(i + 1) % n]; a += p[0] * q[1] - q[0] * p[1]; }
@@ -149,7 +160,9 @@ export function convexHull(pts) {
 // the smallest-area rectangle round the points (one side always lies along a hull edge): centre, unit axis u (the long
 // side), half length and half width
 export function minAreaRect(pts) {
+  polygonTally?.add(pts.length * Math.log2(pts.length + 2) / 16);
   const h = convexHull(pts);
+  polygonTally?.add(h.length * h.length / 16);
   let best = null;
   for (let i = 0; i < h.length; i++) {
     const a = h[i], b = h[(i + 1) % h.length], L = Math.hypot(b[0] - a[0], b[1] - a[1]);

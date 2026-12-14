@@ -57,6 +57,37 @@ export const WORK_LIMITS = Object.freeze({
   firebrands: 2 ** 31,      // firespread's embers: the firebrands its torching and crowning cells send, each spotted (counted as they come)
   crevasses: 2 ** 33,       // glacier's crevasse lines: cells looked at for their spacing, round each seed and traced point (counted as they go)
   routeLegs: 2 ** 26,       // route's searches: the cells of every leg's box, summed (each an A* over 16 headings)
+  occlusion: 2 ** 29,       // occlusion: ray casts, points or cells x rays x occluders, and two a triangle placed in a ray tree
+  traffic: 2 ** 24,         // traffic: car-steps, cars x (steps + 1 + streets / 256) + junction tables' arms^4 / 512
+  centrality: 2 ** 28,      // centrality: source searches, sources x (nodes + edges)
+  economy: 2 ** 30,         // economy: its steps, decades, sites, candidates and pairs costed, searches (city/economy.js ECONOMY_UNITS, counted as they come)
+  parcels: 2 ** 30,         // parcels: pairs of corners, lots against their blocks and each other, cuts against pieces (counted as they go)
+  grow: 2 ** 33,            // streets' grow: proposals taken (1,024 each) and waiting in the queue each time one is taken (counted as they go)
+  skeleton: 2 ** 31,        // the city ops' polygons: pairs of vertices of their straight skeletons (16 a pair in its events), ear clipping and boxes (counted as they go)
+  weather: 2 ** 33,         // weather: rivulet steps, the most its drops can run (drip points x drops x rows below them) + texels of openings
+  snowRays: 2 ** 29,        // snowcover on a mesh: ray casts, points x rays x occluders, and four a triangle put in a ray tree
+  obstacleRays: 2 ** 28,    // smoke's, liquid's and wind's obstacles: rays up from the cells through closed meshes, one more a crossing, and one a triangle of their tree (counted as they go)
+  sourceCells: 2 ** 32,     // smoke's and shallow's sources: the cells each looks at, summed (smoke: its box's; shallow: every cell)
+  cragField: 2 ** 31,       // crag's field: samples, each meshed chunk's (chunk + 3)^3 and each point made, + chunks looked for / 8, its path's search's cells / 32, its bucket grids' cells / 4 (counted as they go)
+  windLee: 2 ** 42,         // wind's lee on the GPU: columns x the steps each scans upwind (reach / half a cell)
+  windShelter: 2 ** 35,     // wind's shelter (Sx): the field's cells x the cells each scans upwind (shelterReach / its cell)
+  boids: 2 ** 25,           // boids on the GPU: agent steps, frames x substeps x (max(agents, 256) + species + predators x (1 + agents / 16,384))
+  boidsStats: 2 ** 32,      // boids' stats after the run: agents x 512 + species x agents / 32 + 4 x agents x predators, and each neighbour measured (counted as they go)
+  kernel: 2 ** 33,          // kernel: point runs, max(points, 8,192) x iterations
+  cloth: 3e9,               // cloth: point passes, frames x (substeps x (points x (1 + boxes) + 3 x triangles + ties + tethers) + 8 x (points + triangles)), ties x points
+  rigid: 8e7,               // rigid: body steps, frames x substeps x (max(bodies, 4) + points / 32 + static triangles / 128 + floating x 4 or 64 + moorings), points + static triangles
+  sdf: 5e10,                // sdf: distance tests, inputs x cells x (56 x sweeps + 8) + the triangles' bands + rows + 128 a triangle, and each cell no triangle reached x triangles
+  fill: 2 ** 31,            // fill: lattice steps, walks x layers x (1 + rows x (1 + sites))
+  lightning: 2 ** 34,       // lightning: site visits, its lattices set up and relaxed, and every candidate and site each leader step looks at (counted as they go)
+  streampower: 2 ** 39,     // streampower: cell passes, max(cells, 65,536) x steps x passes a step (14 to 26) + 512 a cell after
+  erode: 2 ** 36,           // erode: cell steps, max(cells, 65,536) x (iterations + 32)
+  pattern: 2 ** 39,         // pattern: cell steps, max(texels or points + neighbours, 65,536, 2,048 x the busiest point's neighbours) x (steps + 64)
+  combustion: 2 ** 39,      // combustion: cell passes, max(cells, 131,072) x (frames x substeps x (iterations + 25) + 256) + profiles x max(columns, 16,384) x 512
+  particles: 2 ** 38,       // particles: particle passes, frames x (substeps x passes x max(pool, 131,072) + emitters x 64) + emit dispatches x 131,072 + pool x 256
+  stone: 5e9,               // stone: point passes, each stone's points placed, weathered, broken, dressed and thinned (stone.js STONE_WORK, counted as each is made)
+  smokeInitial: 2 ** 32,    // smoke's starting velocity: each expression's terms x the faces it is evaluated on
+  cornice: 1e12,            // cornice: cell steps, its growths (storms x cells x (10 + cells looked up and back), creep, profile), sections' distances, voxels (cornice.js CORNICE_WORK)
+  remesh: 4e7,              // remesh: triangle passes, (iterations + 4, + 1 measured) x the larger of the mesh and what it becomes + 8 a triangle the splits add + voxel smoothing / 16
 });
 // The most the cook's own limits.work may multiply them by
 export const WORK_CEILING = 64;

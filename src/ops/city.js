@@ -1,7 +1,7 @@
 // City ops: networks (planar graphs of roads, rail, rivers, power lines) and the blocks between them. The work is done by
 // the browser-safe modules in src/city/, which pages import directly (daedala/city).
 import { Geometry } from '../geo/geometry.js';
-import { GEO_LIMITS, loopGuard, overLimit, nodeMemory, plannedFits } from '../geo/limits.js';
+import { GEO_LIMITS, loopGuard, overLimit, nodeMemory, plannedFits, plannedWork, workCounter } from '../geo/limits.js';
 import { Network } from '../city/network.js';
 import { straightSkeleton, inset as insetPoly, roof as roofOf } from '../city/skeleton.js';
 import { stripParcels, obbParcels } from '../city/parcels.js';
@@ -9,19 +9,26 @@ import { TensorField, traceStreamlines } from '../city/tensor.js';
 import { growStreets, wornPaths, tidyNetwork } from '../city/streets.js';
 import { bilinear } from '../city/route.js';
 import { createTraffic } from '../city/traffic.js';
-import { betweenness as betweennessOf } from '../city/landuse.js';
+import { betweenness as betweennessOf, betweennessWords } from '../city/landuse.js';
 import { buildBuildings, TYPOLOGIES, styleOf } from '../city/buildings.js';
-import { runEconomy, flowBalance, networkCost } from '../city/economy.js';
+import { runEconomy, flowBalance, networkCost, ECONOMY_UNITS } from '../city/economy.js';
+import { withPolygonWork } from '../city/geom2.js';
 import * as SH from './shapes.js';
 
 // What a city op holds while it cooks (its networks as they grow: a node at every crossing of the curves it is given; the
 // faces traced round them; the tensor's streamlines, parcels' lots, the economy's sites and decades) is counted against the
 // node's memory account before it is made (geo/limits.js nodeMemory: ctx.reserve), so an input or a setting that asks for
 // too much fails at once with over_limit; what each op returns is held to the node's limits (plannedFits) before it is made.
+// The loops a setting or an input can make long (traffic's car-steps, centrality's searches, the economy's decades and
+// pairs, parcels' cutting, streets' growing, the polygons' skeletons and triangles) are held to their work budgets
+// (WORK_LIMITS: plannedWork before they start, workCounter as they go).
 const memoryOf = (ctx, where) => (ctx.alloc ? ctx : nodeMemory(ctx.limits, where));
 // the faces of a network, traced (Network.faces): about 64 words an edge (both its half-edges: their place in a face's
 // lists and outline, and in the set of those walked) and 16 a node (its edges in angular order)
 const facesWords = net => 64 * net.edgeCount + 16 * net.nodeCount;
+// the counter one cook's polygon work (straight skeletons, ear clipping, smallest boxes: city/geom2.js withPolygonWork) is
+// held to, counted as it goes: a polygon of very many corners would take hours
+const polygonCounter = (ctx, where) => workCounter(ctx.limits, 'skeleton', { where, product: 'pairs of vertices (the straight skeletons, triangles and boxes of its polygons)', ask: 'Fewer or simpler polygons (fewer corners each)' });
 
 // a Network from a geometry's open polylines (and closed polygons, as loops); number prim attributes become edge attributes.
 // mem: the node's account, every node and edge counted against it as the network grows (none: nothing counted)
@@ -140,9 +147,12 @@ const skeleton = {
   example: "g.skeleton('ridges', footprints)",
   pitfalls: ['A degenerate polygon (near-zero edges, touching itself) may fail: its ok is 0 and roofs over it fall back to flat.'],
   cook(ctx, [src]) {
-    const P = [], h = [], polys = [], source = [], oks = []; let failed = 0;
+    const P = [], h = [], polys = [], source = [], oks = [], work = polygonCounter(ctx, 'skeleton'); let failed = 0, points = 0, arcs = 0;
     for (const { prim, pts, y } of polygonsOf(src)) {
-      const sk = straightSkeleton(pts); if (!sk.ok) failed++;
+      const sk = withPolygonWork(work, () => straightSkeleton(pts)); if (!sk.ok) failed++;
+      // (what it makes, held to the node's limits as each polygon's skeleton is added)
+      points += sk.nodes.length; arcs += sk.arcs.length;
+      plannedFits(ctx.limits, { points, prims: arcs, vertices: 2 * arcs, values: 4 * points + 2 * arcs }, `skeleton (${points} points and ${arcs} arcs so far)`);
       const base = P.length / 3; sk.nodes.forEach(([x, z, hh]) => { P.push(x, y, z); h.push(hh); });
       for (const [i, j] of sk.arcs) { polys.push([base + i, base + j]); source.push(prim); oks.push(sk.ok ? 1 : 0); }
     }
@@ -161,8 +171,8 @@ const inset = {
   reads: ['P', 'prims: inset?'], writes: ['prims: source', 'detail.inset (in, out)'],
   example: "g.inset('kerbs', blocks, { distance: 4 })",
   cook(ctx, [src], s) {
-    const per = src.prims.has('inset') ? src.prims.data('inset') : null, list = [];
-    for (const { prim, pts, y } of polygonsOf(src)) for (const q of insetPoly(pts, per ? per[prim] : s.distance)) list.push({ pts: q, y, attr: { source: prim } });
+    const per = src.prims.has('inset') ? src.prims.data('inset') : null, list = [], work = polygonCounter(ctx, 'inset');
+    for (const { prim, pts, y } of polygonsOf(src)) for (const q of withPolygonWork(work, () => insetPoly(pts, per ? per[prim] : s.distance))) list.push({ pts: q, y, attr: { source: prim } });
     const g = polygonsToGeometry(list, ctx.limits, 'inset'); g.detail.inset = { in: polygonsOf(src).length, out: list.length };
     return g;
   },
@@ -182,7 +192,7 @@ const roofs = {
   pitfalls: ['A footprint whose skeleton fails gets a flat roof (counted in detail.roofs.flat).'],
   cook(ctx, [src], s) {
     const H = src.prims.has('height') ? src.prims.data('height') : null, PI = src.prims.has('pitch') ? src.prims.data('pitch') : null, K = src.prims.has('roof') ? src.prims.data('roof') : null;
-    const P = [], N = [], polys = [], source = [], gable = []; let fell = 0, ridge = 0;
+    const P = [], N = [], polys = [], source = [], gable = [], work = polygonCounter(ctx, 'roofs'); let fell = 0, ridge = 0, tris = 0;
     const tri = (t, prim, y0, isGable) => {
       const [a, b, c] = t, u = [b[0] - a[0], b[1] - a[1], b[2] - a[2]], v = [c[0] - a[0], c[1] - a[1], c[2] - a[2]];
       let n = [u[1] * v[2] - u[2] * v[1], u[2] * v[0] - u[0] * v[2], u[0] * v[1] - u[1] * v[0]];
@@ -194,7 +204,10 @@ const roofs = {
     };
     for (const { prim, pts, y } of polygonsOf(src)) {
       const kind = K ? ['flat', 'hip', 'gable'][Math.round(K[prim])] ?? s.kind : s.kind;
-      const r = roofOf(pts, { kind, pitch: PI ? PI[prim] : s.pitch });
+      const r = withPolygonWork(work, () => roofOf(pts, { kind, pitch: PI ? PI[prim] : s.pitch }));
+      // (its triangles, three points each, held to the node's limits as each roof is added)
+      tris += r.tris.length + r.gables.length;
+      plannedFits(ctx.limits, { points: 3 * tris, prims: tris, vertices: 3 * tris, values: 20 * tris }, `roofs (${tris} triangles so far)`);
       if (kind !== 'flat' && r.kind === 'flat') fell++;
       ridge = Math.max(ridge, r.ridge);
       const y0 = y + (H ? H[prim] : s.height);
@@ -226,11 +239,14 @@ const parcels = {
   example: "g.parcels('lots', blocks, { method: 'strip', depth: 18, width: [5, 9] })",
   pitfalls: ['The front attribute is the direction facade reads to put shopfronts on street walls.'],
   cook(ctx, [src], s) {
-    // (the lots are counted against the node's account as each block is cut: as many as its frontage or its splits give)
+    // (the lots are counted against the node's account as each block is cut: as many as its frontage or its splits give;
+    // the cutting and merging, and each block's straight skeleton, against their work budgets as they go)
     const list = [], mem = memoryOf(ctx, 'parcels'); let lotsN = 0, inn = 0, A = 0;
+    const tally = workCounter(ctx.limits, 'parcels', { where: 'parcels', product: 'pairs of corners (lots against their blocks and each other)', ask: 'Fewer or simpler blocks, wider lots (width, minWidth) or a larger maxArea' });
+    const work = polygonCounter(ctx, 'parcels');
     for (const { prim, pts, y } of polygonsOf(src)) {
       const seed = s.seed * 7919 + prim;
-      const res = s.method === 'obb' ? obbParcels(pts, { maxArea: s.maxArea, minWidth: s.minWidth, seed, mem }) : stripParcels(pts, { depth: s.depth, width: s.width, seed, simplify: s.simplify, mem });
+      const res = withPolygonWork(work, () => (s.method === 'obb' ? obbParcels(pts, { maxArea: s.maxArea, minWidth: s.minWidth, seed, mem, tally }) : stripParcels(pts, { depth: s.depth, width: s.width, seed, simplify: s.simplify, mem, tally })));
       for (const l of res.lots) {
         let front = [0, 0, 0], fl = 0;
         if (l.front) { const [a, b] = l.front, dx = b[0] - a[0], dz = b[1] - a[1]; fl = Math.hypot(dx, dz); if (fl > 0) front = [dz / fl, 0, -dx / fl]; }   // outward: right of the ccw edge
@@ -297,7 +313,9 @@ const streets = {
       info = { lines: lines.length, ...t };
     } else if (s.method === 'grow') {
       const seeds = net.edgeCount ? undefined : [{ x: (x0 + x1) / 2, z: (z0 + z1) / 2, angle: s.angle * Math.PI / 180 }, { x: (x0 + x1) / 2, z: (z0 + z1) / 2, angle: s.angle * Math.PI / 180 + Math.PI }];
-      const r = growStreets(net, { seeds, rule: s.rule, segment: s.segment, blockLength: s.blockLength, domain, maxSegments: s.maxSegments, seed: s.seed, kind: s.kind, width: s.width, center: [(x0 + x1) / 2, (z0 + z1) / 2] });
+      // (each proposal counted as it is taken, with the queue it is picked from)
+      const tally = workCounter(ctx.limits, 'grow', { where: 'streets (grow)', product: 'units of growing (1,024 a proposal taken, and one for each waiting in the queue then)', ask: 'Fewer maxSegments, a longer segment or a smaller box' });
+      const r = growStreets(net, { seeds, rule: s.rule, segment: s.segment, blockLength: s.blockLength, domain, maxSegments: s.maxSegments, seed: s.seed, kind: s.kind, width: s.width, center: [(x0 + x1) / 2, (z0 + z1) / 2], tally });
       info = { added: r.added.length };
     } else {
       if (!guide || !guide.pointCount) ctx.fail('missing_input', "method 'walk' needs places: points as the second input (a weight attribute ranks them).");
@@ -332,7 +350,13 @@ const traffic = {
   example: "g.traffic('rush', streets, { cars: 400, seconds: 600 })",
   cook(ctx, [src], s) {
     const mem = memoryOf(ctx, 'traffic'), net = networkFromGeometry(src, { snap: 0.5, mem });
-    const tr = createTraffic(net, { cars: s.cars, seed: s.seed });
+    // (every car every step; placing them, each drawn along the edges; and the junctions' tables, every pair of movements
+    // at a node of three streets or more: counted before any car is placed. The cars and tables are counted against the
+    // node's account as each is made)
+    const steps = Math.ceil(s.seconds / s.dt);
+    let tables = 0; for (const n of net.nodes()) { const k = net.degree(n); if (k >= 3) tables += k ** 4; }
+    plannedWork(ctx.limits, 'traffic', s.cars * (steps + 1 + net.edgeCount / 256) + tables / 512, { where: 'traffic', product: `car-steps (${s.cars} cars x ${steps} steps, and placing them on ${net.edgeCount} streets)`, ask: 'Fewer cars, fewer seconds or a larger dt' });
+    const tr = createTraffic(net, { cars: s.cars, seed: s.seed, mem });
     // (seconds and dt are bounded, so t always moves on; the steps are counted all the same)
     const guard = loopGuard('traffic: steps', Math.ceil(s.seconds / s.dt) + 2);
     for (let t = 0; t < s.seconds; t += s.dt) { guard(); tr.step(s.dt); }
@@ -360,7 +384,12 @@ const centrality = {
   reads: ['P', '(edge attribs)'], writes: ['points: betweenness', 'prims: betweenness (pairs of junctions whose shortest route uses the street), share (0..1 of the largest)'],
   example: "g.centrality('busy', streets, { samples: 64 })",
   cook(ctx, [src], s) {
-    const mem = memoryOf(ctx, 'centrality'), net = networkFromGeometry(src, { snap: 0.5, mem }), b = betweennessOf(net, { samples: s.samples, seed: s.seed });
+    const mem = memoryOf(ctx, 'centrality'), net = networkFromGeometry(src, { snap: 0.5, mem });
+    // (a search from every source over the network, counted first; and what the searches hold: landuse.js betweennessWords)
+    const V = net.nodes().length, E = net.edgeCount, sources = s.samples > 0 && s.samples < V ? s.samples : V;
+    plannedWork(ctx.limits, 'centrality', sources * (V + E + net.x.length / 4096), { where: 'centrality', product: `source-searches (${sources} sources, each over ${V} nodes and ${E} edges)`, ask: 'Fewer samples (random sources), or a smaller network' });
+    mem.reserve(betweennessWords(net), "the centrality's searches (each node's distance, paths, their counts and its trips)");
+    const b = betweennessOf(net, { samples: s.samples, seed: s.seed });
     let mx = 0; for (const e of net.edges()) mx = Math.max(mx, b.edge[e]);
     for (const e of net.edges()) { net.attr[e].betweenness = b.edge[e]; net.attr[e].share = mx > 0 ? b.edge[e] / mx : 0; }
     const g = networkToGeometry(net, { limits: ctx.limits, mem, where: 'centrality' }), ids = net.nodes(), d = g.points.add('betweenness', 'f32', 1).data;
@@ -406,7 +435,14 @@ const buildings = {
       const t = type ? TYPES[Math.round(type.data[prim])] ?? s.type : s.type;
       list.push({ type: t, lot: pts, front: fr, ...(st && st.data[prim] > 0 ? { storeys: st.data[prim] } : s.storeys ? { storeys: s.storeys } : {}), ...(fl ? { floor: fl.data[prim] } : {}), seed: sd ? sd.data[prim] : prim, born: bo ? bo.data[prim] : -1e9, died: di ? di.data[prim] : 1e9, style: sty ? sty.data[prim] : styleOf(2, 1, 1) });
     }
-    const { mb, footprints } = buildBuildings(list, { ground });
+    // (each typology's skeletons, roofs and boxes held to the polygon work's budget as they go; the mesh and footprints, to
+    // the node's limits as each building is added: N, uv, mat, id and life a point, and the footprints' corners)
+    let seen = 0, corners = 0;
+    const each = (m, fps) => {
+      for (; seen < fps.length; seen++) corners += fps[seen].poly.length;
+      plannedFits(ctx.limits, { points: m.vertexCount + corners, prims: m.triangleCount + fps.length, vertices: 3 * m.triangleCount + corners, values: 14 * m.vertexCount + 3 * corners + 3 * fps.length }, `buildings (${m.vertexCount} points and ${m.triangleCount} triangles so far)`);
+    };
+    const { mb, footprints } = withPolygonWork(polygonCounter(ctx, 'buildings'), () => buildBuildings(list, { ground, each }));
     const skipped = list.length - new Set(footprints.map(f => f.id)).size;
     if (s.output === 'footprints') {
       const g = polygonsToGeometry(footprints.map(f => ({ pts: f.poly, y: f.base, attr: { height: f.height, base: f.base, id: f.id } })), ctx.limits, 'buildings');
@@ -446,9 +482,12 @@ const economy = {
     }
     // (the roads' network, and the run's sites, decades and flows as it goes: counted against the node's account)
     const mem = memoryOf(ctx, 'economy');
-    const cost = roads ? networkCost(networkFromGeometry(roads, { snap: 0.5, mem })) : undefined;
+    // (and its steps, counted as they come: the decades, the sites and candidates looked at, the pairs of makers and users
+    // costed, the searches over the roads, and each decade's balance below)
+    const tally = workCounter(ctx.limits, 'economy', { where: 'economy', product: 'steps (its decades, sites, candidates and pairs of makers and users, and the searches over its roads)', ask: 'Fewer decades (a longer step), fewer candidates or goods, or demand that opens fewer sites' });
+    const cost = roads ? networkCost(networkFromGeometry(roads, { snap: 0.5, mem }), { tally, mem }) : undefined;
     let r;
-    try { r = runEconomy({ kinds: s.kinds, candidates: cands, demand: tableDemand(s.demand), imports: s.imports, market: s.market, start: s.start, end: s.end, step: s.step, cost, mem }); }
+    try { r = runEconomy({ kinds: s.kinds, candidates: cands, demand: tableDemand(s.demand), imports: s.imports, market: s.market, start: s.start, end: s.end, step: s.step, cost, mem, tally }); }
     catch (e) { if (e?.code === 'over_limit') throw e; ctx.fail('economy', String(e.message), { hint: 'Check that no good is made, however indirectly, from itself.' }); }
     let chars = 0; for (const q of r.sites) chars += String(q.kind).length + String(q.cand).length;
     plannedFits(ctx.limits, { points: r.sites.length, values: 10 * r.sites.length, chars }, `economy (${r.sites.length} sites)`);
@@ -457,7 +496,12 @@ const economy = {
     r.sites.forEach((q, i) => { kind[i] = q.kind; from[i] = q.from; to[i] = q.to ?? -1; cap[i] = q.cap; peak[i] = q.peak; jobs[i] = q.jobs; cand[i] = q.cand; });
     const ev = {}; for (const e of r.events) ev[e.kind] = (ev[e.kind] ?? 0) + 1;
     const last = r.decades[r.decades.length - 1];
-    g.detail.economy = { sites: r.sites.length, balance: Math.max(0, ...r.decades.map(y => flowBalance(r, y).worst)), flows: r.decades.reduce((t, y) => t + r.flows[y].length, 0), decades: r.decades.length, events: ev, ledger: r.ledger[last] };
+    // (each decade's balance looks at every site there has been and its flows: counted first; the largest of them taken one
+    // by one, not spread into Math.max's arguments, which overflow the stack past some 125,000 decades)
+    let flows = 0, sitesAndUses = 0; for (const y of r.decades) flows += r.flows[y].length; for (const q of r.sites) sitesAndUses += 1 + Object.keys(q.use).length;
+    tally.add(ECONOMY_UNITS.balance * (r.decades.length * sitesAndUses + flows));
+    let balance = 0; for (const y of r.decades) balance = Math.max(balance, flowBalance(r, y).worst);
+    g.detail.economy = { sites: r.sites.length, balance, flows, decades: r.decades.length, events: ev, ledger: r.ledger[last] };
     return g;
   },
 };

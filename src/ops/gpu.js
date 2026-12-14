@@ -1,10 +1,18 @@
 // kernel: your own per-element code on the GPU, written in three.js TSL. The same code runs headless here and in a page.
 import { parseAttrSpec } from './modify.js';
 import { settle } from '../host/gpu.js';
-import { nodeMemory, plannedFits } from '../geo/limits.js';
+import { nodeMemory, plannedFits, plannedWork } from '../geo/limits.js';
 import * as SH from './shapes.js';
 
 const KINDS = { f32: { 1: 'float', 2: 'vec2', 3: 'vec4', 4: 'vec4' }, i32: { 1: 'int' }, u32: { 1: 'uint' } };
+
+// The work a kernel does (geo/limits.js WORK_LIMITS.kernel), in point runs: every point, every iteration (one dispatch of
+// the code over all of them); a few points count as KERNEL_FLOOR, what a dispatch costs however few it runs. What the code
+// does for each point is the scene's own (a function only a script gives). { units, product }
+const KERNEL_FLOOR = 1 << 13;
+export function kernelWork(points, iterations) {
+  return { units: Math.max(points, KERNEL_FLOOR) * iterations, product: `point runs (${points} points${points < KERNEL_FLOOR ? `, counted as ${KERNEL_FLOOR},` : ''} x ${iterations} iterations)` };
+}
 
 // What a kernel holds while it runs, counted from its input and settings before the GPU is asked for: every bound
 // attribute's copy (a vec3's padded to four) and its GPU buffer, a read the more times it is listed; the largest written
@@ -42,7 +50,11 @@ const kernel = {
   example: "g.kernel('wave', grid, { writes: { P: 'f32x3' }, uniforms: { k: 2 }, code: (T, a) => { a.P.y.assign(T.sin(a.P.x.mul(a.u.k)).mul(0.3)) } })",
   pitfalls: ['TSL builds a shader: use T.sin, .mul, .add, .assign, not JavaScript operators on attributes.', 'Vectors of 3 are stored as 4 on the GPU; that is invisible to your code.'],
   cook: async (ctx, [src], s) => {
-    if (src.pointCount) planKernel(ctx, src, s);
+    if (src.pointCount) {
+      const work = kernelWork(src.pointCount, s.iterations);
+      plannedWork(ctx.limits, 'kernel', work.units, { where: 'kernel', product: work.product, ask: 'Fewer iterations or fewer points' });
+      planKernel(ctx, src, s);
+    }
     const gpu = await ctx.gpu(), T = await import('three/tsl'), THREE = gpu.THREE;
     const g = src.clone(), n = g.pointCount;
     if (!n) return g;

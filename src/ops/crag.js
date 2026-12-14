@@ -12,7 +12,7 @@
 // same field elsewhere: cragField), the drips (icicle sites under roofs and ice lips: [x, y, z, rate]) and counts.
 import { Geometry } from '../geo/geometry.js';
 import { cragField, volumeSampler, gridSampler2, CRAG_DEFAULTS, flowSettings, flowWork } from '../solvers/crag.js';
-import { GEO_LIMITS, loopGuard, overLimit, plannedFits, plannedWork } from '../geo/limits.js';
+import { GEO_LIMITS, loopGuard, nodeMemory, overLimit, plannedFits, plannedWork, workCounter } from '../geo/limits.js';
 import { fail } from '../errors.js';
 import * as SH from './shapes.js';
 
@@ -32,6 +32,9 @@ const smooth = (a, b, x) => { const t = Math.max(0, Math.min(1, (x - a) / (b - a
 // the most chunks a level may find near the path, each held in a map until it is meshed (some 150 bytes a chunk): many
 // times what any route's levels need (a reach of kilometres at a fine cell asks for billions)
 const CRAG_MAX_CHUNKS = 1 << 20;
+// What the mesh's plain arrays hold, in values (two a number): a point made (its place, normal, seven attributes and whether a
+// kept triangle uses it) and a triangle kept (its corners, level, s and side); counted in steps of this many
+const POINT_WORDS = 28, TRIANGLE_WORDS = 12, MESH_STEP = 1 << 10;
 
 const crag = {
   name: 'crag', version: 1, category: 'make',
@@ -87,7 +90,12 @@ const crag = {
     // (the flows' tracing, held to its budget before it starts: each source's flow at most maxLength / step steps)
     const fl = flowSettings(s.flows);
     plannedWork(ctx.limits, 'crag', flowWork(s.flows), { where: 'crag', product: `flow steps (${fl.count} flows x ${Math.ceil(fl.maxLength / fl.step)} steps: maxLength ${fl.maxLength} m in steps of ${fl.step} m)`, ask: 'Fewer flows (flows.count), a shorter flows.maxLength or a longer flows.step' });
-    const F = cragField({ ...settings, base, path, mask, flowSettings: s.flows });
+    // (the field's samples, counted as they are about to be taken: every chunk's (chunk + 3)^3 and every point made, an eighth
+    // for each chunk looked for near the path, and the path's search and the bucket grids as cragField counts them (a page
+    // passes neither); with what its grids and caches hold, as they grow)
+    const mem = ctx.alloc ? ctx : nodeMemory(ctx.limits, 'crag');
+    const work = workCounter(ctx.limits, 'cragField', { where: 'crag', product: "samples of its field (each meshed chunk's (chunk + 3)^3 and each point made, an eighth for each chunk looked for, a 32nd for each cell the path's search looks through, a quarter for each cell of its bucket grids)", ask: 'Coarser levels (a larger dx), a shorter reach, fewer or narrower flows, or a shorter path' });
+    const F = cragField({ ...settings, base, path, mask, flowSettings: s.flows, work, mem });
     // ---- each level: chunks near the path the base surface crosses, sampled, meshed by surface nets
     const P = [], N = [], A = { ice: [], wet: [], crack: [], recess: [], proud: [], block: [], gone: [] }, T = [], primLod = [], primS = [], primSide = [], lodStats = [];
     const C = s.chunk;
@@ -98,7 +106,7 @@ const crag = {
     // point, 3 a triangle), held to the node's limits as each triangle is kept; every point made, used or not, is held in
     // plain arrays until the end, to the builder's limit)
     const lim = ctx.limits ?? GEO_LIMITS, seen = [];
-    let kept = 0, np1 = 0;
+    let kept = 0, np1 = 0, pointsHeld = 0, trisHeld = 0;
     const use = v => { if (!seen[v]) { seen[v] = 1; np1++; } };
     for (let L = 0; L < s.lods.length; L++) {
       const { dx, reach } = s.lods[L], size = C * dx, keys = new Map(), guard = loopGuard(`crag: chunks of level ${L} along the path`);
@@ -107,6 +115,7 @@ const crag = {
         const a = path[i], b = path[i + 1], len = Math.hypot(b[0] - a[0], b[1] - a[1], b[2] - a[2]), steps = Math.max(1, Math.ceil(len / (size * 0.5)));
         for (let t = 0; t <= steps; t++) {
           const p = [a[0] + (b[0] - a[0]) * t / steps, a[1] + (b[1] - a[1]) * t / steps, a[2] + (b[2] - a[2]) * t / steps], r = reach + size;
+          { const span = c => { const d = Math.floor((p[c] + r) / size) - Math.floor((p[c] - r) / size) + 1; return d > 0 ? d : 0; }; work.add(span(0) * span(1) * span(2) / 8); }
           for (let cz = Math.floor((p[2] - r) / size); cz <= Math.floor((p[2] + r) / size); cz++) for (let cy = Math.floor((p[1] - r) / size); cy <= Math.floor((p[1] + r) / size); cy++) for (let cx = Math.floor((p[0] - r) / size); cx <= Math.floor((p[0] + r) / size); cx++) {
             guard();
             const k = `${cx},${cy},${cz}`; if (keys.has(k)) continue;
@@ -125,6 +134,7 @@ const crag = {
         if (Math.abs(base(ox + size / 2 + dx, oy + size / 2 + dx, oz + size / 2 + dx)) > size * 0.9 + margin) continue;
         if (F.pathAt(ox + size / 2 + dx, oy + size / 2 + dx, oz + size / 2 + dx, reach + size).d > reach + size * 0.9) continue;
         let any = false, sign = 0;
+        work.add(M * M * M);
         for (let k = 0; k < M; k++) for (let j = 0; j < M; j++) for (let i = 0; i < M; i++) {
           const x = ox + i * dx, y = oy + j * dx, z = oz + k * dx, b = base(x, y, z);
           const v = Math.abs(b) > margin ? b : F.at(x, y, z);
@@ -148,7 +158,10 @@ const crag = {
           const gz = ((c8[4] - c8[0]) * (1 - fx) + (c8[5] - c8[1]) * fx) * (1 - fy) + ((c8[6] - c8[2]) * (1 - fx) + (c8[7] - c8[3]) * fx) * fy;
           const gl = Math.hypot(gx, gy, gz) || 1;
           if (P.length >= 3 * GEO_LIMITS.builder) overLimit(`crag: more than GEO_LIMITS.builder (${GEO_LIMITS.builder}) points made by level ${L}`, 'A coarser dx, a smaller reach or band, or a mask.');
-          const v = P.length / 3; P.push(x, y, z); N.push(gx / gl, gy / gl, gz / gl); seen.push(0);
+          const v = P.length / 3;
+          if (v >= pointsHeld) { mem.reserve(MESH_STEP * POINT_WORDS, 'the points made (plain arrays)'); pointsHeld += MESH_STEP; }
+          P.push(x, y, z); N.push(gx / gl, gy / gl, gz / gl); seen.push(0);
+          work.add(1);
           const q = F.sample(x, y, z);
           A.ice.push(q.ice); A.wet.push(q.wet); A.crack.push(q.crack); A.recess.push(q.recess); A.proud.push(q.proud); A.block.push(q.block); A.gone.push(q.gone);
           vid[key] = v; return v;
@@ -160,6 +173,7 @@ const crag = {
           if (mask && !(maskSpec.raw(x, z) > s.maskAbove)) return;
           use(a); use(b); use(c); kept++;
           if (np1 > lim.points || kept > lim.prims || 3 * kept > lim.vertices || 14 * np1 + 3 * kept > lim.values) plannedFits(lim, { points: np1, prims: kept, vertices: 3 * kept, values: 14 * np1 + 3 * kept }, `crag (${kept} triangles by level ${L})`);
+          if (kept > trisHeld) { mem.reserve(MESH_STEP * TRIANGLE_WORDS, 'the triangles kept (plain arrays)'); trisHeld += MESH_STEP; }
           T.push(a, b, c); primLod.push(L); primS.push(near.s); primSide.push(near.d);
         };
         const quad = (a, b, c, e, flip) => { if (flip) { tri(a, c, b); tri(a, e, c); } else { tri(a, b, c); tri(a, c, e); } };
@@ -175,12 +189,12 @@ const crag = {
       ctx.log?.(`crag lod ${L}: ${chunks} chunks, ${(T.length - tris0) / 3} triangles`);
     }
     // ---- drop vertices no kept triangle uses; convexity per vertex (its neighbours' mean against its normal)
-    const np0 = P.length / 3, used = new Int32Array(np0).fill(-1);
+    const np0 = P.length / 3, used = mem.alloc(Int32Array, np0, "the points' new numbers").fill(-1);
     let np = 0; for (const v of T) if (used[v] < 0) used[v] = np++;
     const Pn = new Float32Array(np * 3), Nn = new Float32Array(np * 3);
     for (let v = 0; v < np0; v++) { const u = used[v]; if (u < 0) continue; Pn[u * 3] = P[v * 3]; Pn[u * 3 + 1] = P[v * 3 + 1]; Pn[u * 3 + 2] = P[v * 3 + 2]; Nn[u * 3] = N[v * 3]; Nn[u * 3 + 1] = N[v * 3 + 1]; Nn[u * 3 + 2] = N[v * 3 + 2]; }
     const Tn = Uint32Array.from(T, v => used[v]);
-    const sum = new Float64Array(np * 3), cnt = new Float32Array(np), elen = new Float64Array(np);
+    const sum = mem.alloc(Float64Array, np * 3, "the points' neighbours' sums"), cnt = mem.alloc(Float32Array, np, "the points' neighbour counts"), elen = mem.alloc(Float64Array, np, "the points' edge lengths");
     for (let t = 0; t < Tn.length; t += 3) for (let e = 0; e < 3; e++) {
       const a = Tn[t + e], b = Tn[t + (e + 1) % 3], l = Math.hypot(Pn[a * 3] - Pn[b * 3], Pn[a * 3 + 1] - Pn[b * 3 + 1], Pn[a * 3 + 2] - Pn[b * 3 + 2]);
       for (const [p, q] of [[a, b], [b, a]]) { sum[p * 3] += Pn[q * 3]; sum[p * 3 + 1] += Pn[q * 3 + 1]; sum[p * 3 + 2] += Pn[q * 3 + 2]; cnt[p]++; elen[p] += l; }
@@ -194,7 +208,7 @@ const crag = {
     const pick = a => { const o = new Float32Array(np); for (let v = 0; v < np0; v++) if (used[v] >= 0) o[used[v]] = a[v]; return o; };
     // ---- the drips: icicle sites under roofs (facing down) where the rock is wet, and on ice lips, on the finest level
     const drips = [], taken = new Set(), dg = s.drips;
-    const lod0 = new Uint8Array(np); for (let t = 0; t < Tn.length / 3; t++) if (primLod[t] === 0) { lod0[Tn[t * 3]] = 1; lod0[Tn[t * 3 + 1]] = 1; lod0[Tn[t * 3 + 2]] = 1; }
+    const lod0 = mem.alloc(Uint8Array, np, 'the finest level\'s points'); for (let t = 0; t < Tn.length / 3; t++) if (primLod[t] === 0) { lod0[Tn[t * 3]] = 1; lod0[Tn[t * 3 + 1]] = 1; lod0[Tn[t * 3 + 2]] = 1; }
     const ICE = pick(A.ice), WET = pick(A.wet);
     for (let v = 0; v < np; v++) {
       if (!lod0[v]) continue;

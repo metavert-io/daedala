@@ -4,9 +4,10 @@
 //   - in a process an MCP call started (it carries the root), `project discover`, `list` and `show` stay inside the root:
 //     discovery searches the root (never ~/Projects and ~/github) and refuses a folder outside it, the list holds the
 //     projects inside it, and a project outside it is neither shown nor read (its files walked, its thumbnail opened);
-//   - the console asks before every command that trusts: `project add` (without --no-trust), `init` (and init
-//     --manifest), `plugin new`, as well as `project trust`, `plugin trust` and `plugin add|install --trust`; a test
-//     finds every caller of trustProject and trustPlugin in src and checks the command lines that reach it;
+//   - the console asks before every command that trusts: `project add` (without --no-trust; since round 15 it trusts
+//     nothing), `init` (and init --manifest), `plugin new`, as well as `project trust`, `plugin trust` and
+//     `plugin add|install --trust`; a test finds every caller of trustProject and trustPlugin in src and checks the
+//     command lines that reach it;
 //   - the process's root is kept in one place every copy of Daedala in the process reads: a bake script that removes
 //     DAEDALA_BOX and then imports another copy (the project's node_modules/daedala) is still held to it, and page builds
 //     and page shots start with the same preload as bakes;
@@ -132,14 +133,13 @@ test('showProject, thumbnailInfo and discoverProjects hold a run with a root to 
 // Every call of trustProject and trustPlugin in src, by the text of its line, and the command lines that reach it. A caller
 // added later fails this test until it is listed here with its command lines, and classify asks for them.
 const SITES = [
-  { file: 'src/cli/main.js', site: /trustReview\(dir, trustProject\(dir, \{ via: 'init' \}\)\)/, argv: [['init', '--manifest', '/p'], ['init', '/p', '--manifest', '--force']] },
-  { file: 'src/cli/main.js', site: /^\s*trustProject\(dir, \{ via: 'init' \}\);/, argv: [['init', '/p']] },
-  { file: 'src/cli/main.js', site: /trustProject\(x\.project\.dir, \{ via: 'add' \}\)/, argv: [['project', 'add', '/p'], ['project', 'add', '/p', '/q']] },
-  { file: 'src/cli/main.js', site: /trustProject\(dir, \{ via: 'trust' \}\)/, argv: [['project', 'trust', '/p'], ['project', 'trust', '/p', '--yes'], ['project', 'trust']] },
+  { file: 'src/cli/main.js', site: /trustReview\(dir, trustProject\(dir, \{ via: 'init'/, argv: [['init', '--manifest', '/p'], ['init', '/p', '--manifest', '--force']] },
+  { file: 'src/cli/main.js', site: /^\s*trustProject\(dir, \{ via: 'init'/, argv: [['init', '/p']] },
+  { file: 'src/cli/main.js', site: /trustProject\(dir, \{ via: 'trust'/, argv: [['project', 'trust', '/p'], ['project', 'trust', '/p', '--yes'], ['project', 'trust']] },
   { file: 'src/plugins/cli.js', site: /trustPlugin\(\{ integrity: r\.integrity, name, version: r\.version, source: sourceLabel\(lockSource\)/, argv: [['plugin', 'add', 'github:a/b', '--trust'], ['plugin', 'add', '--trust', './p']] },
   { file: 'src/plugins/cli.js', site: /trustPlugin\(\{ integrity: r\.integrity, name, version: r\.version, source: sourceLabel\(source\)/, argv: [['plugin', 'trust', 'x'], ['plugin', 'trust', 'x', '--project', '/p']] },
   { file: 'src/plugins/cli.js', site: /trustPlugin\(\{ integrity: l\.integrity/, argv: [['plugin', 'install', '--trust']] },
-  { file: 'src/plugins/cli.js', site: /trustProject\((root|dir), \{ via: 'plugin new' \}\)/, argv: [['plugin', 'new', 'x'], ['plugin', 'new', 'x', '--project', '/p'], ['plugin', 'new', 'x', '--dir', '/d']] },
+  { file: 'src/plugins/cli.js', site: /trustProject\(target, \{ via: 'plugin new'/, argv: [['plugin', 'new', 'x'], ['plugin', 'new', 'x', '--project', '/p'], ['plugin', 'new', 'x', '--dir', '/d']] },
 ];
 function trustCallers() {
   const out = [];
@@ -158,7 +158,7 @@ function trustCallers() {
 
 test('every command line that trusts a project or a plugin needs confirmation in the console, and is refused inside an MCP root', () => {
   const callers = trustCallers();
-  assert.ok(callers.length >= 8, `found ${callers.length} callers`);
+  assert.ok(callers.length >= 7, `found ${callers.length} callers`);   // (round 15: project add no longer trusts)
   for (const c of callers) {
     const hits = SITES.filter(s => s.file === c.file && s.site.test(c.text));
     assert.equal(hits.length, 1, `${c.file}:${c.line} trusts (${c.text}): list the command lines that reach it in SITES, and make classify ask for them`);
@@ -169,12 +169,12 @@ test('every command line that trusts a project or a plugin needs confirmation in
     assert.ok(mcpRefusal(argv), `refused inside an MCP root: ${argv.join(' ')}`);
   }
   // command lines that trust nothing need no confirmation
-  for (const argv of [['project', 'add', '--no-trust', '/p'], ['project', 'list'], ['project', 'show', '/p'], ['plugin', 'add', 'github:a/b'], ['plugin', 'install'], ['plugin', 'list'], ['init', '--help'], ['cook', 'x.ts']]) {
+  for (const argv of [['project', 'add', '/p'], ['project', 'add', '--no-trust', '/p'], ['project', 'list'], ['project', 'show', '/p'], ['plugin', 'add', 'github:a/b'], ['plugin', 'install'], ['plugin', 'list'], ['init', '--help'], ['cook', 'x.ts']]) {
     assert.equal(classify(argv).needsConfirm, false, argv.join(' '));
   }
 });
 
-test("the console's API: project add and init --manifest trust nothing without confirm: true", async () => {
+test("the console's API: init --manifest trusts nothing without confirm: true, and project add trusts nothing at all", async () => {
   const { startConsole } = await import('../../src/console/server.js');
   const { loadConfig } = await import('../../src/console/auth.js');
   const c = await startConsole({ port: 0, runtimeFile: false });
@@ -183,19 +183,20 @@ test("the console's API: project add and init --manifest trust nothing without c
     const run = body => fetch(`${base}/api/run`, { method: 'POST', headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' }, body: JSON.stringify(body) }).then(async r => ({ status: r.status, json: await r.json() }));
     const stranger = write(join(tempDir(), 'stranger'), { 'daedala.json': JSON.stringify({ name: 'stranger', bakes: [{ name: 'b', run: 'echo hi' }] }) });
     const bare = write(join(tempDir(), 'bare'), { 'package.json': JSON.stringify({ name: 'bare', private: true }) });
+    // (round 15: adding a project registers it and trusts nothing, so it needs no question)
     const added = await run({ argv: ['project', 'add', stranger] });
-    assert.equal(added.status, 409, text(added.json)); assert.equal(added.json.error.code, 'needs_confirm');
+    assert.equal(added.status, 200, text(added.json)); assert.equal(added.json.result.results[0].trust.trusted, false);
     assert.equal(projectTrust(stranger).trusted, false, 'not trusted');
-    assert.ok(!loadRegistry().projects.some(p => p.dir === stranger), 'not registered either');
+    assert.ok(loadRegistry().projects.some(p => p.dir === stranger), 'registered');
     const init = await run({ argv: ['init', '--manifest', bare] });
     assert.equal(init.status, 409, text(init.json)); assert.equal(init.json.error.code, 'needs_confirm');
     assert.equal(existsSync(join(bare, 'daedala.json')), false);
     assert.equal(projectTrust(bare).trusted, false);
-    // registering without trust needs no question; with the person's confirmation, adding trusts as it always has
+    // --no-trust is still taken; and confirm: true does not make adding trust (trusting is `project trust`)
     const plain = await run({ argv: ['project', 'add', '--no-trust', stranger] });
     assert.equal(plain.status, 200, text(plain.json)); assert.equal(projectTrust(stranger).trusted, false);
     const yes = await run({ argv: ['project', 'add', stranger], confirm: true });
-    assert.equal(yes.status, 200, text(yes.json)); assert.equal(yes.json.result.results[0].trust.trusted, true);
+    assert.equal(yes.status, 200, text(yes.json)); assert.equal(yes.json.result.results[0].trust.trusted, false);
   } finally { await c.close(); }
 });
 

@@ -113,14 +113,14 @@ test("plugin new keeps a project's plugins/ inside the project: plugins/ or plug
   assert.deepEqual(readdirSync(away2), [], 'nothing written where plugins/steps leads');
   // as before: a plain plugins/ folder, the plugin in the project
   rmSync(join(proj, 'plugins', 'steps'));
-  const ok = await inDir(proj, () => capture(['plugin', 'new', 'steps']));
+  const ok = await inDir(proj, () => capture(['plugin', 'new', 'steps', '--yes']));   // (it trusts the project again with it: --yes, round 15)
   assert.equal(ok.result.ok, true, text(ok.result));
   assert.equal(ok.result.inProject, true);
   assert.ok(existsSync(join(proj, 'plugins', 'steps', 'index.js')));
   // --dir that leads out of plugins/ through a link is the person's own folder, not the project's plugin
   const ext = tempDir();
   symlinkSync(ext, join(proj, 'plugins', 'ext'));
-  const own = await inDir(proj, () => capture(['plugin', 'new', 'ext', '--dir', 'plugins/ext']));
+  const own = await inDir(proj, () => capture(['plugin', 'new', 'ext', '--dir', 'plugins/ext', '--yes']));
   assert.equal(own.result.ok, true, text(own.result));
   assert.equal(own.result.inProject, false, 'not called a plugin of the project');
   assert.ok(existsSync(join(ext, 'index.js')));

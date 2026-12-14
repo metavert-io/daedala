@@ -5,7 +5,22 @@ import { fail } from '../errors.js';
 import { settle, trapGpuErrors } from '../host/gpu.js';
 import { DIRS } from '../solvers/streampower.js';
 import * as SH from './shapes.js';
-import { plannedFits } from '../geo/limits.js';
+import { plannedFits, plannedWork } from '../geo/limits.js';
+
+// The work a stream-power run does (geo/limits.js WORK_LIMITS.streampower), in cell passes: every cell, every pass of every
+// step (streampowerPasses), and SP_AFTER passes' worth a cell for the read-backs and the channels' statistics after it; a
+// small grid counts as SP_FLOOR cells (each pass's dispatch takes its time whatever the grid). { units, product }
+const SP_FLOOR = 1 << 16, SP_AFTER = 512;
+export function streampowerWork(cells, steps, passes) {
+  return { units: Math.max(cells, SP_FLOOR) * steps * passes + cells * SP_AFTER, product: `cell passes (${cells} cells${cells < SP_FLOOR ? `, counted as ${SP_FLOOR},` : ''} x ${steps} steps x ${passes} passes a step, and ${SP_AFTER} a cell after the run)` };
+}
+// The passes one step makes (src/solvers/streampower.js step): the fill and the drainage four each, the routing, the
+// erosion, the sediment, the talus two, and the creep one to three (the solver splits a long step to keep it stable); the
+// glaciers six more, the valley floors four
+export function streampowerPasses({ kd, kdSea, dt, dx, ice, lateral }) {
+  const sub = Math.min(3, Math.max(1, Math.ceil(Math.max(kd, kdSea) * dt / (0.2 * dx * dx))));
+  return 13 + (sub % 2 === 0 ? sub + 1 : sub) + (ice ? 6 : 0) + (lateral ? 4 : 0);
+}
 
 // What the stream-power solver allocates for N cells, buffer by buffer, in values (src/solvers/streampower.js
 // createStreamPower, readback): on the CPU the uplift, erodibility and rain it is given (copied) and the outlets (bytes); each
@@ -97,6 +112,10 @@ const streampower = {
     if (!f.layers.has('height')) ctx.fail('missing_layer', "streampower needs the field's 'height' layer.");
     const layer = (what, name) => (f.layers.has(name) ? f.layer(name) : ctx.fail('missing_layer', `${what} names the layer '${name}', which the field does not have.`, { hint: `Layers here: ${[...f.layers.keys()].join(', ')}.` }));
     const [nx, nz] = f.dims, N = nx * nz, dx = f.dx, area = dx * dx;
+    // the work, before anything is made or the GPU is asked for (streampowerWork: every step's passes over every cell)
+    const steps = Math.max(1, Math.round(s.years / s.dt)), tail = Math.max(1, Math.floor(steps / 10));
+    const work = streampowerWork(N, steps, streampowerPasses({ kd: s.kd, kdSea: s.kdSea, dt: s.dt, dx, ice: Object.keys(s.ice).length > 0, lateral: Object.keys(s.lateral).length > 0 }));
+    plannedWork(ctx.limits, 'streampower', work.units, { where: 'streampower', product: work.product, ask: 'Fewer years, a longer dt or a coarser field' });
     // what the field comes out with (the layers it has and the ones the run adds) and what the cook holds while it runs (the
     // solver's buffers on the GPU and read back; the start's height, uplift and outlets; the layers worked out after; the
     // channels' statistics: each cell's receiver and donors (Int32), its longest path upstream (Float64), a queue and two
@@ -116,7 +135,6 @@ const streampower = {
     const sp = createStreamPower(gpu.renderer, { nx, nz, dx, height: h0, uplift, outlet, erodibility: s.erodibilityLayer ? layer('erodibilityLayer', s.erodibilityLayer) : null, rain: s.rainLayer ? layer('rainLayer', s.rainLayer) : null, sea: s.seaLevel, K: s.K, m: s.m, G: s.G, kd: s.kd, kdSea: s.kdSea, talus: s.talus, Acrit: s.Acrit, lateral: Object.keys(s.lateral).length ? s.lateral : undefined, ice: Object.keys(s.ice).length ? s.ice : undefined });
     sp.U.dt.value = s.dt;
     if (Object.keys(s.ice).length) { sp.U.ela.value = s.ice.ela; sp.U.iceOn.value = 1; }
-    const steps = Math.max(1, Math.round(s.years / s.dt)), tail = Math.max(1, Math.floor(steps / 10));
     let r, before;
     const run = async n => { for (let k = 0; k < n; k += 100) { sp.step(Math.min(100, n - k)); await settle(gpu); } };
     await trapGpuErrors(gpu, 'the stream-power solver', async () => {

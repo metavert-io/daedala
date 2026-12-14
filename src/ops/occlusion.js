@@ -12,6 +12,7 @@ import { Geometry, triangulate } from '../geo/geometry.js';
 import { buildBVH } from '../geo/bvh.js';
 import { seenBy, seenRange, hemisphere } from '../geo/occlude.js';
 import { fail } from '../errors.js';
+import { nodeMemory, plannedFits, plannedWork } from '../geo/limits.js';
 import * as SH from './shapes.js';
 
 // Big jobs are shared among worker threads (the same arithmetic in each, so the same numbers): DAEDALA_THREADS sets how
@@ -29,9 +30,13 @@ export function meshTree(g) {
   for (let k = 0; k < nt * 3; k++) { const p = g.vertPoint[tri[k]] * 3; T[3 * k] = P[p]; T[3 * k + 1] = P[p + 1]; T[3 * k + 2] = P[p + 2]; }
   return { bvh: buildBVH(T), triangles: nt };
 }
-// seen() over every query: here, or shared among worker threads when the job is big
-async function measureAll(occ, dirs, o, Q, total) {
-  const out = new Float64Array(total), work = total * o.rays * occ.length, n = work >= MIN_RAYS() ? Math.min(await threads(), Math.ceil(total / 64)) : 1;
+// seen() over every query: here, or shared among worker threads when the job is big. mem: the node's account, for the
+// results and the shared copies (counted whether or not threads take the job, so whether a node fits never depends on the
+// machine): the trees' arrays, the queries and the results, and the directions
+async function measureAll(occ, dirs, o, Q, total, mem) {
+  for (const q of occ) mem.reserve(q.bvh.tris.length + q.bvh.bounds.length + q.bvh.links.length, `the shared copy of ${q.label}'s ray tree`);
+  mem.reserve(2 * Q.length + 2 * total + 2 * dirs.length + 1, 'the shared copies of the queries, results and directions');
+  const out = mem.alloc(Float64Array, total, 'the results'), work = total * o.rays * occ.length, n = work >= MIN_RAYS() ? Math.min(await threads(), Math.ceil(total / 64)) : 1;
   let Worker = null;
   if (n > 1 && typeof SharedArrayBuffer !== 'undefined') { try { ({ Worker } = await import('node:worker_threads')); } catch { /* a page: no threads */ } }
   if (!Worker) { const counter = { rays: 0 }; seenRange(seenBy(occ, dirs, o, counter), Q, out, 0, total); return { out, rays: counter.rays }; }
@@ -48,14 +53,20 @@ async function measureAll(occ, dirs, o, Q, total) {
   return { out, rays: counts.reduce((a, b) => a + b, 0) };
 }
 
-// a height field as triangles (every `step` cells, within a box), for rays
-export function fieldTriangles(f, step, box) {
-  const [nx, nz] = f.dims, h = f.layer('height'), pts = [], idx = [];
+// the columns and rows of a height field's cells that fieldTriangles makes its points of (every `step` cells, within a box)
+export function fieldGrid(f, step, box) {
+  const [nx, nz] = f.dims;
   const i0 = Math.max(0, Math.floor((box[0] - f.origin[0]) / f.dx)), i1 = Math.min(nx - 1, Math.ceil((box[3] - f.origin[0]) / f.dx));
   const k0 = Math.max(0, Math.floor((box[2] - f.origin[2]) / f.dx)), k1 = Math.min(nz - 1, Math.ceil((box[5] - f.origin[2]) / f.dx));
   const cols = [], rows = [];
   for (let i = i0; i <= i1; i += step) cols.push(i); if (cols[cols.length - 1] !== i1) cols.push(i1);
   for (let k = k0; k <= k1; k += step) rows.push(k); if (rows[rows.length - 1] !== k1) rows.push(k1);
+  return { cols, rows };
+}
+// a height field as triangles (every `step` cells, within a box), for rays
+export function fieldTriangles(f, step, box) {
+  const [nx] = f.dims, h = f.layer('height'), pts = [], idx = [];
+  const { cols, rows } = fieldGrid(f, step, box);
   for (const k of rows) for (const i of cols) pts.push(f.origin[0] + (i + 0.5) * f.dx, h[k * nx + i], f.origin[2] + (k + 0.5) * f.dx);
   const W = cols.length;
   for (let r = 0; r + 1 < rows.length; r++) for (let c = 0; c + 1 < W; c++) { const a = r * W + c; idx.push([a, a + W, a + 1], [a + 1, a + W, a + W + 1]); }
@@ -70,6 +81,16 @@ export function triGeo(P, tris) {
   return g;
 }
 const heightFieldOf = (g, name) => { for (const [k, f] of g.fields) if (f.kind === 'height' && f.layers.has('height') && (!name || k === name)) return [k, f]; return null; };
+// the triangles triangulate() makes of a geometry's closed polygons (meshTree's), counted without making them
+const meshTriangles = g => { let n = 0; for (let p = 0; p < g.primCount; p++) if (g.primClosed[p]) n += Math.max(0, g.primStart[p + 1] - g.primStart[p] - 2); return n; };
+// What a ray tree over nt triangles holds once built (geo/bvh.js buildBVH): its triangles reordered (nine numbers each),
+// their order, and its nodes' bounds and links (at most two nodes a triangle: six and two numbers each); and what is made
+// and dropped as it is built: the triangles it is built from (and the polygons' triangle lists, or a height field's points
+// and corners in plain arrays and its triangles' topology), their centres and boxes, and the nodes' arrays before they are
+// cut to size. In values, array by array.
+const treeKept = nt => [[9 * nt, 'triangles'], [nt, 'order'], [12 * nt + 6, 'bounds'], [4 * nt + 2, 'links']];
+const treeBuilding = (nt, verts) => [[9 * nt, 'triangles it is built from'], [3 * nt, "triangles' centres"], [6 * nt, "triangles' boxes"], [12 * nt + 12, "nodes' bounds"], [4 * nt + 4, "nodes' links"],
+  ...(verts === undefined ? [[4 * nt, 'polygons as triangles']] : [[9 * verts, "height field's points"], [20 * nt, "height field's corners (plain arrays)"], [4.25 * nt + 1, "height field's topology"], [4 * nt, 'its triangles']])];
 
 const occlusion = {
   name: 'occlusion', version: 1, category: 'fields',
@@ -106,15 +127,43 @@ const occlusion = {
     if (hf) { const [, f] = hf, h = f.layer('height'); let lo = Infinity, hi = -Infinity; for (const v of h) { lo = Math.min(lo, v); hi = Math.max(hi, v); } box = [f.origin[0], lo, f.origin[2], f.origin[0] + f.dims[0] * f.dx, hi, f.origin[2] + f.dims[1] * f.dx]; }
     else { box = [Infinity, Infinity, Infinity, -Infinity, -Infinity, -Infinity]; const P = target.P; for (let i = 0; i < P.length; i += 3) for (let c = 0; c < 3; c++) { box[c] = Math.min(box[c], P[i + c]); box[3 + c] = Math.max(box[3 + c], P[i + c]); } }
     const m = s.margin >= 0 ? s.margin : s.distance, grown = [box[0] - m, box[1] - m, box[2] - m, box[3] + m, box[4] + m, box[5] + m];
-    // occluders, each its own tree so each may have its own opacity
-    const occ = [];
-    const addGeo = (g, opacity, label) => {
-      if (g.primCount) { const q = meshTree(g); if (q.triangles) occ.push({ ...q, opacity, label }); }
-      for (const [k, f] of g.fields) if (f.kind === 'height' && f.layers.has('height')) { const { P, tris } = fieldTriangles(f, s.heightStep, grown); if (tris.length) occ.push({ ...meshTree(triGeo(P, tris)), opacity, label: `${label}.${k}` }); }
+    // occluders, each its own tree so each may have its own opacity: planned before any is built (each input's closed
+    // polygons, and its height fields cut to the target's bounds grown by the margin, every heightStep cells)
+    const plan = [];
+    const planGeo = (g, opacity, label) => {
+      if (g.primCount) { const nt = meshTriangles(g); if (nt) plan.push({ g, nt, opacity, label }); }
+      for (const [k, f] of g.fields) if (f.kind === 'height' && f.layers.has('height')) {
+        const { cols, rows } = fieldGrid(f, s.heightStep, grown), nt = 2 * Math.max(0, cols.length - 1) * Math.max(0, rows.length - 1);
+        if (nt) plan.push({ f, nt, verts: cols.length * rows.length, opacity, label: `${label}.${k}` });
+      }
     };
-    if (s.self) addGeo(target, 1, 'self');
-    rest.forEach((g, i) => addGeo(g, s.opacity[i] ?? 1, `input ${i + 1}`));
-    if (!occ.length) ctx.fail('missing_input', 'Nothing to block the rays: give occluders (or leave self on with polygons or a height field).');
+    if (s.self) planGeo(target, 1, 'self');
+    rest.forEach((g, i) => planGeo(g, s.opacity[i] ?? 1, `input ${i + 1}`));
+    if (!plan.length) ctx.fail('missing_input', 'Nothing to block the rays: give occluders (or leave self on with polygons or a height field).');
+    // what is measured: the target's points, or its height field's cells every step cells
+    const grid = hf ? (() => { const [nx, nz] = hf[1].dims, cols = [], rows = []; for (let i = 0; i < nx; i += s.step) cols.push(i); if (cols[cols.length - 1] !== nx - 1) cols.push(nx - 1); for (let k = 0; k < nz; k += s.step) rows.push(k); if (rows[rows.length - 1] !== nz - 1) rows.push(nz - 1); return { cols, rows }; })() : null;
+    const total = hf ? grid.cols.length * grid.rows.length : target.pointCount, built = plan.reduce((t, q) => t + q.nt, 0);
+    // the work, before any tree is built: a ray from every point or cell in every direction against every occluder (its cost
+    // much the same however many triangles the tree holds: some 100 to 250 ns with the threads it shares the job among),
+    // and two for each triangle placed in a tree
+    plannedWork(ctx.limits, 'occlusion', total * s.rays * plan.length + 2 * built, { where: 'occlusion', product: `ray casts (${total} ${hf ? 'cells' : 'points'} x ${s.rays} rays x ${plan.length} occluders, and two for each of their ${built} triangles placed in a tree)`, ask: 'Fewer rays, a larger step or heightStep, or fewer points or occluders' });
+    // the result: the target with the share of sky seen, one number a point or a cell (in place of one of that name)
+    {
+      let held = hf ? hf[1].dims[0] * hf[1].dims[1] : target.pointCount;
+      for (const t of [target.points, target.verts, target.prims]) for (const a of t.map.values()) if (hf || t !== target.points || a.name !== s.attribute) held += a.data.length;
+      for (const [k, f] of target.fields) { if (!f.layers.size) held += f.count ?? 0; for (const [l, d] of f.layers) if (!(hf && k === hf[0] && l === s.attribute)) held += d.length; }
+      plannedFits(ctx.limits, { values: held }, `occlusion (the input's ${held} values with the share of sky seen)`);
+    }
+    // what the node holds while it measures, before any of it is made: every tree as it is kept, and the largest one's
+    // building once (the rest are made and dropped one at a time); the results and the shared copies (measureAll)
+    const mem = ctx.alloc ? ctx : nodeMemory(ctx.limits, 'occlusion');
+    for (const q of plan) for (const [v, what] of treeKept(q.nt)) mem.reserve(v, `${q.label}'s ray tree (${q.nt} triangles): its ${what}`);
+    { const cost = q => treeBuilding(q.nt, q.verts).reduce((t, [v]) => t + v, 0), big = plan.reduce((a, q) => (cost(q) > cost(a) ? q : a)); for (const [v, what] of treeBuilding(big.nt, big.verts)) mem.reserve(v, `${big.label}'s ray tree as it is built (${big.nt} triangles): the ${what}`); }
+    const occ = plan.map(q => {
+      if (q.g) return { ...meshTree(q.g), opacity: q.opacity, label: q.label };
+      const { P, tris } = fieldTriangles(q.f, s.heightStep, grown);
+      return { ...meshTree(triGeo(P, tris)), opacity: q.opacity, label: q.label };
+    });
 
     // the directions: a cosine-weighted spiral over the hemisphere round +z (turned onto each normal, and about it by a hash)
     const dirs = hemisphere(s.rays), o = { rays: s.rays, distance: s.distance, bias: s.bias, soft: s.soft, seed: s.seed };
@@ -126,7 +175,8 @@ const occlusion = {
       const n = target.pointCount, P = target.P;
       let N = target.points.has('N') ? target.points.data('N') : null;
       if (!N) {                                                          // point normals from the polygons, area-weighted
-        N = new Float32Array(n * 3); const { tri } = triangulate(target), vp = target.vertPoint;
+        mem.reserve(4 * meshTriangles(target), 'the polygons as triangles (for their normals)');
+        N = mem.alloc(Float32Array, n * 3, 'the points\' normals'); const { tri } = triangulate(target), vp = target.vertPoint;
         for (let t = 0; t < tri.length; t += 3) {
           const a = vp[tri[t]] * 3, b = vp[tri[t + 1]] * 3, c = vp[tri[t + 2]] * 3;
           const e1 = [P[b] - P[a], P[b + 1] - P[a + 1], P[b + 2] - P[a + 2]], e2 = [P[c] - P[a], P[c + 1] - P[a + 1], P[c + 2] - P[a + 2]];
@@ -135,23 +185,21 @@ const occlusion = {
         }
         for (let i = 0; i < n; i++) if (!N[i * 3] && !N[i * 3 + 1] && !N[i * 3 + 2]) N[i * 3 + 1] = 1;
       }
-      const ao = new Float32Array(n), Q = new Float64Array(n * 7);
+      const ao = mem.alloc(Float32Array, n, 'the share of sky seen'), Q = mem.alloc(Float64Array, n * 7, 'the queries');
       for (let i = 0; i < n; i++) Q.set([P[i * 3], P[i * 3 + 1], P[i * 3 + 2], N[i * 3], N[i * 3 + 1], N[i * 3 + 2], i + 1], i * 7);
-      const m = await measureAll(occ, dirs, o, Q, n); rayCount = m.rays;
+      const m = await measureAll(occ, dirs, o, Q, n, mem); rayCount = m.rays;
       for (let i = 0; i < n; i++) { ao[i] = m.out[i]; sum += ao[i]; lo = Math.min(lo, ao[i]); hi = Math.max(hi, ao[i]); }
       out.points.set(name, 'f32', 1, ao); count = n;
     } else {
-      const [fname, f] = hf, [nx, nz] = f.dims, h = f.layer('height'), st = s.step, ao = new Float32Array(nx * nz);
+      const [fname, f] = hf, [nx, nz] = f.dims, h = f.layer('height'), ao = mem.alloc(Float32Array, nx * nz, 'the share of sky seen');
       const H = (i, k) => h[Math.min(nz - 1, Math.max(0, k)) * nx + Math.min(nx - 1, Math.max(0, i))];
-      const cols = [], rows = [];
-      for (let i = 0; i < nx; i += st) cols.push(i); if (cols[cols.length - 1] !== nx - 1) cols.push(nx - 1);
-      for (let k = 0; k < nz; k += st) rows.push(k); if (rows[rows.length - 1] !== nz - 1) rows.push(nz - 1);
-      const meas = new Float32Array(cols.length * rows.length), Q = new Float64Array(meas.length * 7);
+      const { cols, rows } = grid;
+      const meas = mem.alloc(Float32Array, cols.length * rows.length, 'the measured cells'), Q = mem.alloc(Float64Array, meas.length * 7, 'the queries');
       rows.forEach((k, r) => cols.forEach((i, c) => {
         const gx = (H(i + 1, k) - H(i - 1, k)) / (2 * f.dx), gz = (H(i, k + 1) - H(i, k - 1)) / (2 * f.dx);
         Q.set([f.origin[0] + (i + 0.5) * f.dx, h[k * nx + i], f.origin[2] + (k + 0.5) * f.dx, -gx, 1, -gz, k * nx + i + 1], (r * cols.length + c) * 7);
       }));
-      const m = await measureAll(occ, dirs, o, Q, meas.length); rayCount = m.rays;
+      const m = await measureAll(occ, dirs, o, Q, meas.length, mem); rayCount = m.rays;
       for (let q = 0; q < meas.length; q++) { const v = m.out[q]; meas[q] = v; sum += v; lo = Math.min(lo, v); hi = Math.max(hi, v); count++; }
       // fill between the measured cells
       let r = 0;

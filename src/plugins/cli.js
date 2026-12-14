@@ -6,7 +6,8 @@
 //   plugin add <source> [--trust]        fetch and pin (a commit SHA, an exact version, a path), hash, show what it
 //                                        contributes; --trust (or answering yes) writes daedala.plugins.json and trusts it
 //   plugin remove <name>                 take it out of daedala.plugins.json (and daedala.json's list)
-//   plugin trust <name>                  trust its files as they are now (after a change, or on a new machine)
+//   plugin trust <name>                  trust its files as they are now (after a change, or on a new machine): it shows
+//                                        them first and asks, or takes --yes (cli/consent.js)
 //   plugin install [--trust]             fetch every pinned plugin missing here and check it; --trust trusts new ones
 //   plugin new <name> [--dir <dir>]      scaffold a plugin: an op, a TSL node, a check scene, a unit test, docs
 //   plugin test [name...]                run the plugins' check scenes
@@ -14,8 +15,7 @@
 import { existsSync, readdirSync } from 'node:fs';
 import { writeFilesIn } from '../cache/writer.js';
 import { confine, isInside, isStrictlyInside, realish } from '../project/confine.js';
-import { createInterface } from 'node:readline';
-import { dirname, join, relative, resolve } from 'node:path';
+import { dirname, join, relative, resolve, sep } from 'node:path';
 import { DaedalaError, suggest } from '../errors.js';
 import { PLUGIN_NAME } from './define.js';
 import { DAEDALA_VERSION, entryOf, findRoot, loadPluginSet, planFor, readPackage, sourceLabel } from './load.js';
@@ -26,9 +26,10 @@ import { dropStore, ensureNpm, fetchGit, installAsReviewed, isDir, npmInstalled,
 import { scaffoldFiles } from './scaffold.js';
 import { satisfies } from '../project/semver.js';
 import { reserveCommands } from './set.js';
-import { commandOf, parsePlugin, readCommandArgs } from '../cli/argv.js';
+import { commandOf, parsePlugin, readCommandArgs, saysYes } from '../cli/argv.js';
+import { consent } from '../cli/consent.js';
 import { resolveProjectDir } from '../project/registry.js';
-import { projectTrust, trustProject } from '../project/trust.js';
+import { plainText, projectTrust, quotePath, reviewLines, trustPreview, trustProject } from '../project/trust.js';
 
 const SUBS = ['list', 'show', 'add', 'remove', 'trust', 'install', 'new', 'test', 'run'];
 // plugin's options are read by the one parser every front end shares (src/cli/argv.js)
@@ -52,7 +53,9 @@ export const PLUGIN_HELP = `daedala plugin: ops, solvers, nodes, commands and pr
 
   --project <dir> works on that project instead of the one holding the current folder. --json: one JSON object.
   Plugins run with full access to your files: adding one is always explicit, nothing installs from a scene, and a plugin
-  whose files changed since it was trusted is refused until \`daedala plugin trust\`.`;
+  whose files changed since it was trusted is refused until \`daedala plugin trust\`. Whatever trusts (trust, add and
+  install with --trust, new) shows what it trusts first and asks in a terminal; --yes (or --trust for add and install)
+  answers for you, and with neither nothing is written.`;
 
 // Run argv if it is a plugin command; undefined when it is the core's. ctx: { out(args, obj, text), runCore(argv) -> code,
 // coreCommands: Set }.
@@ -73,7 +76,7 @@ export async function pluginMain(argv, ctx) {
     const [sub = 'list', ...more] = args._;
     if (args.help) { ctx.out(args, { ok: true, help: PLUGIN_HELP }, PLUGIN_HELP); return 0; }
     if (!SUBS.includes(sub)) { const s = suggest(sub, SUBS); throw usage(`unknown plugin command '${sub}'${s.length ? `; did you mean ${s.join(' or ')}?` : ''}`); }
-    return SUB[sub](args, more, ctx);
+    return SUB[sub](args, more, { ...ctx, line: c });
   }
   if (ctx.coreCommands.has(cmd) || c.kind !== 'plugin-command') return undefined;
   // a plugin's command: '<plugin>:<command>', or its bare name when it has one
@@ -119,7 +122,7 @@ const contribLines = d => {
   for (const p of d.presets ?? []) L.push(`  preset  ${p.name} (${p.op})${p.summary ? `: ${p.summary}` : ''}`);
   for (const c of d.checks ?? []) L.push(`  checks  ${c}`);
   for (const w of d.warnings ?? []) L.push(`  warning ${w.path}: ${w.message}`);
-  return L.length ? L : ['  contributes nothing'];
+  return (L.length ? L : ['  contributes nothing']).map(plainText);
 };
 
 function reviewText(r) {
@@ -135,7 +138,8 @@ function reviewText(r) {
   L.push(...contribLines(d));
   if (r.inspectError) L.push(`  could not look at it: ${r.inspectError.message}`);
   for (const c of r.collisions ?? []) L.push(`  COLLISION ${c.message}`);
-  return L.join('\n');
+  // (what a plugin says of itself, and its files' names, shown as plain text: project/trust.js plainText)
+  return L.map(plainText).join('\n');
 }
 
 // Everything to know before trusting a plugin's files: hash them (a link out of them refuses it: 'plugin_symlink'), look
@@ -169,13 +173,9 @@ async function collisionsOf(r, root, { namespaced = false, replacing = null } = 
 
 const publicReview = r => { const { fileHashes, root, ...rest } = r; return rest; };
 
-async function confirm(question) {
-  if (!process.stdin.isTTY || !process.stdout.isTTY) return false;
-  const rl = createInterface({ input: process.stdin, output: process.stdout });
-  const answer = await new Promise(res => rl.question(`${question} [y/N] `, res));
-  rl.close();
-  return /^y(es)?$/i.test(answer.trim());
-}
+// A command that trusts shows what it will trust, then waits for the person's yes before it writes anything
+// (cli/consent.js): the review on the command's output, the question only when that output is the terminal.
+const agree = (ctx, review, question) => consent(ctx.line, { review, question, say: ctx.say ?? (t => ctx.out({ json: false }, null, t)), interactive: !!ctx.interactive?.() });
 
 const lockEntry = (r, source, extra = {}) => ({
   version: r.version, source, integrity: r.integrity,
@@ -206,13 +206,13 @@ const SUB = {
     else if (r.status !== 'ok' && !r.contributes && r.recorded) L.push(`  recorded in ${LOCKFILE}: ${['ops', 'solvers', 'nodes', 'commands', 'presets'].map(k => (r.recorded[k]?.length ? `${k} ${r.recorded[k].join(', ')}` : '')).filter(Boolean).join('; ') || 'nothing'}`);
     else L.push(...contribLines(d));
     if (r.inspection && r.status !== 'ok') L.push(`  note    ${r.inspection}`);
-    ctx.out(a, { ok: true, plugin: r }, L.join('\n'));
+    ctx.out(a, { ok: true, plugin: r }, L.map(plainText).join('\n'));
     return 0;
   },
 
   async add(a, [spec], ctx) {
     if (!spec) throw usage('plugin add needs a source: a GitHub URL, an npm package name or a path');
-    const root = projectRoot(a), source = parseSource(spec, { subdir: a.subdir ?? '' });
+    const root = projectRoot(a), source = parseSource(spec, { subdir: a.subdir ?? '' }), yes = saysYes(ctx.line);
     // fetched: a checkout this add put in the store, removed again unless the person trusts it (what was only looked at
     // does not stay on this machine for a lockfile to name later)
     let dir, lockSource, reviewCopy = null, fetched = null, added = false;
@@ -222,9 +222,9 @@ const SUB = {
       fetched = f.fresh ? { url: source.url, commit: f.commit } : null;
       dir = f.dir; lockSource = { type: 'git', url: source.url, ...(source.ref ? { ref: source.ref } : {}), commit: f.commit, ...(source.subdir ? { subdir: source.subdir } : {}) };
     } else if (source.type === 'npm') {
-      // installed already, or --trust: the project's copy (installed as before). Otherwise a copy in a private temporary
-      // folder to look at: the project's package.json and node_modules change only once it is trusted
-      if (npmInstalled(source, root) || a.trust) { const n = ensureNpm(source, root); dir = n.dir; lockSource = { type: 'npm', package: source.package, version: n.version }; }
+      // installed already, or --trust (--yes): the project's copy (installed as before). Otherwise a copy in a private
+      // temporary folder to look at: the project's package.json and node_modules change only once it is trusted
+      if (npmInstalled(source, root) || yes) { const n = ensureNpm(source, root); dir = n.dir; lockSource = { type: 'npm', package: source.package, version: n.version }; }
       else { reviewCopy = npmReviewCopy(source); dir = reviewCopy.dir; lockSource = { type: 'npm', package: source.package, version: reviewCopy.version }; }
     } else {
       if (!isDir(source.path) && !existsSync(source.path)) throw new DaedalaError('not_found', `${source.path} does not exist.`);
@@ -233,29 +233,30 @@ const SUB = {
       dir = source.path; lockSource = { type: 'path', path: pathForLock(source.path, root) };
     }
     const r = await review(dir, { root, label: sourceLabel(lockSource) });
-    if (!r.contributes && !a.trust) throw new DaedalaError('inspect_failed', `Could not look at what ${spec} contributes: ${r.inspectError?.message}`, { hint: 'Read its source before trusting it; --trust adds it anyway, and it is then checked when it loads.', details: publicReview(r) });
+    if (!r.contributes && !yes) throw new DaedalaError('inspect_failed', `Could not look at what ${spec} contributes: ${r.inspectError?.message}`, { hint: 'Read its source before trusting it; --trust adds it anyway, and it is then checked when it loads.', details: publicReview(r) });
     if (r.contributes && !r.compatible) throw new DaedalaError('plugin_incompatible', `${r.name} ${r.version} needs daedala ${r.contributes.requires.daedala}; this is ${DAEDALA_VERSION}.`, { details: publicReview(r) });
     const name = r.name ?? (source.package ?? spec).split('/').pop().replace(/^daedala-plugin-/, '');
-    const lock = readLock(root), replacing = lock.plugins[name] ? name : null;
+    const replacing = readLock(root).plugins[name] ? name : null;
     r.collisions = await collisionsOf(r, root, { namespaced: !!a.namespaced, replacing });
     const before = lastTrusted(name);
     if (before && before.integrity !== r.integrity) r.changed = diffFiles(before.files, r.fileHashes);
     const text = reviewText(r);
     if (r.collisions.length) throw new DaedalaError(r.collisions[0].code, `${name} cannot be added: ${r.collisions.map(c => c.message).join('; ')}.`, { hint: r.collisions.some(c => c.code === 'op_collision') ? 'Add it with --namespaced, so its ops are only <plugin>:<op>.' : 'Remove the other one first.', details: publicReview(r) });
-    let trusted = !!a.trust;
-    if (!trusted && !a.json) { ctx.out(a, null, text); trusted = await confirm(`Trust ${name} and add it? It will run with full access to your files.`); }
-    if (!trusted) {
+    // the review first, then the person's yes (--trust or --yes, or the answer in a terminal); nothing is written before
+    if (!await agree(ctx, text, `Trust ${plainText(name)} and add it? It will run with full access to your files.`)) {
       ctx.out(a, { ok: true, added: false, trusted: false, needs: 'trust', review: publicReview(r) }, a.json ? null : `Not added. To trust it and add it: daedala plugin add ${spec} --trust${a.namespaced ? ' --namespaced' : ''}`);
       return 0;
     }
     // trusted after looking at a review copy: now install it into the project, and it must be the very files reviewed
     if (reviewCopy) { const n = installAsReviewed(source, root, { version: lockSource.version, integrity: r.integrity }); r.dir = n.dir; }
+    // (the lockfile as it is now, after the question: what else changed in it meanwhile stays)
+    const lock = readLock(root);
     lock.plugins[name] = lockEntry(r, lockSource, a.namespaced ? { namespaced: true } : {});
     writeLock(root, lock);
     trustPlugin({ integrity: r.integrity, name, version: r.version, source: sourceLabel(lockSource), files: r.fileHashes });
     const manifest = updateManifestPlugins(root, list => (list.some(p => (typeof p === 'string' ? p : p?.name) === name) ? list : [...list, name]));
     added = true;
-    ctx.out(a, { ok: true, added: true, trusted: true, replaced: !!replacing, lockfile: join(root, LOCKFILE), manifest, review: publicReview(r) }, `${a.trust ? `${text}\n` : ''}${replacing ? 'updated' : 'added'} ${name} ${r.version} (${sourceLabel(lockSource)}) to ${join(root, LOCKFILE)}; trusted here`);
+    ctx.out(a, { ok: true, added: true, trusted: true, replaced: !!replacing, lockfile: join(root, LOCKFILE), manifest, review: publicReview(r) }, `${replacing ? 'updated' : 'added'} ${name} ${r.version} (${sourceLabel(lockSource)}) to ${join(root, LOCKFILE)}; trusted here`);
     return 0;
     } finally { reviewCopy?.drop(); if (fetched && !added) { try { dropStore(fetched); } catch { /* best effort */ } } }
   },
@@ -295,17 +296,29 @@ const SUB = {
     if (before && before.integrity !== r.integrity) r.changed = diffFiles(before.files, r.fileHashes);
     r.collisions = await collisionsOf(r, root, { namespaced: !!l.namespaced, replacing: name });
     if (r.collisions.length) throw new DaedalaError(r.collisions[0].code, `${name} as it is now collides: ${r.collisions.map(c => c.message).join('; ')}.`, { details: publicReview(r) });
+    const changed = l.integrity !== r.integrity;
+    // pinned and trusted as it is: nothing to write, nothing to ask
+    if (!changed && isTrusted(r.integrity)) { ctx.out(a, { ok: true, trusted: name, changed: false, review: publicReview(r) }, `${reviewText(r)}\nnothing to do: ${plainText(name)} is trusted as it is`); return 0; }
+    // the review first (its files, what they contribute, which changed since it was last trusted), then the person's yes
+    // (--yes, or the answer in a terminal); neither the lockfile nor the trust store is written before
+    if (!await agree(ctx, reviewText(r), `Trust ${plainText(name)} ${plainText(r.version)} as it is now? It will run with full access to your files.`)) {
+      ctx.out(a, { ok: true, trusted: false, needs: 'yes', changed, review: publicReview(r) }, `Not trusted; nothing written. To trust it: daedala plugin trust ${quotePath(name)}${a.project ? ` --project ${quotePath(a.project)}` : ''} --yes`);
+      return 0;
+    }
+    // (the lockfile as it is now, after the question: an entry that changed meanwhile is not what was shown)
+    const fresh = readLock(root);
+    if (JSON.stringify(fresh.plugins[name] ?? null) !== JSON.stringify(l)) throw new DaedalaError('plugin_changed', `${name}'s entry in ${LOCKFILE} changed while its review was shown, so it was not trusted.`, { hint: 'Run the command again to see it as it is now.' });
     const source = l.source.type === 'npm' ? { ...l.source, version: e.installed ?? l.source.version } : l.source;
-    lock.plugins[name] = lockEntry(r, source, l.namespaced ? { namespaced: true } : {});
-    writeLock(root, lock);
+    fresh.plugins[name] = lockEntry(r, source, l.namespaced ? { namespaced: true } : {});
+    writeLock(root, fresh);
     trustPlugin({ integrity: r.integrity, name, version: r.version, source: sourceLabel(source), files: r.fileHashes });
-    ctx.out(a, { ok: true, trusted: name, changed: l.integrity !== r.integrity, review: publicReview(r) }, `${reviewText(r)}\ntrusted ${name} ${r.version} as it is now${l.integrity !== r.integrity ? ` (updated ${LOCKFILE})` : ''}`);
+    ctx.out(a, { ok: true, trusted: name, changed, review: publicReview(r) }, `trusted ${plainText(name)} ${plainText(r.version)} as it is now${changed ? ` (updated ${LOCKFILE})` : ''}`);
     return 0;
   },
 
   async install(a, _, ctx) {
     const { badEntry } = await import('./load.js');
-    const root = projectRoot(a), lock = readLock(root), results = [], trust = readTrust();
+    const root = projectRoot(a), lock = readLock(root), results = [], trust = readTrust(), yes = saysYes(ctx.line);
     for (const [name, l] of Object.entries(lock.plugins)) {
       // the entry's shape first: nothing a broken (or hostile) entry names is fetched, read or looked up
       const bad = badEntry(name, l);
@@ -325,11 +338,16 @@ const SUB = {
         const h = hashPlugin(dir);
         if (h.integrity !== l.integrity) throw new DaedalaError('plugin_changed', `${name}'s files do not match ${LOCKFILE}.`, { hint: l.source.type === 'git' ? 'The pinned commit gives other files than were pinned: the history was rewritten, or the lockfile was edited.' : `\`daedala plugin show ${name}\` says what changed; \`daedala plugin trust ${name}\` trusts it as it is.` });
         if (isTrusted(l.integrity, trust)) res.status = 'ok';
-        else if (a.trust) {
+        else if (yes) {
           const r = await review(dir, { root, label: res.source });
           if (!r.contributes) throw new DaedalaError('inspect_failed', `Could not look at ${name}: ${r.inspectError?.message}`);
-          trustPlugin({ integrity: l.integrity, name, version: l.version, source: res.source, files: h.files });
-          res.status = 'trusted'; res.review = publicReview(r);
+          if (r.integrity !== l.integrity) throw new DaedalaError('plugin_changed', `${name}'s files changed while they were being looked at.`, { hint: 'Run the command again.' });
+          res.review = publicReview(r); res.status = 'untrusted';
+          // its review first, then the yes the command line gave (--trust or --yes: cli/consent.js)
+          if (await agree(ctx, reviewText(r), `Trust ${plainText(name)}?`)) {
+            trustPlugin({ integrity: l.integrity, name, version: l.version, source: res.source, files: h.files });
+            res.status = 'trusted';
+          }
         } else { res.status = 'untrusted'; const r = await review(dir, { root, label: res.source }); res.review = publicReview(r); }
       } catch (e) {
         if (!(e instanceof DaedalaError)) throw e;
@@ -358,13 +376,23 @@ const SUB = {
     const inProject = !!root && isStrictlyInside(realish(join(root, 'plugins')), realish(dir)) && isInside(realish(root), realish(join(root, 'plugins')));
     const files = scaffoldFiles(name);
     // a plugin made here is this person's code: a trusted project stays trusted with it (its list of plugins is part of
-    // what its trust covers), and a plugin folder of its own is trusted as it is made (project/trust.js)
+    // what its trust covers), and a plugin folder of its own is trusted as it is made (project/trust.js). Either is
+    // shown first, as it will be with the new plugin in it, and made only on the person's yes (cli/consent.js).
     const before = inProject ? projectTrust(root) : null;
+    const target = before?.trusted && before.state !== 'builtin' ? root : !inProject ? dir : null;
     // (in the folder named, new or empty: each file at its own name in its real folder, never through a link; followed
     // through a link only to the folder the person named with --dir)
-    writeFilesIn(dir, files, { what: 'The new plugin', followLink: named });
-    if (before?.trusted && before.state !== 'builtin') trustProject(root, { via: 'plugin new' });
-    else if (!inProject) trustProject(dir, { via: 'plugin new' });
+    const make = () => writeFilesIn(dir, files, { what: 'The new plugin', followLink: named });
+    if (target) {
+      const at = realish(target), base = realish(dir);
+      const preview = trustPreview(target, { overlay: Object.fromEntries(Object.entries(files).map(([f, t]) => [relative(at, join(base, f)).split(sep).join('/'), t])) });
+      if (!await agree(ctx, reviewLines(preview).join('\n'), target === root ? `Make ${dir} and trust ${plainText(preview.name)} again with it?` : `Make ${dir} and trust it?`)) {
+        ctx.out(a, { ok: true, dir, made: false, trusted: false, needs: 'yes', review: preview }, `Nothing made. To make it and trust ${target === root ? `${plainText(preview.name)} again with it` : 'it'}: daedala plugin new ${name}${named ? ` --dir ${quotePath(a.dir)}` : ''}${a.project ? ` --project ${quotePath(a.project)}` : ''} --yes`);
+        return 0;
+      }
+      make();
+      trustProject(target, { via: 'plugin new', expect: preview });
+    } else make();   // (in a project not trusted here, or in Daedala itself: nothing is trusted)
     ctx.out(a, { ok: true, dir, files: Object.keys(files), inProject: !!inProject, next: inProject ? [`daedala plugin test ${name}`, `daedala describe ${name.replace(/-/g, '_')}`] : [`cd ${relative(process.cwd(), dir)}`, 'daedala plugin test'] },
       `made ${dir}: ${Object.keys(files).join(', ')}\n${inProject ? `it loads with this project's scenes; next: daedala plugin test ${name}` : `next: cd ${relative(process.cwd(), dir) || '.'} && daedala plugin test   (in a project: put it in plugins/, or daedala plugin add <path>)`}`);
     return 0;

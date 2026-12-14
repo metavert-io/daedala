@@ -2,7 +2,7 @@
 import { Geometry, triangulate } from '../geo/geometry.js';
 import { getRapier } from '../host/physics.js';
 import { createRigidWorld } from '../solvers/rigid.js';
-import { plannedFits } from '../geo/limits.js';
+import { plannedFits, plannedWork } from '../geo/limits.js';
 import * as SH from './shapes.js';
 
 // Connected parts: points joined by polygons (union-find). Loose points are parts of their own.
@@ -14,6 +14,18 @@ function connectedParts(g) {
     for (let k = a + 1; k < b; k++) { const x = root(g.vertPoint[a]), y = root(g.vertPoint[k]); if (x !== y) up[x] = y; }
   }
   return Int32Array.from({ length: n }, (_, i) => root(i));
+}
+
+// The work a rigid run does (geo/limits.js WORK_LIMITS.rigid), in body steps: every substep of every frame, each body (a
+// few counted as four: what a world's step costs however few there are), its hull's points (32 a body step: contacts cost
+// more on a hull of many points), the static colliders' triangles (128 a body step: those a body rests on), each floating
+// piece's 27 samples of the water (4, or 64 with waves to sum) and each mooring; and once, every point (its hull made),
+// every static triangle (its tree), each recorded frame's points (128 a body step) and each mooring's search for its
+// nearest point (1,024 points a body step). { units, product }
+export function rigidWork(points, pieces, statics, { steps, substeps, floaters = 0, waves = false, moorings = 0, frames = 0 }) {
+  const float = floaters * (waves ? 64 : 4), per = Math.max(pieces, 4) + points / 32 + statics / 128 + float + moorings;
+  return { units: steps * substeps * per + points + statics + frames * points / 128 + moorings * points / 1024,
+    product: `body steps (${steps} frames x ${substeps} substeps x (${pieces} bodies${pieces < 4 ? ', counted as 4,' : ''} + ${points} points / 32 + ${statics} static triangles / 128${floaters ? ` + ${floaters} floating x ${waves ? 64 : 4}` : ''}${moorings ? ` + ${moorings} moorings` : ''}) and ${points} points' hulls, ${statics} triangles' tree${frames ? `, ${frames} frames x ${points} points / 128` : ''}${moorings ? `, ${moorings} moorings x ${points} points / 1024` : ''})` };
 }
 
 const rigid = {
@@ -85,8 +97,16 @@ const rigid = {
       return { idx, c: [cx, cy, cz], local, r };
     });
     const sizes = pieces.map(p => 2 * p.r).sort((a, b) => a - b), size = s.size || sizes[Math.floor(sizes.length / 2)] || 1;
-    // (a body, a collider and their bookkeeping in the physics engine for each piece: some 64 values)
+    // the work, before the world is made (rigidWork): the static colliders' triangles counted as triangulate makes them
+    let statTris = 0;
+    if (statics?.primCount) for (let q = 0; q < statics.primCount; q++) if (statics.primClosed[q]) statTris += Math.max(0, statics.primStart[q + 1] - statics.primStart[q] - 2);
+    const floating = s.water && Object.keys(s.water).length ? pieces.length : 0;
+    const work = rigidWork(n, pieces.length, statTris, { steps, substeps: s.substeps, floaters: floating, waves: !!(floating && s.water.waves), moorings: s.moorings.length, frames: nf });
+    plannedWork(ctx.limits, 'rigid', work.units, { where: 'rigid', product: work.product, ask: 'Fewer seconds or frames per second, fewer substeps, fewer pieces or points in them, or simpler static colliders' });
+    // (a body, a collider and their bookkeeping in the physics engine for each piece: some 64 values; and its record here and
+    // in the solver, its centre and the lists it is in: some 32)
     ctx.reserve(64 * pieces.length, `the pieces' bodies (${pieces.length} pieces)`);
+    ctx.reserve(32 * pieces.length, `the pieces' records (${pieces.length} pieces)`);
 
     // the world (src/solvers/rigid.js, shared with pages): static colliders, then the pieces, glued as the glue attribute says
     const world = createRigidWorld(R, { gravity: s.gravity, size, dt: 1 / (s.fps * s.substeps), friction: s.friction, restitution: s.restitution, linearDamping: s.linearDamping, angularDamping: s.angularDamping, gap: s.gap, glueStrength: s.glue && s.glueStrength > 0 ? s.glueStrength : 0 });
@@ -105,14 +125,15 @@ const rigid = {
     if (s.glue) {
       let val;
       if (src.points.has(s.glue)) { const a = src.points.data(s.glue); val = p => a[p.idx[0]]; }
-      else if (src.prims.has(s.glue)) { const a = src.prims.data(s.glue), primOf = new Int32Array(n).fill(-1); for (let q = 0; q < src.primCount; q++) for (let k = src.primStart[q]; k < src.primStart[q + 1]; k++) if (primOf[src.vertPoint[k]] < 0) primOf[src.vertPoint[k]] = q; val = p => a[primOf[p.idx[0]]]; }
+      else if (src.prims.has(s.glue)) { const a = src.prims.data(s.glue), primOf = ctx.alloc(Int32Array, n, "each point's first polygon").fill(-1); for (let q = 0; q < src.primCount; q++) for (let k = src.primStart[q]; k < src.primStart[q + 1]; k++) if (primOf[src.vertPoint[k]] < 0) primOf[src.vertPoint[k]] = q; val = p => a[primOf[p.idx[0]]]; }
       else ctx.fail('missing_attribute', `glue names '${s.glue}', which is neither a point nor a prim attribute here.`);
       const ids = new Map(); pieces.forEach((p, k) => { const key = val(p); clusterOf[k] = Number.isNaN(key) ? -1 - k : (ids.has(key) ? ids.get(key) : (ids.set(key, ids.size), ids.size - 1)); });
     }
     const dens = src.points.has('density') ? src.points.data('density', { type: 'f32', size: 1 }) : null;   // per piece (its first point), else the setting
+    const cluster = ctx.alloc(Int32Array, clusterOf.length, "the pieces' glued bodies"); cluster.set(clusterOf);
     try {
       world.addPieces(pieces.map(p => ({ local: p.local, c: p.c, density: dens ? dens[p.idx[0]] : s.density })), {
-        cluster: Int32Array.from(clusterOf),
+        cluster,
         velocity: v0 ? (c, members) => { let vx = 0, vy = 0, vz = 0, cnt = 0; for (const k of members) for (const i of pieces[k].idx) { vx += v0[i * 3]; vy += v0[i * 3 + 1]; vz += v0[i * 3 + 2]; cnt++; } return [vx / cnt, vy / cnt, vz / cnt]; } : null,
       });
     } catch (e) {

@@ -2,7 +2,15 @@
 // sediment in fans and basins; slopes steeper than the talus angle slump back to it.
 import { pickField } from './fields.js';
 import { settle, trapGpuErrors } from '../host/gpu.js';
-import { plannedFits } from '../geo/limits.js';
+import { plannedFits, plannedWork } from '../geo/limits.js';
+
+// The work an erosion run does (geo/limits.js WORK_LIMITS.erode), in cell steps: every cell, every iteration (its seven
+// passes), and ERODE_AFTER steps' worth for the start, the read-back and the layers after it; a small field counts as
+// ERODE_FLOOR cells (each iteration's dispatches take their time whatever the grid). { units, product }
+const ERODE_FLOOR = 1 << 16, ERODE_AFTER = 32;
+export function erodeWork(cells, iterations) {
+  return { units: Math.max(cells, ERODE_FLOOR) * (iterations + ERODE_AFTER), product: `cell steps (${cells} cells${cells < ERODE_FLOOR ? `, counted as ${ERODE_FLOOR},` : ''} x (${iterations} iterations + ${ERODE_AFTER}))` };
+}
 
 // What the erosion solver allocates for n cells, buffer by buffer, in values (src/solvers/erode.js createErode, readback):
 // the bed, water and sediment twice each and the discharge (one a cell, copied or new), the outflow, and its two halves
@@ -52,6 +60,9 @@ const erode = {
     if (!f.layers.has('height')) ctx.fail('missing_layer', "erode needs the field's 'height' layer.", { hint: `Layers here: ${[...f.layers.keys()].join(', ')}.` });
     const layer = (what, name) => (f.layers.has(name) ? f.layer(name) : ctx.fail('missing_layer', `${what} names the layer '${name}', which the field does not have.`, { hint: `Layers here: ${[...f.layers.keys()].join(', ')}.` }));
     const [nx, nz] = f.dims, n = nx * nz, dx = f.dx;
+    // the work, before anything is made or the GPU is asked for (erodeWork)
+    const work = erodeWork(n, s.iterations);
+    plannedWork(ctx.limits, 'erode', work.units, { where: 'erode', product: work.product, ask: 'Fewer iterations, or a coarser field' });
     // what the field comes out with (the layers it has and the ones erosion adds) and what the cook holds while it runs (the
     // solver's buffers on the GPU and read back, the start's layers and the erosion layer), before any is made or the GPU is
     // asked for

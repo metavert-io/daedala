@@ -18,12 +18,18 @@ import { GEO_LIMITS, overLimit, plannedFits, plannedWork } from '../geo/limits.j
 const TAU = Math.PI * 2;
 const wrapPi = a => { while (a > Math.PI) a -= TAU; while (a < -Math.PI) a += TAU; return a; };
 
+// What growing costs, in units of a proposal waiting in the queue (looked at for the earliest, and moved up when one before
+// it is taken): a proposal taken (its goal, its fit against the streets near it, its segment added) costs some thousand
+export const GROW_UNITS = Object.freeze({ proposal: 1024, queued: 1 });
+
 // Grow streets into `net` (a Network, changed in place). Options:
 //   seeds: [{ x, z, angle, kind? }] (or omit to grow from the network's dead ends), rule: 'grid' | 'organic' | 'radial' |
 //   'field' | 'suburb', center (radial), field (a TensorField, for 'field' and to straighten others), segment (m, default
 //   40), blockLength (m between branches, default 100), branch (chance per segment past blockLength, default 0.9 grid /
 //   0.4 organic), snap (m, default 0.35 segment), domain ((x, z) => true where streets may go), maxSegments, kind, width,
-//   year, seed, wander (radians, organic), deadEnds (chance a suburb street stops, default 0.06).
+//   year, seed, wander (radians, organic), deadEnds (chance a suburb street stops, default 0.06), tally (a counter,
+//   { add(n) }: an op's, geo/limits.js workCounter) each proposal is counted against before it is taken, GROW_UNITS (none:
+//   nothing is counted).
 // Returns { added: edge ids }.
 export function growStreets(net, o = {}) {
   const r = rng(o.seed ?? 1), rule = o.rule ?? 'grid', seg = o.segment ?? 40, blockLength = o.blockLength ?? 100;
@@ -53,6 +59,7 @@ export function growStreets(net, o = {}) {
   };
   let made = 0, guard = 0;
   while (queue.length && made < maxSeg && guard++ < maxSeg * 20) {
+    o.tally?.add(GROW_UNITS.proposal + GROW_UNITS.queued * queue.length);
     // the earliest proposal first
     let bi = 0; for (let i = 1; i < queue.length; i++) if (queue[i].t < queue[bi].t) bi = i;
     const p = queue.splice(bi, 1)[0];

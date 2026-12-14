@@ -27,7 +27,9 @@
 //   drop = 0.05 (the share of the cloud's mean field the channel keeps along itself), segment = 3 (m), window = 6 (cells),
 //   sweeps = 4, maxSteps, most (the most points the bolt may be refined into: an op's node limits; past it, over_limit
 //   before a segment's points are made; default none), mem (an op's node account, { reserve(values, what) }: the refined
-//   points counted on it as they are made; default none) })
+//   points counted on it as they are made; default none), work (an op's work counter, { add(units) }: the lattice's sites as
+//   it is set up, every site each relaxation passes over, and every candidate and site each step looks at, counted before
+//   each pass; default none) })
 // -> { points: Float32Array (x, y, z), parent: Int32Array (-1 the start, at the cloud base), main: Uint8Array (1 on the
 //      channel the return stroke follows, cloud to strike point), width: Float32Array (1 on the main channel, less on branches
 //      by their size), order: Int32Array (0 main, 1 its branches, ...), branch: Int32Array (one run of points per branch; a
@@ -71,6 +73,12 @@ function lattice(nx, ny, nz) {
   return { nx, ny, nz, sy: nx, sz: nx * ny, phi: new Float64Array(nx * ny * nz), kind: new Uint8Array(nx * ny * nz) };
 }
 
+// The sites a relaxation of this box passes over in one sweep (clamped as relax clamps it)
+function boxSites(L, i0, i1, j0, j1, k0, k1) {
+  const di = Math.min(i1, L.nx - 2) - Math.max(i0, 1) + 1, dj = Math.min(j1, L.ny - 2) - Math.max(j0, 1) + 1;
+  const dk = L.nz === 1 ? 1 : Math.min(k1, L.nz - 2) - Math.max(k0, 1) + 1;
+  return Math.max(0, di) * Math.max(0, dj) * Math.max(0, dk);
+}
 // Red-black SOR over a box of sites (clamped inside the lattice's outer layer, which is always fixed).
 function relax(L, i0, i1, j0, j1, k0, k1, sweeps, omega) {
   const { nx, ny, nz, sy, sz, phi, kind } = L;
@@ -126,7 +134,7 @@ function neighbourhood(L, diagonal) {
 // (cluster 1) dropPerCell per unit of lattice distance. After a site joins, the potential is relaxed in a window round it
 // and the weights E^eta of the candidates in that window are brought up to date. With a threshold, only candidates whose E
 // is at least that share of the largest can grow, and those below `prune` times it are dropped from the lists now and then.
-function grower(L, { eta, diagonal, rand, window: W, sweeps, omega = 1.6, dropPerCell = 0, threshold = 0, prune = 0.5, bond = 1 }) {
+function grower(L, { eta, diagonal, rand, window: W, sweeps, omega = 1.6, dropPerCell = 0, threshold = 0, prune = 0.5, bond = 1, count = null }) {
   const nbr = neighbourhood(L, diagonal), { nx, ny, phi, kind } = L, plane = L.nz === 1;
   const sites = { idx: [], parent: [], cluster: [], pot: [], step: [] };
   const siteAt = new Map();   // lattice index -> site
@@ -166,8 +174,9 @@ function grower(L, { eta, diagonal, rand, window: W, sweeps, omega = 1.6, dropPe
     box(i - W, i + W, j - W, j + W, plane ? 0 : k - W, plane ? 0 : k + W, sweeps);
     return touch;
   }
-  // relax a box of sites and refresh the weights of the candidates in it
+  // relax a box of sites and refresh the weights of the candidates in it (every candidate of both clusters looked at)
   function box(i0, i1, j0, j1, k0, k1, n) {
+    count?.(boxSites(L, i0, i1, j0, j1, k0, k1) * n + cand[0].n + cand[1].n);
     relax(L, i0, i1, j0, j1, k0, k1, n, omega);
     for (let cc = 0; cc < 2; cc++) {
       const D = cand[cc], ijk = D.ijk;
@@ -183,6 +192,9 @@ function grower(L, { eta, diagonal, rand, window: W, sweeps, omega = 1.6, dropPe
   // coordinates), only candidates nearer to it than the site they grow from are considered (if there are any).
   function step(c, aim = null, pull = null) {
     const C = cand[c], w0 = C.w;
+    // (its candidates looked at: for the strongest, the total and the pick, and the prune now and then; again for a pull or
+    // an aim)
+    count?.(C.n * (4 + (pull ? 1 : 0) + (aim ? 1 : 0)));
     // a pull (the downward leader kept under its cloud's charge): each candidate's weight scaled by how far it stays from the
     // vertical axis through pull.at, relative to pull.radius (lattice units)
     let w = w0;
@@ -222,6 +234,7 @@ function grower(L, { eta, diagonal, rand, window: W, sweeps, omega = 1.6, dropPe
   function seed(x, c, pot) {
     const [i, j, k] = coords(x);
     kind[x] = c === 0 ? DOWN : UP; phi[x] = pot;
+    count?.(boxSites(L, i - 2 * W, i + 2 * W, j - 2 * W, j + 2 * W, plane ? 0 : k - 2 * W, plane ? 0 : k + 2 * W) * sweeps * 3);
     relax(L, i - 2 * W, i + 2 * W, j - 2 * W, j + 2 * W, plane ? 0 : k - 2 * W, plane ? 0 : k + 2 * W, sweeps * 3, omega);
     return join(x, c, -1, pot);
   }
@@ -302,6 +315,8 @@ export function createLightning(opts) {
   if (cloud.y > y1 || cloud.y < y0 + 4 * h) bad(`the cloud base (y ${cloud.y}) must be inside the bounds (y ${y0 + 4 * h}..${y1})`);
   const nx = Math.floor((x1 - x0) / h + 1e-9) + 1, ny = Math.floor((y1 - y0) / h + 1e-9) + 1, nz = Math.floor((z1 - z0) / h + 1e-9) + 1;
   if (nx * ny * nz > 32e6) bad(`${nx} x ${ny} x ${nz} sites is too many: use a larger cell or smaller bounds`);
+  const count = o.work ? n => o.work.add(n) : null;
+  count?.(nx * ny * nz);   // (the lattice set up, site by site)
   const rand = rng(o.seed), L = lattice(nx, ny, nz), { phi, kind, sy, sz } = L;
   const X = i => x0 + i * h, Y = j => y0 + j * h, Z = k => z0 + k * h;
   const I = x => Math.min(nx - 2, Math.max(1, Math.round((x - x0) / h))), J = y => Math.min(ny - 2, Math.max(1, Math.round((y - y0) / h))), K = z => Math.min(nz - 2, Math.max(1, Math.round((z - z0) / h)));
@@ -339,6 +354,7 @@ export function createLightning(opts) {
   const condTop = conductors.map((c, n) => {
     const ci = I(c.x), ck = K(c.z), rc = Math.floor(c.radius / h + 0.5);
     let topJ = J(c.top);
+    count?.(rc >= 0 ? (2 * rc + 1) ** 2 * Math.max(0, topJ - Math.max(1, J(c.base) - 1) + 1) : 0);   // (its sites: a disc's columns)
     for (let dk = -rc; dk <= rc; dk++) for (let di = -rc; di <= rc; di++) {
       if (di * di + dk * dk > rc * rc + 1e-9) continue;
       for (let j = Math.max(1, J(c.base) - 1); j <= topJ; j++) { const x = at(ci + di, j, ck + dk); if (kind[x] === FREE || kind[x] === GROUND) { kind[x] = COND; phi[x] = 0; condAt.set(x, n); } }
@@ -351,7 +367,7 @@ export function createLightning(opts) {
     const vol = w => (w[1] - w[0] + 1) * (w[3] - w[2] + 1) * (w[5] - w[4] + 1);
     const box = win.reduce((a, w) => [Math.min(a[0], w[0]), Math.max(a[1], w[1]), Math.min(a[2], w[2]), Math.max(a[3], w[3]), Math.min(a[4], w[4]), Math.max(a[5], w[5])]);
     const each = win.reduce((t, w) => t + vol(w), 0);
-    for (const w of vol(box) <= each ? [box] : win) relax(L, w[0], w[1], w[2], w[3], w[4], w[5], 30, 1.8);
+    for (const w of vol(box) <= each ? [box] : win) { count?.(boxSites(L, w[0], w[1], w[2], w[3], w[4], w[5]) * 30); relax(L, w[0], w[1], w[2], w[3], w[4], w[5], 30, 1.8); }
   }
 
   // the leader sets out from a point under the cloud base within radius of its centre
@@ -360,7 +376,7 @@ export function createLightning(opts) {
   const startIdx = at(I(sx), cloudJ - 1, K(szz));
   if (kind[startIdx] !== FREE) bad('the leader has nowhere to start: the ground or a conductor is right under the cloud');
   const H = cloud.y - (gmin + gmax) / 2;
-  const g = grower(L, { eta: o.eta, diagonal: true, rand, window: o.window, sweeps: o.sweeps, dropPerCell: o.drop * h / H, threshold: o.threshold, prune: 0.9, bond: 0 });
+  const g = grower(L, { eta: o.eta, diagonal: true, rand, window: o.window, sweeps: o.sweeps, dropPerCell: o.drop * h / H, threshold: o.threshold, prune: 0.9, bond: 0, count });
   const pullOf = cloud.pull > 0 ? { at: [(cloud.center[0] - x0) / h, (cloud.center[1] - z0) / h], radius: Math.max(2, (cloud.radius + 30) / h), strength: 3 * cloud.pull } : null;
   g.seed(startIdx, 0, 1);
 
@@ -376,6 +392,7 @@ export function createLightning(opts) {
     else {
       // the nearest point of the ground to the leader's tip
       const [px, py, pz] = site(s), r = Math.ceil(rg / h) + 1, pi = I(px), pk = K(pz);
+      count?.(Math.max(0, Math.min(nz - 2, pk + r) - Math.max(1, pk - r) + 1) * Math.max(0, Math.min(nx - 2, pi + r) - Math.max(1, pi - r) + 1) + ny);
       let best = Infinity, bi = pi, bk = pk;
       for (let k = Math.max(1, pk - r); k <= Math.min(nz - 2, pk + r); k++) for (let i = Math.max(1, pi - r); i <= Math.min(nx - 2, pi + r); i++) {
         const d = Math.hypot(X(i) - px, ground[i + nx * k] - py, Z(k) - pz);
@@ -391,6 +408,7 @@ export function createLightning(opts) {
     return { x: A[0], y: A[1], z: A[2], conductor: cn, up: t.site };
   };
   const closest = s => {   // which object the site at s is within striking distance of (conductors first), or null
+    count?.(8 * conductors.length + 1);   // (each conductor's distance, about eight sites' relaxation)
     const [px, py, pz] = site(s);
     let best = -1, ratio = Infinity;
     conductors.forEach((c, n) => {
@@ -425,6 +443,7 @@ export function createLightning(opts) {
       // (the window round each new site alone would leave an upward leader blind to a downward one tens of metres off)
       const from = gap.from ?? t.site, p = site(from), other = g.sites.cluster[from] === 0 ? 1 : 0;
       gap.from = undefined;
+      count?.(g.sites.idx.length);
       for (let q = 0; q < g.sites.idx.length; q++) if (g.sites.cluster[q] === other) {
         const r = site(q), d = (r[0] - p[0]) ** 2 + (r[1] - p[1]) ** 2 + (r[2] - p[2]) ** 2;
         if (d < gap.d) { gap.d = d; gap.pair = other === 0 ? [q, from] : [from, q]; }
@@ -440,6 +459,7 @@ export function createLightning(opts) {
     if (!target) { const [px, , pz] = site(lowest); target = { x: px, y: groundAt(px, pz), z: pz, conductor: -1, up: -1 }; link = [lowest, -1]; }
     else {
       let best = 0, bd = Infinity;
+      count?.(g.sites.idx.length);
       for (let s = 0; s < g.sites.idx.length; s++) if (g.sites.cluster[s] === 0) { const p = site(s), d = Math.hypot(p[0] - target.x, p[1] - target.y, p[2] - target.z); if (d < bd) { bd = d; best = s; } }
       link = [best, -1];
     }

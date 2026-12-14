@@ -2,13 +2,21 @@
 import { Geometry } from '../geo/geometry.js';
 import { rng } from '../rand.js';
 import { settle, trapGpuErrors } from '../host/gpu.js';
-import { plannedFits } from '../geo/limits.js';
+import { plannedFits, plannedWork } from '../geo/limits.js';
 import * as SH from './shapes.js';
 
 export const MATERIALS = { water: 1, sand: 2, snow: 3, mud: 4, rubble: 5, lava: 6 };
 // bulk modulus K and shear modulus G per material (kinematic units, m^2/s^2), mirrored from the solver's table, for the
 // stability check: the fastest wave travels at sqrt(K + 4G/3).
 const STIFF = { 1: [900, 0], 2: [900, 500], 3: [500, 300], 4: [900, 200], 5: [900, 600], 6: [900, 60] };
+
+// The work fill's walk does (geo/limits.js WORK_LIMITS.fill), in lattice steps: every site of the lattice and every row
+// and layer it steps through (a shape with an empty axis has no sites but is still walked along the others), once for a
+// box, twice for a sphere or a cylinder (counting the particles inside, then placing them). { units, product }
+export function fillWork(count, shape) {
+  const [nx, ny, nz] = count, walks = shape === 'box' ? 1 : 2;
+  return { units: walks * nz * (1 + ny * (1 + nx)), product: `lattice steps (${walks} walk${walks > 1 ? 's' : ''} x ${nz} layers x (1 + ${ny} rows x (1 + ${nx} sites)))` };
+}
 
 const fill = {
   name: 'fill', version: 1, category: 'simulate',
@@ -36,6 +44,9 @@ const fill = {
     else { lo = [s.center[0] - s.radius, s.center[1], s.center[2] - s.radius]; hi = [s.center[0] + s.radius, s.center[1] + s.height, s.center[2] + s.radius]; }
     const count = lo.map((l, i) => Math.max(0, Math.floor((hi[i] - l) / h + 1e-9)));
     if (count[0] * count[1] * count[2] > 20e6) ctx.fail('too_many_particles', `fill would make about ${(count[0] * count[1] * count[2] / 1e6).toFixed(1)} million particles.`, { hint: 'Increase spacing or shrink the shape.' });
+    // (the walk, before it starts: a shape with an empty axis makes no particles but is still walked along the others)
+    const work = fillWork(count, s.shape);
+    plannedWork(ctx.limits, 'fill', work.units, { where: 'fill', product: work.product, ask: 'A larger spacing, or a smaller shape' });
     // (the lattice walked twice, with the same draws: counting the particles inside the shape, held to the node's limits
     // with their v and material, then placing them)
     const walk = at => {
@@ -96,8 +107,9 @@ const mpm = {
     if (!n) ctx.fail('no_particles', 'mpm needs particles; the input has no points.', { hint: "Make them with g.fill(...)." });
     const P = src.P, mat = src.points.data('material', { type: 'i32', size: 1 });
     const v = src.points.has('v') ? src.points.data('v', { type: 'f32', size: 3 }) : null;
-    const used = new Set(mat);
-    for (const m of used) if (!STIFF[m]) ctx.fail('bad_material', `Particle material ${m} is not one of ${Object.entries(MATERIALS).map(([k, x]) => `${k} ${x}`).join(', ')}.`);
+    // (the materials used, in the order they first appear; the first that is none of them fails before the set grows past six)
+    const used = new Set();
+    for (const m of mat) if (!used.has(m)) { if (!STIFF[m]) ctx.fail('bad_material', `Particle material ${m} is not one of ${Object.entries(MATERIALS).map(([k, x]) => `${k} ${x}`).join(', ')}.`); used.add(m); }
     // stability: the fastest wave must cross less than 0.4 of a cell per substep
     const c = Math.max(...[...used].map(m => Math.sqrt(STIFF[m][0] + 4 * STIFF[m][1] / 3)));
     const dtSub = 1 / (s.fps * s.substeps), courant = c * dtSub / s.dx;

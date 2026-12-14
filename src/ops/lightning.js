@@ -4,7 +4,7 @@
 import { Geometry } from '../geo/geometry.js';
 import { pickField, sampler } from './code.js';
 import { createLightning, strikeDistance } from '../solvers/lightning.js';
-import { GEO_LIMITS, plannedFits } from '../geo/limits.js';
+import { GEO_LIMITS, plannedFits, workCounter } from '../geo/limits.js';
 
 // What one bolt holds while it is solved, buffer by buffer, in values (src/solvers/lightning.js createLightning and its
 // grower, for a lattice of nx x ny x nz sites): the potential (Float64) and kind (a byte) of every site and the ground per
@@ -91,10 +91,14 @@ const lightning = {
     let first = null, branches = 0;
     // (each bolt's points, ten numbers each, at most what the node may still have: the solver stops before one more is made)
     const L = ctx.limits ?? GEO_LIMITS, most = Math.min(L.points, Math.floor(L.values / 10));
+    // (the bolts' work, counted as it goes, every bolt on one count: the lattice's sites as each is set up, every site each
+    // relaxation passes over, and every candidate and site each leader step looks at (the solver counts each pass before it
+    // runs): a step looks at all the candidates its leaders have, so the work grows as the square of the steps)
+    const work = workCounter(ctx.limits, 'lightning', { where: 'lightning', product: `site visits (lattices of ${lattice.join(' x ')} sites, ${s.count} bolts)`, ask: 'A coarser cell, a smaller extent or a lower cloudHeight, a higher threshold, or fewer bolts' });
     for (let b = 0; b < s.count; b++) {
       let r;
       try {
-        r = createLightning({ cloud: { y: s.cloudHeight, center: s.center, radius: s.radius }, groundAt, conductors, bounds: { min: [x0, y0, z0], max: [x1, s.cloudHeight, z1] }, cell: s.cell, eta: s.eta, threshold: s.threshold, current: s.current, segment: s.segment, seed: s.seed + b, most: most - P.length / 3, mem: ctx });
+        r = createLightning({ cloud: { y: s.cloudHeight, center: s.center, radius: s.radius }, groundAt, conductors, bounds: { min: [x0, y0, z0], max: [x1, s.cloudHeight, z1] }, cell: s.cell, eta: s.eta, threshold: s.threshold, current: s.current, segment: s.segment, seed: s.seed + b, most: most - P.length / 3, mem: ctx, work });
       } catch (e) { if (e?.code) throw e; ctx.fail('lightning_failed', e.message); }
       const base = P.length / 3, n = r.points.length / 3, cn = r.strike.conductor >= 0 ? conductors[r.strike.conductor].index : -1;
       // (the bolts' points so far with this one's, ten numbers each, held to the node's limits before they are kept: in plain

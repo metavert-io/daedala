@@ -21,25 +21,33 @@ const HELP_ONLY = new Set(['--help', '-h', '--json']);
 // What an agent may run through the MCP server (cli/mcp.js), and so what the command line may run in a process an MCP call
 // started (a bake script, a page build or shot, and what they run in turn: they carry the call's root, context.js runBox):
 // its actions; of `project` and `plugin` only what reads, cooks or reviews (the first is what no sub-command means); none of
-// the options that trust, or that answer yes on the person's behalf. Trusting a plugin or a project, adding one (which
-// trusts it, or runs its code to describe it), starting the console and making a project stay the person's acts, in their
-// own terminal or the console.
+// the options that trust, or that answer yes on the person's behalf. Trusting a plugin or a project, adding one (a plugin
+// added runs its code to describe it; a project added is registered), starting the console and making a project stay
+// the person's acts, in their own terminal or the console.
 export const MCP_ACTIONS = ['graph', 'cook', 'inspect', 'render', 'test', 'project', 'bake', 'log', 'cache', 'history', 'outputs', 'params', 'profile', 'plugin', 'catalog'];
 export const MCP_SUBS = { project: ['list', 'show', 'discover'], plugin: ['list', 'show', 'test', 'run'] };
 export const TRUSTING = ['--trust', '--yes', '--no-trust', '--allow-loose'];
 // Does this command line trust a project or a plugin? The one rule for every front end: the console asks the person first
-// (console/runner.js classify, needsConfirm), and none of these runs through MCP or inside an MCP root (mcpRefusal). c:
-// commandOf's reading of the command line; help (--help, -h) trusts nothing.
-//   project trust, and project add unless --no-trust (it then only registers);
+// (console/runner.js classify, needsConfirm), and none of these runs through MCP or inside an MCP root (mcpRefusal). Each
+// shows what it will trust and writes nothing before the person's yes (cli/consent.js). c: commandOf's reading of the
+// command line; help (--help, -h) trusts nothing.
+//   project trust (project add only registers: it trusts nothing);
 //   init and init --manifest (the project made, or the folder whose manifest is written, is trusted as it is then);
-//   plugin trust, plugin add and plugin install with --trust, and plugin new (the folder it makes is trusted, or its
-//   project is trusted again with the new plugin in it).
+//   plugin trust, plugin add and plugin install with --trust (or --yes), and plugin new (the folder it makes is trusted,
+//   or its project is trusted again with the new plugin in it).
 export function trusts(c) {
   if (!c?.cmd || c.opts?.help) return false;
   if (c.cmd === 'init') return true;
-  if (c.cmd === 'project') return c.sub === 'trust' || (c.sub === 'add' && !c.opts?.['no-trust']);
-  if (c.cmd === 'plugin' && c.kind === 'plugin') { const s = c.sub ?? 'list'; return s === 'trust' || s === 'new' || ((s === 'add' || s === 'install') && !!c.opts?.trust); }
+  if (c.cmd === 'project') return c.sub === 'trust';
+  if (c.cmd === 'plugin' && c.kind === 'plugin') { const s = c.sub ?? 'list'; return s === 'trust' || s === 'new' || ((s === 'add' || s === 'install') && !!(c.opts?.trust || c.opts?.yes)); }
   return false;
+}
+// Does the command line itself say yes to what it trusts, so that no question is asked (cli/consent.js)? --yes; for
+// `plugin add` and `plugin install`, --trust too, which has always been that answer there. A command line that says yes
+// is one that trusts (trusts above), so the console asks first and MCP refuses it.
+export function saysYes(c) {
+  if (!c?.opts || c.opts.help) return false;
+  return c.opts.yes === true || (c.cmd === 'plugin' && c.kind === 'plugin' && ['add', 'install'].includes(c.sub) && c.opts.trust === true);
 }
 // (besides the actions: the commands that only read Daedala's own docs, and an MCP server, which works inside the root)
 const BOXED_TOO = ['find', 'describe', 'version', 'mcp'];
@@ -55,7 +63,7 @@ export function mcpRefusal(argv, { forbidden = TRUSTING, commands = [...MCP_ACTI
   if (MCP_SUBS[c.cmd]) {
     const sub = c.sub ?? MCP_SUBS[c.cmd][0];
     if (!MCP_SUBS[c.cmd].includes(sub)) {
-      const why = c.cmd === 'project' && sub === 'add' ? ' (adding a project by hand trusts it)' : sub === 'trust' ? ' (trusting is the user\'s act)' : '';
+      const why = c.cmd === 'project' && sub === 'add' ? ' (registering a project is the user\'s act)' : sub === 'trust' ? ' (trusting is the user\'s act)' : '';
       return new DaedalaError('not_allowed', `\`${c.cmd} ${sub}\` is not available through MCP, nor in a process an MCP call started${why}.`, { hint: `There: ${c.cmd} ${MCP_SUBS[c.cmd].join(', ')}. The user can run \`daedala ${c.cmd} ${sub}\` in their terminal or the console.` });
     }
   }

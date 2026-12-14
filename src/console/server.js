@@ -19,7 +19,7 @@ import { consoleUrls, defaultViewPort, runFile } from './urls.js';
 import { PageBuilds, Tickets, viewHandler, viewOriginFor } from './view.js';
 import { projectSlugs } from './slugs.js';
 import { pageStatus } from '../project/page.js';
-import { cliText, daedalaFor, OWN_ROOT, OWN_VERSION, plan, runInProcess, runsProjectCode } from './runner.js';
+import { answered, cliText, daedalaFor, OWN_ROOT, OWN_VERSION, plan, runInProcess, runsProjectCode } from './runner.js';
 import { AGENT_MARKERS, Jobs } from './jobs.js';
 import { benchBudgets, graphState, parseBenchOutput, projectCard, projectThumb } from './views.js';
 import { THUMB_TYPES } from '../project/thumbnail.js';
@@ -141,11 +141,13 @@ export async function startConsole({ port = 4430, listen = '127.0.0.1', allow = 
     if (runsProjectCode(p)) for (const r of p.roots) trustedOr409(r, 'its code');
     const daedala = { dir: p.copy.dir, version: p.copy.version, own: p.copy.own, ...(p.copy.cli ? { cli: p.copy.cli } : {}) };
     const cli = cliText(argv, { cwd: !argv.includes('--project') && (p.loads || ['find', 'describe'].includes(p.cmd)) ? cwd : undefined });
+    // (the person's yes, which confirm: true carries, goes to a command that trusts as --yes: runner.js answered)
+    const line = answered(argv, p, confirm);
     if (p.via === 'in-process' && !isolate) {
-      const r = await runInProcess(argv, { cwd });
+      const r = await runInProcess(line, { cwd });
       return { ok: r.result?.ok !== false && r.code === 0, code: r.code, result: r.result, via: 'in-process', run: r.run, ms: r.ms, daedala, cli };
     }
-    const job = jobs.start({ argv, cwd: cwd ?? p.root ?? undefined, root: p.root, copy: p.copy, label: label ?? cliText(argv), kind });
+    const job = jobs.start({ argv: line, cwd: cwd ?? p.root ?? undefined, root: p.root, copy: p.copy, label: label ?? cliText(argv), kind });
     await job.done;
     return { ok: job.state === 'done', code: job.code, result: job.result, via: 'process', job: job.id, run: job.run ?? null, ms: job.ms, daedala, cli };
   }
@@ -205,7 +207,7 @@ export async function startConsole({ port = 4430, listen = '127.0.0.1', allow = 
       if (p.refused) throw new HttpError(400, p.refused.code, p.refused.message, p.refused.hint);
       if (p.needsConfirm && b.confirm !== true) throw new HttpError(409, 'needs_confirm', 'Trusting a plugin or a project lets its code run with full access to your files: the request must say confirm: true.');
       if (runsProjectCode(p)) for (const r of p.roots) trustedOr409(r, 'its code');
-      const job = jobs.start({ argv: b.argv, cwd: cwd ?? p.root ?? undefined, root: p.root, copy: p.copy, label: typeof b.label === 'string' ? b.label.slice(0, 200) : cliText(b.argv), kind: ['run', 'cook', 'bake', 'test', 'render', 'thumb', 'discover', 'plugin', 'doctor', 'inspect'].includes(b.kind) ? b.kind : 'run' });
+      const job = jobs.start({ argv: answered(b.argv, p, b.confirm), cwd: cwd ?? p.root ?? undefined, root: p.root, copy: p.copy, label: typeof b.label === 'string' ? b.label.slice(0, 200) : cliText(b.argv), kind: ['run', 'cook', 'bake', 'test', 'render', 'thumb', 'discover', 'plugin', 'doctor', 'inspect'].includes(b.kind) ? b.kind : 'run' });
       return sendJson(res, 202, { ok: true, job: jobs.view(job), cli: cliText(b.argv) });
     }
     if (path === '/api/jobs' && m === 'GET') {

@@ -3,7 +3,7 @@
 import { triangulate } from '../geo/geometry.js';
 import { fail } from '../errors.js';
 import { createCloth } from '../solvers/cloth.js';
-import { plannedFits } from '../geo/limits.js';
+import { plannedFits, plannedWork } from '../geo/limits.js';
 
 const checkTies = (v, key, op, node) => v.map((t, k) => {
   const bad = m => fail('setting_type', `${op.name} tie ${k} (node '${node}'): ${m}`, { node, op: op.name });
@@ -26,6 +26,18 @@ export function clothArrays(n, nt, holds, { reactions = false } = {}) {
     [36 * nt, 'edges'], [63 * nt, 'constraints'], [holds <= 64 ? 18 * holds * n : 0, `tethers (${holds} holds)`],
     ...(reactions ? [[6 * n, 'reactions']] : []),
   ];
+}
+
+// The work a cloth run does (geo/limits.js WORK_LIMITS.cloth), in point passes (src/solvers/cloth.js as it is): every
+// substep of every frame, each point (and once more for each obstacle box), three a triangle (the constraints along and
+// across its edges), each tie and each tether (with 64 holds or fewer, one from every point to every hold); every frame,
+// eight a point and a triangle (the air on each triangle, the rain and the water, the frame recorded); and once, eight a
+// triangle (its edges and constraints made), two a tether and every point for each tie (the nearest point found).
+// { units, product }
+export function clothWork(points, triangles, { steps, substeps, holds, ties, boxes }) {
+  const tethers = holds <= 64 ? holds * points : 0, pass = points * (1 + boxes) + 3 * triangles + ties + tethers;
+  return { units: steps * (substeps * pass + 8 * (points + triangles)) + 8 * triangles + 2 * tethers + ties * points,
+    product: `point passes (${steps} frames x (${substeps} substeps x (${points} points x (1 + ${boxes} boxes) + 3 x ${triangles} triangles + ${ties} ties + ${tethers} tethers) + 8 x (${points} points + ${triangles} triangles)) and ${ties} ties x ${points} points to find)` };
 }
 
 const cloth = {
@@ -66,7 +78,12 @@ const cloth = {
     let held = 0; for (const t of [src.points, src.verts, src.prims]) for (const a of t.map.values()) held += a.data.length;
     plannedFits(ctx.limits, { values: held + (src.points.has('v') ? 0 : 3 * n) + (src.points.has('water') ? 0 : n) + (nf ? nf * n * 3 + nf : 0) }, `cloth (${n} points${nf ? `, ${nf} frames of them` : ''})`);
     let holds = s.ties.length; if (pin) for (let i = 0; i < n; i++) if (pin[i] > 0) holds++;
+    // the work, before the solver is made (clothWork)
+    const work = clothWork(n, nt, { steps, substeps: s.substeps, holds, ties: s.ties.length, boxes: s.obstacles.length });
+    plannedWork(ctx.limits, 'cloth', work.units, { where: 'cloth', product: work.product, ask: 'Fewer seconds or frames per second, fewer substeps, a coarser mesh, or fewer ties or obstacles' });
     for (const [v, what] of clothArrays(n, nt, holds)) ctx.reserve(v, `the cloth solver's ${what} (${n} points, ${nt} triangles)`);
+    // (and a step's own arrays, made each frame: the air's push on every point, with rain the water's moves and catch)
+    ctx.reserve((s.rain ? 10 : 6) * n, `a cloth step's arrays (${n} points)`);
     if (nf) { ctx.reserve(nf * n * 3, `the frames (${nf} of ${n} points)`); ctx.reserve(nf * n * 3, 'the frames joined'); }
     const tris = ctx.alloc(Int32Array, tri.length, "the cloth's triangles' points");
     for (let k = 0; k < tri.length; k++) tris[k] = src.vertPoint[tri[k]];
@@ -74,7 +91,9 @@ const cloth = {
     const hf = groundGeo ? [...groundGeo.fields.values()].find(f => f.kind === 'height' && f.layers.has('height')) : null;
     if (groundGeo && !hf) ctx.fail('missing_layer', 'The ground input has no height field with a height layer.');
     const ground = hf ? (() => { const h = hf.layer('height'), [nx, nz] = hf.dims; return (x, z) => { const qx = (x - hf.origin[0]) / hf.dx - 0.5, qz = (z - hf.origin[2]) / hf.dx - 0.5, i = Math.floor(qx), k = Math.floor(qz), tx = qx - i, tz = qz - k; const at = (a, b) => h[Math.min(nz - 1, Math.max(0, k + b)) * nx + Math.min(nx - 1, Math.max(0, i + a))]; return (at(0, 0) * (1 - tx) + at(1, 0) * tx) * (1 - tz) + (at(0, 1) * (1 - tx) + at(1, 1) * tx) * tz; }; })() : null;
-    const sim = createCloth({ P, tris, density: s.density, pinned: pin ? Uint8Array.from(pin, x => x > 0 ? 1 : 0) : null, ties: s.ties.map(t => ({ point: nearest(t.at), anchor: t.anchor, length: t.length, strength: t.strength })),
+    const pinned = pin ? ctx.alloc(Uint8Array, pin.length, "the cloth's pinned points") : null;
+    if (pin) for (let i = 0; i < pin.length; i++) pinned[i] = pin[i] > 0 ? 1 : 0;
+    const sim = createCloth({ P, tris, density: s.density, pinned, ties: s.ties.map(t => ({ point: nearest(t.at), anchor: t.anchor, length: t.length, strength: t.strength })),
       stretch: s.stretch, bend: s.bend, damping: s.damping, drag: s.drag, ground, boxes: s.obstacles, thickness: s.thickness, rain: s.rain / 3600, capacity: s.capacity });
     const base = s.wind, gust = s.gust;
     const wind = (base[0] || base[1] || base[2]) ? (x, y, z, t) => { const f = 1 + gust * (Math.sin(t * 1.3 + x * 0.2) * 0.6 + Math.sin(t * 3.1 + z * 0.37) * 0.4); return [base[0] * f, base[1] * f, base[2] * f]; } : null;

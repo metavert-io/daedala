@@ -3,7 +3,7 @@
 import { Geometry } from '../geo/geometry.js';
 import { fail } from '../errors.js';
 import { trapGpuErrors } from '../host/gpu.js';
-import { nodeMemory, plannedFits } from '../geo/limits.js';
+import { nodeMemory, plannedFits, plannedWork } from '../geo/limits.js';
 import * as SH from './shapes.js';
 
 const vec = (v, n) => Array.isArray(v) && v.length === n && v.every(Number.isFinite);
@@ -57,6 +57,33 @@ const plannedEmissions = s => {
     return t + burst + active * Math.min(s.count, Math.ceil(e.rate / s.fps));
   }, 0);
 };
+// The emit dispatches the emitters make over a run, at most: a burst's particles (a poolful at most) in batches of
+// PARTICLES_BATCH (the solver's; the pool's size if smaller), and a rate's each frame it adds any (at most rate / fps of
+// the frames it is on), as many batches as it adds then
+const PARTICLES_BATCH = 4096;
+export const plannedDispatches = s => {
+  const frames = Math.round(s.seconds * s.fps), batch = Math.min(PARTICLES_BATCH, s.count);
+  return s.emitters.reduce((t, e) => {
+    const burst = e.burst > 0 && e.time <= s.seconds ? Math.ceil(Math.min(e.burst, s.count) / batch) : 0;
+    const active = e.rate > 0 ? Math.min(frames, Math.ceil(Math.max(0, Math.min(e.until, s.seconds) - e.time) * s.fps) + 1) : 0;
+    const calls = e.rate > 0 ? Math.min(active, Math.ceil(e.rate * active / s.fps)) : 0;
+    return t + burst + (calls > 0 ? calls * Math.ceil(Math.min(s.count, Math.ceil(e.rate / s.fps)) / batch) : calls);
+  }, 0);
+};
+// The work a particle run does (geo/limits.js WORK_LIMITS.particles), in particle passes: every particle of the pool, every
+// pass of every substep of every frame (one; four more for merging bubbles: their hash cleared, claimed, given, taken up),
+// each emitter looked at every frame (PARTICLES_VISIT passes' worth), each emit dispatch (as a pass over the floor), and
+// PARTICLES_AFTER passes' worth a particle for the read-back and the living particles gathered after it; a small pool
+// counts as PARTICLES_FLOOR particles (each substep's dispatch takes its time however few there are). { units, product }
+const PARTICLES_FLOOR = 1 << 17, PARTICLES_VISIT = 64, PARTICLES_AFTER = 256;
+export function particlesWork(s) {
+  const frames = Math.round(s.seconds * s.fps), passes = s.mode === 'bubble' && s.merge ? 5 : 1, pool = Math.max(s.count, PARTICLES_FLOOR);
+  const emitters = s.emitters.length, dispatches = plannedDispatches(s);
+  return {
+    units: frames * (s.substeps * passes * pool + emitters * PARTICLES_VISIT) + dispatches * PARTICLES_FLOOR + s.count * PARTICLES_AFTER,
+    product: `particle passes (${frames} frames x (${s.substeps} substeps x ${passes} passes x ${s.count} particles${s.count < PARTICLES_FLOOR ? `, counted as ${PARTICLES_FLOOR},` : ''} + ${emitters} emitters x ${PARTICLES_VISIT}), ${dispatches} emit dispatches x ${PARTICLES_FLOOR}, and ${s.count} particles x ${PARTICLES_AFTER} after the run)`,
+  };
+}
 
 const particles = {
   name: 'particles', version: 3, category: 'simulate',
@@ -97,6 +124,9 @@ const particles = {
     const hf = inputs.flatMap(fieldsOf).find(f => f.kind === 'height' && f.layers.has('height')) ?? null;
     const vol = inputs.flatMap(fieldsOf).find(f => f.kind === 'volume' && f.layers.has('sdf')) ?? null;
     if (inputs.length && !hf && !vol) fail('missing_layer', 'The inputs have no height field with a height layer (ground) and no volume with an sdf layer (solid).');
+    // (the work, before anything is made or the GPU is asked for: particlesWork)
+    const work = particlesWork(s);
+    plannedWork(ctx.limits, 'particles', work.units, { where: 'particles', product: work.product, ask: 'Fewer seconds or frames per second, fewer substeps, a smaller pool (count), or fewer emitters or lower rates' });
     // (the pool, read back whole at the end, and the output's points and attributes: held to the node's limits first)
     plannedFits(ctx.limits, { points: s.count, values: s.count * 12 }, `particles (a pool of ${s.count})`);
     // (and what the pool holds while it cooks, on the GPU, in the arrays three.js keeps and read back, and the living

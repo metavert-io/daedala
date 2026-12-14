@@ -90,6 +90,12 @@ export function runsProjectCode(c) {
   return false;
 }
 
+// The command line to run once the person said yes in the console's dialog (the request's confirm: true): one that trusts
+// gets --yes, the answer a command that trusts takes when it cannot ask (cli/consent.js: a job has no terminal, and an
+// in-process run's output is not one), and without which it writes nothing. Put right after the command's first word,
+// where no option can take it as its value.
+export const answered = (argv, c, confirm) => (c.needsConfirm && confirm === true && !argv.includes('--yes') ? [argv[0], '--yes', ...argv.slice(1)] : argv);
+
 // The plan for one command line: { ...classify, root, copy, via: 'in-process' | 'process' }
 export function plan(argv, { cwd } = {}) {
   const c = classify(argv);

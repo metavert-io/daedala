@@ -5,7 +5,7 @@
 // with particles on a grid in the wall's plane; the result is an atlas field (wet, dirt, rust, moss, and soot when a smoke
 // result with a deposit layer is given) that every point of the building addresses through wuv2.
 import { Field } from '../geo/geometry.js';
-import { plannedFits } from '../geo/limits.js';
+import { nodeMemory, plannedFits, plannedWork } from '../geo/limits.js';
 import { fbm3 } from '../rand.js';
 import { wallRivulets } from './weather-walls.js';
 
@@ -82,13 +82,19 @@ const weather = {
       for (const t of [src.points, src.verts, src.prims]) for (const a of t.map.values()) if (t !== src.points || a.name !== 'wuv2') held += a.data.length;
       plannedFits(ctx.limits, { values: held + 5 * pack.AW * pack.AH }, `weather (an atlas of ${pack.AW} x ${pack.AH} texels, five layers)`);
     }
-    // each wall's grid
+    // each wall's grid (its openings' flags made once the work is counted)
     const walls = frames.map((f, id) => {
       const res = f.lod >= 1 ? s.farRes : s.res, nu = Math.max(1, Math.ceil(f.L / res)), nv = Math.max(1, Math.ceil(f.H / res));
-      return { ...f, id, res, nu, nv, hole: new Uint8Array(nu * nv), wet: null, dirt: null, rust: null, edges: [] };
+      return { ...f, id, res, nu, nv, hole: null, wet: null, dirt: null, rust: null, edges: [] };
     });
+    // (the openings' texel ranges and the catching edges found, at most one a face: in plain arrays, counted first)
+    const mem = ctx.alloc ? ctx : nodeMemory(ctx.limits, 'weather');
+    mem.reserve(24 * src.primCount, "the openings and catching edges (plain arrays, at most one a face)");
     const toWall = (w, i) => { const x = P[i * 3] - w.o[0], y = P[i * 3 + 1] - w.o[1], z = P[i * 3 + 2] - w.o[2]; return [x * w.T[0] + z * w.T[2], y, x * w.N[0] + z * w.N[2]]; };
-    // what each face is to its wall: an opening (recessed, facing out) or a catching edge (a top that sticks out)
+    // what each face is to its wall: an opening (recessed, facing out) or a catching edge (a top that sticks out); the
+    // openings' texels are marked once they and the rivulets are counted
+    const openings = [];
+    let opened = 0;
     for (let p = 0; p < src.primCount; p++) {
       const a = src.primStart[p], b = src.primStart[p + 1], i0 = src.vertPoint[a], id = wallOf[i0];
       if (id < 0 || id >= walls.length) continue;
@@ -98,12 +104,33 @@ const weather = {
       const wmin = Math.min(...c.map(q => q[2])), wmax = Math.max(...c.map(q => q[2]));
       const facing = n[0] * w.N[0] + n[2] * w.N[2];
       if (facing > 0.9 && wmin < -0.02) {
-        for (let iv = Math.max(0, Math.floor(vmin / w.res)); iv < Math.min(w.nv, Math.ceil(vmax / w.res)); iv++)
-          for (let iu = Math.max(0, Math.floor(umin / w.res)); iu < Math.min(w.nu, Math.ceil(umax / w.res)); iu++) w.hole[iv * w.nu + iu] = 1;
+        const v0 = Math.max(0, Math.floor(vmin / w.res)), v1 = Math.min(w.nv, Math.ceil(vmax / w.res)), u0 = Math.max(0, Math.floor(umin / w.res)), u1 = Math.min(w.nu, Math.ceil(umax / w.res));
+        if (v1 > v0 && u1 > u0) { openings.push(w, v0, v1, u0, u1); opened += (v1 - v0) * (u1 - u0); }
       } else if (n[1] > 0.9 && umax - umin > 0.05) {
         const sticksOut = wmax > 0.02, catchW = sticksOut ? wmax - Math.max(0, wmin) : 0.25;
         w.edges.push({ u0: umin, u1: umax, v: vmin, catch: catchW, rust: mat[i0] === UNIT, short: umax - umin < 2.5 });
       }
+    }
+    // the work, before any of it is done: the openings' texels, and the most steps the rivulets can take: from every drip
+    // point an edge can have (a short edge three, a long one one every shortest spacing), the most particles (drops x 1.4),
+    // each running down at most every row from its edge to the foot of the wall
+    {
+      const most = Math.max(1, Math.round(s.drops * 1.4)), least = Math.min(s.spacing[0], s.spacing[1]);
+      let steps = 0;
+      for (const w of walls) for (const e of w.edges) steps += (e.short ? 3 : Math.floor((e.u1 - e.u0) / least) + 1) * most * (e.v > 0 ? Math.ceil(e.v / w.res) : 0);
+      plannedWork(ctx.limits, 'weather', opened + steps, { where: 'weather', product: `rivulet steps (${opened} texels of openings, and at most ${steps} steps of drops down the walls below ${walls.reduce((t, w) => t + w.edges.length, 0)} catching edges at ${most} drops a drip point)`, ask: 'Fewer drops, a wider spacing, or a coarser res' });
+    }
+    // what the walls hold while the rivulets run, before any of it is made: the openings' flags (a byte a texel), the wet,
+    // dirt and rust each wall's rivulets lay down (weather-walls.js: three numbers a texel), and the copies of the walls'
+    // openings and edges each worker thread is sent (at most eight, whether or not they run: whether a node fits never
+    // depends on the machine)
+    let texels = 0, edges = 0; for (const w of walls) { texels += w.nu * w.nv; edges += w.edges.length; }
+    for (const w of walls) w.hole = mem.alloc(Uint8Array, w.nu * w.nv, `wall ${w.id}'s openings (${w.nu} x ${w.nv} texels)`);
+    mem.reserve(3 * texels, "the rivulets' wet, dirt and rust (three numbers a texel of every wall)");
+    mem.reserve(8 * (texels / 4 + 16 * edges + 8 * walls.length), "the walls' openings and edges sent to each worker thread (eight at most)");
+    for (let q = 0; q < openings.length; q += 5) {
+      const w = openings[q], [v0, v1, u0, u1] = openings.slice(q + 1, q + 5);
+      for (let iv = v0; iv < v1; iv++) for (let iu = u0; iu < u1; iu++) w.hole[iv * w.nu + iu] = 1;
     }
     // the rivulets, wall by wall: each wall has its own random stream, so walls can run on worker threads and come out the
     // same whichever thread runs them
@@ -123,6 +150,8 @@ const weather = {
     if (smoke && !vol) ctx.fail('missing_layer', "The second input has no volume field with a 'deposit' layer.", { hint: "Run smoke with deposit: true." });
     const depAt = vol ? (() => { const d = vol.layer('deposit'), [nx, ny, nz] = vol.dims; return (px, py, pz) => { const i = Math.floor((px - vol.origin[0]) / vol.dx), j = Math.floor((py - vol.origin[1]) / vol.dx), kk = Math.floor((pz - vol.origin[2]) / vol.dx); return i < 0 || j < 0 || kk < 0 || i >= nx || j >= ny || kk >= nz ? 0 : d[(kk * ny + j) * nx + i]; }; })() : null;
     let maxDep = 0;
+    // (each wall's texels with water on them, sorted for its scale: a plain list and its copy, the largest wall's once)
+    mem.reserve(3 * walls.reduce((m, w) => Math.max(m, w.nu * w.nv), 0), "a wall's wet texels sorted (the largest wall's)");
     for (const w of walls) {
       // a scale per wall from its own drips, so the busiest paths come out near 1
       const p98 = a => { const nz = Float32Array.from(a.filter(x => x > 0)).sort(); return nz.length ? nz[Math.floor(nz.length * 0.98)] : 1; };
@@ -141,7 +170,7 @@ const weather = {
     // per wall: mean wet and dirt, the most rust and soot (for checks)
     const byWall = walls.map(w => { let wet = 0, dirt = 0, rust = 0, soot = 0; for (let iv = 0; iv < w.nv; iv++) for (let iu = 0; iu < w.nu; iu++) { const t = (w.ay + iv) * AW + (w.ax + iu); wet += L.wet[t]; dirt += L.dirt[t]; rust = Math.max(rust, L.rust[t]); soot = Math.max(soot, L.soot[t]); } const n = w.nu * w.nv; return { wet: wet / n, dirt: dirt / n, rust, soot }; });
     // every point's place in the atlas: its position projected onto its wall
-    const out = src.clone(), wuv2 = new Float32Array(src.pointCount * 2).fill(-1);
+    const out = src.clone(), wuv2 = mem.alloc(Float32Array, src.pointCount * 2, "the points' places in the atlas").fill(-1);
     for (let i = 0; i < src.pointCount; i++) {
       const id = wallOf[i]; if (id < 0 || id >= walls.length) continue;
       const w = walls[id], [u, v] = toWall(w, i);

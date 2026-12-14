@@ -6,7 +6,7 @@ import { isotropic, marchingTets } from '../geo/remesh.js';
 import { nearestTo, hausdorff } from '../geo/nearest.js';
 import { smoothMesh } from '../geo/trimesh.js';
 import { cornerNormals } from '../geo/bevel.js';
-import { GEO_LIMITS, plannedFits } from '../geo/limits.js';
+import { GEO_LIMITS, nodeMemory, plannedFits, plannedWork } from '../geo/limits.js';
 import sdfOps from './sdf.js';
 
 const sdfOp = sdfOps.find(o => o.name === 'sdf');
@@ -37,8 +37,10 @@ const remesh = {
     const t0 = performance.now();
     const E = meshEdges(src), { tri } = polyTriangles(src, E);
     if (!tri.length) ctx.fail('bad_input', 'remesh needs closed polygons.');
-    const P0 = Float64Array.from(src.P), T0 = Int32Array.from(tri, v => src.vertPoint[v]);
-    const limits = ctx.limits ?? GEO_LIMITS;
+    const limits = ctx.limits ?? GEO_LIMITS, mem = ctx.alloc ? ctx : nodeMemory(ctx.limits, 'remesh');
+    // (the input's points and triangles, copied through the node's account)
+    const P0 = mem.alloc(Float64Array, src.P.length, "the input's points"), T0 = mem.alloc(Int32Array, tri.length, "the input's triangles");
+    P0.set(src.P); for (let k = 0; k < tri.length; k++) T0[k] = src.vertPoint[tri[k]];
     // the triangles even edges of L make of this surface, held to the node's limits before the passes start: each about an
     // equilateral triangle of side L, 0.43 L^2 of the area (and half as many points, three corners each with a normal); the
     // passes themselves stop at the limits (isotropic)
@@ -46,10 +48,27 @@ const remesh = {
       const tris = Math.ceil(surfaceArea(P, T) / (Math.sqrt(3) / 4 * L * L));
       if (tris > 0) plannedFits(limits, { points: tris / 2, prims: tris, vertices: 3 * tris, values: 3 * tris / 2 + 9 * tris }, `remesh (about ${tris} triangles at edges of ${+L.toPrecision(4)} m)`);
     };
+    // the work, before any of it is done (WORK_LIMITS.remesh): each pass over the larger of the mesh and what it becomes,
+    // four more for what is set up and made of it, eight for each triangle the splits add, one for the distance measured;
+    // and a sixteenth for each point of each smoothing pass (voxel)
+    const work = (P, T, L, smoothing) => {
+      const n = T.length / 3, est = s.iterations > 0 ? Math.ceil(surfaceArea(P, T) / (Math.sqrt(3) / 4 * L * L)) : n, tris = est > 0 ? est : 0, most = Math.max(n, tris);
+      plannedWork(limits, 'remesh', (s.iterations + 4 + (s.measure ? 1 : 0)) * most + 8 * Math.max(0, tris - n) + smoothing / 16, { where: 'remesh', product: `triangle passes (${s.iterations} passes over about ${most} triangles${smoothing ? `, ${s.smooth} smoothing passes over ${smoothing / s.smooth} points` : ''})`, ask: 'A longer edgeLength, fewer iterations or smoothing passes, or a larger voxel' });
+      return most;
+    };
+    // what the passes hold (geo/remesh.js isotropic), counted before they start, for each triangle of the larger of the mesh
+    // and what it becomes (half a point each): its points and triangles as they grow (by doubling) with the points' flags,
+    // each point's list of triangles (plain arrays), a pass's hash and list of edges, the relaxation's arrays; and, for each
+    // of the input's triangles, its copy and the nearest-point tree that puts points back on it (kept; the tree's building
+    // and the feature lines' smaller tree are made and dropped inside the passes, not counted)
+    const holds = (most, n) => {
+      for (const [v, what] of [[13 * most, 'the points and triangles as they grow'], [14 * most, "each point's triangles (plain arrays)"], [24 * most, "a pass's hash of edges"], [6 * most, "a pass's edges (plain arrays)"], [13 * most, "the relaxation's arrays"], [12 * n, "the input's copy for its nearest-point tree"], [11 * n, "the input's nearest-point tree"]]) mem.reserve(v, `remesh's passes (about ${most} triangles): ${what}`);
+    };
     let res, L, voxel = null;
     if (s.mode === 'isotropic') {
       L = s.edgeLength > 0 ? s.edgeLength : meanEdge(P0, T0);
       if (s.iterations > 0) planned(P0, T0, L);
+      holds(work(P0, T0, L, 0), T0.length / 3);
       res = isotropic(P0, T0, { L, iterations: s.iterations, featureAngle: s.featureAngle, limits });
     } else {
       let mn = [Infinity, Infinity, Infinity], mx = [-Infinity, -Infinity, -Infinity];
@@ -57,16 +76,22 @@ const remesh = {
       const dx = s.voxel > 0 ? s.voxel : Math.max(mx[0] - mn[0], mx[1] - mn[1], mx[2] - mn[2]) / 96;
       const pad = 3 * dx + Math.max(0, s.offset);
       // each separate piece measured on its own and the least distance kept, so overlapping pieces make their union (ray
-      // parity over one mesh would take a point inside two pieces for outside)
-      const pieces = components(src);
-      const vol = sdfOp.cook(ctx, pieces.length <= 32 ? pieces : [src], { dx, box: [mn.map(v => v - pad), mx.map(v => v + pad)], padding: -1, band: 2, sweeps: 1, sign: 'parity', normalsBand: -1, resample: 0.5, name: 'sdf' });
+      // parity over one mesh would take a point inside two pieces for outside); more than 32 pieces, the mesh as one
+      const pieces = components(src, mem, 32);
+      const vol = sdfOp.cook(ctx, pieces, { dx, box: [mn.map(v => v - pad), mx.map(v => v + pad)], padding: -1, band: 2, sweeps: 1, sign: 'parity', normalsBand: -1, resample: 0.5, name: 'sdf' });
       const mt = marchingTets(vol.fields.get('sdf'), 'sdf', s.offset, limits);
       if (!mt.T.length) ctx.fail('empty_surface', 'The volume has no surface (nothing inside, or the offset shrank it away).', { hint: 'Check the input is closed, or use a smaller negative offset.' });
+      L = s.edgeLength > 0 ? s.edgeLength : dx;
+      const most = work(mt.P, mt.T, L, s.smooth * mt.P.length / 3);
+      // (the raw surface's points and triangles in plain arrays for the smoothing, with its neighbour lists and its copy of
+      // the points, counted before they are made; then the smoothed points through the node's account)
+      for (const [v, what] of [[2 * mt.P.length, 'points (plain arrays)'], [2 * mt.T.length, 'triangles (plain arrays)'], [2 * mt.P.length, "points' copy"], [7 * mt.P.length / 3 + 1, "points' neighbour lists"]]) mem.reserve(v, `the raw surface's smoothing: its ${what}`);
       const Pm = Array.from(mt.P);
       smoothMesh(Pm, Array.from(mt.T), s.smooth, 0.5);
-      L = s.edgeLength > 0 ? s.edgeLength : dx;
       if (s.iterations > 0) planned(Pm, mt.T, L);
-      res = s.iterations > 0 ? isotropic(Float64Array.from(Pm), mt.T, { L, iterations: s.iterations, featureAngle: 180, limits }) : { P: Float64Array.from(Pm), T: mt.T, features: new Int32Array(0), stats: {} };
+      const Ps = mem.alloc(Float64Array, Pm.length, "the smoothed surface's points"); Ps.set(Pm);
+      if (s.iterations > 0) holds(most, mt.T.length / 3);
+      res = s.iterations > 0 ? isotropic(Ps, mt.T, { L, iterations: s.iterations, featureAngle: 180, limits }) : { P: Ps, T: mt.T, features: new Int32Array(0), stats: {} };
       voxel = { size: dx, cells: vol.fields.get('sdf').dims, rawTriangles: mt.T.length / 3 };
     }
     // the geometry, with float point attributes from the input's nearest point: its points' P and every carried attribute's
@@ -96,17 +121,41 @@ const remesh = {
   },
 };
 
-// the connected pieces of a mesh (points shared by polygons), each as its own geometry
-function components(g) {
-  const n = g.pointCount, parent = Int32Array.from({ length: n }, (_, i) => i);
+// The connected pieces of a mesh (points shared by polygons), each as its own geometry of its own points, copied through
+// the node's account (mem); the mesh as it is (nothing copied) when it is one piece or more than `most`: the pieces are
+// counted only until there are more than most, before any is made.
+function components(g, mem, most) {
+  const n = g.pointCount, parent = mem.alloc(Int32Array, n, "the pieces' union-find");
+  for (let i = 0; i < n; i++) parent[i] = i;
   const find = i => { while (parent[i] !== i) { parent[i] = parent[parent[i]]; i = parent[i]; } return i; };
   for (let p = 0; p < g.primCount; p++) for (let v = g.primStart[p] + 1; v < g.primStart[p + 1]; v++) { const a = find(g.vertPoint[v - 1]), b = find(g.vertPoint[v]); if (a !== b) parent[a] = b; }
+  // (each piece's closed polygons, at most the input's: in plain arrays, counted first)
+  mem.reserve(2 * g.primCount, "the pieces' polygon lists (plain arrays)");
   const byRoot = new Map();
-  for (let p = 0; p < g.primCount; p++) { if (!g.primClosed[p]) continue; const r = find(g.vertPoint[g.primStart[p]]); if (!byRoot.has(r)) byRoot.set(r, []); byRoot.get(r).push(p); }
+  for (let p = 0; p < g.primCount; p++) {
+    if (!g.primClosed[p]) continue;
+    const r = find(g.vertPoint[g.primStart[p]]);
+    let l = byRoot.get(r);
+    if (!l) { if (byRoot.size >= most) return [g]; byRoot.set(r, l = []); }
+    l.push(p);
+  }
   if (byRoot.size <= 1) return [g];
+  // (the pieces' polygons and their topology, at most the input's corners and polygons, and the lists of their points, at
+  // most the input's points: counted before any is made; each piece's points through mem as it is made)
+  let corners = 0, kept = 0;
+  for (const prims of byRoot.values()) for (const p of prims) { corners += g.primStart[p + 1] - g.primStart[p]; kept++; }
+  for (const [v, what] of [[2 * corners, 'polygons (plain arrays)'], [corners + 1.25 * kept + byRoot.size, 'topology'], [2 * n, 'lists of points (plain arrays)']]) mem.reserve(v, `the pieces' ${what}`);
+  const at = mem.alloc(Int32Array, n, "a piece's point numbers").fill(-1), P = g.P;
   return [...byRoot.values()].map(prims => {
-    const polys = prims.map(p => Array.from(g.vertPoint.subarray(g.primStart[p], g.primStart[p + 1])));
-    return Geometry.fromPositions(g.P.slice()).setPolys(polys);
+    const used = [];
+    const polys = prims.map(p => {
+      const poly = [];
+      for (let v = g.primStart[p]; v < g.primStart[p + 1]; v++) { const q = g.vertPoint[v]; if (at[q] < 0) { at[q] = used.length; used.push(q); } poly.push(at[q]); }
+      return poly;
+    });
+    const Pk = mem.alloc(Float32Array, used.length * 3, "a piece's points");
+    used.forEach((q, k) => { Pk[k * 3] = P[q * 3]; Pk[k * 3 + 1] = P[q * 3 + 1]; Pk[k * 3 + 2] = P[q * 3 + 2]; at[q] = -1; });
+    return Geometry.fromPositions(Pk).setPolys(polys);
   });
 }
 

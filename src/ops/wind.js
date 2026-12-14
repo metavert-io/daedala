@@ -6,7 +6,8 @@ import { pickField } from './code.js';
 import { meshQuery } from '../geo/query.js';
 import { trapGpuErrors } from '../host/gpu.js';
 import { heightSampler, shelterSx, subgridShape } from '../solvers/wind.js';
-import { plannedFits } from '../geo/limits.js';
+import { plannedFits, plannedWork, workCounter } from '../geo/limits.js';
+import { meshTriangles, meshTreeWords } from './obstacles.js';
 
 // the most cells the wind's box (what it solves, at dx across and dy up) and its volume (what it writes, at dx every way)
 // may have: some 400 MB of the box's velocity read back, and as much again for the volume's four layers
@@ -30,14 +31,29 @@ export function windSolverBuffers(NX, NY, NZ, solid, { readback = true } = {}) {
   ];
 }
 
-// cells of the wind's box inside the obstacles (closed meshes, an sdf volume), with their own vertical spacing
-async function meshSolids(ctx, obstacles, dims, org, dx, dy) {
+// The wind's work besides its solve (geo/limits.js WORK_LIMITS): the lee's scan on the GPU, every column looking upwind in
+// steps of half a cell out to reach (the solver's shelter pass); and Winstral's Sx on the field's own cells, each looking
+// upwind a cell at a time out to shelterReach. { lee, shelter }: [units, steps each]
+export function windScans(cols, cells, { dx, reach, hdx, shelterReach }) {
+  const leeSteps = Math.max(4, Math.ceil(reach / (dx * 0.5))), shelterSteps = Math.max(1, Math.ceil(shelterReach / hdx));
+  return { lee: [cols * leeSteps, leeSteps], shelter: [cells * shelterSteps, shelterSteps] };
+}
+
+// cells of the wind's box inside the obstacles (closed meshes, an sdf volume), with their own vertical spacing: { solid,
+// count }. ctx: the node's account (alloc, reserve); work: its rays, counted as obstacles.js counts them (one up from a
+// cell, one more for each crossing, one for each triangle of the meshes' tree), before each is cast
+export async function meshSolids(ctx, obstacles, dims, org, dx, dy, work) {
   const [NX, NY, NZ] = dims, solid = ctx.alloc(Float32Array, NX * NY * NZ, "the wind's obstacle cells");
   if (!obstacles) return { solid, count: 0 };
   const vf = [...obstacles.fields.values()].find(f => f.kind === 'volume' && f.layers.has('sdf'));
   const sd = vf ? (await import('../solvers/sdf.js')).createSdf({ data: vf.layer('sdf'), dims: vf.dims, origin: vf.origin, dx: vf.dx }) : null;
+  if (obstacles.primCount) { const nt = meshTriangles(obstacles); work.add(nt); ctx.reserve(meshTreeWords(nt), `the obstacles' ray tree (${nt} triangles)`); }
   const meshes = obstacles.primCount ? meshQuery(obstacles) : null;
-  const inside = (x, y, z) => { let n = 0, oy = y; for (let t = 0; t < 64; t++) { const h = meshes.intersect(x, oy, z, 0, 1e3, 0); if (!h) break; n++; oy = h.y + 1e-5; } return n % 2 === 1; };
+  // (the ray up from a cell must reach past the meshes' top, as in obstacles.js: 1 km, doubled until it passes their highest
+  // point from the box's floor; obstacles within 1 km of the floor keep 1 km exactly)
+  let up = 1e3;
+  if (meshes) { const P = obstacles.P; let top = -Infinity; for (let i = 1; i < P.length; i += 3) if (P[i] > top) top = P[i]; while (up <= top - org[1] + dy && up < 1e300) up *= 2; }
+  const inside = (x, y, z) => { let n = 0, oy = y; for (let t = 0; t < 64; t++) { work.add(1); const h = meshes.intersect(x, oy, z, 0, up, 0); if (!h) break; n++; oy = h.y + 1e-5; } return n % 2 === 1; };
   let count = 0;
   for (let k = 0; k < NZ; k++) for (let j = 0; j < NY; j++) for (let i = 0; i < NX; i++) {
     const x = org[0] + (i + 0.5) * dx, y = org[1] + (j + 0.5) * dy, z = org[2] + (k + 0.5) * dx, id = i + NX * (j + NY * k);
@@ -104,6 +120,11 @@ const windOp = {
     for (const [v, what] of windSolverBuffers(NX, NY, NZ, !!obstacles)) ctx.reserve(v, `the wind solver's ${what} (a box of ${NX} x ${NY} x ${NZ} cells)`);
     ctx.reserve(hx * hz, "the wind's shelter layer");
     if (s.subgrid > 0) { ctx.reserve(hx * hz, "the terrain's small-scale curvature"); ctx.reserve(hx * hz, "the terrain's small-scale slope"); }
+    // and the scans whatever the box: the lee's on the GPU, every column upwind to reach in half cells, and the shelter's on
+    // the field's cells, upwind to shelterReach a cell at a time (windScans), before anything is made or the GPU is asked for
+    const scan = windScans(NX * NZ, hx * hz, { dx, reach: s.reach, hdx, shelterReach: s.shelterReach });
+    plannedWork(ctx.limits, 'windLee', scan.lee[0], { where: 'wind', product: `steps of its lee's scan (${NX * NZ} columns x ${scan.lee[1]} steps of half a cell out to ${s.reach} m)`, ask: 'A shorter reach, or a larger dx' });
+    plannedWork(ctx.limits, 'windShelter', scan.shelter[0], { where: 'wind', product: `samples of its shelter (${hx * hz} cells x ${scan.shelter[1]} cells upwind out to ${s.shelterReach} m)`, ask: 'A shorter shelterReach, or a coarser field' });
     const org = [ho[0] + W / 2 - NX * dx / 2, bottom, ho[2] + D / 2 - NZ * dx / 2];
     // the ground per column: the mean of the field over the column's square (3 x 3 samples)
     const at = heightSampler(h, hx, hz, hdx, ho[0], ho[2]), ground = ctx.alloc(Float32Array, NX * NZ, "the wind's ground");
@@ -111,7 +132,8 @@ const windOp = {
       let m = 0; for (let a = 0; a < 3; a++) for (let b = 0; b < 3; b++) m += at(org[0] + (i + (a + 0.5) / 3) * dx, org[2] + (k + (b + 0.5) / 3) * dx);
       ground[k * NX + i] = m / 9;
     }
-    const { solid, count: meshCells } = await meshSolids(ctx, obstacles, [NX, NY, NZ], org, dx, dy);
+    const rays = workCounter(ctx.limits, 'obstacleRays', { where: 'wind', product: "rays cast through its obstacles (one up from each cell, one more for each crossing, and one for each triangle of their tree)", ask: 'A larger dx and dy, or obstacles with fewer triangles' });
+    const { solid, count: meshCells } = await meshSolids(ctx, obstacles, [NX, NY, NZ], org, dx, dy, rays);
     const gpu = await ctx.gpu();
     const { createWind } = await import('../solvers/wind.js');
     const t0 = performance.now();

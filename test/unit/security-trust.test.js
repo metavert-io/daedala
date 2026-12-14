@@ -1,5 +1,6 @@
 // Project trust (audit finding 1): a project someone else made runs nothing here until this user trusts it, not even
-// through "read-only" commands; projects the user makes or adds by hand are trusted; a change to what a project runs
+// through "read-only" commands; projects the user makes are trusted (once they said yes: round 15), projects added by hand
+// only registered; a change to what a project runs
 // needs trusting again; Daedala's own examples are trusted; the registry an older version wrote is trusted once.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
@@ -60,25 +61,26 @@ test("a project from elsewhere runs nothing until trusted: not find, describe, d
   assert.ok(s.ran().includes('scene'));
 });
 
-test('made here or added by hand: trusted; found by discover, or added with --no-trust: not', async () => {
+test('made here: trusted; added by hand (with or without --no-trust) or found by discover: not', async () => {
   fresh();
   const base = tempDir(), made = join(base, 'made');
-  assert.equal((await capture(['init', made])).code, 0);
+  assert.equal((await capture(['init', made, '--yes'])).code, 0);
   assert.equal(projectTrust(made).state, 'trusted');
   const added = stranger(join(base, 'added')).dir, plain = stranger(join(base, 'plain')).dir, found = stranger(join(base, 'found', 'x')).dir;
-  assert.equal((await capture(['project', 'add', added])).result.results[0].trust.trusted, true);
+  // (round 15: adding registers and trusts nothing; `project trust` shows what it runs and asks)
+  assert.equal((await capture(['project', 'add', added])).result.results[0].trust.trusted, false);
   assert.equal((await capture(['project', 'add', '--no-trust', plain])).result.results[0].trust.trusted, false);
   const d = (await capture(['project', 'discover', join(base, 'found'), '--add'])).result;
   assert.deepEqual(d.added.map(p => p.dir), [found]);
   assert.equal(projectTrust(found).state, 'untrusted');
   const listed = Object.fromEntries((await capture(['project', 'list'])).result.projects.map(p => [p.dir, p.trust]));
-  assert.equal(listed[added], 'trusted'); assert.equal(listed[plain], 'untrusted'); assert.equal(listed[found], 'untrusted');
+  assert.equal(listed[added], 'untrusted'); assert.equal(listed[plain], 'untrusted'); assert.equal(listed[found], 'untrusted');
 });
 
 test('a change to what a project runs (a bake, a command, a plugin folder) needs trusting again; editing a scene does not', async () => {
   fresh();
   const dir = join(tempDir(), 'p');
-  await capture(['init', dir]);
+  await capture(['init', dir, '--yes']);
   // a scene edit: still trusted (the fingerprint is what runs, not the code of scenes)
   writeFileSync(join(dir, 'scenes', 'start.ts'), readFileSync(join(dir, 'scenes', 'start.ts'), 'utf8') + '\n// edited\n');
   assert.equal(projectTrust(dir).state, 'trusted');
@@ -98,7 +100,7 @@ test('a change to what a project runs (a bake, a command, a plugin folder) needs
   // plugin new in a trusted project keeps it trusted (the person made the plugin here)
   await capture(['project', 'trust', dir, '--yes']);
   const prev = process.cwd(); process.chdir(dir);
-  try { assert.equal((await capture(['plugin', 'new', 'more'])).code, 0); } finally { process.chdir(prev); }
+  try { assert.equal((await capture(['plugin', 'new', 'more', '--yes'])).code, 0); } finally { process.chdir(prev); }
   assert.equal(projectTrust(dir).state, 'trusted');
   // and the plugin's own folder (a root of its own) is covered by its project's trust
   assert.equal(projectTrust(join(dir, 'plugins', 'more')).trusted, true);

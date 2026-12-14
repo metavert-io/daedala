@@ -3,7 +3,7 @@ import { Geometry, Field } from '../geo/geometry.js';
 import { fail } from '../errors.js';
 import { trapGpuErrors } from '../host/gpu.js';
 import { codeHelpers } from './code.js';
-import { plannedFits } from '../geo/limits.js';
+import { plannedFits, plannedWork } from '../geo/limits.js';
 
 const PRESET_NAMES = ['maze', 'coral', 'spots', 'mitosis', 'worms', 'holes', 'waves'];
 // the largest seed spot (texels, or mesh edges), and the most cells the seeds may visit in all: each spot is painted cell by
@@ -20,6 +20,18 @@ function patternBuffers(N, E) {
     ...(E === null ? [] : [[N + 1, "neighbours' offsets"], [N + 1, "neighbours' offsets' copy"], [E, 'neighbours'], [E, "neighbours' copy"], [E, 'weights'], [E, "weights' copy"]]),
     [2 * N, 'cells read back'], [N, 'u read back'], [N, 'v read back'],
   ];
+}
+// The work a pattern run does on the GPU (geo/limits.js WORK_LIMITS.pattern), in cell steps: every cell (a texel; on a mesh a
+// point and each of its neighbours, which its step reads one by one), every step (they run in pairs: an odd count one more),
+// and PATTERN_AFTER steps' worth for the start and the read-back; a small texture or mesh counts as PATTERN_FLOOR cells
+// (each step's dispatch takes its time whatever the size), and a mesh as at least PATTERN_DEGREE cells for each neighbour
+// of its busiest point (one thread reads them one after another, and a step lasts as long as it does). cells: N, or N +
+// neighbours on a mesh; most: the busiest point's neighbours (0 on a texture). { units, product }
+const PATTERN_FLOOR = 1 << 16, PATTERN_AFTER = 64, PATTERN_DEGREE = 2048;
+export function patternWork(cells, steps, most = 0) {
+  const run = steps + steps % 2, per = Math.max(cells, PATTERN_FLOOR, most * PATTERN_DEGREE);
+  const why = per === cells ? '' : per === PATTERN_FLOOR ? `, counted as ${PATTERN_FLOOR},` : `, counted as ${PATTERN_DEGREE} for each of the ${most} neighbours of its busiest point,`;
+  return { units: per * (run + PATTERN_AFTER), product: `cell steps (${cells} cells${why} x (${run} steps + ${PATTERN_AFTER}))` };
 }
 const pattern = {
   name: 'pattern', version: 1, category: 'fields',
@@ -58,6 +70,11 @@ const pattern = {
       P = mesh.P; const polys = []; for (let p = 0; p < mesh.primCount; p++) { const a = mesh.primStart[p], b = mesh.primStart[p + 1]; const poly = []; for (let v = a; v < b; v++) poly.push(mesh.vertPoint[v]); polys.push(poly); }
       topo = meshNeighbours(P, polys); N = topo.count;
     } else N = W * W;
+    // the work, before the start is made or the GPU is asked for (patternWork: on a mesh each point and its neighbours, and
+    // the busiest point's)
+    let most = 0; if (mesh) for (let i = 0; i < N; i++) most = Math.max(most, topo.offsets[i + 1] - topo.offsets[i]);
+    const pw = patternWork(mesh ? N + topo.neighbours.length : N, s.steps, most);
+    plannedWork(ctx.limits, 'pattern', pw.units, { where: 'pattern', product: pw.product, ask: mesh ? 'Fewer steps, or a coarser mesh' : 'Fewer steps, or a smaller res' });
     // (the cells the seed spots visit: a texture's square round each, a mesh's every point for each)
     const work = s.seeds * (mesh ? N : (2 * Math.ceil(s.seedSize) + 2) ** 2);
     if (!(work <= PATTERN_SEED_WORK)) ctx.fail('setting_range', `${s.seeds} seed spots would visit ${work} cells, more than ${PATTERN_SEED_WORK}.`, { hint: mesh ? 'Fewer seeds on a mesh this size.' : 'Fewer seeds, or a smaller seedSize.' });

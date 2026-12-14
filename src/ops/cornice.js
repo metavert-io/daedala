@@ -24,7 +24,13 @@ import { pickField } from './code.js';
 import { marchingTets } from '../geo/remesh.js';
 import { heightSampler } from '../solvers/wind.js';
 import { rng, fbm3 } from '../rand.js';
-import { GEO_LIMITS, overLimit, plannedFits } from '../geo/limits.js';
+import { GEO_LIMITS, overLimit, plannedFits, workCounter } from '../geo/limits.js';
+
+// A cornice's work in cell steps (one cell looked at, a nanosecond or two), part by part: a cell of a section in a storm,
+// beyond the cells it looks up and back at (the edge's scan, the creep's support and the dilations' own); the rock's profile
+// sampled once; a section's signed distance, a cell; and a crest's volume, a voxel (its noise and two sections sampled, and
+// its marching). (WORK_LIMITS.cornice)
+export const CORNICE_WORK = { cell: 10, profile: 16, sdf: 90, voxel: 512 };
 
 // ---- crests: cells that are a local high along the wind with a steep fall on the lee, chained across the wind
 export function findCrests(h, nx, nz, dx, ox, oz, toward, { minSlope = 35, minLength = 20, lee = 12 } = {}) {
@@ -213,6 +219,26 @@ const cornice = {
     const volume = len => [Math.max(2, Math.ceil((len + 2) / s.voxel) + 1), Math.ceil((sec.u1 - sec.u0) / s.voxel) + 1, Math.ceil((sec.v1 - sec.v0) / s.voxel) + 1];
     if (lines.length) plannedFits(ctx.limits, { values: (2 * nStations + 6) * secCells }, `cornice (${nStations} sections of ${secCells} cells)`);
     lens.forEach((len, ci) => { const [NS, NU, NV] = volume(len); plannedFits(ctx.limits, { values: NS * NU * NV }, `cornice (crest ${ci}: ${NS} x ${NV} x ${NU} voxels)`); });
+    // per storm: out by extend, up by thick (a lip about 0.55 of its reach thick at the root), sag by the temperature
+    const perStorm = scale => ({ extend: scale * s.overhang / s.layers, thick: scale * 1.1 * s.overhang / s.layers, creep: 0.05 * Math.exp((s.temperature + 8) / 6) / s.layers * 4 / Math.max(1, s.overhang) });
+    // the work (CORNICE_WORK), on one count, each part before it is done: first all but the stations' growth (the stations
+    // placed along each crest; the ten growths that calibrate the strongest section on the mean crest; each station's signed
+    // distance; each crest's volume, voxel by voxel), then, once the calibration has found how strong the strongest is, the
+    // stations' growth. A growth: storm by storm over its section's cells, each empty cell looking up and back as far as a
+    // storm's snow can reach it (by the strongest wind near the edge), the creep's moves (a column's snow down a cell, the
+    // most it can sag at the far end) and the rock's profile sampled (the mean crest's at every station)
+    const NU = Math.round((sec.u1 - sec.u0) / s.cell), NV = Math.round((sec.v1 - sec.v0) / s.cell), W = CORNICE_WORK;
+    const growth = (scale, prof) => {
+      const st = perStorm(scale), up = Math.min(NV, Math.round(st.thick * 1.61 / s.cell)), back = Math.min(NU, Math.round(st.extend * 1.61 / s.cell));
+      const moves = Math.max(0, NU - Math.round(-sec.u0 / s.cell)) * (s.layers * st.creep * sec.u1 ** 2 / s.cell + 1) * NV;
+      return s.layers * (secCells * (W.cell + up + back) + NU * prof) + moves + secCells + NU * (3 * prof + Math.round(1 / s.cell));
+    };
+    const work = workCounter(ctx.limits, 'cornice', { where: 'cornice', product: `cell steps (${nStations} sections of ${NU} x ${NV} cells, ${s.layers} storms each)`, ask: 'A larger cell or voxel, fewer layers, a smaller overhang, a wider spacing, or fewer or shorter crests' });
+    if (lines.length) {
+      let along = 0, voxels = 0;
+      lines.forEach((l, ci) => { const [NS, NU2, NV2] = volume(lens[ci]); voxels += NS * NU2 * NV2; along += Math.max(2, Math.round(lens[ci] / s.spacing) + 1) * 3 * l.length; });
+      work.add(along + 10 * growth(4, W.profile * nStations) + nStations * W.sdf * secCells + W.voxel * voxels);
+    }
     // stations along each crest, every `spacing` m, with the crest's frame
     const crests = lines.map(l => {
       const cum = [0]; for (let t = 1; t < l.length; t++) cum.push(cum[t - 1] + Math.hypot(l[t][0] - l[t - 1][0], l[t][2] - l[t - 1][2]));
@@ -238,13 +264,12 @@ const cornice = {
     let maxSupply = 0; for (const cr of crests) for (const st of cr.stations) maxSupply = Math.max(maxSupply, st.supply);
     // the reach past the crest: the furthest snow at about the crest's level (not what lies far down the lee)
     const overhangOf = g2 => { let m = 0; for (let r = 0; r < g2.NV; r++) { if (sec.v0 + (r + 0.5) * s.cell < -1.5) continue; for (let u = 0; u < g2.NU; u++) if (g2.occ[r * g2.NU + u] >= 0) m = Math.max(m, sec.u0 + (u + 1) * s.cell); } return m; };
-    // per storm: out by extend, up by thick (a lip about 0.55 of its reach thick at the root), sag by the temperature
-    const perStorm = scale => ({ extend: scale * s.overhang / s.layers, thick: scale * 1.1 * s.overhang / s.layers, creep: 0.05 * Math.exp((s.temperature + 8) / 6) / s.layers * 4 / Math.max(1, s.overhang) });
     const meanProfile = (() => { const st = crests.flatMap(c => c.stations); return u => { let t = 0; for (const p of st) t += at(p.at[0] + p.L[0] * u, p.at[2] + p.L[2] * u) - p.at[1]; return t / st.length; }; })();
     // calibrate the strongest section's growth to reach the overhang on the mean crest
     let lo = 0.2, hi = 4;
     for (let it = 0; it < 10; it++) { const mid = (lo + hi) / 2; const got = overhangOf(growSection(meanProfile, { ...sec, ...perStorm(mid), seed: s.seed })); if (got >= s.overhang) hi = mid; else lo = mid; }
     const grainsMax = hi;
+    { let units = 0; for (const cr of crests) for (const st of cr.stations) units += growth(grainsMax * (s.minShare + (1 - s.minShare) * Math.pow(st.supply / Math.max(maxSupply, 1e-12), 0.6)), W.profile); work.add(units); }
     // grow every station, keep its smoothed signed distance and its arrival times
     const V = s.voxel, rs = Math.max(1, Math.round(V / s.cell));
     let maxOver = 0;

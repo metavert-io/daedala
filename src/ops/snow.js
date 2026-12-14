@@ -10,6 +10,7 @@ import { pointNormals } from './modify.js';
 import { occlusionHash } from '../geo/occlude.js';
 import { nodeMemory, plannedFits, plannedWork } from '../geo/limits.js';
 import { windSolverBuffers } from './wind.js';
+import { meshTriangles } from './obstacles.js';
 
 // the most cells the wind's box may have: the wind op's own largest (its grids and the solver's live on the GPU)
 const WIND_MAX_CELLS = 24e6;
@@ -155,6 +156,27 @@ async function runField(ctx, src, s, drift) {
   return g;
 }
 
+// The mesh run's rays (geo/limits.js WORK_LIMITS.snowRays, whatever the hours): from every point, `rays` flake paths, each
+// tested against every occluder until one blocks it; and four for each triangle put in an occluder's ray tree (a height
+// field's made into triangles first: about a microsecond and a half each, a ray a few hundred nanoseconds).
+// occluders: [{ nt (its triangles) }]
+export const snowRayWork = (points, rays, occluders) => points * rays * occluders.length + 4 * occluders.reduce((t, q) => t + q.nt, 0);
+// the cells of a height field fieldTriangles (occlusion.js) makes its points of within a box, every cell: [columns, rows]
+const fieldCells = (f, box) => {
+  const [nx, nz] = f.dims;
+  const i0 = Math.max(0, Math.floor((box[0] - f.origin[0]) / f.dx)), i1 = Math.min(nx - 1, Math.ceil((box[3] - f.origin[0]) / f.dx));
+  const k0 = Math.max(0, Math.floor((box[2] - f.origin[2]) / f.dx)), k1 = Math.min(nz - 1, Math.ceil((box[5] - f.origin[2]) / f.dx));
+  return [i1 >= i0 ? i1 - i0 + 1 : 1, k1 >= k0 ? k1 - k0 + 1 : 1];
+};
+// What a ray tree over nt triangles holds once built (geo/bvh.js buildBVH): its triangles reordered, their order, its nodes'
+// bounds and links (at most two nodes a triangle); and what is made and dropped as it is built: the triangles it is built
+// from, their centres and boxes, the nodes' arrays before they are cut to size, and the polygons as triangles (or a height
+// field's points and corners in plain arrays and its triangles' topology). In values, array by array.
+const treeKept = nt => [[9 * nt, 'triangles'], [nt, 'order'], [12 * nt + 6, 'bounds'], [4 * nt + 2, 'links']];
+const treeBuilding = (nt, verts) => [[9 * nt, 'triangles it is built from'], [3 * nt, "triangles' centres"], [6 * nt, "triangles' boxes"], [12 * nt + 12, "nodes' bounds"], [4 * nt + 4, "nodes' links"],
+  ...(verts === undefined ? [[4 * nt, 'polygons as triangles']] : [[9 * verts, "height field's points"], [20 * nt, "height field's corners (plain arrays)"], [4.25 * nt + 1, "height field's topology"], [4 * nt, 'its triangles']])];
+const sum = list => list.reduce((t, [v]) => t + v, 0);
+
 // the mesh run: per point, flake paths back up through a uniform wind against the scene's triangles
 function runMesh(ctx, inputs, s) {
   const [target, ...rest] = inputs;
@@ -162,6 +184,35 @@ function runMesh(ctx, inputs, s) {
   // (the work: every point's density settled in steps of ten minutes over the hours, held to its budget first)
   const settles = Math.ceil(s.hours * 3600 / 600);
   plannedWork(ctx.limits, 'snowMesh', n * settles, { where: 'snowcover', product: `point-settling steps (${n} points x ${settles} steps of ten minutes over ${s.hours} hours)`, ask: 'Fewer hours, or fewer points' });
+  // (and the rays, whatever the hours: the occluders planned before any is built, as addGeo below builds them: each input's
+  // closed polygons, and its height fields within the points' bounds grown by the distance)
+  {
+    const P0 = target.P, b = [Infinity, Infinity, Infinity, -Infinity, -Infinity, -Infinity];
+    for (let i = 0; i < n * 3; i += 3) for (let c = 0; c < 3; c++) { b[c] = Math.min(b[c], P0[i + c]); b[3 + c] = Math.max(b[3 + c], P0[i + c]); }
+    const m = s.distance, grown = [b[0] - m, b[1] - m, b[2] - m, b[3] + m, b[4] + m, b[5] + m], plan = [];
+    const planGeo = (geo, label) => {
+      if (geo.primCount) { const nt = meshTriangles(geo); if (nt) plan.push({ nt, label }); }
+      for (const [k, f] of geo.fields) if (f.kind === 'height' && f.layers.has('height')) { const [cols, rows] = fieldCells(f, grown), nt = 2 * (cols - 1) * (rows - 1); if (nt) plan.push({ nt, verts: cols * rows, label: `${label}.${k}` }); }
+    };
+    planGeo(target, 'the mesh'); rest.forEach((geo, i) => planGeo(geo, `input ${i + 2}`));
+    const built = plan.reduce((t, q) => t + q.nt, 0);
+    plannedWork(ctx.limits, 'snowRays', snowRayWork(n, s.rays, plan), { where: 'snowcover', product: `ray casts (${n} points x ${s.rays} rays x ${plan.length} occluders, and four for each of their ${built} triangles put in a ray tree)`, ask: 'Fewer rays, fewer points, or occluders with fewer triangles (a height field cut nearer the points: a shorter distance)' });
+    // (what it makes: the mesh with its normals, if it has none, and the four attributes, one number a point each)
+    let held = 0;
+    for (const t of [target.points, target.verts, target.prims]) for (const a of t.map.values()) held += a.data.length;
+    for (const f of target.fields.values()) { if (!f.layers.size) held += f.count ?? 0; for (const d of f.layers.values()) held += d.length; }
+    if (target.frames) { held += target.frames.times?.length ?? 0; for (const a of target.frames.attribs?.values() ?? []) held += a.data.length; }
+    held += (target.points.has('N') ? 0 : 3 * n) + ['snow', 'swe', 'density', 'exposure'].filter(k => !target.points.has(k)).length * n;
+    plannedFits(ctx.limits, { values: held }, `snowcover (the mesh's ${held} values with its snow)`);
+    // (and what it holds while it casts them, before any tree is built: every tree as it is kept, and the largest one's
+    // building once: they are built one at a time)
+    if (plan.length) {
+      const mem = ctx.alloc ? ctx : nodeMemory(ctx.limits, 'snowcover');
+      for (const q of plan) for (const [v, what] of treeKept(q.nt)) mem.reserve(v, `${q.label}'s ray tree (${q.nt} triangles): its ${what}`);
+      const big = plan.reduce((a, q) => (sum(treeBuilding(q.nt, q.verts)) > sum(treeBuilding(a.nt, a.verts)) ? q : a));
+      for (const [v, what] of treeBuilding(big.nt, big.verts)) mem.reserve(v, `${big.label}'s ray tree as it is built (${big.nt} triangles): the ${what}`);
+    }
+  }
   const g = target.clone(), P = g.P;
   let N; if (g.points.has('N')) N = g.points.data('N'); else { N = pointNormals(g); g.points.set('N', 'f32', 3, N); }
   let box = [Infinity, Infinity, Infinity, -Infinity, -Infinity, -Infinity];

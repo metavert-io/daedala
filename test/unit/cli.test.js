@@ -18,7 +18,7 @@ test('capture returns one JSON result per command, errors included', async () =>
 
 test('init makes a project whose scene passes its checks', async () => {
   const dir = join(tempDir(), 'proj');
-  const r = await capture(['init', dir]);
+  const r = await capture(['init', dir, '--yes']);   // (it shows what it will trust and asks; no terminal here: --yes)
   assert.equal(r.code, 0);
   assert.deepEqual(readdirSync(dir).sort(), ['.gitignore', 'AGENTS.md', 'README.md', 'daedala.json', 'package.json', 'scenes']);
   assert.match(JSON.parse(readFileSync(join(dir, 'package.json'), 'utf8')).dependencies.daedala, /^(file:|\^)/);

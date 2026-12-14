@@ -22,15 +22,24 @@ import { codeHelpers } from './code.js';
 import { triangulate } from '../geo/geometry.js';
 import * as M from '../geo/trimesh.js';
 import * as SH from './shapes.js';
-import { GEO_LIMITS, overLimit, plannedFits } from '../geo/limits.js';
+import { GEO_LIMITS, overLimit, plannedFits, workCounter } from '../geo/limits.js';
 
 export const STONE_KINDS = { boulder: 0, tall: 1, flat: 2, step: 3, pebble: 4, block: 5 };
+// A stone's work in point passes (what one round of weathering costs a point: a pass over its neighbours, there and back,
+// some 30 ns), measured part by part: each point its even mesh places (every point again as the mesh is evened out); a
+// round of weathering; the breaks (the layers cut and stepped, the splits and chips, an eighth of a pass for each split
+// twice and each chip three times); straightening; the mason's (and a pass for each of its chips); and what the op does
+// after (the curvature, the thinning and the split along sharp edges): each a point of the stone. A stone of more points
+// than fit the caches costs more a point: past placedBig placings each placing counts placed / placedBig times, and past
+// pointsBig points every pass over them points / pointsBig times. (WORK_LIMITS.stone)
+export const STONE_WORK = { place: 150, round: 1, breaks: 130, straight: 8, dress: 32, after: 330, placedBig: 2 ** 19, pointsBig: 2 ** 18 };
 const KIND_NAMES = Object.keys(STONE_KINDS);
 
 /** The shape of one stone in its own frame (metres; its middle at the origin, y up, unturned). sp: { kind, size, squash,
  *  seed, thin, fine, breaks }; s: the op's settings; most: the most points its even mesh may place (the op's: a node's
- *  points), else no limit. Returns { P, T, S, layer, own }. */
-export function makeStone(sp, s, dress = null, most = Infinity) {
+ *  points), else no limit; work: a counter ({ add(units) }: the op's, geo/limits.js workCounter) its work is counted on
+ *  before each part of it is done (STONE_WORK), else none. Returns { P, T, S, layer, own }. */
+export function makeStone(sp, s, dress = null, most = Infinity, work = null) {
   const { noise, randf: rand, smooth, lerp } = codeHelpers(0);
   const clamp = (x, a, b) => Math.min(Math.max(x, a), b);
   const k = sp.kind, sd = sp.seed, size = sp.size;
@@ -63,6 +72,7 @@ export function makeStone(sp, s, dress = null, most = Infinity) {
   // so the count runs ahead of the points it holds: a tiny edge or a huge stone stops at `most`, long before memory runs out)
   let placed = 0;
   const X = (wx, wy, wz) => {
+    work?.add(STONE_WORK.place * Math.max(1, placed / STONE_WORK.placedBig));
     if (++placed > most) overLimit(`stone would place more than the ${most} points a node may have making one stone's mesh, ${+size.toPrecision(4)} m across in triangles of ${+L.toPrecision(4)} m (GEO_LIMITS.points, and GEO_LIMITS.builder: it is built in plain arrays)`, 'A larger edge (or 0: by size), or a smaller size.');
     const r = radius(wx, wy, wz); return [S[0] * r * wx, S[1] * r * wy, S[2] * r * wz];
   };
@@ -73,20 +83,24 @@ export function makeStone(sp, s, dress = null, most = Infinity) {
   if (sp.fine > 0.5) L *= 0.65;
   const smin = Math.min(...S) * 0.6, level = clamp(Math.round(Math.log2(1.05 * smin / L)), 1, 6);
   let { P, T } = M.evenMesh(X, dirOf, L, level);
-  const round = (k === 4 ? 0.22 : k === 3 ? 0.05 : k === 5 ? 0.04 : 0.06) * size * s.weather;
-  M.smoothMesh(P, T, clamp(Math.round(2 * (round / L) ** 2), 1, 120));
+  const round = (k === 4 ? 0.22 : k === 3 ? 0.05 : k === 5 ? 0.04 : 0.06) * size * s.weather, rounds = clamp(Math.round(2 * (round / L) ** 2), 1, 120);
+  // (the rest of the stone's work, counted on its points before each part: the weathering's rounds, the straightening and
+  // what the op does with the mesh after it; then the breaks and the mason's)
+  const passes = work ? P.length / 3 * Math.max(1, P.length / 3 / STONE_WORK.pointsBig) : 0;
+  work?.add(passes * (STONE_WORK.round * rounds + STONE_WORK.after + (s.straight ? STONE_WORK.straight : 0)));
+  M.smoothMesh(P, T, rounds);
 
   // ---- the way the stone's layers face (all natural stones; stepping stones, pebbles and the block are level)
   const az = rand(sd + 0.31) * 2 * Math.PI, ln = rand(sd + 0.47);
   const tilt = (k === 2 ? ln * 3 : k === 1 ? (rand(sd + 0.59) < 0.5 ? lerp(60, 84, ln) : lerp(20, 40, ln)) : lerp(6, 36, ln)) * Math.PI / 180;
   const BED = k < 3 ? [Math.sin(tilt) * Math.cos(az), Math.cos(tilt), Math.sin(tilt) * Math.sin(az)] : [0, 1, 0];
 
-  if (breaking) { ({ P, T } = breakStone(P, T, { k, sd, size, S, BED, tilt, s, noise, rand, smooth, lerp, clamp, head: sp.head ?? true })); M.despike(P, T); }
+  if (breaking) { work?.add(passes * (STONE_WORK.breaks + (2 * s.splits + 3 * s.chips) / 8)); ({ P, T } = breakStone(P, T, { k, sd, size, S, BED, tilt, s, noise, rand, smooth, lerp, clamp, head: sp.head ?? true })); M.despike(P, T); }
 
   // ---- straight sides below the middle
   if (s.straight) straighten(P, T, S, smooth, L, lerp);
   let dressed = null;
-  if (dress) { dressed = dressStone(P, T, dress, { sd, noise, rand, smooth, lerp }); M.despike(P, T); }
+  if (dress) { work?.add(passes * (STONE_WORK.dress + (dress.chips ?? 14))); dressed = dressStone(P, T, dress, { sd, noise, rand, smooth, lerp }); M.despike(P, T); }
   return { P, T, S, layer: BED, own: rand(sd + 0.77), dressed };
 }
 
@@ -375,6 +389,8 @@ const stone = {
     const OWN = new Set(['stone', 'edge', 'rockh', 'layer', 'own', 'S', 'place']), copied = carry.filter(a => !OWN.has(a.name));
     const perPoint = 19 + copied.reduce((t, a) => t + a.size, 0), strs = copied.filter(a => a.type === 'str');
     let chars = 0;
+    // (the work of all the stones on one count, each part counted on a stone's points before it is done: makeStone)
+    const work = workCounter(ctx.limits, 'stone', { where: 'stone', product: `point passes (${n} stones)`, ask: 'Fewer or smaller stones, a larger edge (or 0: by size), fewer dress chips, or a lower weather' });
     for (let i = 0; i < n; i++) {
       const sp = { kind: kindOf(i), size: size(i), squash: squash(i), seed: Math.round(seed(i)), thin: thin(i), fine: fine(i), breaks: breaks(i) > 0.5, head: head(i) > 0.5 };
       if (!(sp.size > 0) || !(sp.squash > 0) || !(sp.thin > 0)) ctx.fail('setting_range', `Stone ${i}: size, squash and thin must be above 0 (got ${sp.size}, ${sp.squash}, ${sp.thin}).`);
@@ -393,7 +409,7 @@ const stone = {
         const RT = [R[0], R[3], R[6], R[1], R[4], R[7], R[2], R[5], R[8]], dd = Math.hypot(dw.dir[0], dw.dir[1]) || 1, dx = dw.dir[0] / dd, dz = dw.dir[1] / dd;
         dl = { ...dw, o: apply(RT, (dw.origin?.[0] ?? px) - px, 0, (dw.origin?.[1] ?? pz) - pz), dir: apply(RT, dx, 0, dz), side: apply(RT, -dz, 0, dx), up: apply(RT, 0, 1, 0), face: dw.face ?? 0, lean: dw.lean ?? 0 };
       }
-      let { P, T, S, layer, own, dressed } = makeStone(sp, s, dl, most);
+      let { P, T, S, layer, own, dressed } = makeStone(sp, s, dl, most, work);
       // thinned to the budget
       let area = 0; { const { A } = M.faceNormals(P, T); for (const a of A) area += a; }
       // how sharp an edge or deep a crease each point sits on: the mean curvature of the even mesh (softened over its

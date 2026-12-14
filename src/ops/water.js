@@ -129,12 +129,14 @@ const shallow = {
     // limits before anything is made or the GPU is asked for)
     const adds = ['u', 'v', 'speed', ...(Object.keys(s.foam).length ? ['foam'] : []), ...(s.record ? ['wetTime', 'runLength'] : [])].filter(k => !f.layers.has(k)).length;
     plannedFits(ctx.limits, { values: (f.layers.size + adds) * n }, `shallow (${f.layers.size + adds} layers of ${nx} x ${nz} cells)`);
+    // (its own arrays, one number a cell each, counted with the node's memory as each is made)
+    const mem = ctx.alloc ? ctx : nodeMemory(ctx.limits, 'shallow'), cellArray = what => mem.alloc(Float32Array, n, what);
     // obstacles (buildings, walls, embankments): their height above the ground is added to the bed, so the water goes round
     // them and piles against them (a cell's obstacle should be the most that stands on it: a thin wall still blocks)
     let bed = f.layer('height');
     if (s.obstacles) {
       if (!f.layers.has(s.obstacles)) ctx.fail('missing_layer', `obstacles names the layer '${s.obstacles}', which the field does not have.`, { hint: `Layers here: ${[...f.layers.keys()].join(', ')}.` });
-      const ob = f.layer(s.obstacles); bed = Float32Array.from(bed, (b, i) => b + Math.max(0, ob[i]));
+      const ob = f.layer(s.obstacles), raised = cellArray('the bed with its obstacles'); for (let i = 0; i < n; i++) raised[i] = bed[i] + Math.max(0, ob[i]); bed = raised;
       for (let i = 0; i < n; i++) if (ob[i] > 0 && h0[i] > 0) ctx.fail('water_in_obstacle', `Cell ${i} has water (${h0[i]} m) inside an obstacle.`, { hint: 'Start the water outside the obstacles.' });
     }
     const u0 = f.layers.get('u'), v0 = f.layers.get('v');
@@ -168,6 +170,14 @@ const shallow = {
       ctx.fail('unstable_settings', `The time step is too long for dx = ${dx}: water could move ${courant.toFixed(2)} of a cell per substep (limit ${limit} at order ${s.order}).`, { hint: `Use substeps >= ${needed} at fps ${s.fps}, or 0 to choose automatically.`, details: { courant: +courant.toFixed(3), waveSpeed: +c.toFixed(2), substepsNeeded: needed } });
     }
 
+    const steps = Math.round(s.seconds * s.fps);
+    // the work, before anything else is done or the GPU is asked for (shallowWork); and the cells its sources look at, every
+    // cell for each source, however short the run
+    const work = shallowWork(n, steps, sub);
+    plannedWork(ctx.limits, 'shallow', work.units, { where: 'shallow', product: work.product, ask: 'Fewer seconds or frames per second, fewer substeps (or a larger dx, which needs fewer), or a smaller field' });
+    plannedWork(ctx.limits, 'sourceCells', s.sources.length * n, { where: 'shallow', product: `cells looked at for its sources (${s.sources.length} sources x ${n} cells)`, ask: 'Fewer sources, or a smaller field' });
+    // (and the list of a source's cells, at most every cell, one at a time)
+    if (s.sources.length) mem.reserve(2 * n, "a source's cells (a plain list)");
     // sources: each one's flow spread evenly over the cells whose centres lie in its disc
     const cx = i => f.origin[0] + ((i % nx) + 0.5) * dx, cz = i => f.origin[2] + (Math.floor(i / nx) + 0.5) * dx;
     let source = null;
@@ -175,14 +185,14 @@ const shallow = {
       const cells = [];
       for (let i = 0; i < n; i++) if (Math.hypot(cx(i) - e.at[0], cz(i) - e.at[1]) <= e.radius) cells.push(i);
       if (!cells.length) ctx.fail('setting_range', `The source at (${e.at.join(', ')}) with radius ${e.radius} covers no cell centre of the field.`, { hint: `Cells are ${dx} m; use a radius of at least ${(dx * 0.75).toFixed(3)} and a centre inside the field.` });
-      source ??= new Float32Array(n);
+      source ??= cellArray('the sources and rain, per cell');
       for (const i of cells) source[i] += e.flow / (cells.length * dx * dx);
     }
     // rain: mm per hour over every cell, times the rain layer if there is one
     let rainTotal = 0;
     if (s.rain > 0) {
       const rate = s.rain / 1000 / 3600, mult = s.rainLayer ? (f.layers.has(s.rainLayer) ? f.layer(s.rainLayer) : ctx.fail('missing_layer', `rainLayer names '${s.rainLayer}', which the field does not have.`, { hint: `Layers here: ${[...f.layers.keys()].join(', ')}.` })) : null;
-      source ??= new Float32Array(n);
+      source ??= cellArray('the sources and rain, per cell');
       for (let i = 0; i < n; i++) { const r = rate * (mult ? Math.max(mult[i], 0) : 1); source[i] += r; rainTotal += r * dx * dx; }
     }
     // held cells: their depth is kept at level - ground; drains are held empty
@@ -190,18 +200,18 @@ const shallow = {
     const layerOf = (what, name) => f.layers.has(name) ? f.layer(name) : ctx.fail('missing_layer', `${what} names the layer '${name}', which the field does not have.`, { hint: `Layers here: ${[...f.layers.keys()].join(', ')}.` });
     if (s.hold.layer) {
       const m = layerOf('hold', s.hold.layer);
-      hold = new Float32Array(n).fill(-1);
+      hold = cellArray('the held cells').fill(-1);
       for (let i = 0; i < n; i++) if (m[i] > 0.5) { hold[i] = Math.max(s.hold.level - bed[i], 0); heldCells++; }
     }
     if (s.drain.layer) {
       const m = layerOf('drain', s.drain.layer);
-      hold ??= new Float32Array(n).fill(-1);
+      hold ??= cellArray('the held cells').fill(-1);
       for (let i = 0; i < n; i++) if (m[i] > 0.5) { if (hold[i] < 0) heldCells++; hold[i] = 0; }
     }
     // the sea: its band, its level over time (the tide), and its waves (an ocean, sampled in the solver on the GPU)
     let sea = null, seaLevelAt = null, seaCells = 0;
     if (s.sea.layer) {
-      const wgt = layerOf('sea', s.sea.layer), weight = new Float32Array(n);
+      const wgt = layerOf('sea', s.sea.layer), weight = cellArray("the sea's weights");
       for (let i = 0; i < n; i++) { weight[i] = Math.min(1, Math.max(0, wgt[i])); if (weight[i] > 0) seaCells++; }
       if (!seaCells) ctx.fail('setting_range', `The sea layer '${s.sea.layer}' weights no cell.`, { hint: 'Give the band along the open edges a weight of 1, fading inward.' });
       seaLevelAt = t => s.sea.level + (s.sea.tide ? s.sea.tide[0] / 2 * Math.sin(2 * Math.PI * (t + s.sea.phase) / s.sea.tide[1]) : 0);
@@ -216,20 +226,15 @@ const shallow = {
         sea.stats = ocean.stats;
       }
     }
-    const steps = Math.round(s.seconds * s.fps);
-    // the work, before the GPU is asked for (shallowWork)
-    const work = shallowWork(n, steps, sub);
-    plannedWork(ctx.limits, 'shallow', work.units, { where: 'shallow', product: work.product, ask: 'Fewer seconds or frames per second, fewer substeps (or a larger dx, which needs fewer), or a smaller field' });
     let h = h0, hu = null, hv = null, foam = null, drained = 0, drainedBefore = null, recorded = null;
     const foamOn = Object.keys(s.foam).length > 0;
     if (steps > 0) {
       // (the solver's buffers, the arrays three.js keeps of them and what is read back, counted with the rest of the node's
       // memory before the GPU is asked for: sweBuffers)
-      const mem = ctx.alloc ? ctx : nodeMemory(ctx.limits, 'shallow');
       for (const [v, what] of sweBuffers(n, { order: s.order, record: s.record, sea: !!sea })) mem.reserve(v, `the shallow-water solver's ${what} (${nx} x ${nz} cells)`);
       const gpu = await ctx.gpu();
       const { createSWE } = await import('../solvers/swe.js');
-      const q = k => (u0 || v0) ? Float32Array.from({ length: n }, (_, i) => (k === 0 ? u0?.[i] ?? 0 : v0?.[i] ?? 0) * h0[i]) : null;
+      const q = k => { if (!(u0 || v0)) return null; const a = cellArray('the starting momentum'); for (let i = 0; i < n; i++) a[i] = (k === 0 ? u0?.[i] ?? 0 : v0?.[i] ?? 0) * h0[i]; return a; };
       const sim = createSWE(gpu.renderer, { nx, nz, dx, bed, water: h0, hu: q(0), hv: q(1), manning: s.manning, dry: s.dry, order: s.order, source, hold, record: s.record, sea, origin: [f.origin[0], f.origin[2]], foam: foamOn ? s.foam : null });
       await trapGpuErrors(gpu, 'the shallow-water solver', async () => {
         // (the run waits for the GPU every 30 frames, and sooner when the substeps queued for it add up)
@@ -246,7 +251,7 @@ const shallow = {
         if (s.record) recorded = await sim.readRecord();
       });
     }
-    const u = new Float32Array(n), v = new Float32Array(n), speed = new Float32Array(n);
+    const u = cellArray('the u layer'), v = cellArray('the v layer'), speed = cellArray('the speed layer');
     let vol = 0;
     for (let i = 0; i < n; i++) {
       vol += h[i];
@@ -255,15 +260,20 @@ const shallow = {
       speed[i] = Math.hypot(u[i], v[i]);
       if (!Number.isFinite(h[i]) || !Number.isFinite(speed[i])) ctx.fail('sim_diverged', `The water became ${h[i]} at cell ${i}.`, { hint: 'Use more substeps (or 0 for automatic).' });
     }
-    f.setLayer('water', Float32Array.from(h));
+    { const w = cellArray('the water layer'); w.set(h); f.setLayer('water', w); }
     f.setLayer('u', u); f.setLayer('v', v); f.setLayer('speed', speed);
-    if (foamOn) f.setLayer('foam', foam ?? new Float32Array(n));
-    if (s.record) { f.setLayer('wetTime', recorded?.wet ?? new Float32Array(n)); f.setLayer('runLength', recorded?.run ?? new Float32Array(n)); }
+    if (foamOn) f.setLayer('foam', foam ?? cellArray('the foam layer'));
+    if (s.record) { f.setLayer('wetTime', recorded?.wet ?? cellArray('the wetTime layer')); f.setLayer('runLength', recorded?.run ?? cellArray('the runLength layer')); }
     let spilled = null;
     if (s.spill.drop) {
       if (g.pointCount > 0) ctx.fail('setting_range', 'spill adds points to the result, but the input already has points.', { hint: 'Blast the points first (or sample the field), or take the spill from a field without points.' });
       const { spillPoints } = await import('../solvers/swe.js');
-      spilled = spillPoints({ nx, nz, dx, origin: [f.origin[0], f.origin[2]], bed, h, u, v, drop: s.spill.drop, depth: s.spill.depth, brink: s.spill.brink });
+      spilled = spillPoints({ nx, nz, dx, origin: [f.origin[0], f.origin[2]], bed, h, u, v, drop: s.spill.drop, depth: s.spill.depth, brink: s.spill.brink, mem });
+      // (the points it adds, fourteen numbers each, held with the field's layers to the node's limits before they are made)
+      let held = 14 * spilled.points.length;
+      for (const t of [g.verts, g.prims]) for (const a of t.map.values()) held += a.data.length;
+      for (const fl of g.fields.values()) { if (!fl.layers.size) held += fl.count ?? 0; for (const d of fl.layers.values()) held += d.length; }
+      plannedFits(ctx.limits, { points: spilled.points.length, values: held }, `shallow (its field and ${spilled.points.length} spill points)`);
       const m = spilled.points.length, P = new Float32Array(m * 3), dir = new Float32Array(m * 3), out = new Float32Array(m * 3), attr = k => Float32Array.from(spilled.points, q => q[k]);
       spilled.points.forEach((q, k) => { P.set([q.x, q.y, q.z], k * 3); dir.set([q.dir[0], 0, q.dir[1]], k * 3); out.set([q.out[0], 0, q.out[1]], k * 3); });
       g.points.count = m; g.points.set('P', 'f32', 3, P); g.points.set('dir', 'f32', 3, dir); g.points.set('out', 'f32', 3, out);

@@ -28,8 +28,11 @@ function segmentList(rig) {
   const sp = R.spine, last = sp[sp.length - 1];
   const neck0 = R.neck[0] >= 0 ? R.neck[0] : R.head;
   out.push({ name: 'pelvis', a: P(R.sides.L.thigh), b: P(R.sides.R.thigh), bones: [R.pelvis, R.sides.L.hip, R.sides.R.hip], group: 'trunk' });
-  out.push({ name: 'abdomen', a: P(sp[0]), b: P(sp[Math.min(3, sp.length - 1)]), bones: sp.slice(0, 3), group: 'trunk' });
-  out.push({ name: 'chest', a: P(sp[Math.min(3, sp.length - 1)]), b: P(last, [0, len(last) * 0.6, 0]), bones: sp.slice(3), group: 'trunk' });
+  // (the trunk's section is an oval, wider than deep: two capsules side by side, each as thick as the trunk is deep)
+  for (const [k, x] of [['L', 1], ['R', -1]]) {
+    out.push({ name: `abdomen${k}`, a: P(sp[0]), b: P(sp[Math.min(3, sp.length - 1)]), bones: sp.slice(0, 3), group: 'trunk', oval: x });
+    out.push({ name: `chest${k}`, a: P(sp[Math.min(3, sp.length - 1)]), b: P(last, [0, len(last) * 0.6, 0]), bones: sp.slice(3), group: 'trunk', oval: x });
+  }
   out.push({ name: 'neck', a: P(neck0), b: P(R.head), bones: R.neck.filter(i => i >= 0), group: 'head' });
   out.push({ name: 'head', a: P(R.head, [0, len(R.head) * 0.35, 0]), b: P(R.head, [0, len(R.head) * 0.6, 0]), bones: [R.head, R.jaw].filter(i => i >= 0), group: 'head' });
   for (const s of ['L', 'R']) {
@@ -44,9 +47,12 @@ function segmentList(rig) {
   return out;
 }
 // pairs that share a joint (never tested)
-const ADJ = [['pelvis', 'abdomen'], ['abdomen', 'chest'], ['chest', 'neck'], ['neck', 'head'], ['pelvis', 'thighL'], ['pelvis', 'thighR'],
+const ADJ0 = [['pelvis', 'abdomen'], ['abdomen', 'chest'], ['chest', 'neck'], ['neck', 'head'], ['pelvis', 'thighL'], ['pelvis', 'thighR'], ['pelvis', 'chest'],
   ['chest', 'upperarmL'], ['chest', 'upperarmR'], ['upperarmL', 'forearmL'], ['upperarmR', 'forearmR'], ['forearmL', 'handL'], ['forearmR', 'handR'],
-  ['thighL', 'shinL'], ['thighR', 'shinR'], ['shinL', 'footL'], ['shinR', 'footR'], ['abdomen', 'thighL'], ['abdomen', 'thighR'], ['chest', 'head']];
+  ['thighL', 'shinL'], ['thighR', 'shinR'], ['shinL', 'footL'], ['shinR', 'footR'], ['abdomen', 'thighL'], ['abdomen', 'thighR'], ['chest', 'head'],
+  ['abdomen', 'abdomen'], ['chest', 'chest']];
+// (the trunk's halves stand for 'abdomen' and 'chest' in every pair)
+const ADJ = ADJ0.flatMap(([a, b]) => { const ex = n => (n === 'abdomen' || n === 'chest' ? [n + 'L', n + 'R'] : [n]); return ex(a).flatMap(x => ex(b).map(y => [x, y])); }).filter(([a, b]) => a !== b);
 
 export function bodyCapsules(rig, { radii = {}, fit = null, percentile = 0.5, scaleR = 1 } = {}) {
   const segs = segmentList(rig).filter(s => s.a.bone >= 0 && s.b.bone >= 0);
@@ -55,22 +61,48 @@ export function bodyCapsules(rig, { radii = {}, fit = null, percentile = 0.5, sc
   // fitted: the median (or `percentile`) distance from each segment's axis of the vertices its bones carry most
   let fitted = {};
   if (fit) {
-    const owner = new Map(); segs.forEach((s, k) => s.bones.forEach(b => owner.set(b, k)));
+    const owner = new Map(); segs.forEach((s, k) => { if (!(s.oval < 0)) s.bones.forEach(b => owner.set(b, k)); });
     const d = segs.map(() => []);
     const n = fit.positions.length / 3;
+    // (the trunk: every vertex in a half's height band that is not carried by an arm or a leg, its section measured
+    // front to back about its middle and side to side; the limbs: the distance from their axis)
+    const limbBones = new Set(); segs.forEach(s => { if (s.group === 'arm' || s.group === 'leg' || s.group === 'head') s.bones.forEach(b => limbBones.add(b)); });
+    for (const s of ['L', 'R']) for (const b of [rig.roles.sides[s].clavicle, rig.roles.sides[s].shoulder]) if (b >= 0) limbBones.add(b);
+    const ovals = segs.map((s, k) => (s.oval > 0 ? { k, a: pt(s.a, W), b: pt(s.b, W) } : null)).filter(Boolean);
     for (let v = 0; v < n; v++) {
       let best = -1, bw = 0;
       for (let k = 0; k < 4; k++) { const w = fit.skinWeight[v * 4 + k]; if (w > bw) { bw = w; best = fit.skinIndex[v * 4 + k]; } }
-      const k = owner.get(best); if (k == null) continue;
-      const s = segs[k], a = pt(s.a, W), b = pt(s.b, W), p = [fit.positions[v * 3], fit.positions[v * 3 + 1], fit.positions[v * 3 + 2]];
+      const p = [fit.positions[v * 3], fit.positions[v * 3 + 1], fit.positions[v * 3 + 2]];
+      if (!limbBones.has(best)) for (const o of ovals) if (p[1] > Math.min(o.a[1], o.b[1]) && p[1] < Math.max(o.a[1], o.b[1])) {
+        const u = (p[1] - o.a[1]) / (o.b[1] - o.a[1]), c = lerp(o.a, o.b, u); d[o.k].push([p[2] - c[2], Math.abs(p[0] - c[0])]);
+      }
+      const k = owner.get(best); if (k == null || segs[k].oval) continue;
+      const s = segs[k], a = pt(s.a, W), b = pt(s.b, W);
       const ab = sub(b, a), u = dot(sub(p, a), ab) / (dot(ab, ab) || 1);
       if (u < 0.05 || u > 0.95) continue;                                // (the ends: where the next segment takes over)
-      d[k].push(dist(p, add(a, scale(ab, u))));
+      d[k].push(length(sub(p, add(a, scale(ab, u)))));
     }
-    segs.forEach((s, k) => { if (d[k].length > 8) { d[k].sort((x, y) => x - y); fitted[s.name] = d[k][Math.floor(d[k].length * percentile)]; } });
+    const pick = (a, q) => { a.sort((x, y) => x - y); return a[Math.floor(a.length * q)]; };
+    segs.forEach((s, k) => {
+      if (s.oval) {
+        // (the trunk's middle lies in front of the spine: its depth about that middle, its half width side to side)
+        const src = d[segs.findIndex(o => o.name === s.name.replace(/R$/, 'L'))];
+        if (src.length > 8) { const zs = src.map(e => e[0]), lo = pick(zs, 0.06), hi = pick(zs, 0.94), zc = (lo + hi) / 2, depth = (hi - lo) / 2, half = pick(src.map(e => e[1]), 0.9); fitted[s.name] = depth; fitted[s.name + ':x'] = Math.max(0, half - depth); fitted[s.name + ':z'] = zc; }
+      }
+      else if (d[k].length > 8) fitted[s.name] = pick(d[k], percentile);
+    });
   }
   const base = n => n.replace(/[LR]$/, '');
-  const caps = segs.map(s => ({ name: s.name, a: s.a, b: s.b, side: s.side ?? null, group: s.group, r: (radii[s.name] ?? radii[base(s.name)] ?? fitted[s.name] ?? DEFAULT_R[base(s.name)] ?? 0.04) * scaleR }));
+  // (the trunk's halves set apart by its width less its depth; a hand no thicker than a hand)
+  const caps = segs.map(s => {
+    let r = (radii[s.name] ?? radii[base(s.name)] ?? fitted[s.name] ?? DEFAULT_R[base(s.name)] ?? 0.04) * scaleR;
+    if (/^hand/.test(s.name)) r = Math.min(r, 0.024);
+    const c = { name: s.name, a: s.a, b: s.b, side: s.side ?? null, group: s.group, r };
+    if (s.oval) { const x = (fitted[s.name + ':x'] ?? radii[base(s.name) + 'X'] ?? 0.05) * s.oval, z = fitted[s.name + ':z'] ?? 0.02; c.a = { ...s.a, shift: [x, 0, z] }; c.b = { ...s.b, shift: [x, 0, z] }; }
+    return c;
+  });
+  // (a trunk half's sideways shift is along the figure's own left, in its bone's frame)
+  for (const c of caps) for (const e of [c.a, c.b]) if (e.shift) { const q = W.rot[e.bone]; e.shift = qrot([-q[0], -q[1], -q[2], q[3]], e.shift); }
   const idx = new Map(caps.map((c, i) => [c.name, i])), adj = new Set();
   for (const [x, y] of ADJ) if (idx.has(x) && idx.has(y)) { adj.add(`${idx.get(x)}|${idx.get(y)}`); adj.add(`${idx.get(y)}|${idx.get(x)}`); }
   const pairs = [];
@@ -78,7 +110,8 @@ export function bodyCapsules(rig, { radii = {}, fit = null, percentile = 0.5, sc
   return { caps, pairs, index: idx };
 }
 export function posed(C, world) {
-  return C.caps.map(c => ({ name: c.name, a: add(world.pos[c.a.bone], qrot(world.rot[c.a.bone], c.a.at)), b: add(world.pos[c.b.bone], qrot(world.rot[c.b.bone], c.b.at)), r: c.r, group: c.group, side: c.side }));
+  const end = e => add(world.pos[e.bone], qrot(world.rot[e.bone], e.shift ? add(e.at, e.shift) : e.at));
+  return C.caps.map(c => ({ name: c.name, a: end(c.a), b: end(c.b), r: c.r, group: c.group, side: c.side }));
 }
 // the closest points of two segments (Ericson, Real-Time Collision Detection 5.1.9)
 export function segSeg(p1, q1, p2, q2) {

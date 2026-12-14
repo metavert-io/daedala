@@ -66,3 +66,17 @@ test('a leg: a tapering round cone comes out tapering', () => {
   const r1 = radiusAt(0.08), r2 = radiusAt(0.32);
   assert.ok(r1 > 0.028 && r1 < 0.042 && r2 > 0.042 && r2 < 0.055 && r2 > r1, `tapers (${r1.toFixed(3)} -> ${r2.toFixed(3)})`);
 });
+
+test('cuts: a slit carved through a ball leaves two lips and walls tagged as the cut', () => {
+  const B = buildBody({ parts: [{ bone: 0, kind: 'ellipsoid', c: [0, 0, 0], radii: [0.1, 0.1, 0.1], tag: 0 }], cell: 0.006, blend: 0.006,
+    cuts: [{ kind: 'ellipsoid', c: [0, 0, 0.1], radii: [0.2, 0.008, 0.1] }], cutTag: 6 });
+  let walls = 0, inSlit = 0;
+  for (let q = 0; q < B.count; q++) {
+    const x = B.positions[q * 3], y = B.positions[q * 3 + 1], z = B.positions[q * 3 + 2];
+    if (B.tag[q] === 6) walls++;
+    if (Math.abs(y) < 0.003 && z > 0.02 && Math.hypot(x, y, z) < 0.09) inSlit++;
+  }
+  assert.ok(walls > 30, 'the slit\'s walls');
+  assert.equal(inSlit, 0, 'nothing left inside the slit');
+  assert.ok(B.field(0, 0, 0.05) > 0 && B.field(0, 0.05, 0) < 0, 'the field is outside in the slit, inside elsewhere');
+});

@@ -463,7 +463,10 @@ export function createQuadruped(rig, spec) {
     // the order of it: which part of the body moves when (front first lying down; hind end first getting up from a sit)
     const ph = (r) => sstep(r[0], r[1], u);
     const uFore = ph(seq.fore), uHind = ph(seq.hind);
-    const pitch = A.pitch.map((x, i) => { const r = seq.trunkBones?.[i] ?? seq.fore; return mixf(x, Bp.pitch[i], ph(r)); });
+    // (and on the way, the trunk tipped: lying down the chest goes down before the hindquarters, the back sloping down to
+    // the front for a moment; getting up from lying the front rises first)
+    const bowAt = seq.bow ? Math.sin(Math.PI * clamp((u - seq.bow.at[0]) / (seq.bow.at[1] - seq.bow.at[0]), 0, 1)) * seq.bow.pitch : 0;
+    const pitch = A.pitch.map((x, i) => { const r = seq.trunkBones?.[i] ?? seq.fore; return mixf(x, Bp.pitch[i], ph(r)) + bowAt * (0.5 + 0.5 * i / Math.max(1, A.pitch.length - 1)); });
     const height = mixf(A.height, Bp.height, ph(seq.height ?? seq.hind));
     const post = { height, pitch, neck: A.neck.map((x, i) => mixf(x, Bp.neck[i], uFore)), head: mixf(A.head, Bp.head, uFore), roll: mixf(A.roll ?? 0, Bp.roll ?? 0, uHind), tailLift: mixf(A.tailLift ?? 0, Bp.tailLift ?? 0, uHind), feet: { fore: uFore < 0.5 ? A.feet.fore : Bp.feet.fore, hind: uHind < 0.5 ? A.feet.hind : Bp.feet.hind } };
     const feet = {};

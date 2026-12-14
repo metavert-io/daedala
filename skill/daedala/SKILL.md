@@ -374,8 +374,19 @@ with `daedala guide 5`). This skill is the short version; where they differ, the
   { item } (to: 'dog': held out low at `extra.meet`), strike, shield { point }, blow { point }, stretch (both arms up over the head and down), look-at. Bake with
   `character/clip` (`clipRecorder`, `finish({ tolerance })`, `packClip`; pages `unpackClip` + `createSampler`: any time,
   any order, so a page can jump). A planted foot whose target cannot be kept is the usual sign of a posture asking too
-  much: kneel nearer, or give the reach a hip hinge. Dogs: `character/dog` (`dogSkeleton`, `dogParts` for `buildBody`,
-  `dogJoints({ posture, look, pant, wag, t })`, `poseFromJoints`). Shading: `daedala/nodes/human` (`skinMaterial`,
+  much: kneel nearer, or give the reach a hip hinge. Dogs: `character/dog`: `dogSkeleton(proportions)` (`DOG_PROPORTIONS`:
+  height, length, legs, girth, bone, head, muzzle, ears `{ length, type: 'erect' | 'semi' | 'drop' }`, tail), `dogBody(skeleton,
+  { coat: (p, n, tag) => rgb })` (the pattern is the caller's, on the reference dog's points; `dogSkinColor(tag)` for the
+  bare parts, `coatNoise` for ragged edges), `dogFur(body, { count, tip })`, `createDogMotion(rig)`. Animals that walk on
+  four legs: `character/quadruped` `createQuadruped(rig, spec)` (roles, gaits `{ offsets, duty(v), freq(v), lift }`,
+  postures, transitions and their order, habits; a dog's in `dogMotionSpec`): `plan([{ t, kind: 'sit' | 'stand' | 'lie',
+  at, facing, mood }, { t, kind: 'visit', to, arrive, leave }, { t, kind: 'go', to }, { kind: 'lie', circle: 1, doze: true
+  }], { ground, seed })` once, then `pose(plan, t, { attention: t => [{ point, weight }], events: [{ t, point }] })` -> `{
+  pose, feet, face, breath, state }` at any time in any order; `footfalls` for checks. Measure planted feet on the rig's
+  own fk (what is drawn), not on the targets. Fur on any skinned creature: `daedala/nodes/fur` `furRoots(pieces, { count,
+  groom (maps per vertex or a field), color, tip, clump })` then `furStrands({ data, skeleton })` (one draw; `setCount`
+  for the level of detail, `U.pixel` from the camera each frame); the skin under it `furBaseMaterial()` with the grooming
+  in the geometry's `tangent`. Locks (clump) are what make a coat read as hair; strands as wide as a few real hairs. Shading: `daedala/nodes/human` (`skinMaterial`,
   `clothMaterial({ looks: [{ look: 'canvas' | 'flannel' | 'denim' | 'leather' | 'felt' | 'twill', tint, pattern }],
   garment, uvScale })`, `hairMaterial`, `eyeMaterial`, `cardMaterial`, `teethMaterial`).
 - **Buildings close up:** `daedala/city` `detailBuildings(mb)` after `buildBuildings(list, { mb: new MeshBuilder({ record: true,

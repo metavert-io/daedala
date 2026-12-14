@@ -705,8 +705,8 @@ export function dogMotionSpec(rig, { habits = {} } = {}) {
     anchors: { 'sit-stand': 'paws', 'stand-sit': 'paws', 'stand-lie': 'pelvis', 'lie-stand': 'pelvis' },
     // the order of a change: which part moves when (0..1 of its time)
     sequences: {
-      'stand-lie': { fore: [0, 0.5], hind: [0.42, 1], trunkBones: [[0.42, 1], [0.3, 0.9], [0.12, 0.7], [0, 0.55]], height: [0.42, 1], foreStep: [0.02, 0.48], hindStep: [0.45, 0.95], place: [0.4, 1] },
-      'lie-stand': { fore: [0, 0.5], hind: [0.38, 1], trunkBones: [[0.38, 1], [0.25, 0.85], [0.08, 0.6], [0, 0.5]], height: [0.38, 1], foreStep: [0.05, 0.5], hindStep: [0.4, 0.92], place: [0.3, 1] },
+      'stand-lie': { fore: [0, 0.5], hind: [0.42, 1], trunkBones: [[0.42, 1], [0.3, 0.9], [0.12, 0.7], [0, 0.55]], height: [0.42, 1], foreStep: [0.02, 0.48], hindStep: [0.45, 0.95], place: [0.4, 1], bow: { at: [0.02, 0.95], pitch: -0.42 } },
+      'lie-stand': { fore: [0, 0.5], hind: [0.38, 1], trunkBones: [[0.38, 1], [0.25, 0.85], [0.08, 0.6], [0, 0.5]], height: [0.38, 1], foreStep: [0.05, 0.5], hindStep: [0.4, 0.92], place: [0.3, 1], bow: { at: [0.02, 0.9], pitch: 0.35 } },
       'sit-stand': { fore: [0.2, 0.9], hind: [0, 0.8], trunkBones: [[0, 0.8], [0, 0.85], [0.05, 0.9], [0.1, 0.95]], height: [0, 0.8], hindStep: [0.55, 1], place: [0, 0.85] },
       'stand-sit': { fore: [0, 0.8], hind: [0.1, 1], trunkBones: [[0.1, 1], [0.08, 0.95], [0.05, 0.9], [0, 0.85]], height: [0.1, 1], hindStep: [0, 0.45], place: [0.1, 1] },
     },

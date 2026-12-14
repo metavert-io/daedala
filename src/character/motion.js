@@ -1104,8 +1104,9 @@ export function createPerformer(rig, { actor = 'actor', actions, ground = () => 
         const r = solveLimb(rig, pose, h, 'leg', legTargets[h], w); w = r.world;
         res.push(r.error * 12 + (Math.max(0, d - maxLeg) + Math.max(0, minLeg - d)) * 6);
       }
-      // (bending over, the trunk never into the thighs: it leans between them or stays up)
-      if (CAPS) { const P = posed(CAPS, w); let pen = 0; for (const tn of ['abdomenL', 'abdomenR', 'chestL', 'chestR']) for (const ln of ['thighL', 'thighR']) { const A = P[CAPS.index.get(tn)], B = P[CAPS.index.get(ln)]; if (A && B) { const q = segSeg(A.a, A.b, B.a, B.b); pen = Math.max(pen, radiusAt(A, q.s) + radiusAt(B, q.t) - q.d); } } res.push(Math.max(0, pen) * 8); }
+      // (bending over, the trunk never into the thighs past the soft fold of the belly onto them (2.5 cm): it leans between
+      // them or stays up; kneeling to reach into a fire ring, it folds onto the raised thigh as far as that)
+      if (CAPS) { const P = posed(CAPS, w); let pen = 0; for (const tn of ['abdomenL', 'abdomenR', 'chestL', 'chestR']) for (const ln of ['thighL', 'thighR']) { const A = P[CAPS.index.get(tn)], B = P[CAPS.index.get(ln)]; if (A && B) { const q = segSeg(A.a, A.b, B.a, B.b); pen = Math.max(pen, radiusAt(A, q.s) + radiusAt(B, q.t) - q.d); } } res.push(Math.max(0, pen - 0.025) * 8); }
       // (nor its head, its hat's brim or its hair into a hand where the hand's target holds it)
       if (CAPS && headIds.length) res.push(Math.max(0, headOnHands(w, targets)) * 8);
       res.push(adj[0] * 0.22, adj[1] * 0.35, adj[2] * 0.5, adj[3] * 0.2, adj[4] * 0.6, adj[5] * 0.6);

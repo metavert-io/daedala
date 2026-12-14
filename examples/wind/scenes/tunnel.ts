@@ -8,12 +8,14 @@ import { graph } from 'daedala';
 import { buildSdf, PLINTH } from './sculpture.ts';
 
 // The grid the page reads (m), and the loop: slices every `every` metres of air travel, the last `fade` cross-faded into the
-// ones recorded just before the loop starts (so it plays round without a jump).
+// ones recorded just before the loop starts (so it plays round without a jump). After the spin-up the probes record
+// `measure` metres of air travel (the run goes on past the last slice for them).
 export const GRID = { min: [-1.6, 0, -1.8], max: [5.2, 3.6, 1.8], dx: 0.1 };
-export const LOOP = { slices: 20, fade: 5, travel: 0.4, spinup: 20 };
-// where the wake is measured, and a probe in it
+export const LOOP = { slices: 20, fade: 5, travel: 0.4, spinup: 20, measure: 60 };
+// where the wake is measured, and the probes that measure its shedding: a spread across the far wake, two and three and a
+// half metres downstream, from the plinth to the upper loop, either side of the middle (one probe alone is no measure of it)
 export const WAKE = [[0.8, 0.3, -0.7], [3, 2.5, 0.7]];
-export const PROBE = [1.5, 1.9, 0.2];
+export const WAKE_PROBES = [2.5, 3.5].flatMap(x => [1, 1.5, 1.9].flatMap(y => [-0.7, -0.4, -0.2, 0, 0.2, 0.4, 0.7].map(z => [x, y, z])));
 
 export function buildTunnel(g: any) {
   return g.once('tunnel', () => {
@@ -24,7 +26,7 @@ export function buildTunnel(g: any) {
     return g.windslices('tunnel', buildSdf(g), {
       min: [-2.5, 0, -2.5 + cell / 5], max: [7, 5, 2.5 + cell / 5], dx: cell, inflow: wind, fps, substeps, iterations: 80,
       spinup: LOOP.spinup / wind, slices: LOOP.slices + LOOP.fade, every: 6 / fps,
-      gridMin: GRID.min, gridMax: GRID.max, gridDx: GRID.dx, wake: WAKE, probes: [PROBE], base: PLINTH.height + 0.02,
+      gridMin: GRID.min, gridMax: GRID.max, gridDx: GRID.dx, wake: WAKE, probes: WAKE_PROBES, measure: LOOP.measure / wind, base: PLINTH.height + 0.02,
     });
   });
 }
@@ -36,8 +38,9 @@ export default graph('tunnel', g => {
   g.assert('air_is_kept', tunnel, { expect: [`within(${d}.flux.balance, 1, 0.02)`, `${d}.divergence.meanCells < 0.01`], values: [`${d}.flux.balance`, `${d}.divergence.meanCells`, `${d}.divergence.max`] });
   // a wake: slower air behind the sculpture, some of it turned back, swinging sideways and up and down
   g.assert('wake_forms', tunnel, { expect: [`within(${d}.wake.deficit, 0.45, 0.3)`, `${d}.wake.reversed > 0.002`, `${d}.wake.sideways > 0.05`, `${d}.wake.vertical > 0.05`], values: [`${d}.wake.deficit`, `${d}.wake.reversed`, `${d}.wake.sideways`, `${d}.wake.vertical`, `${d}.wake.curlP99`] });
-  // it sheds: the probe in the wake swings at a bluff body's Strouhal number, f * width / wind about 0.2 (0.1 to 0.3), the
-  // width the sculpture's across the stream
-  g.assert('wake_sheds', tunnel, { expect: [`within(${d}.probes[0].frequency * ${d}.obstacle.width / ${d}.inflow, 0.2, 0.1)`], values: [`${d}.probes[0].frequency`, `${d}.obstacle.width`, `${d}.probes[0].std`, `${d}.solveSeconds`] });
+  // it sheds: the wake swings across the stream at a bluff body's Strouhal number, f * width / wind about 0.2 (0.1 to 0.3),
+  // the width the sculpture's across the stream (f the peak of the spectrum across the wake, averaged over the probes and
+  // three stretches of the 30 s after the spin-up)
+  g.assert('wake_sheds', tunnel, { expect: [`within(${d}.shedding.strouhal, 0.2, 0.1)`], values: [`${d}.shedding`, `${d}.obstacle.width`, `${d}.solveSeconds`] });
   g.output(tunnel);
 });

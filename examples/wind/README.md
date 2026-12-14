@@ -86,7 +86,8 @@ Controls:
     takes about four times as long.
 - The sculpture's shape is `FORM` in `scenes/sculpture.ts`: the loops' sizes, the weave at the crossing, the twist, the
   turn from the wind and the lean. The plinth is `PLINTH`.
-- The loop, its grid and where the wake is measured are `LOOP`, `GRID`, `WAKE` and `PROBE` in `scenes/tunnel.ts`.
+- The loop, its grid and where the wake is measured are `LOOP`, `GRID`, `WAKE` and `WAKE_PROBES` in `scenes/tunnel.ts`
+  (`LOOP.measure`: the metres of air the probes record after the spin-up).
   `GRID.dx` is the slices' cell size: 8 cm keeps a little more of the finest eddies and makes `velocity.bin` 14 MB; 12 cm
   makes it 4 MB and the wake starts to look thin.
 
@@ -106,9 +107,14 @@ Controls:
     pressure solve is under 1% of the wind speed per cell.
   - A wake forms: the air behind the sculpture is slower (mean deficit 0.15 to 0.75 of the wind), some of it is reversed,
     and it swings sideways and up and down by more than 5% of the wind.
-  - It sheds: the probe's dominant frequency gives a Strouhal number (frequency x width across the stream / wind) of
-    0.1 to 0.3, the range of bluff bodies. The width is measured from the solid cells above the plinth. It comes out
-    about 0.14.
+  - It sheds: the wake swings across the stream at a Strouhal number (frequency x width across the stream / wind) of
+    0.1 to 0.3, the range of bluff bodies. The frequency is the peak of the spectrum of the velocity across the stream at
+    42 probes in the far wake (`WAKE_PROBES`), averaged over them and over three half-overlapping stretches of the 30 s
+    after the spin-up (Welch's method). The width is measured from the solid cells above the plinth. It comes out about
+    0.19 (0.19 to 0.24 over every 30 s stretch of a minute-long run). One probe is no measure of it: the wake of this
+    twisted sculpture is turbulent at every frequency and now and then sheds at twice its rate for a while, and a probe
+    near the middle of a wake swings at twice the shedding frequency along the stream. Measured at one probe over 9 s
+    that began in the spin-up, a change of three points in the sculpture's mesh took it from 0.14 to 0.46.
 - **vortex.ts**
   - A second, small scene: a von Karman vortex street behind a cylinder in a two-cell-deep tunnel (the core `smoke` op
     with `inflow` and `probes`). It checks that the cylinder sheds, at a Strouhal number near a cylinder's 0.2.

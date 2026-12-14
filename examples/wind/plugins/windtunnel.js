@@ -4,8 +4,10 @@
 // the same solver (daedala/solvers/smoke as a wind tunnel: air in at x-min at the inflow speed, out at x-max, an open top, the
 // floor and sides closed) and records the velocity at intervals once the wake has formed, each time resampled onto a grid for
 // the page, with the vorticity (the length of the curl). It also measures what the checks need: the flow in and out of the
-// box, the divergence left after the pressure solve, statistics of the wake, and the velocity at probe points over the run
-// (its dominant frequency: how often the wake sheds eddies).
+// box, the divergence left after the pressure solve, statistics of the wake, and the velocity at probe points after the
+// spin-up, from which it measures how often the wake sheds eddies: the peak of the spectrum of the velocity across the
+// stream, averaged over the probes (one probe alone is no measure of it: behind a twisted body the wake is turbulent at
+// every frequency, and a probe near the middle of the wake swings at twice the shedding frequency along the stream).
 import { definePlugin, Geometry, Field } from 'daedala';
 import { createSmoke } from 'daedala/solvers/smoke';
 import { createSdf } from 'daedala/solvers/sdf';
@@ -13,7 +15,7 @@ import { createSdf } from 'daedala/solvers/sdf';
 const vec3 = (doc, def) => ({ type: 'vec3', ...(def ? { default: def } : { required: true }), doc });
 
 const windslices = {
-  name: 'windslices', version: 1, category: 'simulate',
+  name: 'windslices', version: 2, category: 'simulate',
   summary: 'A wind tunnel on the GPU (the smoke solver with inflow) round the solids of a signed-distance volume, its velocity recorded every `every` seconds after `spinup`, resampled onto a grid (field wind: layers vx_k, vy_k, vz_k and curl_k for each slice k).',
   inputs: { min: 1, max: 1, doc: 'A volume field from sdf: the tunnel cells whose centres it puts inside (distance below 0) are solid.' },
   settings: {
@@ -31,7 +33,8 @@ const windslices = {
     gridMax: vec3('Upper corner of that grid (m).'),
     gridDx: { type: 'number', default: 0.08, min: 1e-3, doc: 'That grid\'s cell size (m).' },
     wake: { type: 'array', default: [[0.8, 0.3, -0.7], [3, 2.5, 0.7]], doc: 'A box [[x0, y0, z0], [x1, y1, z1]] behind the obstacle where the wake\'s statistics are taken.' },
-    probes: { type: 'array', default: [], doc: 'Points [x, y, z] where the velocity is recorded every step: mean, spread and dominant frequency after the spin-up.' },
+    probes: { type: 'array', default: [], doc: 'Points [x, y, z] where the velocity is recorded every step after the spin-up: each one\'s mean, spread and dominant frequency, and the wake\'s shedding over them all (detail.windslices.shedding). A spread of points across the wake well behind the obstacle measures the shedding; one point does not.' },
+    measure: { type: 'number', default: 0, min: 0, doc: 'Seconds the probes record after the spin-up: the run goes on past the last slice when this is longer (the slices are as without it). The shedding\'s measure needs a long record: about fifteen cycles of it. 0: until the last slice.' },
     base: { type: 'number', default: 0, doc: 'Solid cells below this height are left out of the obstacle\'s measured size (detail.windslices.obstacle): a plinth.' },
   },
   reads: ['volume field with an sdf layer'],
@@ -62,7 +65,7 @@ const windslices = {
     }
     const obstacle = { width: +((k1 - k0 + 1) * dx).toFixed(4), height: +((j1 - j0 + 1) * dx).toFixed(4), top: +(o[1] + (j1 + 1) * dx).toFixed(4), frontalArea: +(front.reduce((a, b) => a + b, 0) * dx * dx).toFixed(4) };
 
-    const per0 = Math.round(per), first = Math.round(s.spinup * s.fps), steps = first + per0 * (s.slices - 1) + 1;
+    const per0 = Math.round(per), first = Math.round(s.spinup * s.fps), steps = Math.max(first + per0 * (s.slices - 1) + 1, first + Math.round(s.measure * s.fps));
     const probes = s.probes.map(p => p.map((v, c) => (v - o[c]) / dx));
     for (const p of s.probes) if (!Array.isArray(p) || p.length !== 3 || p.some((v, c) => !(v > s.min[c] && v < s.max[c]))) ctx.fail('setting_range', `Probe ${JSON.stringify(p)} is not inside the tunnel.`);
     const gpu = await ctx.gpu();
@@ -85,7 +88,7 @@ const windslices = {
       sim.recordProbe(f);
       if (f % 10 === 9) await gpu.device.queue.onSubmittedWorkDone();
       const k = f - first;
-      if (k < 0 || k % per0) continue;
+      if (k < 0 || k % per0 || k / per0 >= s.slices) continue;
       const slice = k / per0, snap = await sim.readVelocity();
       last = snap; times.push(+((f + 1) / s.fps).toFixed(6));
       const vx = new Float32Array(GC), vy = new Float32Array(GC), vz = new Float32Array(GC), curl = new Float32Array(GC);
@@ -127,21 +130,38 @@ const windslices = {
       maxDiv = Math.max(maxDiv, dv); sumDiv += dv; nFluid++;
     }
     const A = dx * dx;
-    // probes: over the run after the spin-up, each component's mean and spread, and the dominant frequency of the component
-    // that varies most (the peak of a direct Fourier sum, from two cycles over the window up to a quarter of the step rate)
-    let probeOut = [];
+    // probes: after the spin-up, each component's mean and spread, and the dominant frequency of the component that varies most
+    // (the peak of a direct Fourier sum, from two cycles over the window up to a quarter of the step rate); and the wake's
+    // shedding: the peak of the spectrum of the velocity across the stream (z), its power averaged over the probes and over
+    // three half-overlapping stretches of the window, each Hann-windowed (Welch's method), from three cycles a stretch up
+    // to a quarter of the step rate. (The wake of a twisted body is turbulent at every frequency, and now and then sheds at
+    // twice its rate for a while: one stretch's peak can land there, three stretches' average does not.)
+    let probeOut = [], shedding = null;
     if (probes.length) {
-      const rec = await sim.readProbes(), NPR = probes.length, h0 = Math.floor(first * 0.6), dur = (steps - h0) / s.fps;
+      const rec = await sim.readProbes(), NPR = probes.length, n = steps - first, dur = n / s.fps;
+      const series = s.probes.map((_, q) => [0, 1, 2].map(c => Float64Array.from({ length: n }, (_, t) => rec[((t + first) * NPR + q) * 4 + c])));
       probeOut = s.probes.map((at, q) => {
-        const series = [0, 1, 2].map(c => Array.from({ length: steps - h0 }, (_, t) => rec[((t + h0) * NPR + q) * 4 + c]));
-        const mean = series.map(a => a.reduce((x, y) => x + y, 0) / a.length), std = series.map((a, c) => Math.sqrt(a.reduce((x, y) => x + (y - mean[c]) ** 2, 0) / a.length)), c = std.indexOf(Math.max(...std));
-        let best = 0, peak = 0;
-        for (let fq = 2 / dur; fq <= s.fps / 4; fq += 1 / (8 * dur)) {
-          let re = 0, im = 0; series[c].forEach((v, t) => { const ph = 2 * Math.PI * fq * t / s.fps; re += (v - mean[c]) * Math.cos(ph); im += (v - mean[c]) * Math.sin(ph); });
-          const amp = Math.hypot(re, im); if (amp > peak) { peak = amp; best = fq; }
-        }
-        return { at, mean: mean.map(v => +v.toFixed(4)), std: std.map(v => +v.toFixed(4)), component: 'xyz'[c], frequency: +best.toFixed(4) };
+        const S = series[q], mean = S.map(a => a.reduce((x, y) => x + y, 0) / n), std = S.map((a, c) => Math.sqrt(a.reduce((x, y) => x + (y - mean[c]) ** 2, 0) / n)), c = std.indexOf(Math.max(...std));
+        return { at, mean: mean.map(v => +v.toFixed(4)), std: std.map(v => +v.toFixed(4)), component: 'xyz'[c], frequency: 0, x: S[c].map(v => v - mean[c]), peak: 0 };
       });
+      { const co = new Float64Array(n), si = new Float64Array(n);
+        for (let fq = 2 / dur; fq <= s.fps / 4; fq += 1 / (8 * dur)) {
+          for (let t = 0; t < n; t++) { const ph = 2 * Math.PI * fq * t / s.fps; co[t] = Math.cos(ph); si[t] = Math.sin(ph); }
+          for (const p of probeOut) { let re = 0, im = 0; for (let t = 0; t < n; t++) { re += p.x[t] * co[t]; im += p.x[t] * si[t]; } const amp = Math.hypot(re, im); if (amp > p.peak) { p.peak = amp; p.frequency = +fq.toFixed(4); } }
+        }
+        for (const p of probeOut) { delete p.x; delete p.peak; } }
+      const m = n >> 1, hop = m >> 1, segDur = m / s.fps, hann = Float64Array.from({ length: m }, (_, t) => 0.5 - 0.5 * Math.cos(2 * Math.PI * t / (m - 1)));
+      const segs = [];
+      for (const S of series) for (let a = 0; a + m <= n; a += hop) { const x = S[2].subarray(a, a + m), mu = x.reduce((p, q) => p + q, 0) / m; segs.push(x.map((v, t) => (v - mu) * hann[t])); }
+      let best = 0, peak = -1;
+      const co = new Float64Array(m), si = new Float64Array(m);
+      for (let fq = 3 / segDur; fq <= s.fps / 4; fq += 1 / (8 * segDur)) {
+        for (let t = 0; t < m; t++) { const ph = 2 * Math.PI * fq * t / s.fps; co[t] = Math.cos(ph); si[t] = Math.sin(ph); }
+        let p = 0;
+        for (const a of segs) { let re = 0, im = 0; for (let t = 0; t < m; t++) { re += a[t] * co[t]; im += a[t] * si[t]; } p += re * re + im * im; }
+        if (p > peak) { peak = p; best = fq; }
+      }
+      shedding = { frequency: +best.toFixed(4), strouhal: +(best * obstacle.width / s.inflow).toFixed(4), probes: NPR, window: [+(first / s.fps).toFixed(3), +(steps / s.fps).toFixed(3)], stretches: segs.length / NPR };
     }
     const avg = k => +(stats.reduce((a, x) => a + x[k], 0) / stats.length).toPrecision(5);
     const g = new Geometry();
@@ -152,7 +172,7 @@ const windslices = {
       flux: { in: +(qin * A).toPrecision(6), out: +(qout * A).toPrecision(6), top: +(qtop * A).toPrecision(6), balance: +((qout + qtop) / qin).toPrecision(6) },
       divergence: { max: +maxDiv.toPrecision(4), mean: +(sumDiv / nFluid).toPrecision(4), meanCells: +(sumDiv / nFluid * dx / U).toPrecision(4) },
       wake: { deficit: avg('wakeDeficit'), sideways: avg('wakeSideways'), vertical: avg('wakeVertical'), reversed: avg('reversed'), curlP99: avg('curlP99') },
-      stats, probes: probeOut,
+      stats, probes: probeOut, shedding,
     };
     return g;
   },

@@ -140,6 +140,14 @@ may change the stable interface described in the README, and a patch version (0.
   edges shared by four triangles once the bevel op's stones had points in one place. For existing projects: pieces cut
   without any such sliver are unchanged; the rest have the same shapes and volumes in fewer, cleaner triangles (the
   destruction example's cut, 971 k triangles where it was 1.59 M), so a rigid run of them comes out differently.
+- The wind example's shedding check measured the wrong thing: one probe's dominant frequency over 9 s that began
+  during the spin-up. Behind its twisted sculpture the wake is turbulent at every frequency and now and then sheds at
+  twice its rate, so the number was chance: the remesh op's fix for folds (0.1.0) moved the sculpture's mesh by three
+  points and the probe's frequency from 0.34 Hz to 1.09 Hz (a Strouhal number of 0.46, about twice the wake's). Its
+  `windslices` op (version 2) records the probes for `measure` seconds after the spin-up and reports
+  `detail.windslices.shedding`: the peak of the spectrum of the velocity across the stream, averaged over the probes
+  and over three half-overlapping stretches of the record (Welch's method). With 42 probes in the far wake over 30 s it
+  gives 0.19 (0.24 on the mesh before that fix). The tunnel runs 40 s where it ran 15; its slices are as before.
 
 ### Security
 

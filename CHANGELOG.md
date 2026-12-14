@@ -437,6 +437,45 @@ may change the stable interface described in the README, and a patch version (0.
   itself was taken, often a steep lob, and a toss whose way in from the thrower was blocked had none.
 - `character/seat`: on their way between hanging at the sides and a chair's armrests the hands bow out round the thighs
   and a little up (`HAND_ROUND`, 6 cm); the straight way ran along the thighs as the hips bent.
+- `character/motion`, the hands' pace: a hand an action moves goes no faster than a quick reach (`WORK_SPEED` 2.4 m/s,
+  `WORK_TURN` 20 rad/s, about the posture's own pelvis, the place and the turn each to its own pace), held so both before the
+  trunk's reach and again after its target is moved out of the body and off the legs; a toss's swing and follow-through,
+  a piece being set down and a hand braced on the ground or an armrest go as they must. Before, a phase that began
+  somewhere new jumped the hand there (up to 36 cm in a frame), and a target moved off a thigh flicked to its other side.
+  A hand that has set a piece down goes back to rest over the last 22% of the place (it went in the last tenth, 6 m/s).
+  The bow forward of a hand's way across the body is judged about the posture's pelvis and grows with how far the two
+  ends lie to either side; judged about the chest, which the reach moves, it switched on and off every frame, the hand
+  flicking 30 cm and back.
+- `character/motion`, keeping limbs out of the body: each candidate turn of an elbow or knee also pays for its overlap
+  halfway from the last frame, as playback blends two frames (less what the last frame had itself): a limb clear at both
+  frames passed through the body between them.
+- `character/motion`, tosses: kneeling or squatting, releases from higher over the place (`TOSS_LIFTS`, as far out as the
+  low one) are tried too, so a stick that must come down over others in the fire goes on an easy lob from the chest
+  rather than nearly straight up from the knee (a teepee's finger sticks: 71 to 40 degrees); a stick from a bundle is
+  held by its other end when only that end can be dropped onto its place or thrown clear; a split or log tossed in both
+  hands is held wider (`BOTH_SPREAD`: the upper arms came in against the waist).
+- `character/motion`, `stow`: the hand goes to the pocket's mouth at the front of the hip, its fingers down along the
+  thigh and tipped into it, and slides in as the thing goes (`POCKET_AT`, `POCKET_TILT`, `POCKET_IN`); it lay flat on
+  top of the thigh near the knee. After the last of several blows the braced hands come up off the ground over the
+  last 38% of it (`BLOW_OFF`; they came up at 3 m/s).
+- `character/motion`, rests and fidgets: a hand at rest, or held somewhere by a fidget, is no further from its shoulder than a
+  relaxed arm reaches (`REST_REACH`); out of reach (beside the thigh that is down, kneeling; to the fire seated) it was
+  held straight and 6 to 15 cm short for minutes. Hands clasped in the lap rest side by side on the thighs' tops; with
+  hair hanging down the back the head is scratched at the side, not the nape through the hair.
+- `character/motion`, picks: a lying tinder bundle is drawn into the palm as the hand closes on it; squatting, a split or
+  log in both hands is held past the knees (`TWO_LOW_FWD`, `TWO_LOW_UP`; a log lifted straight there, a split by way of
+  the chest) and an armful further out (`ARMFUL_LOW_FWD`), clear of the thighs and the bowed face; the knee on the side of a hand reaching down in front of its own foot opens
+  further (`CROUCH_SPLAY_OWN`); sticks gathered into a hand that already holds some are brought to it where it rests
+  (`GATHER_BESIDE`); taking from a bundle, the hands' grips are 14 cm apart along the stick (`TAKE_GAP`); a hand going
+  out to a hand-over rises over the thigh it rested on (`HANDOVER_RISE`); squatting, a prop put back comes down onto where
+  it rests from higher and from its own side (`PROP_ABOVE`: the forearm came down over the thigh); setting off with wood in front, or sitting down
+  into a chair, is for the caller to keep the head with the body (a hat's brim swung into the arms).
+- `character/seat`: the hands' way to and from the armrests bows 10 cm out (`HAND_ROUND`; at 6 a hand still passed
+  through the side of the thigh rising under it); sitting down into a chair with arms the hands stay on them to the end
+  (they left them as the body settled back, over the thigh), the hand's root a little over the strap (`GRIP_LIFT`).
+- `character/headwear`: a hat's brim has its thickness again: the underside lay on the top (its offset was side squared),
+  so the vertex normals, shared by place, summed the two and pointed either way at random: a hard seam and ragged dark
+  patches on the underside where the fire lit it.
 - `character/motion`: `skewer { prop, food }` loads a roasting fork crouched: the fork's hand slides up the shaft and
   holds the tines out in front, the other hand takes the food from where it lies, lines it up with the tines and pushes
   it on (its middle 7 cm from the tip), lets go, and the hand slides back down to the handle (before, the food appeared

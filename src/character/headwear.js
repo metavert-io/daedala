@@ -260,7 +260,8 @@ export function hatMesh(band, {
     const front = Math.max(0, Math.cos(th)), back = Math.max(0, -Math.cos(th)), sn = Math.sin(th) ** 2;
     const lift = Br.curl * sn * Math.pow(u, 1.7) - Br.dipFront * front * front * u - Br.dipBack * back * back * u;
     const round = Math.abs(side) < 1 ? Math.sqrt(1 - side * side) * Br.thickness * 0.5 : 0;
-    const p = add(add(band.centre, e, R(th) - 0.001 + u * W + round), up, lift + side * Br.thickness * 0.5 * (Math.abs(side) < 1 ? Math.abs(side) : 1) * Math.sign(side));
+    // (the underside half the thickness below the brim's middle, the top half above, round the edge in a half circle)
+    const p = add(add(band.centre, e, R(th) - 0.001 + u * W + round), up, lift + side * Br.thickness * 0.5);
     const edgeD = (1 - u) * W + (Math.abs(side) < 1 ? 0 : 0.0003);
     // (its underside its own part: the felt there in the brim's own shade, matte)
     return b.v(p, [th * (R(th) + u * W), u * W], edgeD < binding ? 2 : side < 0 ? 4 : 0, [0.05, th * (R(th) + W), edgeD, 0], 1);

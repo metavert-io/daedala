@@ -137,24 +137,36 @@ export function sitState(from, to, u, dims, prepared) {
 // weight, else free
 export function hands(chair, kind, u, h, frame, { useArms = true, above = 0.075 } = {}) {
   const grips = useArms ? chair?.grips : null;
-  const on = kind === 'rise' ? 1 - smooth((u - 0.48) / 0.16) : smooth((u - 0.3) / 0.16) * (1 - smooth((u - 0.8) / 0.15));
+  // (sitting down into a chair with arms the hands stay on them to the end, where they rest; without arms they come off the
+  // thighs again as the body settles back)
+  const on = kind === 'rise' ? 1 - smooth((u - 0.48) / 0.16) : smooth((u - 0.3) / 0.16) * (grips ? 1 : 1 - smooth((u - 0.8) / 0.15));
   if (on <= 0) return null;
   const R = frame.restHand[h];
   let p;
-  if (grips) p = grips[h];
+  // (the hand's root a little over the strap: on it, the knuckles came down onto the thigh beside it as the body sat back)
+  if (grips) p = add(grips[h], [0, GRIP_LIFT, 0]);
   else {
     // on the thigh a hand's width above the knee, from the pose as it is (`above`: how far over the thigh's line, its
     // flesh and the hand's own thickness)
     const S = frame.roles.sides[h], hip = frame.world.pos[S.thigh], knee = frame.world.pos[S.shin];
-    p = add(lerp(hip, knee, 0.78), [0, above, 0]);
+    p = add(lerp(hip, knee, 0.78), [0, above + (kind === 'sit' ? SIT_HAND_LIFT : 0), 0]);
   }
   // (on its way between hanging at the side and the armrest, the hand bows out round the thigh's side and a little up:
   // the straight way runs along the thigh as the hips bend)
-  const out = scale(rightOf(frame.state?.yaw ?? 0), h === 'L' ? -1 : 1), k = Math.sin(Math.PI * on) * (grips ? HAND_ROUND : 0);
-  return { pos: add(lerp(R.pos, p, on), scale(add(out, [0, 0.4, 0]), k)), w: on, onGrip: on > 0.95 };
+  // (and on and off the thighs too, where there are no armrests: going from the thigh to where it rests after (an armrest
+  // of the chair, say) the hand went straight across the thigh's top and into its side)
+  const out = scale(rightOf(frame.state?.yaw ?? 0), h === 'L' ? -1 : 1), k = Math.sin(Math.PI * on) * HAND_ROUND;
+  // (off a thigh, up more than out: over the thigh's top)
+  return { pos: add(lerp(R.pos, p, on), scale(grips ? add(out, [0, 0.4, 0]) : add(scale(out, 0.5), [0, 1, 0]), k)), w: on, onGrip: on > 0.95 };
 }
-// how far out the hands bow on their way to and from the armrests (m)
-export const HAND_ROUND = 0.06;
+// how far out the hands bow on their way to and from the armrests (m; at 6 cm a hand still passed through the side of
+// the thigh rising under it as the hips went down)
+export const HAND_ROUND = 0.1;
+// how far over an armrest's strap the hand's root is held (m)
+export const GRIP_LIFT = 0.015;
+// sitting down without armrests the hands rest on the thighs this much higher (m): the thighs rise under them as the hips
+// go down, and the forearms lay along them into their tops
+export const SIT_HAND_LIFT = 0.02;
 export function phasesOf(kind, u) {
   if (kind === 'rise') return { name: u < 0.3 ? 'flexion' : u < 0.42 ? 'momentum transfer' : u < 0.88 ? 'extension' : 'stabilisation', seatOff: u >= SEAT_OFF, contact: u < SEAT_OFF };
   return { name: u < 0.12 ? 'step back' : u < SEAT_ON ? 'lowering' : u < 0.9 ? 'settling back' : 'seated', contact: u >= SEAT_ON };

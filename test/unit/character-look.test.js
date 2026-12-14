@@ -166,6 +166,29 @@ test('a wide-brimmed hat: creased and pinched crown above the head, a brim curle
   assert.ok(hat.proxies.filter(c => c.name.startsWith('brim')).every(c => near(c.a) < 0.01), 'the ring lies in the brim');
 });
 
+test('a hat\'s brim has its thickness: the underside below the top, its normals facing down and the top\'s up', () => {
+  // (the underside and the top used to lie on one surface: the vertex normals, shared by place, then summed the two and
+  // pointed either way at random, a ragged seam and blotches of dark across the underside where the fire lit it)
+  const pos = headPoints(), band = headBand(pos, { ...eyes, front: 0.043, back: 0.022 }), hat = hatMesh(band, { height: 0.12, brim: { thickness: 0.004 } });
+  const up = band.up, P = hat.positions, N = hat.normals, under = hat.parts.indexOf('under'), felt = hat.parts.indexOf('felt');
+  const hOf = i => (P[i * 3] - band.centre[0]) * up[0] + (P[i * 3 + 1] - band.centre[1]) * up[1] + (P[i * 3 + 2] - band.centre[2]) * up[2];
+  const nUp = i => N[i * 3] * up[0] + N[i * 3 + 1] * up[1] + N[i * 3 + 2] * up[2];
+  // (the brim's top: felt vertices out past the crown's foot and low (the brim, not the crown))
+  const out = i => Math.hypot(P[i * 3] - band.centre[0], P[i * 3 + 2] - band.centre[2]) - band.radius(Math.atan2(P[i * 3] - band.centre[0], P[i * 3 + 2] - band.centre[2]));
+  let downs = 0, unders = 0, ups = 0, tops = 0;
+  for (let i = 0; i < hat.vertices; i++) {
+    if (hat.part[i] === under && out(i) > 0.01) { unders++; if (nUp(i) < -0.5) downs++; }
+    if (hat.part[i] === felt && out(i) > 0.01 && hOf(i) < 0.03) { tops++; if (nUp(i) > 0.5) ups++; }
+  }
+  assert.ok(unders > 100 && downs === unders, `underside normals facing down: ${downs} of ${unders}`);
+  assert.ok(tops > 100 && ups === tops, `top normals facing up: ${ups} of ${tops}`);
+  // (at the same place round the brim and out along it, the underside is the thickness below the top)
+  const key = i => `${Math.round(Math.atan2(P[i * 3] - band.centre[0], P[i * 3 + 2] - band.centre[2]) * 100)}:${Math.round(out(i) * 1000)}`;
+  const topAt = new Map(); for (let i = 0; i < hat.vertices; i++) if (hat.part[i] === felt && out(i) > 0.01 && hOf(i) < 0.03) topAt.set(key(i), hOf(i));
+  let pairs = 0, gap = Infinity; for (let i = 0; i < hat.vertices; i++) if (hat.part[i] === under && topAt.has(key(i))) { pairs++; gap = Math.min(gap, topAt.get(key(i)) - hOf(i)); }
+  assert.ok(pairs > 50 && Math.abs(gap - 0.004) < 0.0015, `the brim ${gap.toFixed(4)} m thick (${pairs} pairs)`);
+});
+
 test('strand cards: an atlas of single hairs, cards lying along the flow, a ponytail and its tie', () => {
   const A = strandAtlas({ width: 256, height: 128, cards: 4, strands: 30, seed: 2 });
   assert.equal(A.data.length, 256 * 128 * 4);

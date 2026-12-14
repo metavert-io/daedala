@@ -459,8 +459,13 @@ with `daedala guide 5`). This skill is the short version; where they differ, the
   `stow: [{ item, t }]`: the hand takes it to the trouser pocket and the hold ends at t (otherwise it stays in the hand
   for good and is carried as that hand's bundle). Sticks taken one by one from a bundle in the other hand are held out
   to the taking hand and pushed out of the bundle first; tosses also try release points beside the line to the thrower
-  and prefer launches of 40 degrees or less. A near-upright piece in a teepee can only come in steeply: if the heat
-  allows, have it set down by hand (`mode` `'drop'`) instead. Check exposure with
+  and prefer launches of 40 degrees or less; kneeling or squatting they are also let go from higher up (the chest), so a
+  near-upright piece in a teepee comes down over the others on an easy lob instead of nearly straight up from the knee
+  (if the heat allows, setting it down by hand, `mode` `'drop'`, is better still). The hands keep to a person's pace on
+  their own (a reach no faster than 2.4 m/s about the pelvis), rests and fidgets stay within the arm's reach, a hand
+  braced on the ground comes off it over a while, and `stow` puts a thing into the pocket's mouth at the hip; a figure
+  with a `group: 'hair'` capsule hanging down its back scratches the side of its head. Give the motion `capsules` and it
+  also keeps the limbs clear halfway between frames, as a clip's playback blends them. Check exposure with
   `exposure(samples, { peak, peakFor, sustained, window })` (peak, longest over the peak, the windowed average, the
   thermal dose). Keep where a person kneels sensible yourself: close only while a fire is small.
 - **Faces and clothes close up (0.5 to 1 m):** `skinMaterial({ map, face, age, male })` with `face` from

@@ -386,7 +386,9 @@ function swingFoot(plan, foot, f, t, root, rot, yaw) {
   // (the swinging foot passes the standing one with room between them: never across it)
   {
     const o = foot === 'L' ? 'R' : 'L', ph = footPhase(plan, o, t), op = ph.land?.pos ?? plan.from.feet[o].pos, r = rightOf(yaw), sg = foot === 'L' ? -1 : 1;
-    const sep = sg * ((ankle[0] - op[0]) * r[0] + (ankle[2] - op[2]) * r[2]), minW = Math.min(plan.wSide * 1.5, 0.1);
+    // (a step that turns passes wider: the knees come together as the foot swings round)
+    const turn = Math.abs(Math.atan2(Math.sin(f.yaw - f.from.yaw), Math.cos(f.yaw - f.from.yaw)));
+    const sep = sg * ((ankle[0] - op[0]) * r[0] + (ankle[2] - op[2]) * r[2]), minW = Math.min(plan.wSide * 1.5, 0.1) + 0.05 * clamp(turn / 0.6, 0, 1);
     if (sep < minW) ankle = add(ankle, scale(r, sg * (minW - sep)));
   }
   const rot_ = qnorm(qmul(yq, qmul(Rp, dims.restFoot[foot])));

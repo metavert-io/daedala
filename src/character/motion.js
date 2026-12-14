@@ -230,8 +230,11 @@ export function createPerformer(rig, { actor = 'actor', actions, ground = () => 
         const hold = holds.get(id);
         const fromBundle = hold && T.hand !== 'both' && hold.hand !== T.hand;
         hs.forEach((hh, k) => {
-          // (a stick is set in by its top end, held a hand's width from it: the top leans in to the middle, nearest)
-          const at = T.hand === 'both' ? (k ? 1 : -1) * (o.length ?? 0.4) * 0.28 : (o.length ?? 0.3) * 0.5 - 0.045;
+          // (a stick is held a hand's width from whichever end is nearer the one setting it: the top of one leaning in
+          // from across the fire, the foot of one leaning in on this side)
+          const L_ = o.length ?? 0.3, Y = qrot(fin.rot, [0, 1, 0]), base = frame.state.base;
+          const dTop = dist(add(fin.pos, scale(Y, L_ / 2)), base), dFoot = dist(add(fin.pos, scale(Y, -L_ / 2)), base);
+          const at = T.hand === 'both' ? (k ? 1 : -1) * L_ * 0.28 : (dTop <= dFoot ? 1 : -1) * (L_ * 0.5 - 0.045);
           const designed = gripFor(hh, o, { at });
           const off = hold && hold.hand === hh ? hold.offset : designed.offset;
           const tgt = pmul(fin, pinv(off));
@@ -438,7 +441,7 @@ export function createPerformer(rig, { actor = 'actor', actions, ground = () => 
     const low = s.kind === 'kneel' || s.kind === 'crouch';
     // (blowing at the base of the fire, or shielding a match at the tinder, the face goes low; otherwise no lower than
     // half a metre)
-    const headFloor = seg.a.kind === 'blow' ? 0.22 : seg.a.kind === 'shield' ? 0.3 : 0.5;
+    const headFloor = seg.a.kind === 'blow' ? 0.22 : seg.a.kind === 'shield' ? 0.3 : (extra.headFloor ?? 0.5);
     // (each try solves the limbs too: a hand that cannot reach, or a foot that would have to leave its place, counts
     // against it; legs heavily, they must not slide)
     const legTargets = {}; for (const h of ['L', 'R']) if (s.feet[h]) { const ft = footTarget(s.feet[h], h, s); legTargets[h] = { pos: ft.pos, rot: ft.rot, pole: normalize(add(fwdOf(s.yaw), [0, s.kneeDown?.side === h ? -1.4 : 0, 0])) }; }

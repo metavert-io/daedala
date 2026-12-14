@@ -4,7 +4,10 @@ import assert from 'node:assert/strict';
 import { writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { graph, cook } from '../../src/index.js';
-import { rejectsWith, tempDir } from './helpers.js';
+import { rejectsWith, tempDir, workInTemp } from './helpers.js';
+
+// (graphs built in code export and load files in temporary folders: from the folder holding them, project/outdir.js)
+workInTemp();
 
 // a unit cube (24 corners: split at its edges, as exporters do) as a .glb with two nodes: one moved up 2, one scaled -1 in x
 function cubeGlb(file, { second = true } = {}) {

@@ -14,7 +14,7 @@ import { addProject, forgetRegistrationCache } from '../../src/project/registry.
 import { loadPluginSet } from '../../src/plugins/load.js';
 import { hashPlugin, trustPlugin, writeLock } from '../../src/plugins/lock.js';
 import { cook, graph } from '../../src/index.js';
-import { rejectsWith, tempDir, trusted } from './helpers.js';
+import { inTemp, rejectsWith, tempDir, trusted } from './helpers.js';
 
 const INDEX = fileURLToPath(new URL('../../src/index.js', import.meta.url));
 const put = (dir, files) => { for (const [f, t] of Object.entries(files)) { mkdirSync(dirname(join(dir, f)), { recursive: true }); writeFileSync(join(dir, f), t); } return dir; };
@@ -146,7 +146,7 @@ test('glTF: custom attributes count against the budget per point, and there are 
   const many = Object.fromEntries(Array.from({ length: 40 }, (_, i) => [`_A${i}`, 2]));
   const f = join(dir, 'm.gltf');
   writeFileSync(f, JSON.stringify({ asset: { version: '2.0' }, buffers: [buf], bufferViews: [{ buffer: 0, byteLength: 36 }], accessors: [{ componentType: 5126, count: 4_000_000, type: 'VEC3' }, { bufferView: 0, componentType: 5126, count: 3, type: 'VEC3' }, { componentType: 5126, count: 3, type: 'MAT4' }], meshes: [{ primitives: [{ attributes: { POSITION: 0 } }] }, { primitives: [{ attributes: { POSITION: 1, ...many } }] }], nodes: [{ mesh: 0 }, { mesh: 1 }], scenes: [{ nodes: [0, 1] }] }));
-  const e = await rejectsWith('bad_file', () => cook(graph('t', g => g.load('m', { file: f })), { cacheDir: tempDir() }));
+  const e = await rejectsWith('bad_file', () => inTemp(() => cook(graph('t', g => g.load('m', { file: f })), { cacheDir: tempDir() })));
   assert.match(e.message, /custom attributes|numbers for its points|no buffer view/);
 });
 

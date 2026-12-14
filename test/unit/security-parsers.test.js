@@ -10,7 +10,7 @@ import { previewPack } from '../../src/console/preview.js';
 import { decodePoints, decodeVolume, encodePoints } from '../../src/cache/format.js';
 import { readSnapshot, safeName, snapshotGraph } from '../../src/project/snapshots.js';
 import { parse, evaluate, compileElement } from '../../src/expr.js';
-import { rejectsWith, tempDir } from './helpers.js';
+import { inTemp, rejectsWith, tempDir } from './helpers.js';
 
 // ------------------------------------------------------------------ .dgeo
 const MAGIC = Buffer.from('DGEO1\n');
@@ -139,11 +139,11 @@ test('glTF: external buffers are read only from the model\'s own folder (no .., 
   mkdirSync(dir); writeFileSync(outside, triangleBin()); writeFileSync(join(dir, 'tri.bin'), triangleBin());
   symlinkSync(outside, join(dir, 'link.bin'));
   const ok = join(dir, 'ok.gltf'); triangleGltf(ok, 'tri.bin');
-  const { values } = await cook(graph('t', g => g.load('m', { file: ok })), { cacheDir: tempDir() });
+  const { values } = await inTemp(() => cook(graph('t', g => g.load('m', { file: ok })), { cacheDir: tempDir() }));
   assert.equal(values.get('m').pointCount, 3, 'a buffer beside the model still loads');
   for (const uri of ['../secret.bin', encodeURIComponent('../secret.bin'), outside, `file://${outside}`, 'link.bin']) {
     const f = join(dir, `bad-${Math.random().toString(36).slice(2)}.gltf`); triangleGltf(f, uri);
-    const e = await rejectsWith('bad_file', () => cook(graph('t', g => g.load('m', { file: f })), { cacheDir: tempDir() }));
+    const e = await rejectsWith('bad_file', () => inTemp(() => cook(graph('t', g => g.load('m', { file: f })), { cacheDir: tempDir() })));
     assert.match(e.message, /only data: URIs|leads outside its folder/);
   }
 });
@@ -152,7 +152,7 @@ test("glTF: an accessor's count is checked against its buffer before allocating"
   const dir = tempDir(); writeFileSync(join(dir, 'tri.bin'), triangleBin());
   for (const count of [1000, 500000000, -1, 1.5]) {
     const f = join(dir, `c${String(count).replace(/\W/g, '_')}.gltf`); triangleGltf(f, 'tri.bin', { count });
-    const e = await rejectsWith('bad_file', () => cook(graph('t', g => g.load('m', { file: f })), { cacheDir: tempDir() }));
+    const e = await rejectsWith('bad_file', () => inTemp(() => cook(graph('t', g => g.load('m', { file: f })), { cacheDir: tempDir() })));
     assert.match(e.message, /runs past the end|elements|numbers from its accessors|numbers for its points/);
   }
 });

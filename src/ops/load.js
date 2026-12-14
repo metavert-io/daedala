@@ -2,12 +2,18 @@
 // the default scene, placed by their nodes' transforms; normals and the first uv set when the file has them; each mesh node
 // a part (prim attribute part, its name in detail.load.parts). The cache key includes a hash of the file's bytes (and of the
 // .gltf's external buffers), so an edited file is read again.
+//
+// The model is read only from inside the scene's project (and, through MCP, inside the server's root), links followed at
+// every step of its path, its last included (project/outdir.js opFile): a link inside the project to a file inside it is
+// read; one that leads out, an absolute path elsewhere or a .. that climbs out is refused, in the cache key and the cook
+// alike, before a byte of it is read.
 import { closeSync, existsSync, readSync, realpathSync } from 'node:fs';
 import { createHash } from 'node:crypto';
 import { dirname, resolve, isAbsolute, sep } from 'node:path';
 import { Geometry } from '../geo/geometry.js';
 import { DaedalaError } from '../errors.js';
 import { openPlainFile } from '../project/confine.js';
+import { opFile } from '../project/outdir.js';
 
 const COMPONENTS = { 5120: Int8Array, 5121: Uint8Array, 5122: Int16Array, 5123: Uint16Array, 5125: Uint32Array, 5126: Float32Array };
 const WIDTH = { SCALAR: 1, VEC2: 2, VEC3: 3, VEC4: 4, MAT4: 16 };
@@ -57,7 +63,8 @@ function bufferList(json, path, fail) {
 const dataUri = (uri, i, budget, fail) => { const b64 = uri.slice(uri.indexOf(',') + 1); spend(budget, Math.ceil(b64.length * 3 / 4), `Buffer ${i} (a data: URI)`, fail); return Buffer.from(b64, 'base64'); };
 const INDEX_TYPES = new Set([5121, 5123, 5125]);
 
-const resolvePath = (file, graph) => (isAbsolute(file) ? file : resolve(graph?.file ? dirname(graph.file) : process.cwd(), file));
+// the model's real path, checked: inside the scene's project and, through MCP, the server's root
+const modelPath = (file, graph) => opFile({ graph }, file, 'The model file').file;
 
 // An external buffer's file: a relative path that stays in the .gltf's folder once links are followed. A URI with a scheme
 // (other than data:, read where it is), an absolute path or .. is refused: a model from elsewhere must not read other files.
@@ -169,7 +176,7 @@ const load = {
   summary: 'A mesh from a glTF file (.glb or .gltf): every mesh in its scene, placed by the node transforms, with normals and uvs if it has them, and custom attributes (_FOAM in the file: foam). Each mesh node is a part (prim attribute part; names in detail.load.parts).',
   inputs: { min: 0, max: 0 },
   settings: {
-    file: { type: 'string', required: true, doc: "Path to the .glb or .gltf, relative to the scene file's folder." },
+    file: { type: 'string', required: true, doc: "Path to the .glb or .gltf, relative to the scene file's folder, inside its project (links followed; through MCP, inside the server's root)." },
     scale: { type: 'number', default: 1, doc: 'Uniform scale applied after the file\'s own transforms (glTF is in metres).' },
     parts: { type: 'string', default: '', doc: 'Only mesh nodes whose name contains this text (case ignored); empty: all.' },
     weld: { type: 'bool', default: false, doc: 'Merge points at the same position within each part (closes meshes the file splits at uv or normal seams; uvs and normals then come from one of the merged corners).' },
@@ -179,11 +186,14 @@ const load = {
   pitfalls: ['Compressed meshes (Draco, meshopt) are not read: export without compression.', 'Only triangles are read (points and lines in the file are skipped and counted in detail.load.skipped).'],
   // the bytes of the file (and its external buffers) are part of the cache key
   keyExtra(s, graph) {
-    const path = resolvePath(s.file, graph), h = createHash('sha256');
-    if (!existsSync(path)) return 'missing';
+    const h = createHash('sha256');
     // the bytes, streamed into the hash as plain files within the model's budget, each buffer file once (a file that is not
-    // one, or a model past its limits, is refused when cooked: the key just says so)
+    // one, a path that leads out of the project or the MCP root, or a model past its limits, is refused when cooked: the
+    // key just says so, and nothing of it is read)
     const budget = modelBudget(), fail = (code, m) => { throw new DaedalaError(code, m); };
+    let path;
+    try { path = modelPath(s.file, graph); } catch (e) { if (e instanceof DaedalaError) return `refused:${e.code}:${e.message}`; throw e; }
+    if (!existsSync(path)) return 'missing';
     try {
       const bytes = readModelFile(path, 'The model file', budget, fail, { h, keep: !path.endsWith('.glb') });
       if (bytes) {
@@ -200,7 +210,7 @@ const load = {
     return h.digest('hex');
   },
   cook(ctx, _inputs, s) {
-    const path = resolvePath(s.file, ctx.graph), gl = readGltf(path, ctx.fail), J = gl.json;
+    const path = opFile(ctx, s.file, 'The model file').file, gl = readGltf(path, ctx.fail), J = gl.json;
     // what the file makes, in typed chunks (one per mesh primitive placed), joined at the end: positions, normals and uvs
     // (as doubles, as they are computed), triangles (point indices), each triangle's part, and custom attributes (_NAME
     // in the file: name -> { size, chunks: [{ at (first point), data }] })

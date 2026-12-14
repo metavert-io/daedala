@@ -8,10 +8,16 @@
 // attribute, empties from named loose points, skins (a skeleton of named bones, joints and weights per point, inverse bind
 // matrices from the bones' rest placement) and morph targets (point attributes holding offsets). What a graph knows best
 // can travel in the detail instead of the settings: detail.gltf = { nodes, skeleton, materials } (several inputs are merged).
-import { writeFileSync, mkdirSync } from 'node:fs';
-import { dirname, resolve, isAbsolute } from 'node:path';
+//
+// The file is kept inside the scene's project (and, through MCP, inside the server's root), links followed at every step
+// of its path (project/outdir.js opFile), and written by an exclusive temporary file and a rename at the real path that
+// check returned (cache/writer.js writeFileExclusive): never through a link, a pipe or a device standing at its name.
+import { mkdirSync } from 'node:fs';
+import { dirname } from 'node:path';
 import { mergeAll } from './modify.js';
 import { fail } from '../errors.js';
+import { writeFileExclusive } from '../cache/writer.js';
+import { opFile } from '../project/outdir.js';
 
 const pad4 = (b, fill = 0) => Buffer.concat([b, Buffer.alloc((4 - (b.length % 4)) % 4, fill)]);
 const TYPE = { 1: 'SCALAR', 2: 'VEC2', 3: 'VEC3', 4: 'VEC4', 16: 'MAT4' };
@@ -139,7 +145,8 @@ export class GltfWriter {
     c0.writeUInt32LE(js.length, 0); c0.writeUInt32LE(0x4e4f534a, 4); c1.writeUInt32LE(bin.length, 0); c1.writeUInt32LE(0x004e4942, 4);
     return Buffer.concat([head, c0, js, c1, bin]);
   }
-  write(file) { mkdirSync(dirname(file), { recursive: true }); const out = this.bytes(); writeFileSync(file, out); return out.length; }
+  // (file: a path its caller has confined: the real path opFile returned)
+  write(file) { mkdirSync(dirname(file), { recursive: true }); const out = this.bytes(); writeFileExclusive(file, out); return out.length; }
 }
 
 // one glTF file from a list of primitives, one node each: { mode (0 points, 1 lines, 4 triangles), attributes: { NAME: { data: Float32Array, size } }, indices?: Uint32Array, name }
@@ -484,7 +491,7 @@ const exportOp = {
   summary: 'Write the input to a binary glTF file (.glb) for three.js, Blender and game engines: polygons as triangles (with normals, uvs, Cd colours; per-corner ones, such as a bevel\'s normals, split the points where the corners differ), curves as lines, loose points as points, height fields as terrain meshes; other attributes as glTF custom attributes. With parts: a scene of named nodes in a hierarchy (pivots, rest rotations, extras), materials by name, empties from named points, skins and morph targets. Passes the input through.',
   inputs: { min: 1, max: Infinity, doc: 'One geometry, or several written into the same file (merged: their parts, empties and detail.gltf together; the merged geometry passes through).' },
   settings: {
-    file: { type: 'string', required: true, doc: "Where to write, relative to the scene file's folder; must end in .glb." },
+    file: { type: 'string', required: true, doc: "Where to write, relative to the scene file's folder, inside its project (links followed; through MCP, inside the server's root); must end in .glb." },
     attributes: { type: 'strings', default: [], doc: 'Extra point attributes to include besides P, N, uv and Cd (as _NAME). Empty: all float attributes.' },
     parts: { type: 'string', default: '', doc: "A prim attribute (str) naming each polygon's part: a mesh node per part, named so. Empty: one node per kind of primitive, as before. In parts mode a custom attribute that is zero over a whole part is left out of it." },
     material: { type: 'string', default: '', doc: 'A prim attribute (str) naming each polygon\'s material: a glTF material per name (no textures); a part with several becomes one mesh with a primitive per material.' },
@@ -514,7 +521,8 @@ const exportOp = {
   },
   cook(ctx, inputs, s) {
     if (!s.file.endsWith('.glb')) ctx.fail('setting_range', `export writes .glb files; got ${s.file}.`);
-    const file = isAbsolute(s.file) ? s.file : resolve(ctx.graph?.file ? dirname(ctx.graph.file) : process.cwd(), s.file);
+    // (inside the scene's project, links followed, and through MCP inside the server's root: the real path, written by rename)
+    const { file } = opFile(ctx, s.file, 'The export file');
     let g = inputs[0];
     if (inputs.length > 1) {
       g = mergeAll(inputs, ctx);

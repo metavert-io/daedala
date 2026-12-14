@@ -795,7 +795,7 @@ export interface ErodeSettings {
 
 /** Settings of the `export` op (export): Write the input to a binary glTF file (.glb) for three.js, Blender and game engines: polygons as triangles (with normals, uvs, Cd colours; per-corner ones, such as a bevel's normals, split the points where the corners differ), curves as lines, loose points as points, height fields as terrain meshes; other attributes as glTF custom attributes. With parts: a scene of named nodes in a hierarchy (pivots, rest rotations, extras), materials by name, empties from named points, skins and morph targets. Passes the input through. */
 export interface ExportSettings {
-  /** Where to write, relative to the scene file's folder; must end in .glb. Required. */
+  /** Where to write, relative to the scene file's folder, inside its project (links followed; through MCP, inside the server's root); must end in .glb. Required. */
   file: string;
   /** Extra point attributes to include besides P, N, uv and Cd (as _NAME). Empty: all float attributes. Default: []. */
   attributes?: readonly string[];
@@ -1329,7 +1329,7 @@ export interface LiquidSettings {
 
 /** Settings of the `load` op (make): A mesh from a glTF file (.glb or .gltf): every mesh in its scene, placed by the node transforms, with normals and uvs if it has them, and custom attributes (_FOAM in the file: foam). Each mesh node is a part (prim attribute part; names in detail.load.parts). */
 export interface LoadSettings {
-  /** Path to the .glb or .gltf, relative to the scene file's folder. Required. */
+  /** Path to the .glb or .gltf, relative to the scene file's folder, inside its project (links followed; through MCP, inside the server's root). Required. */
   file: string;
   /** Uniform scale applied after the file's own transforms (glTF is in metres). Default: 1. */
   scale?: number;

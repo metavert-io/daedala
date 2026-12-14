@@ -1,11 +1,16 @@
 // writeImpostor: the impostor op's atlas as the files a page loads (daedala/nodes/impostor's loadImpostorAtlas): three PNGs
 // (colour: albedo in sRGB with coverage; normal: the object-frame normal as 0..1; extra: depth, roughness, translucency),
 // each premultiplied by coverage over a cleared background as the page's own bake makes them, and a manifest beside them.
-import { writeFileSync, mkdirSync } from 'node:fs';
+// The files are the program's own choice, used as given, except inside an MCP call, where they must stay inside the
+// server's root (project/outdir.js scriptFile, writeImage likewise); each is written by an exclusive temporary file and a
+// rename.
+import { mkdirSync } from 'node:fs';
 import { dirname, basename } from 'node:path';
 import { Geometry } from '../geo/geometry.js';
 import { writeImage } from './image.js';
 import { fail } from '../errors.js';
+import { writeFileExclusive } from '../cache/writer.js';
+import { scriptFile } from '../project/outdir.js';
 
 /**
  * writeImpostor(result, file) -> { manifest, files, bytes }
@@ -15,8 +20,8 @@ import { fail } from '../errors.js';
 export function writeImpostor(result, file) {
   const det = result instanceof Geometry ? result.detail.impostor : null;
   if (!det) fail('bad_input', 'writeImpostor takes the result of the impostor op (a geometry with detail.impostor).');
-  const f = result.fields.get(det.field);
-  mkdirSync(dirname(file), { recursive: true });
+  const f = result.fields.get(det.field), jsonAt = scriptFile(`${file}.json`, 'The impostor manifest');
+  mkdirSync(dirname(jsonAt), { recursive: true });
   const base = basename(file), a = at => at('alpha');
   const files = { color: `${base}.color.png`, normal: `${base}.normal.png`, extra: `${base}.extra.png` };
   let bytes = 0;
@@ -26,6 +31,6 @@ export function writeImpostor(result, file) {
   const extent = det.extent ?? [det.radius, det.radius];
   const manifest = { kind: 'daedala-impostor', version: 1, frames: det.frames, size: det.size, height: det.height ?? det.size, hemi: det.hemi, W: det.W, H: det.H, cols: 1, rows: 1, slots: [{ col: 0, row: 0, center: det.center, radius: det.radius, extent }], center: det.center, radius: det.radius, extent, files };
   const json = JSON.stringify(manifest, null, 1);
-  writeFileSync(`${file}.json`, json); bytes += json.length;
+  writeFileExclusive(jsonAt, json); bytes += json.length;
   return { manifest, files, bytes };
 }

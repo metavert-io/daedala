@@ -2,8 +2,19 @@
 // scene's file (or the working folder), looked at where it really is (confine: links followed) and kept inside the
 // scene's project (the folder holding daedala.json above it, else the scene's own folder) and, through MCP, inside the
 // server's root. Returns { root (the folder it must stay in), dir (the real path, to write in) }.
-import { dirname, isAbsolute, resolve } from 'node:path';
+//
+// opFile is the same for one file an op reads or writes (load's model, export's .glb): every step of the path looked at
+// where it really is, its last one included (a link there is followed to where it leads, which must stay inside too), and
+// the real path returned, which the op then opens (openPlainFile) or writes by an exclusive temporary file and a rename
+// (writeFileExclusive), never through the path as named again. Whatever reaches the setting (the scene's own text, a param
+// from --set or the params file, an agent's `set` through MCP) is held to this, where the op uses it.
+//
+// scriptFile is for the writers a program calls itself (writeImage, writeVat, writeImpostor): a program that imports Daedala
+// chooses its own paths, so the path is used as given, except inside an MCP call, where it must stay inside the server's
+// root like everything else Daedala writes for an agent.
+import { dirname, isAbsolute, resolve, sep } from 'node:path';
 import { confine } from './confine.js';
+import { runBox } from './context.js';
 import { findProjectRoot } from './manifest.js';
 
 export function opBase(ctx) {
@@ -13,6 +24,15 @@ export function opBase(ctx) {
 export function opOutDir(ctx, path, what = 'The output folder') {
   const { base, root } = opBase(ctx), abs = isAbsolute(String(path)) ? String(path) : resolve(base, String(path));
   return { root, dir: confine(root, abs, { what }) };
+}
+// (the path as named, its `..` left for confine to take where the walk really is, never cut out of the text first)
+export function opFile(ctx, path, what = 'The file') {
+  const { base, root } = opBase(ctx), p = String(path), abs = isAbsolute(p) ? p : `${resolve(base)}${sep}${p}`;
+  return { root, file: confine(root, abs, { what }) };
+}
+export function scriptFile(file, what = 'The file') {
+  const box = runBox(), p = String(file);
+  return box ? confine(box, isAbsolute(p) ? p : `${process.cwd()}${sep}${p}`, { what, box }) : p;
 }
 // A name that becomes one segment of a path (a region's, a cache's): letters, digits, '.', '_' and '-', not '.' or '..'.
 export const SAFE_SEGMENT = /^[A-Za-z0-9._-]+$/;

@@ -21,7 +21,6 @@ const ROOT = fileURLToPath(new URL('../..', import.meta.url));
 
 const OWN = "Daedala's own files (its package.json, docs, src), never a project's";
 const HOME = "Daedala's home (~/.daedala: registry, trust stores, console config and sessions): its own files, 0600";
-const TRUSTED_SCENE = 'what a trusted scene asks for: these run inside a cook, after loadGraph passed assertRunnable (a scene is code with full access)';
 const WORKER = "Daedala's own worker modules (a fixed URL next to the code)";
 
 // file -> { why, <api>: count }
@@ -73,11 +72,11 @@ const ALLOWED = {
   'src/geo/manifold.js': { why: "Daedala's own dependency's package.json", readFileSync: 1 },
 
   // ------------------------------------------------------------------ what a trusted scene's ops do
-  'src/ops/export.js': { why: TRUSTED_SCENE, writeFileSync: 1 },
-  'src/cache/writer.js': { why: "a cache folder confine put inside the caller's root (createCacheWriter requires one; the ops name their scene's project through project/outdir.js) and, through MCP, the server's root: only the cache's own plain files in it are listed and removed (never a folder, never recursively); every file is written by an exclusive temporary file and a rename (writeFileExclusive, which tracks/writer.js and ops/machine.js use), never through a link, a pipe or a device", readdirSync: 1, renameSync: 1, rmSync: 2, writeFileSync: 1 },
-  'src/host/image.js': { why: TRUSTED_SCENE, writeFileSync: 1 },
-  'src/host/impostor.js': { why: TRUSTED_SCENE, writeFileSync: 1 },
-  'src/host/vat.js': { why: TRUSTED_SCENE, writeFileSync: 2 },
+  // (export's .glb and load's model go through project/outdir.js opFile (confine: inside the scene's project and an MCP
+  // root, links followed), the .glb written with writeFileExclusive and the model read with openPlainFile; the writers a
+  // program calls itself (host/image.js, host/vat.js, host/impostor.js) use writeFileExclusive, inside an MCP root when
+  // called in one (scriptFile): none of them makes a raw call of its own any more)
+  'src/cache/writer.js': { why: "a cache folder confine put inside the caller's root (createCacheWriter requires one; the ops name their scene's project through project/outdir.js) and, through MCP, the server's root: only the cache's own plain files in it are listed and removed (never a folder, never recursively); every file is written by an exclusive temporary file and a rename (writeFileExclusive, which tracks/writer.js, ops/machine.js, ops/export.js and the image, VAT and impostor writers use), never through a link, a pipe or a device", readdirSync: 1, renameSync: 1, rmSync: 2, writeFileSync: 1 },
   'src/collide/index.js': { why: WORKER, Worker: 1 },
   'src/ops/occlusion.js': { why: WORKER, Worker: 1 },
   'src/ops/weather.js': { why: WORKER, Worker: 1 },

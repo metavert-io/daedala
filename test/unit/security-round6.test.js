@@ -163,7 +163,7 @@ test('glTF: primitives placed are counted (empty ones too), and the files are re
   const nodes = Array.from({ length: 16 }, (_, i) => (i < 15 ? { children: [i + 1, i + 1] } : { mesh: 0 }));
   const gltf = { asset: { version: '2.0' }, scene: 0, scenes: [{ nodes: [0] }], nodes, meshes: [{ primitives: Array.from({ length: 2000 }, () => ({ attributes: { POSITION: 0 } })) }], accessors: [{ componentType: 5126, type: 'VEC3', count: 0 }] };
   writeFileSync(join(base, 'bomb.gltf'), JSON.stringify(gltf));
-  const run = file => inChild(`import { graph, cook } from ${JSON.stringify(INDEX)};\nconst g = graph('m', g => { g.load('m', { file: ${JSON.stringify(file)} }); });\ntry { await cook(g, { cacheDir: ${JSON.stringify(join(base, 'cache'))} }); console.log('cooked'); } catch (e) { console.log(e.code, e.message.slice(0, 120)); }`, { timeout: 60000 });
+  const run = file => inChild(`import { graph, cook } from ${JSON.stringify(INDEX)};\nconst g = graph('m', g => { g.load('m', { file: ${JSON.stringify(file)} }); });\ng.file = ${JSON.stringify(join(base, 'scene.mjs'))};\ntry { await cook(g, { cacheDir: ${JSON.stringify(join(base, 'cache'))} }); console.log('cooked'); } catch (e) { console.log(e.code, e.message.slice(0, 120)); }`, { timeout: 60000 });
   const t0 = Date.now(), r = run(join(base, 'bomb.gltf'));
   assert.equal(r.status, 0, `it ran out of memory or time (signal ${r.signal}): ${r.stderr.slice(-300)}`);
   assert.match(r.stdout, /^bad_file .*places more than/, r.stdout);

@@ -8,7 +8,10 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { runOp, box } from './shapes.js';
-import { tempDir } from './helpers.js';
+import { tempDir, workInTemp } from './helpers.js';
+
+// (graphs built in code export and load files in temporary folders: from the folder holding them, project/outdir.js)
+workInTemp();
 
 function readGlb(file) {
   const b = readFileSync(file), jn = b.readUInt32LE(12), json = JSON.parse(b.subarray(20, 20 + jn).toString('utf8'));

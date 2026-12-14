@@ -6,6 +6,40 @@ may change the stable interface described in the README, and a patch version (0.
 
 ## [Unreleased]
 
+### Added
+
+- `machine`: a chain-reaction machine run from start to end on Rapier. Bodies of simple shapes and named materials;
+  hinges, sliders, ball joints, welds and springs with limits, motors and Coulomb friction; ropes over pulleys and onto
+  drums; gears and racks; fuses a flame or a focused beam heats until they light and burn through; bellows that blow a jet;
+  floating hulls; trigger boxes; rules that say what happens when; stages checked in order, with every hit, rule and event
+  recorded. Cloth pinned to its bodies, liquid regions and sand regions are coupled frame by frame, both ways (`couple:
+  false` runs stand-ins without a GPU). `out` writes the run for a page: tracks, machine.json and the regions' caches.
+  `daedala/solvers/machine` runs a machine live in a page. Checked against a rope pendulum's period, an Atwood machine, a
+  ball rolling down an incline and slowed by rolling resistance, gears in mesh, a weight unwinding a drum, a fuse's
+  ignition time and the volume bellows expel (`test/physics/machine.ts` and the unit tests).
+- `daedala/tracks`: where every part of a baked run was at every frame, for pages to play back and scrub: positions and
+  rotations (20 bytes a frame, rotations kept on one side so playback never flips), point sets quantized to their box, only
+  the frames a part moves in, gzipped. `loadTracks` with `pose`, `apply`, `matrix` and `pointsAt`; `writeTracks` in Node.
+- `daedala/solvers/mpm-bodies`: moving solids in the material point method, both ways. Rounded boxes the material cannot
+  enter, with Coulomb friction, that take the push of what they stop (a bucket of sand at rest is pushed down by its
+  weight); a silo drains at a steady rate that follows Beverloo's law. The MPM solver's custom boundary now also gets the
+  node's mass.
+- `daedala/solvers/cloth`: `reactions`, the force the cloth pulls each pinned point with (its weight and the wind on it
+  included), and `setPin` to move a pinned point, the sheet following. In `machine`, cloths pin to bodies and pull on them,
+  and `pleats` make a sheet that hangs gathered.
+- Expressions: `ordered(a, b, ...)`, true when no argument is negative and each is at least the one before (stage times in
+  order).
+- `daedala/sound`: impacts from contact events. `impactSound` strikes two bodies by material (every machine material) and
+  shape (bar, block, plate, disc, shell, sphere): the Hertzian contact time (`hertzContact`) weights both bodies' modes
+  (`strikeModes`: free-free beams with Timoshenko's correction, simply supported plates, Leissa's discs, Rayleigh's shells,
+  Lamb's spheres), hard pairs click and soft ones thud, at an absolute level that grows with speed and mass.
+  `createImpactBank` makes each bucket once for pages that play hundreds of hits. Checked against the hand-worked contact
+  time of a steel ball and a steel bar's first mode.
+- `daedala/director`: an event-driven camera director for pages. From a run's stages (when each started and finished, what
+  to look at, how to shoot it) it plans an opening, one shot per stage with cuts or eases, slow motion eased in and out over
+  the moments asked for, and a closing reveal; `at(r)` gives the camera and the run's time at any playback time, purely, so
+  a page can scrub and replay. `frameShot` frames a set of points; `createTimeline` is the clock on its own.
+
 ## [0.1.1] - 2026-12-13
 
 ### Added

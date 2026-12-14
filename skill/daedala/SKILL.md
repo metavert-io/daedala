@@ -67,6 +67,10 @@ with `daedala guide 5`). This skill is the short version; where they differ, the
   drops below the pool (detail.cloth.spilled). Pages import `daedala/solvers/cloth` (plain JS) and read `spills` each step.
   Keep sheets coarse (a few hundred points); long-range tethers keep wet cloth from stretching. `obstacles` (boxes) keep it out
   of signs, poles and crates.
+  `createCloth({ ..., reactions: true })` gives `reactions`, the force the cloth pulls each pinned point with (its weight and
+  the wind on it included), and `setPin(i, [x, y, z])` moves a pinned point (a sail's mast, a curtain's ring); the sheet
+  follows. In `machine`, cloths pin to bodies and pull on them, and `pleats: { depth, width }` makes a sheet folded so it
+  hangs gathered (each pleat several cells wide).
 - **One solver's air driving another:** a page's `createSmoke(renderer, { ..., origin })` gives `velocityNode(p)` (a TSL node
   of a world position: pass it as `particles`' `windNode` or use it in any compute pass) and `readVelocity()` +
   `velocityAt(snapshot, x, y, z)` on the CPU (for cables and cloth; refresh the snapshot every few frames).
@@ -74,6 +78,30 @@ with `daedala guide 5`). This skill is the short version; where they differ, the
   `glueStrength`, static triangle meshes). A page loads Rapier (`@dimforge/rapier3d-simd-compat`, `await R.init()`), makes
   `createRigidWorld(R, {...})`, `addStatic(V, I)`, `addPieces(pieces, { cluster, velocity })`, then `step()` and
   `transform(k)` each frame; `events` lists the pieces that broke free on the last step.
+- **Chain-reaction machines:** `machine` runs one on Rapier from start to end: bodies of simple shapes and named materials
+  (steel, brass, oak, felt, glass, cork, rubber...; `materials` adds your own), hinges, sliders, ball joints, welds and
+  springs (limits in degrees or metres from the starting pose, motors, Coulomb `friction` in the joint), ropes over fixed
+  pulleys and onto drums (they only pull), gears and racks, fuses a flame or a focused beam burns through, bellows whose jet
+  cloth feels, floating hulls, trigger boxes, and `rules` (`when` a condition, `do` actions: release, cut, start a motor,
+  light a fuse, start a coupling). `stages` are checked in order: `detail.machine.stages.<name>.t`, `.done` and `.ok`, and
+  `detail.machine.sequence` (`ordered`, `complete`, `firstFailed`); `measures` (height, x, z, moved, turned, speed, angle,
+  turns, rope, tension) give min, max and final. Check stage times with `ordered(a, b, ...)` (a stage that never started
+  has t -1). Cloth pinned to bodies, liquid regions and sand regions are coupled frame by frame, both ways (liquid and sand on
+  the GPU; `couple: false` runs each region's `standin` actions instead, a load and a measure ramp, for quick runs). `out`
+  writes tracks, machine.json and the regions' caches for a page. `daedala catalog solvers/machine` lists every condition
+  and action. A page runs one live with `daedala/solvers/machine`: `createMachine(R, spec)` (plain JavaScript; pass the loaded
+  Rapier module), then `step()`, `pose(name)`, `hits`, `events` and `report()`. Small fast bodies want `ccd: true` and a
+  rate of 600 or more.
+- **Playing a baked run back:** `daedala/tracks`' `loadTracks(url)` (or `{ load(file) }`) reads where every part of a run was
+  at every frame: `pose(part, t)` (positions blended, rotations slerped), `apply(part, t, object3d)`, `matrix(part, t)` for an
+  InstancedMesh, `pointsAt(name, t)` for cloth and ropes, `moving(part, t)`; scrub forwards or back. A part that stands still
+  keeps one frame. `daedala/tracks/writer`'s `writeTracks(dir, { fps, frames, parts, points })` writes them in Node.
+- **Sand that pushes on what holds it:** `daedala/solvers/mpm-bodies`' `createMpmColliders({ maxBodies, particleMass, floor })`
+  gives the material point method rounded boxes that sand, snow or mud cannot enter (Coulomb friction on their faces) and that
+  take the push of what they stop: pass `boundary: col.boundary, ghostWalls: true` to `createMPM`, then each frame
+  `setBodies([...])`, `clear(renderer)`, `step`, and `await readForces(renderer, dt)` (a force and a torque per body: a bucket
+  of sand at rest gives its weight). Make walls at least two cells thick. A hole drains at Beverloo's rate with an empty
+  annulus two or three cells wide, so make holes several cells across.
 - **Where water has been:** `shallow` with `record: true` adds `wetTime` (s) and `runLength` (m) layers: long wet and slow
   is where silt and grime settle; long runs are clean, washed channels.
 - **Seaweed and other strands:** `strands` grows a chain from each root point (attributes `dir`, `length`) that floats up
@@ -279,6 +307,15 @@ with `daedala guide 5`). This skill is the short version; where they differ, the
   for surfaces sampled with normals and things as balls, or `clearanceFromSdf(sdf, want)`), timed by arc length (a
   monotone cubic: even speed, holds where two keys share a place), its gaze on a critically damped spring; `playPath(path)`
   gives `{ eye, look }` at any time for a page; `path.report` has the least clearance and the acceleration (`motion`).
+- **A camera that follows a run:** `daedala/director`'s `createDirector({ stages: [{ name, t, done, focus: [x, y, z] |
+  { part, offset } | { points }, shot: { kind: 'static' | 'track' | 'orbit' | 'push' | 'crane' | 'wide', eye, eyeOffset,
+  distance, azimuth, elevation, fov, lead, hold, slow, slowAround: [t0, t1], cut, follow, ease } }], duration, poseOf(part, t)
+  -> { p }, overview: { centre, radius, eye, look }, options: { intro, reveal, minShot, smooth, ... } })` plans an opening on
+  the overview, a shot per stage that fired (t >= 0) from its t - lead until the next one's, slow motion eased in and out
+  (sim time against playback time: `timeline.simAt(r)`, `realAt(s)`, exact inverses), and a closing arc back to the
+  overview. `at(r)` -> { eye, look, fov, simTime, speed, shot, stage, active, cut } is pure in the playback time r (scrub,
+  replay, run backwards: the same picture), following moving parts by a window average of `poseOf` (no lag on steady
+  motion). Pass daedala/tracks' pose as `poseOf`. `frameShot({ points, fov, aspect, direction })` frames a set of points.
 - **Placing things without overlaps:** `settle` takes candidate points (P, `orient` quaternion or N and yaw, `scale`, `tpl`
   naming the template, and optionally `priority`, `clearance`, `fixed`, `minScale`, `onGround`), a height field to stand
   on, and the templates; it keeps what fits (shrinking, then moving, then leaving out what does not) and writes `orient`,
@@ -461,6 +498,13 @@ with `daedala guide 5`). This skill is the short version; where they differ, the
   'line', level }, { position, right }))` (gain by distance, pan by side, cutoff duller far off); `play(samples, { gain, pan })`
   for one-shots; `setOn(true)` after a user gesture. Make loops a few seconds long (a fall takes ~0.2 s to make at 44.1 kHz:
   make them when sound is switched on, not at load).
+- **Impacts:** `daedala/sound`'s `impactSound({ a, b, speed, mass, shape, size, shapeB, sizeB, seed })` (materials as the
+  machine's: steel, brass, oak, felt, glass, ...; shapes 'bar' | 'block' | 'plate' | 'disc' | 'shell' | 'sphere', size
+  [l, w, t] m; b 'scenery' is an oak bench top) makes one strike from its physics: Hertz's contact time (`hertzContact`:
+  tens of microseconds steel on steel, milliseconds felt on oak) shapes which of both bodies' modes (`strikeModes`: beam,
+  plate, disc, Rayleigh shell, Lamb sphere) ring. Samples are at an absolute level (0.25 v sqrt(m / 0.02 kg), softened):
+  louder hits are louder. For many hits (a machine's contact events), `createImpactBank()` makes each bucket once
+  (material pair, shapes, size, mass, speed) and `get(hit)` returns `{ samples, gain }` to `play(samples, { gain })`.
 - **Leaves and foliage atlases:** `leaf` makes one organ by `preset` (maple, cherry, blossom, petal, bamboo, azalea,
   azalea_flower, needles, cedar, frond, pinna; `shape` overrides) at the origin pointing +y, facing +z; `twig` makes a whole
   atlas cell (preset, `variant` 0-3) with the stem at the bottom-centre of a `size` cell (preset sizes in metres). Merge the

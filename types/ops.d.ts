@@ -2741,6 +2741,8 @@ export interface VatSettings {
   piece?: string;
   /** Soft offsets: 'u16' quantised to 16 bits over the box they span (even precision: span / 65535); 'half' half floats (exact near rest, coarser far off: big motions lose millimetres); 'u8' 8 bits (small motion such as sway: span / 255; normals 4 + 4 bits). Rigid is always 16-bit. Default: "u16". */
   format?: "u16" | "half" | "u8";
+  /** Soft: each frame's normals octahedral in 8 + 8 bits in the offset's texel ('oct8': about half a degree, which bands on smooth cloth under a light), or 16 + 16 bits in a second texel per point ('oct16': under a hundredth of a degree; the texture twice as wide). Not with format 'u8'. Default: "oct8". */
+  normals?: "oct8" | "oct16";
   /** The rest pose the mesh is drawn from: the first frame, or the input's own points (e.g. a sheet as it was laid out). Default: "first". */
   rest?: "first" | "points";
   /** Frames to keep [first, last] (indices; empty: all). Default: []. */

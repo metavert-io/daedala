@@ -3,7 +3,8 @@
 // with no simulation and no CPU work per frame: the vertex shader reads where each point is at the frame it is showing.
 //
 // Two kinds:
-//   soft:  one texel per point per frame: its offset from the rest position (x, y, z) and its normal (octahedral, 8 + 8
+//   soft:  one texel per point per frame (two with normals 'oct16': the normal in the second, 16 + 16 bits): its offset
+//          from the rest position (x, y, z) and its normal (octahedral, 8 + 8
 //          bits) in w. 'u16': offsets quantised to 16 bits over their box; 'half': offsets as half floats (exact near
 //          zero, coarser far from it); 'u8': 8 bits over the box (small motion: sway).
 //   rigid: two texels per piece per frame: its pivot's position (16 bits over the box the pivots move in) and its rotation
@@ -85,6 +86,11 @@ const octDecodeNode = (w, bits) => {
   const y = float(1).sub(abs(uu)).sub(abs(vv)), su = select(uu.lessThan(0), float(-1), float(1)), sv = select(vv.lessThan(0), float(-1), float(1));
   return normalize(vec3(select(y.lessThan(0), float(1).sub(abs(vv)).mul(su), uu), y, select(y.lessThan(0), float(1).sub(abs(uu)).mul(sv), vv)));
 };
+const oct16DecodeNode = T => {
+  const uu = float(T.x).div(65535).mul(2).sub(1), vv = float(T.y).div(65535).mul(2).sub(1);
+  const y = float(1).sub(abs(uu)).sub(abs(vv)), su = select(uu.lessThan(0), float(-1), float(1)), sv = select(vv.lessThan(0), float(-1), float(1));
+  return normalize(vec3(select(y.lessThan(0), float(1).sub(abs(vv)).mul(su), uu), y, select(y.lessThan(0), float(1).sub(abs(uu)).mul(sv), vv)));
+};
 const qrotNode = (q, v) => { const t = cross(q.xyz, v).mul(2); return v.add(t.mul(q.w)).add(cross(q.xyz, t)); };
 
 /**
@@ -119,10 +125,13 @@ export function vatNodes({ vat, time, speed = 1, offset = 0, loop = null, interp
     const r = normalize(mix(r0, r1, a)).toVar(), c = mix(unq(A0), unq(A1), a);
     return { position: c.add(qrotNode(r, P0.sub(pv))), normal: qrotNode(r, N0), frame: f0.add(a) };
   }
-  const T0 = at(float(index ?? attribute('vatIndex', 'float')), f0), T1 = at(float(index ?? attribute('vatIndex', 'float')), f1);
+  const st = m.stride ?? 1, ix = float(index ?? attribute('vatIndex', 'float')).mul(st);
+  const T0 = at(ix, f0), T1 = at(ix, f1);
   const off = T => (m.format === 'half' ? vec3(unpackHalf2x16(T.x.bitOr(T.y.shiftLeft(uint(16)))), unpackHalf2x16(T.z).x) : unq(T));
   const nb = m.format === 'u8' ? 4 : 8;
-  const o = mix(off(T0), off(T1), a), nrm = normalize(mix(octDecodeNode(T0.w, nb), octDecodeNode(T1.w, nb), a));
+  // (16-bit normals: the point's second texel holds them, octahedral, one to a channel)
+  const nOf = (T, f) => (st === 2 ? oct16DecodeNode(at(ix.add(1), f)) : octDecodeNode(T.w, nb));
+  const o = mix(off(T0), off(T1), a), nrm = normalize(mix(nOf(T0, f0), nOf(T1, f1), a));
   return { position: P0.add(o), normal: nrm, frame: f0.add(a) };
 }
 

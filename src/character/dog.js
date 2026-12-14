@@ -532,7 +532,13 @@ export function dogGroom(p, n, tag = 0) {
     if (T.u > 0.9) len *= 0.85;
   } else {
     // the neck: down from the head toward the shoulders and the chest; the ruff longer
-    if (z > 0.2 && y > 0.42) { dir = n[1] > 0.2 ? [0, -0.75, -1] : [0, -1, -0.25]; len = mixf(0.038, 0.064, sm(0.43, 0.56, y) * sm(0.37, 0.25, z)) * mixf(1, 0.72, sm(0.31, 0.4, z)); lift = mixf(0.42, 0.3, sm(0.31, 0.4, z)); }
+    if (z > 0.2 && y > 0.42) {
+      dir = n[1] > 0.2 ? [0, -0.75, -1] : [0, -1, -0.25]; len = mixf(0.038, 0.064, sm(0.43, 0.56, y) * sm(0.37, 0.25, z)) * mixf(1, 0.72, sm(0.31, 0.4, z)); lift = mixf(0.42, 0.3, sm(0.31, 0.4, z));
+      // (down the front of the throat the hair lies back along it toward the chest, closer, so the throat keeps its slope
+      // instead of a curtain hanging straight down from the jaw)
+      const front = sm(0.2, 0.6, n[2]) * sm(0.2, -0.1, n[1]);
+      if (front > 0) { dir = lerp(dir, [0, -0.8, -0.6], front); len *= mixf(1, 0.78, front); lift = mixf(lift, 0.22, front); }
+    }
     // the chest's front: straight down
     if (z > 0.18 && y <= 0.42 && n[2] > 0.25) { dir = [0, -1, 0.1]; len = 0.038; lift = 0.3; }
     // the belly: back toward the hind legs, shorter

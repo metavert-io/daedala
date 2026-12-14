@@ -12,7 +12,8 @@
 // capacity (kg of water per m^2 a point holds before it runs off a free edge), crest (m: how wide the water pours over an
 // edge that drops below the pool's level) })
 // -> { step(dt, substeps, wind(x, y, z, t) -> [x, y, z], time), P, V, water, spills (events since the last step), ties,
-//      broken (count), waterTotal(), stretch() }
+//      broken (count), waterTotal(), stretch(), setPin(i, [x, y, z]) (move a pinned point: a sail's mast, a curtain's ring),
+//      reactions (with o.reactions: per point, the force the cloth pulls each pinned point with over the last step, N) }
 export function createCloth(o) {
   const n = o.P.length / 3, tris = Int32Array.from(o.tris), nt = tris.length / 3;
   const P = Float64Array.from(o.P), V = new Float64Array(n * 3), prev = new Float64Array(n * 3);
@@ -44,16 +45,19 @@ export function createCloth(o) {
   // long-range tethers (Kim, Chentanez and Mueller 2012): no point may end up further from a pinned point or a tie's anchor
   // than it was across the cloth at rest (plus the tie); this keeps heavy, wet cloth from stretching between its holds
   // without many more iterations. [point, anchor x, y, z, max distance, tie index or -1]
+  // (a pinned point's tether follows the point where it is now, so pins may move; a tie's, its anchor)
   const tethers = [];
   const holds = [...[...pinned.keys()].filter(i => pinned[i]).map(i => ({ at: [P[i * 3], P[i * 3 + 1], P[i * 3 + 2]], from: i, extra: 0, tie: -1 })),
     ...ties.map((t, k) => ({ at: t.anchor, from: t.point, extra: t.length, tie: k }))];
-  if (o.tethers !== false && holds.length <= 64) for (const hd of holds) for (let i = 0; i < n; i++) if (!pinned[i] && i !== hd.from) tethers.push([i, hd.at[0], hd.at[1], hd.at[2], dist(i, hd.from) * 1.01 + hd.extra + Math.hypot(P[hd.from * 3] - hd.at[0], P[hd.from * 3 + 1] - hd.at[1], P[hd.from * 3 + 2] - hd.at[2]), hd.tie]);
+  if (o.tethers !== false && holds.length <= 64) for (const hd of holds) for (let i = 0; i < n; i++) if (!pinned[i] && i !== hd.from) tethers.push([i, hd.at[0], hd.at[1], hd.at[2], dist(i, hd.from) * 1.01 + hd.extra + Math.hypot(P[hd.from * 3] - hd.at[0], P[hd.from * 3 + 1] - hd.at[1], P[hd.from * 3 + 2] - hd.at[2]), hd.tie, hd.tie < 0 ? hd.from : -1]);
+  const reactions = o.reactions ? new Float64Array(n * 3) : null;
   let broken = 0, spills = [];
   const triN = new Float64Array(nt * 3);
 
   function step(dt, substeps = 10, wind = null, time = 0) {
     const h = dt / substeps;
     spills = [];
+    if (reactions) reactions.fill(0);
     // the air on each triangle: drag on the wind across its face, shared by its three points (once per frame)
     const F = new Float64Array(n * 3);
     for (let t = 0; t < nt; t++) {
@@ -118,6 +122,8 @@ export function createCloth(o) {
         const lam = -(l - rest) / (W + alpha / (h * h)), nx = dx / l, ny = dy / l, nz = dz / l;
         P[a * 3] += wa * lam * nx; P[a * 3 + 1] += wa * lam * ny; P[a * 3 + 2] += wa * lam * nz;
         P[b * 3] -= wb * lam * nx; P[b * 3 + 1] -= wb * lam * ny; P[b * 3 + 2] -= wb * lam * nz;
+        // (what a pinned end feels: the other end's push, lambda n / h^2, back on it)
+        if (reactions) { const k = lam / (h * h * substeps); if (wa === 0 && wb > 0) { reactions[a * 3] += k * nx; reactions[a * 3 + 1] += k * ny; reactions[a * 3 + 2] += k * nz; } else if (wb === 0 && wa > 0) { reactions[b * 3] -= k * nx; reactions[b * 3 + 1] -= k * ny; reactions[b * 3 + 2] -= k * nz; } }
       }
       // ties to fixed anchors: a rope that only pulls; the force it takes (lambda / h^2) breaks it past its strength
       for (const t of ties) {
@@ -131,10 +137,14 @@ export function createCloth(o) {
         if (t.strength > 0 && t.force > t.strength) { t.alive = false; broken++; }
       }
       // tethers: only ever pull a point back in
-      for (const [i, ax, ay, az, max, tie] of tethers) {
+      for (const [i, tx, ty, tz, max, tie, pin] of tethers) {
         if (tie >= 0 && !ties[tie].alive) continue;
+        const ax = pin >= 0 ? P[pin * 3] : tx, ay = pin >= 0 ? P[pin * 3 + 1] : ty, az = pin >= 0 ? P[pin * 3 + 2] : tz;
         const dx = P[i * 3] - ax, dy = P[i * 3 + 1] - ay, dz = P[i * 3 + 2] - az, l = Math.hypot(dx, dy, dz);
-        if (l > max) { const k = (l - max) / l; P[i * 3] -= dx * k; P[i * 3 + 1] -= dy * k; P[i * 3 + 2] -= dz * k; }
+        if (l > max) {
+          const k = (l - max) / l; P[i * 3] -= dx * k; P[i * 3 + 1] -= dy * k; P[i * 3 + 2] -= dz * k;
+          if (reactions && pin >= 0) { const f = mass(i) * k / (h * h * substeps); reactions[pin * 3] += dx * f; reactions[pin * 3 + 1] += dy * f; reactions[pin * 3 + 2] += dz * f; }
+        }
       }
       // obstacles: boxes the cloth cannot enter (signs, poles, crates): a point inside one is pushed out through the nearest
       // face, and its sliding along that face slowed by the friction
@@ -157,9 +167,12 @@ export function createCloth(o) {
       }
       for (let i = 0; i < n * 3; i++) V[i] = (P[i] - prev[i]) / h;
     }
+    // a pinned point's own weight and the air on its share of the cloth are on the pin too
+    if (reactions) for (let i = 0; i < n; i++) if (pinned[i]) { reactions[i * 3] += F[i * 3]; reactions[i * 3 + 1] += F[i * 3 + 1] - mass(i) * g; reactions[i * 3 + 2] += F[i * 3 + 2]; }
   }
   return {
-    step, P, V, water, ties, n, tris,
+    step, P, V, water, ties, n, tris, reactions, pinned,
+    setPin(i, p) { P[i * 3] = p[0]; P[i * 3 + 1] = p[1]; P[i * 3 + 2] = p[2]; },
     get spills() { return spills; }, get broken() { return broken; },
     waterTotal() { let s = 0; for (let i = 0; i < n; i++) s += water[i]; return s; },
     // the most any edge is stretched (fraction of its rest length)

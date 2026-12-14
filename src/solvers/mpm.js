@@ -16,6 +16,8 @@
 //               0.15 to 0.3 m/s; now 0.001 (test/physics/water-at-rest.ts).
 //   2026-12-12  sand friction 0.62 (tan 32 deg, quartz sand) instead of 0.75 (37 deg): with the Coulomb floor, the column
 //               collapse matches Lube et al.'s runout within 3% at dx 0.05 (test/physics/sand-column.ts).
+//   2026-12-13  a custom boundary also gets the node's mass (o.boundary(X, v, cell, m)), so moving bodies can take the
+//               momentum they stop (src/solvers/mpm-bodies.js).
 
 // Material solver: MLS-MPM on WebGPU compute. One set of particles, several materials (water, sand, snow, mud, rubble, lava).
 //
@@ -184,7 +186,8 @@ export function createMPM(renderer, o = {}) {
   })().compute(NP);
 
   // ---- pass 3: grid velocities, gravity, boundaries; clears the accumulators
-  // o.boundary(nodeWorldPos, velocityVar, cellIvec3) may be supplied to add the terrain and solids; the default is a floor and walls.
+  // o.boundary(nodeWorldPos, velocityVar, cellIvec3, nodeMass) may be supplied to add the terrain and solids (daedala/solvers/mpm-bodies:
+  // moving bodies that the material pushes on); the default is a floor and walls.
   // With mirror walls (pass 3b), a node within two of a side wall plane also takes what its mirror node beyond the plane
   // gathered (mass, momentum with the normal part reversed, friction weight): what ghost particles would have given it.
   const fold = (c, n) => select(c.equal(2), int(1), select(c.equal(3), int(0), select(c.equal(n - 3), int(n - 2), select(c.equal(n - 4), int(n - 1), int(-1)))));
@@ -216,7 +219,7 @@ export function createMPM(renderer, o = {}) {
       If(cx.lessThan(2).and(v.x.lessThan(0)), () => { v.x.assign(0); }); If(cx.greaterThan(G[0] - 3).and(v.x.greaterThan(0)), () => { v.x.assign(0); });
       If(cz.lessThan(2).and(v.z.lessThan(0)), () => { v.z.assign(0); }); If(cz.greaterThan(G[2] - 3).and(v.z.greaterThan(0)), () => { v.z.assign(0); });
       If(cy.greaterThan(G[1] - 3).and(v.y.greaterThan(0)), () => { v.y.assign(0); });
-      if (o.boundary) o.boundary(X, v, ivec3(cx, cy, cz));
+      if (o.boundary) o.boundary(X, v, ivec3(cx, cy, cz), m);
       // the floor: stops what moves into it, and Coulomb friction takes at most mu times that from the sliding speed
       else If(X.y.lessThan(U.floorY.add(dx * 0.5)), () => {
         If(v.y.lessThan(0), () => {

@@ -3,6 +3,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { graph, cook } from '../../src/index.js';
+import { createCloth } from '../../src/solvers/cloth.js';
 import { tempDir } from './helpers.js';
 
 const run = build => cook(graph('t', build), { cacheDir: tempDir() });
@@ -62,4 +63,42 @@ test('a sheet dropped on a box drapes over it, never through it', async () => {
   assert.equal(inside, 0);
   assert.ok(top > 0.8 && top < 0.85, `rests on the box at ${top}`);
   assert.ok(low < 0.5, `hangs down its sides to ${low}`);
+});
+
+// the solver on its own: a w x h sheet of nx x ny points hanging in xy from its top row
+const hanging = (w, h, nx, ny, y = 2) => {
+  const P = [], pinned = [], tris = [];
+  for (let j = 0; j < ny; j++) for (let i = 0; i < nx; i++) { P.push(i / (nx - 1) * w - w / 2, y - j / (ny - 1) * h, 0); pinned.push(j === 0 ? 1 : 0); }
+  for (let j = 0; j + 1 < ny; j++) for (let i = 0; i + 1 < nx; i++) { const a = j * nx + i; tris.push(a, a + 1, a + nx + 1, a, a + nx + 1, a + nx); }
+  return { P: new Float32Array(P), tris, pinned: new Uint8Array(pinned) };
+};
+const onPins = c => { const s = [0, 0, 0]; for (let i = 0; i < c.n; i++) if (c.pinned[i]) for (let k = 0; k < 3; k++) s[k] += c.reactions[i * 3 + k]; return s; };
+const settle = (c, seconds, wind = null, each = null) => { for (let f = 0; f < 60 * seconds; f++) { each?.(f / 60); c.step(1 / 60, 10, wind, f / 60); } };
+
+test('the pins of a hanging sheet carry its whole weight', () => {
+  const c = createCloth({ ...hanging(1, 2, 9, 17), density: 0.3, damping: 2, reactions: true });
+  settle(c, 4);
+  const [x, y, z] = onPins(c), weight = 1 * 2 * 0.3 * 9.81;
+  assert.ok(Math.abs(-y - weight) < weight * 0.01, `pins pulled down by ${-y} N, the sheet weighs ${weight} N`);
+  assert.ok(Math.abs(x) < 0.01 && Math.abs(z) < 0.01, `sideways ${x}, ${z}`);
+});
+
+test('the wind on a hanging sheet pulls its pins downwind', () => {
+  const c = createCloth({ ...hanging(1, 2, 9, 17), density: 0.3, damping: 2, reactions: true });
+  settle(c, 4, () => [0, 0, 4]);
+  const [x, y, z] = onPins(c);
+  assert.ok(z > 1, `downwind ${z} N`);
+  assert.ok(Math.abs(x) < z * 0.05, `across the wind ${x} N`);
+  assert.ok(y < 0, `still hangs from them (${y} N)`);
+});
+
+test('a pinned point moved with setPin takes the sheet with it, unstretched', () => {
+  const c = createCloth({ ...hanging(1, 2, 9, 17), density: 0.3, damping: 2 });
+  settle(c, 2);
+  const corner = (16 * 9 + 4) * 3, before = c.P[corner];
+  // the top row slides half a metre along x over a second, then stays
+  settle(c, 3, null, t => { for (let i = 0; i < 9; i++) c.setPin(i, [i / 8 - 0.5 + 0.5 * Math.min(t, 1), 2, 0]); });
+  assert.ok(Math.abs(c.P[4 * 3] - 0.5) < 1e-9, `the pin is where it was put: ${c.P[4 * 3]}`);
+  assert.ok(Math.abs(c.P[corner] - before - 0.5) < 0.01, `the bottom followed to ${c.P[corner]}`);
+  assert.ok(c.stretch() < 0.02, `stretch ${c.stretch()}`);
 });

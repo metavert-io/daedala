@@ -130,10 +130,13 @@ export function capMesh(band, {
     const { r, h } = prof(th, s), rr = R(th) * r;
     // (seams: signed metres round from the nearest panel seam; a row of stitching each side)
     const k = Math.round(th / seamAng), dth = wrap(th - k * seamAng), sd = dth * rr;
-    const a = wrap(th - Math.PI) * R(th), ed = Math.min(h, archDist(a, h));
+    const a = wrap(th - Math.PI) * R(th), ed = h;
     const part = Math.abs(a) < O.width / 2 + 0.012 && h < O.strap ? 4 : 0;
     if (ri === rings) tops.push(p);
-    return b.v(p, [th * R(th) * (1 - 0.4 * s), s * (H + R(th)) * 0.8], part, [Math.abs(sd) < 0.03 ? sd : 0.05, s * (H + 0.06), ed, -1], h - 0.03);
+    // (each panel's cloth its own: across it from its middle, up it along the meridian, so its weave runs straight in
+    // the panel and meets the next panel's at the seam, as cut cloth does)
+    const pc = (Math.floor(th / seamAng) + 0.5) * seamAng, across = wrap(th - pc) * rr;
+    return b.v(p, [across, s * (H + R(th)) * 0.8], part, [Math.abs(sd) < 0.03 ? sd : 0.05, s * (H + 0.06), ed, -1], h - 0.03);
   }, { wrapCols: false, skip: (r, c) => { const th = (c + 0.5) / segs * TAU, s = (r + 0.5) / rings * 0.985, { h } = prof(th, s); return inArch(wrap(th - Math.PI) * R(th), h); } });
   // (the arch's edge made smooth: each vertex on it moved onto the arch's curve)
   {
@@ -185,9 +188,10 @@ export function capMesh(band, {
   }
   const inside = (p, margin = 0.002) => {
     const d = sub(p, band.centre), h = dot(d, up), hor = add(d, up, -h), th = Math.atan2(dot(hor, [1, 0, 0]), dot(hor, [0, 0, 1])), r = Math.hypot(...hor);
-    if (h < -0.004 || h > H) return p;
-    const pE = pExp(th), s = Math.asin(Math.min(1, Math.pow(Math.max(0, h / H), pE / 2))) / (Math.PI / 2), lim = R(th) * prof(th, s).r - margin;
-    return r > lim && lim > 0 ? add(add(band.centre, up, h), hor, lim / r) : p;
+    if (h < -0.004) return p;
+    // (above the crown's inside too: brought down under it, then in)
+    const hh = Math.min(h, H - margin * 1.5), pE = pExp(th), s = Math.asin(Math.min(1, Math.pow(Math.max(0, hh / H), pE / 2))) / (Math.PI / 2), lim = Math.max(0.002, R(th) * prof(th, s).r - margin);
+    return r > lim || hh < h ? add(add(band.centre, up, hh), hor, Math.min(1, lim / Math.max(r, 1e-6))) : p;
   };
   return b.done(['crown', 'bill', 'under', 'button', 'strap'], { details, apex, inside, opening: { at: crownAt(Math.PI, (O.strap + O.height * 0.45) / H * 0.8), ...O } });
 }
@@ -258,9 +262,10 @@ export function hatMesh(band, {
   }, { flip: false });
   const inside = (p, margin = 0.002) => {
     const d = sub(p, band.centre), h = dot(d, up), hor = add(d, up, -h), th = Math.atan2(dot(hor, [1, 0, 0]), dot(hor, [0, 0, 1])), r = Math.hypot(...hor);
-    if (h < -0.004 || h > height) return p;
-    const lim = R(th) + (R(th) * taper - R(th)) * Math.min(1, Math.max(0, h) / Hw) - margin;
-    return r > lim ? add(add(band.centre, up, h), hor, lim / r) : p;
+    if (h < -0.004) return p;
+    // (under the crease's floor too)
+    const hh = Math.min(h, height - C.depth - margin * 1.5), lim = R(th) + (R(th) * taper - R(th)) * Math.min(1, Math.max(0, hh) / Hw) - margin;
+    return r > lim || hh < h ? add(add(band.centre, up, hh), hor, Math.min(1, lim / Math.max(r, 1e-6))) : p;
   };
   return b.done(['felt', 'band', 'binding', 'sweatband'], { details: [], inside });
 }

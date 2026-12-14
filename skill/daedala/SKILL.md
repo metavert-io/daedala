@@ -444,7 +444,7 @@ with `daedala guide 5`). This skill is the short version; where they differ, the
   field (e.g. kW/m^2), passed as `hazard: { at, hot, limit, rest, centre, reach }`: pieces placed into the hot zone are
   held by the far end (`farEndGrip`), brought in low from outside, let go from where the hand is under the limit
   (`safeRelease`) before tPlace and tossed the rest of the way: a free flight (`tossArc(from, to, T)`: gravity alone, a
-  steady turn), the gentlest lob that is clear, the hand swinging through the release at the piece's own velocity.
+  steady turn), the gentlest lob that is clear, the hand swinging through the release with the piece's speed over the ground.
   The performer's `seg.rel` carries `{ pose, T, tRel, v0, arc }`; draw the flight with `tossArc` from where the piece
   left the hand to its place (the same function the performer chose it with), the hand snatched back; resting hands
   and bundles kept back from it. Standing, the toss is let go

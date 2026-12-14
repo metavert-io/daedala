@@ -23,8 +23,9 @@ export default graph('liquid-sea', g => {
   g.assert('slab_mean_level_held', slab, { expect: ['detail.liquid.sea.periods >= 7.9', 'abs(detail.liquid.sea.mean.drift) < 0.01', 'abs(detail.liquid.sea.mean.all) < 0.025', 'abs(detail.liquid.sea.volume.drift) < 0.01 * detail.liquid.sea.volume.first'], values: ['detail.liquid.sea.mean', 'detail.liquid.sea.volume', 'detail.liquid.sea.periods'] });
   // (each side: the columns a cell inside it against the sea's surface there; rel: rms difference over the sea's rms)
   g.assert('slab_sides_meet_the_sea', slab, { expect: ['detail.liquid.sea.sides.x0.rel < 0.12', 'detail.liquid.sea.sides.x1.rel < 0.12', 'detail.liquid.sea.sides.z0.rel < 0.12', 'detail.liquid.sea.sides.z1.rel < 0.12', 'abs(detail.liquid.sea.sides.x0.bias) < 0.02', 'abs(detail.liquid.sea.sides.z1.bias) < 0.02'], values: ['detail.liquid.sea.sides'] });
-  // (what came in through the sides and what went out, with the zone's own additions and removals, against what the box gained)
-  g.assert('slab_volume_flux_balanced', slab, { expect: ['detail.liquid.sea.flux.balance < 0.01', 'abs(detail.liquid.sea.flux.net - detail.liquid.sea.flux.gained) < 1e-6', 'detail.liquid.sea.flux.corrected < 0.25'], values: ['detail.liquid.sea.flux'] });
+  // (what came in through the sides and what went out, with the zone's own additions and removals, against what the box gained:
+  // in particles, so exactly; imbalance is net less gained, 0 when every particle is accounted for)
+  g.assert('slab_volume_flux_balanced', slab, { expect: ['detail.liquid.sea.flux.balance < 0.01', 'detail.liquid.sea.flux.imbalance == 0', 'detail.liquid.sea.flux.corrected < 0.25'], values: ['detail.liquid.sea.flux'] });
 
   // a box on the bed in 2 m of water, the open sea's gale brought to that depth
   const cove = g.liquid('fed_from_the_open_sea', [], { min: [-2, -2, -2], max: [2, 1.2, 2], dx: 0.16, seconds: 40, fps: 60, substeps: 1, maxSubsteps: 4, pressure: 'multigrid', cycles: 3,

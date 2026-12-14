@@ -185,3 +185,97 @@ test('a region at sea bakes a stretch of big sets into a streamed cache, the sea
   let n = 0; for (let i = 0; i < player.NP; i++) if (pos[i * 4 + 3] > 0.5) n++;
   assert.ok(n > 5000, `${n} particles in the frame at 0.5 s`);
 });
+
+test('a region at sea comes out the same every time: which particles go and which slots new ones take do not depend on the GPU\'s order of work', { skip: gpuReason ?? false }, async () => {
+  const { createLiquid } = await import('../../src/solvers/liquid.js');
+  const { createOcean } = await import('../../src/solvers/ocean.js');
+  const { coupleOcean } = await import('../../src/solvers/liquid-ocean.js');
+  const gpu = await getGpu();
+  // the sea region above, run twice from the same start; particles are compared by where they are (their slots may differ)
+  const run = async () => {
+    const ocean = createOcean({ wind: 0.5, fetch: 1000, depth: 1, swell: { height: 0.3, period: 3, heading: 0 }, seed: 1 });
+    const liquid = createLiquid(gpu.renderer, { nx: 32, ny: 24, nz: 32, dx: 0.0625, origin: [-1, 0, -1], particles: 200000, iterations: 10, sides: { x0: 'flow', x1: 'flow', z0: 'flow', z1: 'flow' } });
+    const sea = coupleOcean(gpu.renderer, liquid, ocean, { level: 1 });
+    sea.fillToSea();
+    for (let f = 0; f < 240; f++) liquid.step(1 / 60, 2);
+    const { pos } = await liquid.readback(), rows = [];
+    for (let i = 0; i < pos.length / 4; i++) if (pos[i * 4 + 3] > 0.5) rows.push(`${pos[i * 4]},${pos[i * 4 + 1]},${pos[i * 4 + 2]}`);
+    return rows.sort();
+  };
+  const a = await run(), b = await run();
+  assert.ok(a.length > 10000, `${a.length} particles`);
+  assert.equal(b.length, a.length, 'as many particles both times');
+  assert.ok(a.every((r, i) => r === b[i]), `the particles differ: ${a.filter((r, i) => r !== b[i]).length} of ${a.length}`);
+});
+
+test('a region at sea at its capacity keeps its free list true: every particle removed is a free slot again, none lost', { skip: gpuReason ?? false }, async () => {
+  const { createLiquid } = await import('../../src/solvers/liquid.js');
+  const { regularWaves, coupleOcean } = await import('../../src/solvers/liquid-ocean.js');
+  const gpu = await getGpu();
+  // (the box holds fewer particles than the sea fills it with, so the sea's inflow runs the free list out every substep; the
+  // particles the zone then removed while the list's top was below 0 were written outside it, their slots lost for good:
+  // 175 of 100 000 in this run)
+  const NP = 100000;
+  const liquid = createLiquid(gpu.renderer, { nx: 32, ny: 24, nz: 32, dx: 0.0625, origin: [-1, 0, -1], particles: NP, iterations: 10, sides: { x0: 'flow', x1: 'flow', z0: 'flow', z1: 'flow' } });
+  const sea = coupleOcean(gpu.renderer, liquid, regularWaves({ height: 0.3, period: 2 }), { level: 1 });
+  sea.fillToSea();
+  for (let f = 0; f < 120; f++) liquid.step(1 / 60, 2);
+  const st = await liquid.stats(), { pos } = await liquid.readback();
+  const free = new Int32Array(await gpu.renderer.getArrayBufferAsync(liquid.buffers.free.value));
+  let alive = 0; for (let i = 0; i < NP; i++) if (pos[i * 4 + 3] > 0.5) alive++;
+  assert.ok(st.free >= 0, `the free list's top ${st.free}`);
+  assert.ok(st.removed > 0, 'the zone removed particles');
+  assert.equal(st.alive, alive, 'the count of particles alive is the particles marked alive');
+  const slots = new Set();
+  for (let k = 0; k < st.free; k++) { const s = free[k]; assert.ok(s >= 0 && s < NP && !slots.has(s) && !(pos[s * 4 + 3] > 0.5), `free slot ${k}: ${s}`); slots.add(s); }
+  assert.equal(alive + st.free, NP, 'every slot alive or free');
+});
+
+test('the biggest sets are searched within a bound: a search longer than the samples allowed is refused before any is made', async () => {
+  const { biggestSets, regularWaves, BIGGEST_SAMPLES } = await import('../../src/solvers/liquid-ocean.js');
+  const sea = regularWaves({ height: 1, period: 5 });
+  // (before, a search of 2e8 s allocated 800 million samples and ran for minutes; 1e12 s failed to allocate)
+  for (const span of [2e8, 1e12, Infinity, NaN, -1]) assert.throws(() => biggestSets(sea, 0, 0, { span, window: 20 }), /biggestSets/, `span ${span}`);
+  assert.throws(() => biggestSets(sea, 0, 0, { span: 600, window: 20, step: 0 }), /biggestSets/);
+  assert.ok(BIGGEST_SAMPLES >= (86400 + 3600) / 0.25, 'a day of search and an hour of run, at the quarter second');
+  assert.equal(biggestSets(sea, 0, 0, { span: 0, window: 0 }), 0);
+  const t = biggestSets(sea, 0, 0, { span: 60, window: 10 });
+  assert.ok(t >= 0 && t <= 60);
+});
+
+test('the sea\'s volumes in and out are counted in particles: net and gained the very same number when every particle is accounted for', async () => {
+  const { fluxBetween } = await import('../../src/solvers/liquid-ocean.js');
+  // 80 particles of 0.15 m cells are 0.03375 m^3: on the edge of the report's rounding to four places. Summed as differences
+  // of volumes, net and gained came out a few 1e-15 apart and rounded to 0.0338 and 0.0337 (a check of the balance failed
+  // on a run that kept every particle); from the counts they are one number.
+  const Vp = 0.15 ** 3 / 8, r = v => +v.toFixed(4);
+  let s = 7; const R = () => (s = (s * 16807) % 2147483647) % 20000;
+  let apartBefore = 0;
+  for (let t = 0; t < 1000; t++) {
+    const c0 = { inflow: 1000 + R(), added: R(), removed: R(), left: R() }, alive0 = 150000 + R();
+    const d = { inflow: 124000 + R(), added: 13000 + R(), removed: 15000 + R() };
+    const c1 = { inflow: c0.inflow + d.inflow, added: c0.added + d.added, removed: c0.removed + d.removed, left: c0.left + d.inflow + d.added - d.removed - 80 };
+    const f = fluxBetween({ counts: c0, alive: alive0 }, { counts: c1, alive: alive0 + 80 }, Vp);
+    assert.equal(f.imbalance, 0);
+    assert.equal(f.net, f.gained);
+    assert.equal(r(f.net), r(f.gained));
+    const vol = k => c1[k] * Vp - c0[k] * Vp, before = vol('inflow') + vol('added') - vol('removed') - vol('left');
+    if (r(before) !== r((alive0 + 80) * Vp - alive0 * Vp)) apartBefore++;
+  }
+  assert.ok(apartBefore > 100, `the old way rounded ${apartBefore} of 1000 apart`);
+  // a particle lost without being counted is an imbalance of one
+  assert.equal(fluxBetween({ counts: { inflow: 0, added: 0, removed: 0, left: 0 }, alive: 10 }, { counts: { inflow: 5, added: 0, removed: 0, left: 0 }, alive: 14 }, Vp).imbalance, 1);
+});
+
+test('a region at sea at its capacity reports every particle accounted for (imbalance 0): none lost from the free list', { skip: gpuReason ?? false }, async () => {
+  const { graph, cook } = await import('../../src/index.js');
+  const { tempDir } = await import('./helpers.js');
+  // (with the zone removing particles while the free list's top was below 0, these came out 103 and 92 particles short)
+  for (const particles of [12000, 16000]) {
+    const { values } = await cook(graph('s', g => g.liquid('sea', [], { min: [-1, -0.6, -1], max: [1, 0.6, 1], dx: 0.1, seconds: 3, fps: 30, substeps: 1, maxSubsteps: 4, pressure: 'multigrid', cycles: 3, particles, sea: { waves: { height: 0.3, period: 2 }, settle: 0.5 } })), { cacheDir: tempDir() });
+    const f = values.get('sea').detail.liquid.sea.flux;
+    assert.equal(f.imbalance, 0, `${particles}: ${JSON.stringify(f)}`);
+    assert.equal(f.net, f.gained);
+    assert.ok(f.added > 0 && f.removed > 0 && f.out > 0, 'the zone added and removed, and water left');
+  }
+});

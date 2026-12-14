@@ -84,7 +84,10 @@ Daedala runs on your machine with your permissions. Its security model, in plain
   a branch. Every path a call names is checked where it really is, and the command then runs on that checked path, not on
   the text the call gave (so a link or a `..` in it cannot lead the command anywhere the check did not see); a path that
   names a file to write (`--out`) must be inside the root, never the root itself. A process a call starts (a bake, a page
-  build or shot) is held to the same root: what its script reads or writes through Daedala stays inside it. What
+  build or shot) is held to the same root, fixed when Daedala loads in it: what it imports or runs through Daedala (a
+  scene) must be inside the root and a trusted project's, and what it reads or writes through Daedala stays inside it.
+  What that process's own code does with the file system directly is the project's code, which runs only once you have
+  trusted the project; no root holds it. What
   Daedala reads and writes for a
   call stays inside the root too, links followed: the project's params file, its plugin lockfile and the plugins it names
   by a path or finds in a `node_modules` folder (one outside the root is not looked at, hashed or loaded), and everything
@@ -171,9 +174,10 @@ machine's memory.
 Paths are compared in one form: each name as the file system holds it. On macOS and Windows, whose volumes ignore case,
 `NODE_MODULES` is `node_modules` and `OUT` is `out` to every check (a package's own trust, a plugin's unhashed folders,
 the folders a page never serves). A reader of a file a project or a caller chose (a model, a cache file, a project's own
-files) opens exactly the path it checked, never resolving it again, and makes sure once it is open that no link came onto
-that path since; the writers of the files ops and scripts make (models, pictures, caches, tracks) make the same sure of
-the temporary file they write. Those checks are what holds against a process changing a project's folders while Daedala
+files and its state: the params file, outputs.json, graph snapshots, the cache index, the run log) opens exactly the path
+it checked, never resolving it again, and makes sure once it is open that no link came onto that path since; the writers
+of the files ops and scripts make (models, pictures, caches, tracks) and of a project's state make the same sure of the
+temporary file they write, and the run log of the file it adds to. Those checks are what holds against a process changing a project's folders while Daedala
 works in them: at most it makes a read or a write fail, or leaves an empty temporary file where a link it swapped in led.
 
 What a scene's settings ask an op to make is bounded the same way, so a param an agent sets through MCP cannot make a cook

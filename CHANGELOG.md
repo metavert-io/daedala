@@ -129,6 +129,28 @@ may change the stable interface described in the README, and a patch version (0.
 
 ### Security
 
+- **A process an MCP call started was held to the server's root in what it wrote, not in what it ran.** A bake script
+  that loaded a scene (`loadGraph`) ran it with no check at all, as a program of its own: a scene of an untrusted project
+  inside the root ran. Any process that carries the root (`DAEDALA_BOX`) is now held to everything a call through MCP is
+  when it imports or runs anything: inside the root, a trusted project, no loose files. The root is read once, when
+  Daedala loads in the process: code that deletes or changes `DAEDALA_BOX` afterwards changes nothing, for it or for the
+  processes it starts. A cache folder a script names itself (`cook(g, { cacheDir })`) must be inside the root too. What a
+  trusted script does with `node:fs` itself, not through Daedala, is the project's own code; no root holds it.
+- A project's state goes through the same checked helpers as the files ops read and write. The params file (now a file
+  strictly inside the project, used at its real path), `outputs.json`, graph snapshots, the cache index, the plugin
+  lockfile and `daedala.json` are written by `writeFileExclusive` with its check once the temporary file is made; they
+  and the run log, git's pointer files, thumbnails, scene listings and the picture MCP's `render` sends back are read
+  with `openPlainFile`'s check once open; the run log is added to only once its file is checked open, and rotated only
+  while its folder is still the one checked. A test holds `src/` to it: every reader says whether it holds its path to
+  that check, and raw writes appear only where Daedala writes its own home, its plugin store, a private temporary file,
+  or the command line's own output where the person said.
+- More ops count what they make before they allocate it: `snowcover` and `drift` count the wind's box before the GPU is
+  asked for (at most 24 million cells, the wind op's own cap; its layers within the node's values); the `streets` walk
+  checks its ground grid against the node's limits and counts its trips (at most `GEO_LIMITS.builder` with the draws
+  among them; `wornPaths` takes `limits`); `polyps` count the polyps round a branch without making them and stop as soon
+  as there are too many; `rope` counts its nodes (`ropeNodes`) before it makes them; `colonize` checks each node as it
+  grows (at most `GEO_LIMITS.builder`); `crag` looks at most 2^20 candidate chunks a level, checks its mesh as it is
+  made and makes at most `GEO_LIMITS.builder` points.
 - **On macOS and Windows, a path could spell a folder in another case and pass the checks that compare paths (affects
   0.1.1).** Their default volumes (APFS, NTFS) ignore case, so `NODE_MODULES` is `node_modules` and `OUT` is `out`, but
   the checks compared the path's text as the caller wrote it. A file under a package installed in a trusted project ran

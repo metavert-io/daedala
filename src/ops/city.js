@@ -1,6 +1,7 @@
 // City ops: networks (planar graphs of roads, rail, rivers, power lines) and the blocks between them. The work is done by
 // the browser-safe modules in src/city/, which pages import directly (daedala/city).
 import { Geometry } from '../geo/geometry.js';
+import { GEO_LIMITS, loopGuard, overLimit } from '../geo/limits.js';
 import { Network } from '../city/network.js';
 import { straightSkeleton, inset as insetPoly, roof as roofOf } from '../city/skeleton.js';
 import { stripParcels, obbParcels } from '../city/parcels.js';
@@ -11,6 +12,7 @@ import { createTraffic } from '../city/traffic.js';
 import { betweenness as betweennessOf } from '../city/landuse.js';
 import { buildBuildings, TYPOLOGIES, styleOf } from '../city/buildings.js';
 import { runEconomy, flowBalance, networkCost } from '../city/economy.js';
+import * as SH from './shapes.js';
 
 // a Network from a geometry's open polylines (and closed polygons, as loops); number prim attributes become edge attributes
 export function networkFromGeometry(g, { snap = 0.5, cell = 40, defaults = {} } = {}) {
@@ -232,9 +234,9 @@ const streets = {
     rule: { type: 'enum', values: ['grid', 'organic', 'radial', 'suburb'], default: 'grid', doc: 'grow: the pattern.' },
     segment: { type: 'number', default: 35, min: 2, doc: 'grow: segment length (m).' },
     blockLength: { type: 'number', default: 100, min: 5, doc: 'grow: distance between branches (m).' },
-    maxSegments: { type: 'int', default: 2000, min: 1 },
-    walkers: { type: 'int', default: 40, min: 1, doc: 'walk: walkers at once.' },
-    steps: { type: 'int', default: 6000, min: 10, doc: 'walk: ticks.' },
+    maxSegments: { type: 'int', max: 1000000, default: 2000, min: 1 },
+    walkers: { type: 'int', max: 100000, default: 40, min: 1, doc: 'walk: walkers at once.' },
+    steps: { type: 'int', max: 10000000, default: 6000, min: 10, doc: 'walk: ticks.' },
     attraction: { type: 'number', default: 2, min: 0, doc: 'walk: how strongly trodden ground pulls walkers (0: they walk straight).' },
     cell: { type: 'number', default: 3, min: 0.5, doc: 'walk: ground cell (m).' },
     kind: { type: 'number', default: 1, doc: 'Edge kind (0 path, 1 local street, 2 main street, 3 highway).' },
@@ -271,9 +273,13 @@ const streets = {
       info = { added: r.added.length };
     } else {
       if (!guide || !guide.pointCount) ctx.fail('missing_input', "method 'walk' needs places: points as the second input (a weight attribute ranks them).");
+      // (every place walks to every other: no more trips than the walk may hold (wornPaths), counted before the places are read)
+      const np = guide.pointCount;
+      if (!(np * (np - 1) <= GEO_LIMITS.builder)) overLimit(`streets: ${np} places walking to each other, ${np * (np - 1)} trips, more than GEO_LIMITS.builder (${GEO_LIMITS.builder})`, 'Fewer places.');
       const W = guide.points.has('weight') ? guide.points.data('weight') : null, places = [];
       for (let i = 0; i < guide.pointCount; i++) places.push({ x: guide.P[i * 3], z: guide.P[i * 3 + 2], weight: W ? W[i] : 1 });
-      const r = wornPaths({ places, box: s.box, cell: s.cell, walkers: s.walkers, steps: s.steps, attraction: s.attraction, seed: s.seed, ground: H ? (x, z) => bilinear(H, x, z) : null });
+      // (the walk's ground grid is held to this node's limits before it is made)
+      const r = wornPaths({ places, box: s.box, cell: s.cell, walkers: s.walkers, steps: s.steps, attraction: s.attraction, seed: s.seed, ground: H ? (x, z) => bilinear(H, x, z) : null, limits: ctx.limits });
       for (const e of r.network.edges()) net.addSegment(r.network.x[r.network.a[e]], r.network.z[r.network.a[e]], r.network.x[r.network.b[e]], r.network.z[r.network.b[e]], attr);
       info = { paths: r.paths.length };
     }
@@ -288,8 +294,8 @@ const traffic = {
   summary: 'Cars driving a network for a while by the Intelligent Driver Model (each follows the one ahead; no two conflicting movements in a junction at once, first come first served at uncontrolled junctions; busier streets draw more turns). Returns the network with how many cars used each street, and the cars where they ended.',
   inputs: { min: 1, max: 1, doc: 'A network (kind sets the speed limit: 0 path 8 m/s, 1 local 11, 2 main 14, 3 highway 25; 4 rail and 5 river carry no cars).' },
   settings: {
-    cars: { type: 'int', default: 200, min: 1 },
-    seconds: { type: 'number', default: 300, min: 0 },
+    cars: { type: 'int', max: 1000000, default: 200, min: 1 },
+    seconds: { type: 'number', default: 300, min: 0, max: 86400, doc: 'How long the cars drive (s), at most a day.' },
     dt: { type: 'number', default: 0.2, min: 0.01, max: 1 },
     seed: { type: 'int', default: 3 },
     output: { type: 'enum', values: ['network', 'cars'], default: 'network', doc: 'network: the streets with a traffic attribute (cars per hour that entered); cars: one point per car (v, yaw).' },
@@ -299,7 +305,9 @@ const traffic = {
   cook(ctx, [src], s) {
     const net = networkFromGeometry(src, { snap: 0.5 });
     const tr = createTraffic(net, { cars: s.cars, seed: s.seed });
-    for (let t = 0; t < s.seconds; t += s.dt) tr.step(s.dt);
+    // (seconds and dt are bounded, so t always moves on; the steps are counted all the same)
+    const guard = loopGuard('traffic: steps', Math.ceil(s.seconds / s.dt) + 2);
+    for (let t = 0; t < s.seconds; t += s.dt) { guard(); tr.step(s.dt); }
     const meanSpeed = tr.cars.reduce((a, c) => a + c.v, 0) / Math.max(1, tr.cars.length);
     if (s.output === 'cars') {
       const g = Geometry.fromPositions(Float32Array.from(tr.cars.flatMap(c => [c.x, 0, c.z])));
@@ -318,7 +326,7 @@ const centrality = {
   summary: 'Betweenness of a network\'s streets and junctions (Brandes 2001): how many shortest trips between all pairs of junctions pass along each. Access for land value, the busy streets of a plan.',
   inputs: { min: 1, max: 1, doc: 'A network.' },
   settings: {
-    samples: { type: 'int', default: 0, min: 0, doc: 'Random sources to use (scaled to all); 0 for every source (exact, slower on big networks).' },
+    samples: { type: 'int', max: 1000000, default: 0, min: 0, doc: 'Random sources to use (scaled to all); 0 for every source (exact, slower on big networks).' },
     seed: { type: 'int', default: 1 },
   },
   reads: ['P', '(edge attribs)'], writes: ['points: betweenness', 'prims: betweenness (pairs of junctions whose shortest route uses the street), share (0..1 of the largest)'],
@@ -349,7 +357,7 @@ const buildings = {
   inputs: { min: 1, max: 2, doc: 'Lots (closed polygons, as parcels makes: prim front (vec3, the way to the street) and frontage; type (index into the typologies), storeys, floor, seed, born, died, style if present). Optional second input: a height field the buildings stand on.' },
   settings: {
     type: { type: 'enum', values: TYPES, default: 'row', doc: 'Where a lot has no type attribute.' },
-    storeys: { type: 'int', default: 0, min: 0, doc: 'Storeys where a lot has none (0: the typology decides).' },
+    storeys: { type: 'int', max: 500, default: 0, min: 0, doc: 'Storeys where a lot has none (0: the typology decides).' },
     output: { type: 'enum', values: ['mesh', 'footprints'], default: 'mesh', doc: 'mesh: the buildings; footprints: one closed polygon per building part with height (for facade, obstacles, the flood).' },
   },
   reads: ['P', 'prims: front, type?, storeys?, floor?, seed?, born?, died?, style?'], writes: ['mesh: points N, uv (m: along the wall, above the street), mat, id, life (born, died, style, storey height)', 'footprints: prims height, base, id', 'detail.buildings (buildings, parts, triangles)'],
@@ -391,11 +399,11 @@ const economy = {
   summary: 'Production chains on a land over time (resource -> processing -> goods -> market): sites of each kind chosen by access from candidate places, opened decade by decade as demand grows, closed when their era passes or their resource is worked out; goods flow between them over the network (or straight across), balanced. Points are the sites.',
   inputs: { min: 1, max: 2, doc: 'Candidate places (points). Their number attributes are access values and resources (0..1, by name: timber, rail, port, labour...); a str attribute tag (comma separated) says which kinds may stand there; from / until (years) when they are free. Optional: a network (curves) the goods go by.' },
   settings: {
-    kinds: { type: 'object', default: {}, doc: '{ name: { make: good, cap (t/day), use: { good: t per t made }, from, to, jobs, resource?, reserve? (t per unit of resource), place? (tag), weights: { access: w }, minScore?, spacing?, maxSites?, idle? } }' },
-    demand: { type: 'object', default: {}, doc: '{ good: [[year, t/day], ...] }: what the market takes (piecewise linear).' },
-    imports: { type: 'object', default: {}, doc: '{ good: first year }: goods that may come from outside when no site makes enough.' },
+    kinds: { type: 'object', check: SH.shaped(SH.record(SH.plain({ max: 4096, lo: -1e15, hi: 1e15, word: 128, depth: 4 }), 256)), default: {}, doc: '{ name: { make: good, cap (t/day), use: { good: t per t made }, from, to, jobs, resource?, reserve? (t per unit of resource), place? (tag), weights: { access: w }, minScore?, spacing?, maxSites?, idle? } }' },
+    demand: { type: 'object', check: SH.shaped(SH.record(SH.listOf(SH.vec(2), 4096), 256)), default: {}, doc: '{ good: [[year, t/day], ...] }: what the market takes (piecewise linear).' },
+    imports: { type: 'object', check: SH.shaped(SH.record(SH.num(-1e6, 1e6), 256)), default: {}, doc: '{ good: first year }: goods that may come from outside when no site makes enough.' },
     market: { type: 'vec2', default: [0, 0], doc: 'Where the market is (x, z).' },
-    start: { type: 'int', default: 1100 }, end: { type: 'int', default: 2020 }, step: { type: 'int', default: 10, min: 1 },
+    start: { type: 'int', min: -100000, max: 100000, default: 1100 }, end: { type: 'int', min: -100000, max: 100000, default: 2020 }, step: { type: 'int', max: 100000, default: 10, min: 1 },
   },
   reads: ['P', 'points: (number attribs), tag?, from?, until?'], writes: ['points: kind (str), from, to (-1 open), cap, peak, jobs, candidate', 'detail.economy (sites, balance: the largest mismatch t/day over every decade, flows, decades, events by kind, ledger of the last decade)'],
   example: "g.economy('works', places, { kinds: { mill: { make: 'flour', cap: 4, use: { grain: 1.3 }, place: 'river', weights: { power: 3 } } }, demand: { flour: [[1100, 2], [1800, 20]] }, imports: { grain: 1100 } })",

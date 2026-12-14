@@ -13,13 +13,13 @@ import { DAEDALA_ROOT } from './load.js';
 
 export const INSPECTION_NOTE = 'Looking at it ran its top-level code in a separate Node process, with the network open, read access to its own files only (and Daedala\'s), no writes, no new processes and an empty environment.';
 const CHILD = fileURLToPath(new URL('./inspect-child.js', import.meta.url));
-const safeReal = p => { try { return realpathSync(p); } catch { return null; } };
+const safeReal = p => { try { return realpathSync.native(p); } catch { return null; } };
 
 // What the inspection may read: the plugin's folder (a one-file plugin: that file alone, never the folder it sits in),
 // Daedala's, and those of Daedala's own dependencies (three).
 export function readable(pluginDir) {
   const dirs = new Set();
-  const add = p => { if (!p || !existsSync(p)) return; dirs.add(p); try { dirs.add(realpathSync(p)); } catch { /* keep the path */ } };
+  const add = p => { if (!p || !existsSync(p)) return; dirs.add(p); try { dirs.add(realpathSync.native(p)); } catch { /* keep the path */ } };
   const isDir = statSync(pluginDir).isDirectory(), own = isDir ? pluginDir : dirname(pluginDir);
   add(pluginDir);
   add(DAEDALA_ROOT);

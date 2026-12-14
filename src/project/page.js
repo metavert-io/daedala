@@ -14,6 +14,7 @@ import { readManifest } from './manifest.js';
 import { daedalaFor } from './copy.js';
 import { assertRunnable } from './trust.js';
 import { confine } from './confine.js';
+import { boxEnv } from './context.js';
 
 const inside = (root, p) => p === root || p.startsWith(root + sep);
 const WALK_LIMIT = 20000;
@@ -108,13 +109,14 @@ export function pageSteps(root, { bake = 'auto' } = {}) {
 // Run a project's page steps here, their output on stderr (stdout stays free for --json). Resolves with
 // { ok, steps: [{ step, label, code, ms }], ms, status (after) }.
 export async function buildPage(root, { bake = 'auto', onOutput = s => process.stderr.write(s), env = process.env } = {}) {
-  const real = realpathSync(root);
+  const real = realpathSync.native(root);
   assertRunnable(real, { what: 'its page build' });
   const { steps } = pageSteps(real, { bake }), t0 = Date.now(), done = [];
   for (const s of steps) {
     const t = Date.now();
     const code = await new Promise(res => {
-      const child = spawn(s.cmd, s.args, { cwd: real, env, shell: s.shell, stdio: ['ignore', 'pipe', 'pipe'] });
+      // (through MCP, the server's root goes with it: context.js boxEnv)
+      const child = spawn(s.cmd, s.args, { cwd: real, env: { ...env, ...boxEnv() }, shell: s.shell, stdio: ['ignore', 'pipe', 'pipe'] });
       child.stdout.on('data', d => onOutput(String(d)));
       child.stderr.on('data', d => onOutput(String(d)));
       child.on('error', e => { onOutput(`${e.message}\n`); res(127); });

@@ -4,6 +4,7 @@
 import { Geometry } from '../geo/geometry.js';
 import { fail } from '../errors.js';
 import { createCampfire, heskestad, WOOD_TYPES, CAMPFIRE_LIMITS } from '../solvers/campfire.js';
+import * as SH from './shapes.js';
 
 const round = x => (Number.isFinite(x) ? +(+x).toPrecision(5) : x);
 
@@ -31,12 +32,12 @@ const campfire = {
   settings: {
     fuel: { type: 'array', default: [], doc: "The pieces in the order they are laid: { id, type: tinder | kindling | stick | split | log, length (m), diameter (m; a split's log), tPlace (s), pose: { pos: [x, y, z] (its middle), quat: [x, y, z, w] (its long axis is local +Y; a split's bark faces local +Z) }, moisture? }. At most 256 pieces, each at most 5 m long and 1 m across (CAMPFIRE_LIMITS).",
       check: checkFuel },
-    ignition: { type: 'object', default: {}, doc: 'The match: { t (s), point: [x, y, z] }, held to the piece nearest the point for burn (9) seconds; empty: no match.' },
-    blow: { type: 'array', default: [], doc: 'Someone blowing on the fire: [[t0, t1, [x, y, z], speed m/s (2)], ...].' },
-    wind: { type: 'array', default: [0, 0], doc: 'The breeze at 2 m: [vx, vz] (m/s), or samples [[t, vx, vz], ...] interpolated in time.' },
-    ring: { type: 'object', default: {}, doc: "The fire ring: { centre: [x, y, z], innerRadius } (the bed of coals forms at its centre and stays inside it)." },
-    burner: { type: 'object', default: {}, doc: 'A gas burner for checks: { hrr (kW), diameter (m), at: [x, y, z], until (s) }.' },
-    exposure: { type: 'object', default: {}, doc: 'A fixed heat flux on every piece, as in a cone calorimeter, for checks: { flux (kW/m^2), flames: false }.' },
+    ignition: { type: 'object', check: SH.shaped(SH.obj({ t: SH.num(0, 1e9), point: SH.vec(3), burn: SH.num(0, 1e6), hrr: SH.num(0, 1e6) })), default: {}, doc: 'The match: { t (s), point: [x, y, z] }, held to the piece nearest the point for burn (9) seconds; empty: no match.' },
+    blow: { type: 'array', check: SH.shaped(SH.listOf(SH.either(SH.listOf(SH.either(SH.num(), SH.vec(3)), 4, 2)), 256)), default: [], doc: 'Someone blowing on the fire: [[t0, t1, [x, y, z], speed m/s (2)], ...].' },
+    wind: { type: 'array', check: SH.shaped(SH.either(SH.vec(2), SH.listOf(SH.vec(3), 4096))), default: [0, 0], doc: 'The breeze at 2 m: [vx, vz] (m/s), or samples [[t, vx, vz], ...] interpolated in time.' },
+    ring: { type: 'object', check: SH.shaped(SH.obj({ centre: SH.vec(3), innerRadius: SH.num(0, 100) })), default: {}, doc: "The fire ring: { centre: [x, y, z], innerRadius } (the bed of coals forms at its centre and stays inside it)." },
+    burner: { type: 'object', check: SH.shaped(SH.obj({ hrr: SH.num(0, 1e6), diameter: SH.num(0, 100), at: SH.vec(3), until: SH.num(0, 1e9) })), default: {}, doc: 'A gas burner for checks: { hrr (kW), diameter (m), at: [x, y, z], until (s) }.' },
+    exposure: { type: 'object', check: SH.shaped(SH.obj({ flux: SH.num(0, 1e6), flames: SH.bool })), default: {}, doc: 'A fixed heat flux on every piece, as in a cone calorimeter, for checks: { flux (kW/m^2), flames: false }.' },
     seconds: { type: 'number', default: 1500, min: 0.1, max: 36000, doc: 'How long to run (s), from start.' },
     start: { type: 'number', default: 0, min: 0, max: CAMPFIRE_LIMITS.time, doc: 'The time the run starts (s).' },
     at: { type: 'number', default: -1, doc: 'The time whose wood is output (s); -1: the end.' },

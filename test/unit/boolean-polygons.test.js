@@ -14,7 +14,7 @@ import { join } from 'node:path';
 import { stats } from '../../src/index.js';
 import { meshEdges } from '../../src/geo/edges.js';
 import { runOp, box, cylinder, areaVolume } from './shapes.js';
-import { tempDir } from './helpers.js';
+import { inTemp, tempDir } from './helpers.js';
 import { selfIntersections } from './intersect.js';
 
 const closed = (g, what) => { const m = stats(g).mesh; assert.equal(m.openEdges, 0, `${what}: open edges`); assert.equal(m.nonManifoldEdges, 0, `${what}: non-manifold edges`); assert.equal(m.degenerate, 0, `${what}: degenerate`); };
@@ -135,7 +135,7 @@ test('boolean polygons: remesh and export take them (export\'s fans have no zero
   closed(r, 'remeshed');
   assert.ok(Math.abs(areaVolume(r).volume / areaVolume(pol).volume - 1) < 2e-3, 'remesh keeps the volume');
   const file = join(tempDir(), 'cut.glb');
-  await runOp('export', [pol], { file });
+  await inTemp(() => runOp('export', [pol], { file }));   // (a graph built in code writes inside the working folder)
   const b = readFileSync(file), jn = b.readUInt32LE(12), json = JSON.parse(b.subarray(20, 20 + jn).toString('utf8')), binAt = 20 + jn + 8;
   const acc = k => { const a = json.accessors[k], v = json.bufferViews[a.bufferView], T = a.componentType === 5126 ? Float32Array : Uint32Array; return new T(b.buffer.slice(b.byteOffset + binAt + v.byteOffset, b.byteOffset + binAt + v.byteOffset + v.byteLength)); };
   const pr = json.meshes[0].primitives[0], X = acc(pr.attributes.POSITION), I = acc(pr.indices);

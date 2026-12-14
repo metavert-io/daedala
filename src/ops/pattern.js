@@ -5,6 +5,9 @@ import { trapGpuErrors } from '../host/gpu.js';
 import { codeHelpers } from './code.js';
 
 const PRESET_NAMES = ['maze', 'coral', 'spots', 'mitosis', 'worms', 'holes', 'waves'];
+// the largest seed spot (texels, or mesh edges), and the most cells the seeds may visit in all: each spot is painted cell by
+// cell (a texture's square round it; on a mesh, every point tested), checked before the first
+const PATTERN_MAX_SEED_SIZE = 256, PATTERN_SEED_WORK = 1 << 28;
 const pattern = {
   name: 'pattern', version: 1, category: 'fields',
   summary: "Turing patterns by reaction and diffusion (Gray-Scott): mazes (a brain coral's grooves), spots, worms and stripes (fish markings, a clam's mantle), holes, dividing cells; set by a preset or the feed and kill rates. Without an input: a texture that repeats (an atlas field with layers u and v). With a mesh: over its surface (point attributes u and v). A stretch lines it up along a direction.",
@@ -16,8 +19,8 @@ const pattern = {
     res: { type: 'int', default: 256, min: 8, max: 4096, doc: 'Texels per side of the texture.' },
     scale: { type: 'number', default: 1, min: 0.25, max: 1, doc: 'Diffusion scale: the pattern grows with its square root (1: the widest the texture holds stably).' },
     steps: { type: 'int', default: 6000, min: 0, max: 200000 },
-    seeds: { type: 'int', default: 40, min: 0, doc: 'Spots of v to start from (more: a more even pattern sooner).' },
-    seedSize: { type: 'number', default: 4, min: 0.5, doc: 'Their radius (texels, or mesh edges).' },
+    seeds: { type: 'int', max: 100000, default: 40, min: 0, doc: 'Spots of v to start from (more: a more even pattern sooner).' },
+    seedSize: { type: 'number', default: 4, min: 0.5, max: PATTERN_MAX_SEED_SIZE, doc: `Their radius (texels, or mesh edges), at most ${PATTERN_MAX_SEED_SIZE}.` },
     noise: { type: 'number', default: 0.02, min: 0, max: 1, doc: 'A little random v everywhere.' },
     stretch: { type: 'vec4', default: [1, 0, 0, 1], doc: '[x, y, z, k]: diffuse k times faster along this direction (stripes across it on a texture, along it on a mesh); k 1: no stretch.' },
     seed: { type: 'int', default: 0 },
@@ -35,6 +38,9 @@ const pattern = {
       P = mesh.P; const polys = []; for (let p = 0; p < mesh.primCount; p++) { const a = mesh.primStart[p], b = mesh.primStart[p + 1]; const poly = []; for (let v = a; v < b; v++) poly.push(mesh.vertPoint[v]); polys.push(poly); }
       topo = meshNeighbours(P, polys); N = topo.count;
     } else N = W * W;
+    // (the cells the seed spots visit: a texture's square round each, a mesh's every point for each)
+    const work = s.seeds * (mesh ? N : (2 * Math.ceil(s.seedSize) + 2) ** 2);
+    if (!(work <= PATTERN_SEED_WORK)) ctx.fail('setting_range', `${s.seeds} seed spots would visit ${work} cells, more than ${PATTERN_SEED_WORK}.`, { hint: mesh ? 'Fewer seeds on a mesh this size.' : 'Fewer seeds, or a smaller seedSize.' });
     // the start: u everywhere, spots of v at random cells (on a mesh, the points within seedSize edges of a random point)
     const init = new Float32Array(N * 2);
     for (let i = 0; i < N; i++) { init[i * 2] = 1; init[i * 2 + 1] = s.noise * randf(i * 1.618 + 0.5); }

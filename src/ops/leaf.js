@@ -10,6 +10,8 @@ import * as PL from '../geo/plants.js';
 const CM = 0.01;
 // the largest cell the twig op draws (m a side): the biggest preset's is 0.60
 const TWIG_MAX_SIZE = 2;
+// the largest leaf the leaf op makes (m): a leaf's own size, far past any plant's (the largest preset's is 0.56)
+const LEAF_MAX_SIZE = 10;
 
 /** A Shape (cm) as Geometry (metres): quads, normals, the per-point values; thick and woodx for bake's sums. */
 export function shapeToGeometry(shape, { levels = 2, cell = null } = {}) {
@@ -64,8 +66,8 @@ const twig = {
   inputs: { min: 0, max: 0 },
   settings: {
     preset: { type: 'enum', values: Object.keys(PL.TWIGS), required: true, doc: 'What the cell holds. maple, cherry (variants 0-1 in blossom, 2-3 in leaf), pine (variant 2 seen from above, stem at the cell centre), bamboo, azalea, azalea_flower, cedar: sprays; maple_bare, cherry_bare: the same twigs in winter; maple_leaf, petal: one leaf or petal face-on filling the cell; fern: one frond (detail.twig.plan); fern_pinna: one pinna lying flat from the left-centre (variants 0-7, lengths 6.6 to 1.4 cm).' },
-    variant: { type: 'int', default: 0, min: 0, doc: 'Which of the preset\'s shapes (0-3; fern_pinna 0-7).' },
-    cell: { type: 'int', default: -1, min: -1, doc: "The prim attribute cell for bake's atlas mode (-1: the variant)." },
+    variant: { type: 'int', max: 1000000, default: 0, min: 0, doc: 'Which of the preset\'s shapes (0-3; fern_pinna 0-7).' },
+    cell: { type: 'int', max: 1000000, default: -1, min: -1, doc: "The prim attribute cell for bake's atlas mode (-1: the variant)." },
     size: { type: 'numbers', default: [], doc: 'Cell width and height in metres, at most 2 (default: the preset\'s: maple 0.30, pine 0.16, bamboo 0.24, azalea 0.09, fern 0.14 x 0.56, cedar 0.60, maple_leaf 0.07, petal 0.02, fern_pinna 0.072 x 0.036, the desert sprays 0.20; a desert spray in a cell over 0.40 keeps its 0.40 length).' },
     seed: { type: 'int', default: 0 },
     rich: { type: 'int', default: 0, min: -8, max: 8, doc: 'Richer (more leaves, nodes, needles) above 0, sparser below (-8 to 8).' },
@@ -132,12 +134,12 @@ const leaf = {
   inputs: { min: 0, max: 0 },
   settings: {
     preset: { type: 'enum', values: Object.keys(LEAVES), required: true },
-    size: { type: 'number', default: 0, min: 0, doc: 'Metres (what it measures depends on the preset; 0: the preset\'s).' },
-    width: { type: 'number', default: 0, min: 0, doc: 'Blade width in metres (cherry, bamboo, azalea; 0: the preset\'s share of the length).' },
+    size: { type: 'number', default: 0, min: 0, max: LEAF_MAX_SIZE, doc: `Metres, at most ${LEAF_MAX_SIZE} (what it measures depends on the preset; 0: the preset's).` },
+    width: { type: 'number', default: 0, min: 0, max: LEAF_MAX_SIZE, doc: `Blade width in metres, at most ${LEAF_MAX_SIZE} (cherry, bamboo, azalea; 0: the preset's share of the length).` },
     lobes: { type: 'int', default: 7, min: 3, max: 7, doc: 'maple: 7, 5 or 3 lobes.' },
     leafid: { type: 'number', default: 0.5, min: 0, max: 1 },
     seed: { type: 'int', default: 0 },
-    shape: { type: 'object', default: {}, doc: 'Overrides. maple: slender, cut (sinus depth / lobe length), acum, tooth, fold, spread, jitter, shear, curl; petal: asp, notch, cup, hollow, wave, skew; frond: pairs, lean, bend, el0, droop; flowers: tilt.' },
+    shape: { type: 'object', default: {}, check: checkShape, doc: 'Overrides (numbers from -1000 to 1000, lists of them, words; at most 256 values). maple: slender, cut (sinus depth / lobe length), acum, tooth, fold, spread, jitter, shear, curl; petal: asp, notch, cup, hollow, wave, skew; frond: pairs, lean, bend, el0, droop; flowers: tilt.' },
   },
   writes: ['points: P (m), N, shade, leafid, wood, vein (1 on midribs and veins), thick, woodx', 'detail.leaf: preset, size, and for maple lobes and tips (m), for frond the plan'],
   example: "g.leaf('acer', { preset: 'maple', size: 0.06, lobes: 7 })",

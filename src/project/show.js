@@ -10,7 +10,7 @@ import { readOutputs } from './outputs.js';
 import { listSnapshots } from './snapshots.js';
 import { thumbnailInfo } from './thumbnail.js';
 import { paramsFileIn, readParamsFile } from './params.js';
-import { readPlainRange, statePath, statePathOrNull } from './confine.js';
+import { confine, readPlainRange, statePath, statePathOrNull } from './confine.js';
 
 // files matched by globs, with their total size and newest time; the first `list` of them by name
 export function fileSummary(root, globs, list = 200) {
@@ -40,7 +40,8 @@ export function splitScenes(root, files) {
   const scenes = [], modules = [];
   for (const f of files) {
     let text = '';
-    try { text = readPlainRange(join(root, f), { bytes: 4 * 1024 * 1024, what: 'A scene file' }).buf.toString('utf8'); } catch { /* unreadable: list it as a module */ }
+    // (where it really is, inside the project, and still that once open: a file that leads out is listed as a module)
+    try { text = readPlainRange(confine(root, f, { what: 'A scene file' }), { bytes: 4 * 1024 * 1024, what: 'A scene file', real: true }).buf.toString('utf8'); } catch { /* unreadable: list it as a module */ }
     (SCENE_RE.test(text) ? scenes : modules).push(f);
   }
   return { scenes, modules };

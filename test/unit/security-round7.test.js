@@ -32,7 +32,7 @@ test("glTF: a model names at most so many buffers, each file is read once, and t
   const base = realpathSync(tempDir());
   // a triangle whose points are the first 36 bytes of buffer 0 (zeros: a degenerate triangle, but a triangle)
   const gltf = buffers => JSON.stringify({ asset: { version: '2.0' }, scene: 0, scenes: [{ nodes: [0] }], nodes: [{ mesh: 0 }], meshes: [{ primitives: [{ attributes: { POSITION: 0 } }] }], accessors: [{ bufferView: 0, componentType: 5126, type: 'VEC3', count: 3 }], bufferViews: [{ buffer: 0, byteLength: 36 }], buffers });
-  const cookIt = file => inChild(`import { graph, cook } from ${JSON.stringify(INDEX)};\nconst g = graph('m', g => { g.load('m', { file: ${JSON.stringify(file)} }); });\ntry { await cook(g, { cacheDir: ${JSON.stringify(join(base, 'cache', String(Math.random()).slice(2)))} }); console.log('cooked'); } catch (e) { console.log(e.code, e.message.slice(0, 160)); }`);
+  const cookIt = file => inChild(`import { graph, cook } from ${JSON.stringify(INDEX)};\nconst g = graph('m', g => { g.load('m', { file: ${JSON.stringify(file)} }); });\ng.file = ${JSON.stringify(join(base, 'scene.mjs'))};\ntry { await cook(g, { cacheDir: ${JSON.stringify(join(base, 'cache', String(Math.random()).slice(2)))} }); console.log('cooked'); } catch (e) { console.log(e.code, e.message.slice(0, 160)); }`);
   writeFileSync(join(base, 'a.bin'), Buffer.alloc(36));
   // 300 buffers: more than a model may name
   writeFileSync(join(base, 'many.gltf'), gltf(Array.from({ length: 300 }, () => ({ uri: 'a.bin', byteLength: 36 }))));

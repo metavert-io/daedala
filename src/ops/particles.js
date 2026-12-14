@@ -3,9 +3,19 @@
 import { Geometry } from '../geo/geometry.js';
 import { fail } from '../errors.js';
 import { trapGpuErrors } from '../host/gpu.js';
+import { plannedFits } from '../geo/limits.js';
+import * as SH from './shapes.js';
 
 const vec = (v, n) => Array.isArray(v) && v.length === n && v.every(Number.isFinite);
-const checkEmitters = (v, key, op, node) => v.map((e, k) => {
+// the most particles a pool holds or a burst adds at once, and the fastest an emitter adds them (per second); the most
+// emitters (each is visited every frame), and the most particles they may add over a run in all (op.check: each frame an
+// emitter adds at most a poolful, the rest would only overwrite it)
+const PARTICLES_MAX = 1 << 24, PARTICLES_MAX_RATE = 1e8, PARTICLES_MAX_EMITTERS = 256, PARTICLES_MAX_EMITTED = 2 ** 32;
+const checkEmitters = (v, key, op, node) => {
+  if (v.length > PARTICLES_MAX_EMITTERS) fail('setting_type', `${op.name} setting 'emitters' (node '${node}'): at most ${PARTICLES_MAX_EMITTERS} emitters, got ${v.length}.`, { node, op: op.name });
+  return v.map((e, k) => checkEmitter(e, k, op, node));
+};
+const checkEmitter = (e, k, op, node) => {
   const bad = m => fail('setting_type', `${op.name} emitter ${k} (node '${node}'): ${m}`, { node, op: op.name });
   if (!e || typeof e !== 'object') bad('each emitter is an object.');
   for (const name of Object.keys(e)) if (!['at', 'spread', 'velocity', 'velocitySpread', 'life', 'rate', 'burst', 'time', 'kind', 'onGround', 'until', 'size'].includes(name)) bad(`unknown key '${name}'.`);
@@ -14,16 +24,28 @@ const checkEmitters = (v, key, op, node) => v.map((e, k) => {
   for (const name of ['spread', 'velocity', 'velocitySpread']) if (e[name] !== undefined && !vec(e[name], 3)) bad(`${name} must be [x, y, z].`);
   if (e.life !== undefined && !(vec(e.life, 2) && e.life[0] > 0 && e.life[1] >= e.life[0])) bad('life must be [min, max] seconds, min > 0.');
   if ((e.rate === undefined) === (e.burst === undefined)) bad('give a rate (per second) or a burst (a count), one of them.');
+  // (every particle a burst or a rate adds is worked through one by one as it is emitted: counts within a pool's reach)
+  if (e.burst !== undefined && !(Number.isInteger(e.burst) && e.burst >= 0 && e.burst <= PARTICLES_MAX)) bad(`burst must be a whole number from 0 to ${PARTICLES_MAX}.`);
+  if (e.rate !== undefined && !(typeof e.rate === 'number' && e.rate >= 0 && e.rate <= PARTICLES_MAX_RATE)) bad(`rate must be a number from 0 to ${PARTICLES_MAX_RATE} a second.`);
   return { at: e.at, spread: e.spread ?? [0, 0, 0], velocity: e.velocity ?? [0, 0, 0], velocitySpread: e.velocitySpread ?? [0, 0, 0], life: e.life ?? [2, 2], rate: e.rate ?? 0, burst: e.burst ?? 0, time: e.time ?? 0, until: e.until ?? Infinity, kind: e.kind ?? 0, onGround: !!e.onGround, size: e.size ?? [0.001, 0.001] };
-});
+};
+// the particles the emitters add over a run, at most (each frame at most a poolful an emitter)
+const plannedEmissions = s => {
+  const frames = Math.round(s.seconds * s.fps);
+  return s.emitters.reduce((t, e) => {
+    const burst = e.burst > 0 && e.time <= s.seconds ? Math.min(e.burst, s.count) : 0;
+    const active = e.rate > 0 ? Math.min(frames, Math.ceil(Math.max(0, Math.min(e.until, s.seconds) - e.time) * s.fps) + 1) : 0;
+    return t + burst + active * Math.min(s.count, Math.ceil(e.rate / s.fps));
+  }, 0);
+};
 
 const particles = {
   name: 'particles', version: 3, category: 'simulate',
   summary: 'Spray, splashes, drips, sparks and debris on the GPU: emitters add particles at a rate or in bursts; gravity and drag toward the wind move them; a height field input is the ground, where they die, bounce or slide; a signed-distance volume input (the sdf op) is solid rock they never enter past a skin, where they burst into spray, cling and run down, or slide. Outputs the living particles (v, age, life, kind, struck).',
   inputs: { min: 0, max: 2, doc: 'Optional: a height field (its height layer) is the ground; a volume with an sdf layer (the sdf op) is solid.' },
   settings: {
-    count: { type: 'int', default: 65536, min: 1, doc: 'The pool: the most particles alive at once (the oldest slots are reused).' },
-    seconds: { type: 'number', default: 2, min: 0 },
+    count: { type: 'int', default: 65536, min: 1, max: PARTICLES_MAX, doc: `The pool: the most particles alive at once, at most ${PARTICLES_MAX} (the oldest slots are reused).` },
+    seconds: { type: 'number', max: 3600, default: 2, min: 0 },
     fps: { type: 'int', default: 60, min: 1, max: 10000 },
     substeps: { type: 'int', default: 2, min: 1, max: 100 },
     gravity: { type: 'number', default: 9.81 },
@@ -39,9 +61,13 @@ const particles = {
     jitter: { type: 'number', default: 0, min: 0, doc: 'Tracers: random drift (m/s).' },
     merge: { type: 'bool', default: false, doc: 'Bubbles: two that touch become one (their gas added).' },
     skin: { type: 'number', default: 0.008, min: 0, doc: 'With an sdf input: how far off the solid particles are kept (m).' },
-    burst: { type: 'object', default: {}, doc: "With an sdf input: strikes faster than speed (m/s into the surface) burst into spray at chance: { speed: 0.9, chance: 0.4, kind: 1, keep: 0.55 (sliding speed kept), throw: [0.06, 0.34] (share of the strike thrown back out), scatter: 0.3 }. {} never." },
-    cling: { type: 'object', default: {}, doc: "With an sdf input: strikes faster than speed that do not burst cling and run on along the surface: { speed: 0.4, kind: 2, loss: 0.22 (speed lost per m/s of strike), adhesion: 0 (m/s^2 toward the surface), drag: 0 (per second) }. {}: they only slide." },
-    emitters: { type: 'array', required: true, check: checkEmitters, doc: '[{ at: [x, y, z], spread: [x, y, z] (half sizes), velocity, velocitySpread, life: [min, max], rate (per s) or burst (a count, at time), until (s), kind, onGround (start on the ground) }]' },
+    burst: { type: 'object', check: SH.shaped(SH.obj({ speed: SH.num(0, 1e6), chance: SH.num(0, 1), kind: SH.int(0, 255), keep: SH.num(0, 10), throw: SH.vec(2, 0, 10), scatter: SH.num(0, 10) })), default: {}, doc: "With an sdf input: strikes faster than speed (m/s into the surface) burst into spray at chance: { speed: 0.9, chance: 0.4, kind: 1, keep: 0.55 (sliding speed kept), throw: [0.06, 0.34] (share of the strike thrown back out), scatter: 0.3 }. {} never." },
+    cling: { type: 'object', check: SH.shaped(SH.obj({ speed: SH.num(0, 1e6), kind: SH.int(0, 255), loss: SH.num(0, 1e3), adhesion: SH.num(-1e6, 1e6), drag: SH.num(0, 1e6) })), default: {}, doc: "With an sdf input: strikes faster than speed that do not burst cling and run on along the surface: { speed: 0.4, kind: 2, loss: 0.22 (speed lost per m/s of strike), adhesion: 0 (m/s^2 toward the surface), drag: 0 (per second) }. {}: they only slide." },
+    emitters: { type: 'array', required: true, check: checkEmitters, doc: `[{ at: [x, y, z], spread: [x, y, z] (half sizes), velocity, velocitySpread, life: [min, max], rate (per s, at most ${PARTICLES_MAX_RATE}) or burst (a count, at time), until (s), kind, onGround (start on the ground) }]: at most ${PARTICLES_MAX_EMITTERS} emitters, adding at most ${PARTICLES_MAX_EMITTED} particles over the run in all (each frame at most a poolful each).` },
+  },
+  check(s, node) {
+    const n = plannedEmissions(s);
+    if (!(n <= PARTICLES_MAX_EMITTED)) fail('setting_range', `particles (node '${node}'): the emitters would add about ${n} particles over the run, more than ${PARTICLES_MAX_EMITTED}.`, { node, op: 'particles', hint: 'Lower rates, fewer seconds, or a smaller pool (count): each frame an emitter adds at most a poolful.' });
   },
   reads: ['height fields (ground)', 'volume fields: sdf (solid)'], writes: ['points: P, v, age, life, kind, struck (with an sdf)', 'detail.particles'],
   example: "g.particles('spray', { seconds: 1, emitters: [{ at: [0, 1, 0], velocity: [0, 4, 0], velocitySpread: [1, 1, 1], burst: 500 }] })",
@@ -52,6 +78,8 @@ const particles = {
     const hf = inputs.flatMap(fieldsOf).find(f => f.kind === 'height' && f.layers.has('height')) ?? null;
     const vol = inputs.flatMap(fieldsOf).find(f => f.kind === 'volume' && f.layers.has('sdf')) ?? null;
     if (inputs.length && !hf && !vol) fail('missing_layer', 'The inputs have no height field with a height layer (ground) and no volume with an sdf layer (solid).');
+    // (the pool, read back whole at the end, and the output's points and attributes: held to the node's limits first)
+    plannedFits(ctx.limits, { points: s.count, values: s.count * 12 }, `particles (a pool of ${s.count})`);
     const gpu = await ctx.gpu();
     const { createParticles } = await import('../solvers/particles.js');
     const T = await import('three/tsl');
@@ -70,7 +98,8 @@ const particles = {
           let n = 0;
           if (e.burst > 0 && !fired[q] && t >= e.time) { n = e.burst; fired[q] = true; }
           if (e.rate > 0 && t >= e.time && t < e.until) { carry[q] += e.rate * dt; n = Math.floor(carry[q]); carry[q] -= n; }
-          if (n > 0) { sim.emit({ ...e, n, seed: q }); emitted += n; for (let k = 0; k < n; k++) gasEmitted += 4 / 3 * Math.PI * ((e.size[0] + e.size[1]) / 2) ** 3; }
+          // (past a poolful the oldest of them would only be overwritten by the rest: a poolful is added, all are counted)
+          if (n > 0) { sim.emit({ ...e, n: Math.min(n, s.count), seed: q }); emitted += n; gasEmitted += n * (4 / 3 * Math.PI * ((e.size[0] + e.size[1]) / 2) ** 3); }
         });
         for (let sub = 0; sub < s.substeps; sub++) sim.step(dt / s.substeps);
         if (k % 30 === 29) await gpu.device.queue.onSubmittedWorkDone();

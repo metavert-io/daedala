@@ -187,9 +187,14 @@ export function mapleBlade(rnd, width, nl = 7, { p0 = 0.30, rpt = 6, fr = [0.30,
       sides[sg] = [ksec, u_s, w_s, W, Math.min(Math.max(0.30 * L, u_s + (W - w_s) * 0.5 * PI / (0.62 * ksec)), 0.5 * L)];
     }
     const u_m = 0.5 * (sides[-1][4] + sides[1][4]), us = [0.012];
+    // (a lobe of no length or a step of none (a span of 0 from spread or jitter) is refused, and the rows are counted: a few
+    // hundred a lobe at most for any shape a leaf has, so a runaway one stops long before memory or time does)
+    if (!(Number.isFinite(L) && L > 0 && Number.isFinite(width) && width > 0)) overLimit(`a maple lobe of length ${L} on a blade ${width} wide: nothing to draw`, 'Keep spread and jitter positive (shape.spread 0 folds every lobe onto the midrib).');
+    const guard = loopGuard('maple: rows along a lobe', 1 << 14);
     for (;;) {                                                       // rows: a fixed number per tooth, teeth finer toward the tip
       const u = us[us.length - 1], e = u < u_m ? 1 : Math.cos(0.5 * PI * Math.min((u - u_m) / (L - u_m), 1)), du = p0 * width / 6 * (0.5 + 0.5 * e) / rpt;
-      if (u + du >= L - 0.4 * du) break;
+      if (!(du > 0) || u + du >= L - 0.4 * du) break;
+      guard();
       us.push(u + du);
     }
     us.push(L);

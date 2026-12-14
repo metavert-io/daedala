@@ -14,7 +14,7 @@ import { isBuiltin, projectTrust, trustRootOf } from '../../src/project/trust.js
 import { addProject, forgetRegistrationCache } from '../../src/project/registry.js';
 import { thumbnailFromPage } from '../../src/project/pageshot.js';
 import { cook, graph } from '../../src/index.js';
-import { rejectsWith, tempDir, trusted } from './helpers.js';
+import { inTemp, rejectsWith, tempDir, trusted } from './helpers.js';
 
 const INDEX = fileURLToPath(new URL('../../src/index.js', import.meta.url));
 const BIN = fileURLToPath(new URL('../../bin/daedala.js', import.meta.url));
@@ -161,13 +161,13 @@ const tri = () => {
 test('glTF: a node that is its own ancestor, a node graph that multiplies past a cap, and too many numbers overall all fail', async () => {
   const dir = tempDir();
   const cycle = gltf(dir, { ...tri(), nodes: [{ mesh: 0, children: [1] }, { children: [0] }], scenes: [{ nodes: [0] }] });
-  assert.match((await rejectsWith('bad_file', () => cook(graph('t', g => g.load('m', { file: cycle })), { cacheDir: tempDir() }))).message, /its own ancestor/);
+  assert.match((await rejectsWith('bad_file', () => inTemp(() => cook(graph('t', g => g.load('m', { file: cycle })), { cacheDir: tempDir() })))).message, /its own ancestor/);
   // 24 levels, each naming the next twice: 2^24 placements of one small mesh
   const nodes = Array.from({ length: 24 }, (_, i) => (i < 23 ? { children: [i + 1, i + 1] } : { mesh: 0 }));
   const dag = gltf(dir, { ...tri(), nodes, scenes: [{ nodes: [0] }] });
-  assert.match((await rejectsWith('bad_file', () => cook(graph('t', g => g.load('m', { file: dag })), { cacheDir: tempDir() }))).message, /more than \d+ nodes|numbers from its accessors/);
+  assert.match((await rejectsWith('bad_file', () => inTemp(() => cook(graph('t', g => g.load('m', { file: dag })), { cacheDir: tempDir() })))).message, /more than \d+ nodes|numbers from its accessors/);
   // a sound file still loads
   const ok = gltf(dir, { ...tri(), nodes: [{ mesh: 0 }], scenes: [{ nodes: [0] }] });
-  const r = await cook(graph('t', g => g.load('m', { file: ok })), { cacheDir: tempDir() });
+  const r = await inTemp(() => cook(graph('t', g => g.load('m', { file: ok })), { cacheDir: tempDir() }));
   assert.equal(r.nodes.length, 1);
 });

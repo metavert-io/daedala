@@ -3,6 +3,7 @@
 import { Geometry } from '../geo/geometry.js';
 import { fail } from '../errors.js';
 import { PRESETS, buildCreature, swimOffset } from '../solvers/creature-shapes.js';
+import * as SH from './shapes.js';
 
 const creature = {
   name: 'creature', version: 1, category: 'make',
@@ -11,7 +12,7 @@ const creature = {
   settings: {
     preset: { type: 'enum', values: Object.keys(PRESETS), default: 'jack' },
     length: { type: 'number', default: 1, min: 0.001, doc: 'Nose to tail (m); a ray: nose to the end of its body; a jellyfish: across its bell.' },
-    shape: { type: 'object', default: {}, doc: 'Overrides of the preset: depth, width, peak, peduncle, tail, tailSpan, dorsal [start, end, height], dorsal2, pectoral, anal, nose, hump; span, thickness, horns (rays); flipper (turtles); arms, armLength (jellyfish).' },
+    shape: { type: 'object', check: SH.shaped(SH.plain({ lo: -1000, hi: 1000, max: 256 })), default: {}, doc: 'Overrides of the preset: depth, width, peak, peduncle, tail, tailSpan, dorsal [start, end, height], dorsal2, pectoral, anal, nose, hump; span, thickness, horns (rays); flipper (turtles); arms, armLength (jellyfish).' },
     phase: { type: 'number', default: -1, doc: 'Pose it mid-stroke at this phase (radians) with the swim mode; -1: at rest.' },
     detail: { type: 'int', default: 0, min: 0, max: 2, doc: "A fish's make: 0 a school's (cheap: 28 rings of 14 sides, each fin one strip, eyes left to the shader), 1 near (56 x 32, fins as grids of rays, eyeballs in sockets, a mouth with lips, a gill cover), 2 a hero's (84 x 44, finer fins and eyes)." },
   },

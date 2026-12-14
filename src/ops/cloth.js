@@ -3,6 +3,7 @@
 import { triangulate } from '../geo/geometry.js';
 import { fail } from '../errors.js';
 import { createCloth } from '../solvers/cloth.js';
+import { plannedFits } from '../geo/limits.js';
 
 const checkTies = (v, key, op, node) => v.map((t, k) => {
   const bad = m => fail('setting_type', `${op.name} tie ${k} (node '${node}'): ${m}`, { node, op: op.name });
@@ -17,7 +18,7 @@ const cloth = {
   summary: 'Cloth (awnings, tarps, banners, flags, laundry): a mesh held along its edges and against bending (XPBD), pushed by the wind across each triangle, pinned or tied to anchors that break past their strength, stopped by the ground, and filling with rain that runs downhill and pours off a free edge once it drops below the pool. Outputs the mesh where it ended (water per point) and optionally its frames.',
   inputs: { min: 1, max: 2, doc: "The cloth (polygons; a point attribute 'pin' > 0 holds a point still), then an optional ground (its first height field)." },
   settings: {
-    seconds: { type: 'number', default: 3, min: 0 },
+    seconds: { type: 'number', max: 3600, default: 3, min: 0 },
     fps: { type: 'int', default: 60, min: 1, max: 1000 },
     substeps: { type: 'int', default: 16, min: 1, max: 1000 },
     density: { type: 'number', default: 0.25, min: 1e-4, doc: 'kg/m^2 (canvas 0.3 to 0.5, plastic sheet 0.1).' },
@@ -32,7 +33,7 @@ const cloth = {
     ties: { type: 'array', default: [], check: checkTies, doc: '[{ at: [x, y, z] (the nearest cloth point is tied), anchor: [x, y, z], length (m), strength (N; 0: unbreakable) }]' },
     obstacles: { type: 'array', default: [], check: (v, key, op, node) => v.map((b, k) => { const ok = q => Array.isArray(q) && q.length === 3 && q.every(Number.isFinite); if (!b || !ok(b.min) || !ok(b.max) || b.min.some((x, c) => x > b.max[c])) fail('setting_type', `${op.name} obstacle ${k} (node '${node}') must be { min: [x, y, z], max: [x, y, z] } with min <= max.`, { node, op: op.name }); return { min: b.min.slice(), max: b.max.slice() }; }), doc: 'Boxes the cloth cannot pass through: [{ min: [x, y, z], max: [x, y, z] }] (signs, poles, crates).' },
     thickness: { type: 'number', default: 0.01, min: 0, doc: 'How far off the ground and the obstacles the cloth stops (m).' },
-    bakeFps: { type: 'int', default: 0, min: 0, doc: 'Frames recorded per second (0: only the end). Must divide fps.' },
+    bakeFps: { type: 'int', max: 1000, default: 0, min: 0, doc: 'Frames recorded per second (0: only the end). Must divide fps.' },
   },
   reads: ['P', 'pin?', 'height fields (second input)'], writes: ['P', 'v', 'water', 'frames: P', 'detail.cloth'],
   example: "g.cloth('awning', sheet, { seconds: 4, wind: [3, 0, 0], gust: 0.5, ties: [{ at: [0, 3, 0], anchor: [0, 3.2, 0], length: 0.2 }] })",
@@ -52,6 +53,8 @@ const cloth = {
     const base = s.wind, gust = s.gust;
     const wind = (base[0] || base[1] || base[2]) ? (x, y, z, t) => { const f = 1 + gust * (Math.sin(t * 1.3 + x * 0.2) * 0.6 + Math.sin(t * 3.1 + z * 0.37) * 0.4); return [base[0] * f, base[1] * f, base[2] * f]; } : null;
     const steps = Math.round(s.seconds * s.fps), every = s.bakeFps ? s.fps / s.bakeFps : 0, frames = [];
+    // (the frames it records, every point's position in each, held to the node's limits before the run)
+    if (every) { const nf = Math.floor(steps / every) + 1; plannedFits(ctx.limits, { values: nf * (n) * 3 + nf }, `cloth (${nf} frames of ${n} points)`); }
     let spilled = 0, waterMax = 0;
     for (let k = 0; k < steps; k++) {
       sim.step(1 / s.fps, s.substeps, wind, k / s.fps);

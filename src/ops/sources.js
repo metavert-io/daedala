@@ -1,6 +1,8 @@
 // Ops that make geometry from nothing.
 import { Geometry } from '../geo/geometry.js';
 import { fail } from '../errors.js';
+import { plannedFits } from '../geo/limits.js';
+import * as SH from './shapes.js';
 
 const grid = {
   name: 'grid', version: 1, category: 'source',
@@ -15,6 +17,8 @@ const grid = {
   writes: ['P', 'uv'],
   example: "g.grid('ground', { size: [20, 20], rows: 80, cols: 80 })",
   cook(ctx, _, s) {
+    // (what it makes, held to the node's limits before it is allocated: a cook's own limits may be far below the settings' maxima)
+    plannedFits(ctx.limits, { points: (s.cols + 1) * (s.rows + 1), prims: s.rows * s.cols, vertices: 4 * s.rows * s.cols, values: 5 * (s.cols + 1) * (s.rows + 1) }, `grid (${s.cols} x ${s.rows})`);
     const [W, D] = s.size, nx = s.cols + 1, nz = s.rows + 1, P = new Float32Array(nx * nz * 3), uv = new Float32Array(nx * nz * 2);
     for (let z = 0; z < nz; z++) for (let x = 0; x < nx; x++) {
       const i = z * nx + x, u = x / s.cols, v = z / s.rows;
@@ -42,6 +46,9 @@ const box = {
   example: "g.box('crate', { size: [1, 1, 1], center: [0, 0.5, 0] })",
   cook(ctx, _, s) {
     const d = s.divisions, ids = new Map(), P = [];
+    // (six faces of d x d quads, their points shared along the edges)
+    const points = 6 * (d - 1) ** 2 + 12 * (d - 1) + 8;
+    plannedFits(ctx.limits, { points, prims: 6 * d * d, vertices: 24 * d * d, values: 3 * points }, `box (${d} divisions)`);
     const pt = (i, j, k) => {
       const key = (i * (d + 1) + j) * (d + 1) + k;
       let id = ids.get(key);
@@ -76,6 +83,9 @@ const sphere = {
   example: "g.sphere('ball', { radius: 0.5, center: [0, 0.5, 0] })",
   cook(ctx, _, s) {
     const { rows, cols, radius: r } = s, P = [], N = [];
+    // (a ring of cols points between each two bands, and the poles; quads between the rings, triangles at the poles)
+    const points = (rows - 1) * cols + 2;
+    plannedFits(ctx.limits, { points, prims: rows * cols, vertices: 4 * rows * cols - 2 * cols, values: 6 * points }, `sphere (${rows} x ${cols})`);
     const add = (x, y, z) => { P.push(s.center[0] + x * r, s.center[1] + y * r, s.center[2] + z * r); N.push(x, y, z); return P.length / 3 - 1; };
     const top = add(0, 1, 0), ring = [];
     for (let i = 1; i < rows; i++) {
@@ -108,6 +118,8 @@ const line = {
   writes: ['P'],
   example: "g.line('trunk', { points: [[0, 0, 0], [0.1, 1, 0], [0, 2, 0.1]] })",
   cook(ctx, _, s) {
+    const n = s.points ? s.points.length : s.segments + 1;
+    plannedFits(ctx.limits, { points: n, prims: 1, vertices: n + (s.closed ? 1 : 0), values: 3 * n }, `line (${n} points)`);
     const pts = s.points ?? Array.from({ length: s.segments + 1 }, (_, i) => s.from.map((a, c) => a + (s.to[c] - a) * i / s.segments));
     const g = Geometry.fromPositions(new Float32Array(pts.flat()));
     const idx = pts.map((_, i) => i);
@@ -122,7 +134,7 @@ const points = {
   inputs: { min: 0, max: 0 },
   settings: {
     positions: { type: 'array', required: true, doc: 'Positions as [[x, y, z], ...].', check: (v, key, op, node) => { if (!v.every(p => Array.isArray(p) && p.length === 3 && p.every(Number.isFinite))) fail('setting_type', `points setting 'positions' must be [x, y, z] arrays (node '${node}').`, { node, op: 'points' }); return v.map(p => p.slice()); } },
-    attribs: { type: 'object', default: {}, doc: 'Per-point float attributes: { name: [v0, v1, ...] } or { name: [[a, b], ...] } for vectors. One entry per point.' },
+    attribs: { type: 'object', check: SH.shaped(SH.record(SH.listOf(SH.either(SH.num(), SH.listOf(SH.num(), 16)), 1 << 24), 64)), default: {}, doc: 'Per-point float attributes: { name: [v0, v1, ...] } or { name: [[a, b], ...] } for vectors. One entry per point.' },
   },
   writes: ['P', '(your attribs)'],
   example: "g.points('lanterns', { positions: [[1, 0, 2], [-3, 0, 1]], attribs: { height: [1.2, 0.9] } })",

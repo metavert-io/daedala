@@ -44,7 +44,7 @@ export function thumbnailShapeProblems(t) {
 // (file: a real path the caller checked; read as a plain file, never a link, a pipe or a device: confine.js)
 export function imageInfo(file) {
   let buf;
-  try { buf = readPlainRange(file, { bytes: 256 * 1024, what: 'The thumbnail' }).buf; } catch { return null; }
+  try { buf = readPlainRange(file, { bytes: 256 * 1024, what: 'The thumbnail', real: true }).buf; } catch { return null; }
   if (buf.length >= 24 && buf.readUInt32BE(0) === 0x89504e47 && buf.readUInt32BE(4) === 0x0d0a1a0a) return { format: 'png', width: buf.readUInt32BE(16), height: buf.readUInt32BE(20) };
   if (buf.length >= 4 && buf[0] === 0xff && buf[1] === 0xd8) {
     let i = 2;
@@ -75,7 +75,7 @@ export function thumbnailInfo(root, manifest) {
   if (!spec || typeof spec.src !== 'string') return null;
   const warnings = [], abs = resolve(root, spec.src);
   let real = abs, inside = abs.startsWith(resolve(root) + sep);
-  try { real = realpathSync(abs); inside = real.startsWith(realpathSync(root) + sep); } catch { /* missing: checked below */ }
+  try { real = realpathSync.native(abs); inside = real.startsWith(realpathSync.native(root) + sep); } catch { /* missing: checked below */ }
   const info = { src: spec.src, alt: spec.alt, file: inside ? real : null, exists: false, format: null, width: null, height: null, bytes: null, mtime: null, warnings };
   if (!inside) { warnings.push(`the thumbnail ${spec.src} is outside the project`); return info; }
   let st = null;

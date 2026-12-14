@@ -7,6 +7,7 @@
 //                 clump: { size (m), amount (0..1) } }) -> { x, z: Float32Array, species: Uint8Array, scale, turn: Float32Array, count }
 // ECOSYSTEMS: per biome code (daedala/solvers/climate BIOMES), the species and their shares, for a temperate coast.
 import { hash01 } from '../rand.js';
+import { overLimit } from '../geo/limits.js';
 
 export const SPECIES = ['oak', 'beech', 'birch', 'pine', 'spruce', 'fir', 'alder', 'willow', 'shrub', 'juniper'];
 export const ECOSYSTEMS = {
@@ -26,9 +27,15 @@ export function pickSpecies(biome, r) {
   return SPECIES.indexOf(list[list.length - 1][0]);
 }
 
+// the most lattice sites one call visits (a 16 km square at 2 m spacing)
+export const SCATTER_MAX_SITES = 1 << 26;
 export function scatterArea(o) {
   const s = o.spacing ?? 4, jit = Math.max(0, Math.min(1, o.jitter ?? 0.8)), seed = o.seed ?? 1;
+  if (!(s > 0) || ![o.x0, o.z0, o.x1, o.z1].every(Number.isFinite)) overLimit(`ecoscatter: spacing ${s} over [${o.x0}, ${o.z0}, ${o.x1}, ${o.z1}] is not an area to sample`, 'Give a positive spacing and an area of four finite numbers.');
   const i0 = Math.floor(o.x0 / s), i1 = Math.ceil(o.x1 / s) - 1, k0 = Math.floor(o.z0 / s), k1 = Math.ceil(o.z1 / s) - 1;
+  // (every lattice site is visited: an area and spacing that ask for more of them than a field could hold are refused first)
+  const sites = Math.max(0, i1 - i0 + 1) * Math.max(0, k1 - k0 + 1);
+  if (sites > SCATTER_MAX_SITES) overLimit(`ecoscatter: ${sites} lattice sites (an area ${(o.x1 - o.x0).toFixed(0)} x ${(o.z1 - o.z0).toFixed(0)} m at ${s} m spacing), more than ${SCATTER_MAX_SITES}`, 'A larger spacing, or a smaller area.');
   const X = [], Z = [], SP = [], SC = [], TU = [];
   const clumpAt = o.clump ? (x, z) => { const g = o.clump.size, cx = Math.floor(x / g), cz = Math.floor(z / g); return 1 + o.clump.amount * (2 * hash01(seed, cx, cz, 7) - 1); } : () => 1;
   for (let k = k0; k <= k1; k++) for (let i = i0; i <= i1; i++) {

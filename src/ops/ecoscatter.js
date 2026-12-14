@@ -3,6 +3,7 @@
 import { pickField, sampler } from './fields.js';
 import { Geometry } from '../geo/geometry.js';
 import { scatterArea, pickSpecies, SPECIES, ECOSYSTEMS } from '../solvers/ecoscatter.js';
+import * as SH from './shapes.js';
 
 const ecoscatter = {
   name: 'ecoscatter', version: 1, category: 'place',
@@ -15,9 +16,9 @@ const ecoscatter = {
     biomeLayer: { type: 'string', default: 'biome', doc: 'Layer of biome codes (daedala/solvers/climate BIOMES); biomes with no ecosystem get no plants.' },
     spacing: { type: 'number', default: 4, min: 0.1, doc: 'Lattice spacing, m: no two plants closer than spacing x (1 - jitter); density above 1 / spacing^2 is capped.' },
     jitter: { type: 'number', default: 0.8, min: 0, max: 1 },
-    clump: { type: 'object', default: {}, doc: 'Groves and gaps: { size (m), amount (0..1) } multiplies the density per clump cell by 1 +- amount.' },
+    clump: { type: 'object', check: SH.shaped(SH.either(SH.obj({}), SH.obj({ size: SH.num(0.01, 1e6), amount: SH.num(0, 1) }, { required: ['size', 'amount'] }))), default: {}, doc: 'Groves and gaps: { size (m), amount (0..1) } multiplies the density per clump cell by 1 +- amount.' },
     seed: { type: 'int', default: 1 },
-    area: { type: 'array', default: [], doc: 'Only within [x0, z0, x1, z1] (default: the whole field).' },
+    area: { type: 'array', check: SH.shaped(SH.either(SH.listOf(SH.num(), 0), SH.vec(4))), default: [], doc: 'Only within [x0, z0, x1, z1] (default: the whole field).' },
   },
   reads: ['field: densityLayer, biomeLayer, height'], writes: ['points: P (on the ground), species, scale, turn, biome', 'detail.ecoscatter: species, count, perSpecies'],
   example: "g.ecoscatter('trees', land, { densityLayer: 'vegetation', maxDensity: 0.04, spacing: 4 })",

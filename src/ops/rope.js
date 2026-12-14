@@ -1,6 +1,7 @@
 // rope: fixed lines and handlines between anchors in the weather (src/solvers/rope.js, on the cables solver).
 import { Geometry } from '../geo/geometry.js';
-import { createRope, groundFromHeights, ROPE_MODELS, workingLimit } from '../solvers/rope.js';
+import { createRope, groundFromHeights, ropeNodes, ROPE_MODELS, workingLimit } from '../solvers/rope.js';
+import { plannedFits } from '../geo/limits.js';
 
 const MODELS = Object.keys(ROPE_MODELS);
 
@@ -17,8 +18,8 @@ const rope = {
     snowfall: { type: 'number', default: 0, min: 0, doc: 'Snowfall (mm of water an hour).' },
     lwc: { type: 'number', default: 0, min: 0, doc: 'Supercooled liquid water in the air (g/m^3): cloud or freezing fog, which freezes on the rope as rime.' },
     temperature: { type: 'number', default: -8, doc: 'Air temperature (C): wet snow near 0 C sticks; rime is harder in strong wind near freezing.' },
-    hours: { type: 'number', default: 0, min: 0, doc: 'Weather hours that pass during the run (snow and rime build over these while the rope moves for `seconds`).' },
-    seconds: { type: 'number', default: 8, min: 0 },
+    hours: { type: 'number', max: 87600, default: 0, min: 0, doc: 'Weather hours that pass during the run (snow and rime build over these while the rope moves for `seconds`).' },
+    seconds: { type: 'number', max: 3600, default: 8, min: 0 },
     fps: { type: 'int', default: 60, min: 1, max: 10000 },
     substeps: { type: 'int', default: 24, min: 1, max: 1000 },
     iterations: { type: 'int', default: 4, min: 1, max: 100 },
@@ -52,6 +53,10 @@ const rope = {
       if (s.snowLayer && !F.layers.has(s.snowLayer)) ctx.fail('missing_layer', `The height field has no snow layer '${s.snowLayer}'.`, { hint: `Layers: ${[...F.layers.keys()].join(', ')}` });
       ground = groundFromHeights({ nx: F.dims[0], nz: F.dims[1], dx: F.dx, origin: [F.origin[0] + F.dx / 2, F.origin[2] + F.dx / 2], height: F.layer(s.layer), snow: s.snowLayer ? F.layer(s.snowLayer) : null });
     }
+    // (the ropes' nodes, each span's course over the segment, held to the node's limits before any is made: each node P, v,
+    // pin, u, tension, rime, rimeDir, snow, buried; each line model and length)
+    const nodes = ropeNodes({ lines, segment: s.segment });
+    plannedFits(ctx.limits, { points: nodes, vertices: nodes, prims: lines.length, values: 15 * nodes + 2 * lines.length }, `rope (${lines.length} lines of ${nodes} nodes at a segment of ${s.segment} m)`);
     const sim = createRope({ lines, segment: s.segment, slack: s.slack, ground, friction: s.friction, damping: s.damping, substeps: s.substeps, iterations: s.iterations, seed: s.seed });
     const steps = Math.round(s.seconds * s.fps), dt = 1 / s.fps;
     const env = { wind: s.wind, gust: s.gust, snowfall: s.snowfall, lwc: s.lwc, temperature: s.temperature, snowSurface: ground?.snowSurface ?? null, timeScale: s.seconds > 0 ? s.hours * 3600 / s.seconds : 0 };

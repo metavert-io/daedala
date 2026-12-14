@@ -8,10 +8,14 @@ import { meshTree, fieldTriangles, triGeo } from './occlusion.js';
 import { rayBVH } from '../geo/bvh.js';
 import { pointNormals } from './modify.js';
 import { occlusionHash } from '../geo/occlude.js';
+import { plannedFits } from '../geo/limits.js';
+
+// the most cells the wind's box may have: the wind op's own largest (its grids and the solver's live on the GPU)
+const WIND_MAX_CELLS = 24e6;
 
 const common = {
   field: { type: 'string', default: '', doc: 'Which field (default: the only one).' },
-  hours: { type: 'number', default: 12, min: 0, doc: 'How long it runs, hours.' },
+  hours: { type: 'number', default: 12, min: 0, max: 2160, doc: 'How long it runs, hours (at most 90 days).' },
   dt: { type: 'number', default: 60, min: 0.01, doc: 'Time step, s (long steps are fine: the moving snow goes at most a cell a step).' },
   snowfall: { type: 'number', default: 2, min: 0, doc: 'Snowfall rate on open level ground, mm of water an hour (1 is light snow, 3 to 5 heavy).' },
   temperature: { type: 'number', default: -8, doc: 'Air temperature at height refY, C (sets new snow density, bonding, the angle of repose, settling).' },
@@ -44,17 +48,27 @@ async function runField(ctx, src, s, drift) {
   const [, f] = pickField(ctx, g, s.field);
   if (f.kind !== 'height' || !f.layers.has('height')) ctx.fail('missing_layer', "Snow needs a height field with a 'height' layer.");
   const [nx, nz] = f.dims, dx = f.dx, ox = f.origin[0], oz = f.origin[2], h = f.layer('height'), N = nx * nz;
-  const gpu = await ctx.gpu();
-  const { createWind } = await import('../solvers/wind.js');
-  const { createSnowpack } = await import('../solvers/snowpack.js');
-  let wind = null;
+  // the wind's box, counted before anything is made or the GPU is asked for: a fine windDx over a wide field asks for
+  // trillions of cells, and the ground under every column of them first
   const W = nx * dx, D = nz * dx;
+  let box = null;
   if (s.windSpeed > 0) {
     const wdx = s.windDx > 0 ? s.windDx : Math.max(4 * dx, Math.max(W, D) / 96), wdy = wdx / 2;
     const even8 = v => Math.max(8, Math.ceil(v / 8) * 8), WX = even8(W / wdx), WZ = even8(D / wdx);
     let lo = Infinity, hi = -Infinity; for (const v of h) { lo = Math.min(lo, v); hi = Math.max(hi, v); }
-    const bottom = lo - wdy, WY = even8((hi + Math.max(300, 0.6 * (hi - lo)) - bottom) / wdy);
-    const org = [ox + W / 2 - WX * wdx / 2, bottom, oz + D / 2 - WZ * wdx / 2];
+    const bottom = lo - wdy, WY = even8((hi + Math.max(300, 0.6 * (hi - lo)) - bottom) / wdy), cells = WX * WY * WZ;
+    if (!(cells <= WIND_MAX_CELLS)) ctx.fail('too_big', `The wind's box would have ${cells < 1e12 ? `${(cells / 1e6).toFixed(1)} million` : cells.toPrecision(3)} cells (${WX} x ${WY} x ${WZ} at a windDx of ${wdx} m), more than ${WIND_MAX_CELLS / 1e6} million.`, { hint: 'Give a larger windDx (0: about 96 cells across the field).' });
+    box = { wdx, wdy, WX, WY, WZ, org: [ox + W / 2 - WX * wdx / 2, bottom, oz + D / 2 - WZ * wdx / 2] };
+  }
+  // (and the layers the field comes out with, the ones it has and the ones the run adds, one number a cell each)
+  const adds = ['snow', 'swe', 'density', 'age', 'crust', 'slab', 'exposure', 'change', 'scour', 'deposit', ...(box ? ['windX', 'windZ', 'sep'] : [])].filter(k => !f.layers.has(k)).length;
+  plannedFits(ctx.limits, { values: (f.layers.size + adds) * N }, `${drift ? 'drift' : 'snowcover'} (${f.layers.size + adds} layers of ${nx} x ${nz} cells)`);
+  const gpu = await ctx.gpu();
+  const { createWind } = await import('../solvers/wind.js');
+  const { createSnowpack } = await import('../solvers/snowpack.js');
+  let wind = null;
+  if (box) {
+    const { wdx, wdy, WX, WY, WZ, org } = box;
     const at = heightSampler(h, nx, nz, dx, ox, oz), ground = new Float32Array(WX * WZ);
     for (let k = 0; k < WZ; k++) for (let i = 0; i < WX; i++) ground[k * WX + i] = at(org[0] + (i + 0.5) * wdx, org[2] + (k + 0.5) * wdx);
     wind = createWind(gpu.renderer, { nx: WX, ny: WY, nz: WZ, dx: wdx, dy: wdy, origin: org, ground, stability: s.stability, speed: s.windSpeed, profile: { z0: 0.001, depth: 100 }, sides: s.edges === 'periodic' ? 'closed-z' : 'open' });

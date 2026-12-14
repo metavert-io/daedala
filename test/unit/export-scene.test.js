@@ -5,7 +5,10 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { graph, cook } from '../../src/index.js';
-import { rejectsWith, tempDir } from './helpers.js';
+import { rejectsWith, tempDir, workInTemp } from './helpers.js';
+
+// (graphs built in code export and load files in temporary folders: from the folder holding them, project/outdir.js)
+workInTemp();
 
 // the file's JSON and a reader for its accessors
 function readGlb(file) {

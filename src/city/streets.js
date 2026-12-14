@@ -13,6 +13,7 @@ import { Network } from './network.js';
 import { segIntersect, distToSegment, simplifyLine, chaikin } from './geom2.js';
 import { leastCostRoute } from './route.js';
 import { rng } from '../rand.js';
+import { GEO_LIMITS, overLimit, plannedFits } from '../geo/limits.js';
 
 const TAU = Math.PI * 2;
 const wrapPi = a => { while (a > Math.PI) a -= TAU; while (a < -Math.PI) a += TAU; return a; };
@@ -126,19 +127,29 @@ function blur(src, nx, nz, rad, passes = 3) {
 //   tick, default 0.8 cell), intensity (wear per step, default 1), decay (ticks for wear to fade, default 4000),
 //   attraction (how much trodden ground pulls, default 1.4), sigma (m, the trail potential's reach, default 4 cells),
 //   minWear (0..1 of the most worn: below this the ground does not count as a path), routes ([[a, b]]: which pairs of places
-//   to read worn routes between, default every pair that walked), seed.
+//   to read worn routes between, default every pair that walked), seed, limits (a node's: what the walk may allocate;
+//   GEO_LIMITS when not given).
 // Returns { wear: Grid (0..1), paths: [[ [x, z] ...]] (the worn routes between the places that walked them),
 //   network: Network of the paths }.
 export function wornPaths(o) {
   const r = rng(o.seed ?? 7), [x0, z0, x1, z1] = o.box, cell = o.cell ?? 3;
-  const nx = Math.max(4, Math.ceil((x1 - x0) / cell)), nz = Math.max(4, Math.ceil((z1 - z0) / cell)), N = nx * nz;
-  const G = new Float32Array(N), places = o.places, attraction = o.attraction ?? 1.4, speed = (o.speed ?? 0.8) * cell, intensity = o.intensity ?? 1;
+  const nx = Math.max(4, Math.ceil((x1 - x0) / cell)), nz = Math.max(4, Math.ceil((z1 - z0) / cell)), N = nx * nz, places = o.places;
+  // every place to every other, more often to the heavier ones (the well, the market)
+  const mean = places.reduce((a, p) => a + (p.weight ?? 1), 0) / places.length, often = q => Math.max(1, Math.round((q.weight ?? 1) / mean));
+  // (what the walk holds, counted before any of it is made: the ground's cells (some eight numbers each: the wear, its blur,
+  // the routes' costs and distances) held to the limits given; the trips, every place to every other, and the bag they are
+  // drawn from, a draw for each time a trip is to be walked (as often as the place it goes to is heavier than the mean:
+  // weights that cancel to a mean near 0 ask for millions of draws, or no end of them), in plain arrays, to the builder's)
+  let nTrips = 0, draws = 0;
+  if (o.trips) { nTrips = o.trips.length; for (const [, , c] of o.trips) if (c > 0) draws += Math.ceil(c); }
+  else if (places.length > 1) { nTrips = places.length * (places.length - 1); let all = 0; for (const q of places) { const c = often(q); if (c >= 1) all += c; } draws = (places.length - 1) * all; }
+  plannedFits(o.limits, { values: 8 * N }, `worn paths (${nx} x ${nz} ground cells of ${cell} m, some eight numbers each)`);
+  if (!(nTrips + draws <= GEO_LIMITS.builder)) overLimit(`worn paths: ${nTrips} trips between ${places.length} places, walked ${draws} times in all, more than GEO_LIMITS.builder (${GEO_LIMITS.builder})`, 'Fewer places, or weights closer to each other (a place is walked to as many times as it is heavier than the mean).');
+  const G = new Float32Array(N), attraction = o.attraction ?? 1.4, speed = (o.speed ?? 0.8) * cell, intensity = o.intensity ?? 1;
   const decay = o.decay ?? 4000, sigmaCells = Math.max(1, Math.round((o.sigma ?? 4 * cell) / cell)), Gmax = 20;
   const trips = o.trips ?? (() => {
     const out = [];
-    // every place to every other, more often to the heavier ones (the well, the market)
-    const mean = places.reduce((a, p) => a + (p.weight ?? 1), 0) / places.length;
-    places.forEach((p, i) => places.forEach((q, j) => { if (i !== j) out.push([i, j, Math.max(1, Math.round((q.weight ?? 1) / mean))]); }));
+    places.forEach((p, i) => places.forEach((q, j) => { if (i !== j) out.push([i, j, often(q)]); }));
     return out;
   })();
   const bag = []; for (const [a, b, c] of trips) for (let k = 0; k < c; k++) bag.push([a, b]);

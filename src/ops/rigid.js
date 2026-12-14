@@ -2,6 +2,8 @@
 import { Geometry, triangulate } from '../geo/geometry.js';
 import { getRapier } from '../host/physics.js';
 import { createRigidWorld } from '../solvers/rigid.js';
+import { plannedFits } from '../geo/limits.js';
+import * as SH from './shapes.js';
 
 // Connected parts: points joined by polygons (union-find). Loose points are parts of their own.
 function connectedParts(g) {
@@ -20,7 +22,7 @@ const rigid = {
   inputs: { min: 1, max: 2, doc: 'Pieces (each connected part, or points grouped by an attribute), then optional static colliders.' },
   settings: {
     piece: { type: 'string', default: '', doc: "Point attribute saying which piece each point belongs to; '' (default): each connected part of the mesh is a piece." },
-    seconds: { type: 'number', default: 2, min: 0 },
+    seconds: { type: 'number', max: 3600, default: 2, min: 0 },
     fps: { type: 'int', default: 60, min: 1, max: 1000 },
     substeps: { type: 'int', default: 4, min: 1, max: 100 },
     gravity: { type: 'number', default: 9.81 },
@@ -33,12 +35,12 @@ const rigid = {
     glue: { type: 'string', default: '', doc: 'An attribute (point or prim): pieces with the same value start glued into one body. Empty: every piece on its own.' },
     glueStrength: { type: 'number', default: 0, min: 0, doc: 'Newtons: a glued piece breaks free when a contact pushes on it harder than this (a resting body pushes on the ground with its weight, m g). 0: the glue never breaks.' },
     gap: { type: 'number', default: 0, min: 0, doc: 'Shrink each body\'s collision shape toward its centre by this much (m), so pieces that fit exactly (from fracture) start apart instead of overlapping by rounding and being thrown off. The drawn pieces are not shrunk. A millimetre or two.' },
-    bakeFps: { type: 'int', default: 0, min: 0, doc: 'Frames recorded per second (0 = only the final state). Must divide fps.' },
+    bakeFps: { type: 'int', max: 1000, default: 0, min: 0, doc: 'Frames recorded per second (0 = only the final state). Must divide fps.' },
     water: {
       type: 'object', default: {}, doc: "Water the pieces float in: { level: 0, current: [vx, vz], density: 1025, waves: { wind, heading (degrees), fetch, swell: [height, period, heading], seed } }. Pieces less dense than it float (buoyancy on a grid of points through each piece, drag toward the water's motion).",
       check: (v, key, op, node) => { for (const k of Object.keys(v)) if (!['level', 'current', 'density', 'waves'].includes(k)) fail('setting_type', `rigid water has no '${k}' (node '${node}').`, { node, op: op.name }); return structuredClone(v); },
     },
-    moorings: { type: 'array', default: [], doc: 'Lines that only pull: [{ at: [x, y, z] (the nearest piece point), anchor: [x, y, z], length }].' },
+    moorings: { type: 'array', check: SH.shaped(SH.listOf(SH.obj({ at: SH.vec(3), anchor: SH.vec(3), length: SH.num(0, 1e6) }, { required: ['at', 'anchor'] }), 4096)), default: [], doc: 'Lines that only pull: [{ at: [x, y, z] (the nearest piece point), anchor: [x, y, z], length }].' },
   },
   reads: ['P', '(piece)', 'N?', 'v? (starting velocity, averaged per piece)', 'density? (per piece)', '(glue attribute)'], writes: ['P', 'N', 'v', 'frames: P', 'detail.rigid'],
   example: "g.rigid('settle', [pebbles, ground], { seconds: 2.5, friction: 0.9, restitution: 0.03 })",
@@ -137,6 +139,8 @@ const rigid = {
       });
     };
     const steps = Math.round(s.seconds * s.fps), every = s.bakeFps ? s.fps / s.bakeFps : 0, frames = [], times = [];
+    // (the frames it records, every point's position in each, held to the node's limits before the run)
+    if (every) { const nf = Math.floor(steps / every) + 1; plannedFits(ctx.limits, { values: nf * (n) * 3 + nf }, `rigid (${nf} frames of ${n} points)`); }
     if (every) { frames.push(Float32Array.from(P)); times.push(0); }
     for (let k = 1; k <= steps; k++) {
       for (let j = 0; j < s.substeps; j++) world.step();

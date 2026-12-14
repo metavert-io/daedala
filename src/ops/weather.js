@@ -5,6 +5,7 @@
 // with particles on a grid in the wall's plane; the result is an atlas field (wet, dirt, rust, moss, and soot when a smoke
 // result with a deposit layer is given) that every point of the building addresses through wuv2.
 import { Field } from '../geo/geometry.js';
+import { plannedFits } from '../geo/limits.js';
 import { fbm3 } from '../rand.js';
 import { wallRivulets } from './weather-walls.js';
 
@@ -43,7 +44,7 @@ const weather = {
   settings: {
     res: { type: 'number', default: 0.08, min: 0.01, doc: 'Atlas texel size (m) on full-detail buildings.' },
     farRes: { type: 'number', default: 0.25, min: 0.01, doc: 'Atlas texel size (m) on lod 1 buildings.' },
-    drops: { type: 'number', default: 40, min: 1, doc: 'Particles from each drip point (more: smoother streaks).' },
+    drops: { type: 'number', default: 40, min: 1, max: 10000, doc: 'Particles from each drip point (more: smoother streaks), at most 10,000.' },
     reach: { type: 'number', default: 2.2, min: 0.1, doc: 'Distance (m) a rivulet runs before it has laid down two thirds of its dirt.' },
     spacing: { type: 'vec2', default: [0.6, 1.8], min: 0.05, doc: 'Range of distances (m) between drip points along a long edge (ledges, parapets).' },
     seed: { type: 'number', default: 0 },
@@ -56,6 +57,13 @@ const weather = {
     const frames = src.detail?.facade?.frames;
     if (!Array.isArray(frames) || !frames.length) ctx.fail('missing_detail', 'weather needs a mesh from facade (detail.facade.frames).', { hint: 'g.weather(name, g.facade(...))' });
     const P = src.P, N = src.points.data('N'), mat = src.points.data('mat'), wallOf = src.points.data('wall');
+    // (every wall's grid, the rivulets' layers on it and the atlas they are packed into, held to the node's limits before
+    // the first is made: a wall's size comes from the input, its texel from res)
+    {
+      let texels = 0;
+      for (const f of frames) { const res = f?.lod >= 1 ? s.farRes : s.res, nu = Math.max(1, Math.ceil(f?.L / res)), nv = Math.max(1, Math.ceil(f?.H / res)); texels += Number.isFinite(nu * nv) ? (nu + 2) * (nv + 2) : Infinity; }
+      plannedFits(ctx.limits, { values: texels * 10 }, `weather (${texels} texels of walls)`);
+    }
     // each wall's grid
     const walls = frames.map((f, id) => {
       const res = f.lod >= 1 ? s.farRes : s.res, nu = Math.max(1, Math.ceil(f.L / res)), nv = Math.max(1, Math.ceil(f.H / res));

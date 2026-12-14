@@ -18,6 +18,7 @@ import { basename, dirname, extname, isAbsolute, join, relative, resolve, sep } 
 import { hostAllowed, readCookie, sameToken, splitHost } from './auth.js';
 import { assertRunnable, projectTrust } from '../project/trust.js';
 import { SKIP_DIRS } from '../project/glob.js';
+import { namedIn } from '../project/confine.js';
 import { projectSlugs } from './slugs.js';
 import { outputFiles, pageSpec, pageStatus, pageSteps } from '../project/page.js';
 import { readManifest } from '../project/manifest.js';
@@ -220,19 +221,20 @@ fetch('/~daedala/enter',{method:'POST',credentials:'same-origin',cache:'no-store
   }
 
   const pageStatusSafe = dir => { try { return pageStatus(dir); } catch { return null; } };
-  // a path's segments from base to file: none a dot file or folder, nor node_modules, .git or .daedala
-  const clean = (base, file) => { const r = relative(base, file); return !!r && !r.startsWith('..') && !isAbsolute(r) && !r.split(sep).some(s => s.startsWith('.') || SKIP_DIRS.has(s)); };
+  // a path's segments from base to file: none a dot file or folder, nor node_modules, .git or .daedala (by any spelling
+  // the file system matches: confine.js namedIn; the paths here are real ones, each name as the file system holds it)
+  const clean = (base, file) => { const r = relative(base, file); return !!r && !r.startsWith('..') && !isAbsolute(r) && !r.split(sep).some(s => s.startsWith('.') || namedIn(SKIP_DIRS, s)); };
 
   // the file under dist (or, for data a bake wrote after the build, in the page's public folder) a path names:
   // { file, st, immutable } or null. Real paths: a link that leads out of dist (or the project), or to a dot file, serves
   // nothing.
   function locate(root, segs) {
     let manifest, realRoot;
-    try { manifest = readManifest(root).manifest; realRoot = realpathSync(root); } catch { return null; }
+    try { manifest = readManifest(root).manifest; realRoot = realpathSync.native(root); } catch { return null; }
     const spec = pageSpec(root, manifest);
     if (!spec) return null;
     let distReal;
-    try { distReal = realpathSync(spec.dist); } catch { distReal = null; }
+    try { distReal = realpathSync.native(spec.dist); } catch { distReal = null; }
     // dist is a folder of the project: a link that leads out of it serves nothing
     if (distReal && !(distReal.startsWith(realRoot + sep))) distReal = null;
     const rel = segs.join('/');
@@ -242,7 +244,7 @@ fetch('/~daedala/enter',{method:'POST',credentials:'same-origin',cache:'no-store
       try {
         let st = statSync(f);
         if (st.isDirectory()) { f = join(f, 'index.html'); st = statSync(f); }
-        const real = realpathSync(f);
+        const real = realpathSync.native(f);
         if (st.isFile() && clean(distReal, real)) hit = { file: real, st, immutable: segs.includes('assets') && hashed(basename(real)) };
       } catch { /* not in dist */ }
     }
@@ -252,7 +254,7 @@ fetch('/~daedala/enter',{method:'POST',credentials:'same-origin',cache:'no-store
       const distRel = relative(root, spec.dist).split(sep).join('/'), pub = `${dirname(distRel) === '.' ? '' : `${dirname(distRel)}/`}public/${rel}`;
       if (outputsOf(root).includes(pub) || (!hit && outputsOf(root, true).includes(pub))) {
         try {
-          const f = realpathSync(join(root, pub)), st = statSync(f);
+          const f = realpathSync.native(join(root, pub)), st = statSync(f);
           if (st.isFile() && clean(realRoot, f) && (!hit || st.mtimeMs > hit.st.mtimeMs)) hit = { file: f, st, immutable: false };
         } catch { /* gone */ }
       }

@@ -4,6 +4,10 @@
 import { fail } from '../errors.js';
 import { pickField } from './code.js';
 import { createSpread, fuelModel, FUEL_MODELS } from '../solvers/firespread.js';
+import { loopGuard } from '../geo/limits.js';
+
+// the longest fire time a run takes (s): a year, so every step of its clock moves it on
+const FIRE_MAX_SECONDS = 365 * 86400;
 
 const MOIST = ['d1', 'd10', 'd100', 'herb', 'woody', 'foliar'];
 const DEFAULT_MOISTURE = { d1: 0.06, d10: 0.07, d100: 0.08, herb: 0.6, woody: 0.9, foliar: 1.0 };
@@ -52,7 +56,7 @@ const firespread = {
     },
     windReduction: { type: 'number', default: -1, max: 1, doc: 'The midflame share of the 20-ft wind. -1: per cell from the fuel depth in the open and the canopy under trees (Albini and Baughman).' },
     windLimit: { type: 'enum', values: ['none', 'rothermel', 'andrews'], default: 'none', doc: "Cap on the effective wind: Rothermel's 0.9 I_R, the 2013 revision 96.8 I_R^(1/3), or none (BehavePlus' default)." },
-    seconds: { type: 'number', default: 600, min: 0, doc: 'Fire time to run (s).' },
+    seconds: { type: 'number', default: 600, min: 0, max: FIRE_MAX_SECONDS, doc: 'Fire time to run (s), at most a year.' },
     ignitions: {
       type: 'array', default: [], doc: 'Where and when it is lit: [[x, z], [x, z, t], ...] (t in seconds, default 0). Points in the second input are lit too.',
       check: (v, key, op, node) => v.map(p => {
@@ -119,7 +123,9 @@ const firespread = {
     let brandsSent = 0;
     if (s.spotting) {
       const step = Math.min(Math.max(s.seconds / 600, 1), 10);
+      const guard = loopGuard('firespread: steps of the fire clock', Math.ceil(s.seconds / step) + 2);
       for (let t = 0; t < s.seconds;) {
+        guard();
         t = Math.min(t + step, s.seconds);
         sim.advance(t);
         for (const b of sim.firebrands()) { brandsSent++; sim.spot(b.to[0], b.to[1], b.land); }

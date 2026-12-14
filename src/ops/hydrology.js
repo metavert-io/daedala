@@ -4,6 +4,7 @@ import { pickField } from './fields.js';
 import { Geometry } from '../geo/geometry.js';
 import { hydrology as run } from '../solvers/hydrology.js';
 import { channelStats } from './streampower.js';
+import * as SH from './shapes.js';
 
 const hydrologyOp = {
   name: 'hydrology', version: 1, category: 'fields',
@@ -19,7 +20,7 @@ const hydrologyOp = {
     minQ: { type: 'number', default: 0.5, min: 0, doc: 'Mean flow (m^3/s) from which a stream counts as a river.' },
     minLakeDepth: { type: 'number', default: 0.25, min: 0, doc: 'Cells filled deeper than this (m) are lake.' },
     bankfull: { type: 'number', default: 4, min: 1, doc: 'Bankfull flow as a multiple of the mean (sets width and depth).' },
-    inflows: { type: 'array', default: [], doc: 'Rivers entering from beyond the grid: [{ at: [x, z], Q (m^3/s) }].' },
+    inflows: { type: 'array', check: SH.shaped(SH.listOf(SH.obj({ at: SH.vec(2), Q: SH.num(0, 1e9) }, { required: ['at'] }), 4096)), default: [], doc: 'Rivers entering from beyond the grid: [{ at: [x, z], Q (m^3/s) }].' },
     smooth: { type: 'int', default: 2, min: 0, max: 6, doc: 'Rounds of Chaikin smoothing of the river curves.' },
   },
   reads: ['field: height, rainLayer?'], writes: ['field: filled, lake, discharge, strahler', 'prims: rivers (open, attribs order, reach, to), lakes (closed, attribs level, area, maxDepth); points: Q, width, depth', 'detail.hydrology'],

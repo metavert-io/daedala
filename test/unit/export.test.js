@@ -4,7 +4,10 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { graph, cook } from '../../src/index.js';
-import { tempDir } from './helpers.js';
+import { tempDir, workInTemp } from './helpers.js';
+
+// (graphs built in code export and load files in temporary folders: from the folder holding them, project/outdir.js)
+workInTemp();
 
 const gltfJson = file => { const b = readFileSync(file), n = b.readUInt32LE(12); return JSON.parse(b.subarray(20, 20 + n).toString('utf8')); };
 

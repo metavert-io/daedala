@@ -82,7 +82,14 @@ Daedala runs on your machine with your permissions. Its security model, in plain
   `package.json`) is inside the root, so start the server at the project, as it does by default; and it works from the
   root even when started elsewhere. Git's files outside the root (a `.git` file pointing elsewhere) are not read to show
   a branch. Every path a call names is checked where it really is, and the command then runs on that checked path, not on
-  the text the call gave (so a link or a `..` in it cannot lead the command anywhere the check did not see). What
+  the text the call gave (so a link or a `..` in it cannot lead the command anywhere the check did not see); a path that
+  names a file to write (`--out`) must be inside the root, never the root itself. A process a call starts (a bake, a page
+  build or shot) is held to the same root, fixed when Daedala loads in it: what it imports or runs through Daedala (a
+  scene) must be inside the root and a trusted project's, and what it reads or writes through Daedala stays inside it.
+  The root only narrows there: nothing inside it can clear it or take one above it (a context of its own, or an MCP
+  server it starts), and the root kept is the folder it named when it was given, resolved then. What that process's own code does with the file system directly, or to its own environment before
+  Daedala loads in it (removing `DAEDALA_BOX`, say), is the project's code, which runs only once you have trusted the
+  project; no root holds it. What
   Daedala reads and writes for a
   call stays inside the root too, links followed: the project's params file, its plugin lockfile and the plugins it names
   by a path or finds in a `node_modules` folder (one outside the root is not looked at, hashed or loaded), and everything
@@ -154,6 +161,33 @@ against the plugin's size limit before it is read; `cache --prune --stale` reads
 and its `src`, inside the project, or where the person who trusts it linked them) the same way: its plain `.js` files
 only, within fixed limits.
 
+Files a scene names for its ops go through the same check: `load`'s model, `export`'s `.glb`, `machine`'s `out`, the
+liquid op's `cache.dir` and the cache op's `dir` stay inside the scene's project (the folder holding its `daedala.json`,
+else the scene's own folder; for a graph built in code, the working folder's), links followed at every step, and,
+through MCP, inside the server's root. That holds whatever put the path in the setting: the scene's own text, a param from
+`--set` or the params file, or an agent's `set`. Files are written by an exclusive temporary file and a rename, never
+through a link, a pipe or a device. `writeImage`, `writeVat` and `writeImpostor`, which a program calls itself, write
+where the program says, except within an MCP call, where they stay inside the root. A file written is never the folder it
+must stay in. A cache file's size and its whole header are checked (the header's text bounded before it is parsed), and
+what it holds is held to the cook's limits, before its body is read (`DGEO_LIMITS`); the console's preview of a node
+reads its cache file the same way, held to `GEO_LIMITS`, so an untrusted project's cache cannot make it take the
+machine's memory.
+
+Paths are compared in one form: each name as the file system holds it. On macOS and Windows, whose volumes ignore case,
+`NODE_MODULES` is `node_modules` and `OUT` is `out` to every check (a package's own trust, a plugin's unhashed folders,
+the folders a page never serves). A reader of a file a project or a caller chose (a model, a cache file, a project's own
+files and its state: the params file, outputs.json, graph snapshots, the cache index, the run log) opens exactly the path
+it checked, never resolving it again, and makes sure once it is open that no link came onto that path since; the writers
+of the files ops and scripts make (models, pictures, caches, tracks) and of a project's state make the same sure of the
+temporary file they write, and the run log of the file it adds to. No writer follows a link at its file's own name: the
+file is named in its real folder, so the rename that writes it replaces a link there (the run log refuses one). Those checks are what holds against a process changing a project's folders while Daedala
+works in them: at most it makes a read or a write fail, or leaves an empty temporary file where a link it swapped in led.
+
+What a scene's settings ask an op to make is bounded the same way, so a param an agent sets through MCP cannot make a cook
+take the machine's memory or run without end: every setting is held to `SETTING_LIMITS` and its op's own range or shape
+when the graph is built; an op checks what it is about to allocate against the node's limits (`GEO_LIMITS`, or the cook's
+own, which no setting raises past) before it allocates it; and the loops settings drive are counted.
+
 What Daedala keeps for a project, and the files it reads from one on its own account, go through one check that looks at
 where each really is (links followed) before it is opened: the project's `daedala.json` and `package.json` (and a
 plugin's or a package's `package.json`, inside its own folder), the params file (a plain file inside the project, never a
@@ -188,6 +222,11 @@ A cache file that is itself a link is never read.
 - **A folder with its own `package.json` inside a project is its own project.** Scenes kept in such a folder (a `web/`
   page's folder, say, or a `scenes/` folder with a `package.json` of its own) need that folder trusted too: `daedala
   project trust <folder>`. Files under `node_modules` never run as a project's scenes.
+- **`export` and `load` stay in the project.** Before this version (0.1.1 included), `export` wrote and `load` read
+  wherever their `file` pointed, outside the project and, through MCP, outside the server's root. Now a path that
+  leads out of the scene's project (absolute, a `..` that climbs out, a link) is refused with `outside_project` (through
+  MCP, `outside_root`); a script that builds a graph in code exports and loads inside its working folder's project. Put
+  models in the project, or give a scene file inside the project the graph's `file`.
 - **Links out of a project's files.** A params file that is a link, a lockfile or `.daedala` contents that lead out of
   an untrusted project, and anything outside an MCP server's root, are refused with an error saying which file and
   where it leads. A trusted project's `.daedala` (or `.daedala/cache`) linked to another disk keeps working outside MCP.

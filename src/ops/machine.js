@@ -13,24 +13,67 @@ import { createCloth } from '../solvers/cloth.js';
 import { writeTracks } from '../tracks/writer.js';
 import { createCacheWriter, writeFileExclusive } from '../cache/writer.js';
 import { opOutDir, isSafeSegment } from '../project/outdir.js';
+import { fileIn } from '../project/confine.js';
 import { confine } from '../project/confine.js';
 import { Geometry } from '../geo/geometry.js';
 import { fail } from '../errors.js';
+import { GEO_LIMITS, plannedFits } from '../geo/limits.js';
+import * as SH from './shapes.js';
 
 const list = (name, doc) => ({ type: 'array', default: [], doc, check: (v, key, op, node) => { v.forEach((x, k) => { if (!x || typeof x !== 'object' || Array.isArray(x)) fail('setting_type', `${op.name} ${key}[${k}] (node '${node}') must be an object.`, { node, op: op.name }); }); return structuredClone(v); } });
 const SHAPES = 'shapes: [{ box: [hx, hy, hz] | roundBox: [hx, hy, hz, r] | sphere: r | cylinder: [halfHeight, r] | capsule: [halfHeight, r] | cone: [halfHeight, r] | hull: [x, y, z, ...], at, rotate (degrees) | quat, material, density, name }]';
+
+// The cloth, liquid and sand regions: every key the op reads, each held to a range, so a value nested in one (a pin every
+// 0 points, a sheet of a million cells, a settle of years, a fill box far bigger than its region) is refused when the graph
+// is built rather than looping or allocating without end. A sheet is at most CLOTH_MAX_CELLS cells a side; a region's
+// grid at most what the liquid op (16 million cells) and the mpm op (24 million) allow, and its fill at most
+// GEO_LIMITS.builder points (they are made in plain arrays): op.check.
+const CLOTH_MAX_CELLS = 512, LIQUID_MAX_CELLS = 16e6, SAND_MAX_CELLS = 24e6, REGION_MAX_PARTICLES = 16e6;
+// the most cloth a run steps, point by point and substep by substep, settling and running (some tens of millions in a real
+// machine): each sheet's settings within range could still ask for years of it together
+const CLOTH_MAX_WORK = 2 ** 34;
+const NAME = SH.str(128), V3 = SH.vec(3), BOX = SH.listOf(V3, 2, 2);
+const CLOTH = SH.obj({
+  name: NAME, size: SH.vec(2, 0, 1e4), cells: SH.listOf(SH.int(1, CLOTH_MAX_CELLS), 2, 2), at: V3, rotate: V3, quat: SH.vec(4),
+  pins: SH.listOf(SH.obj({ edge: SH.oneOf('top', 'bottom', 'left', 'right'), every: SH.int(1, CLOTH_MAX_CELLS), body: NAME,
+    points: SH.listOf(SH.listOf(SH.int(0, CLOTH_MAX_CELLS), 2, 2), (CLOTH_MAX_CELLS + 1) ** 2), near: V3, radius: SH.num(0, 1e4) }), 256),
+  density: SH.num(0, 1e6), stretch: SH.num(0, 1e6), bend: SH.num(0, 1e6), damping: SH.num(0, 1e6), drag: SH.num(0, 1e6), thickness: SH.num(0, 1e3),
+  substeps: SH.int(1, 1000), settle: SH.num(0, 60), smooth: SH.num(0, 1e4), couple: SH.num(0, 100),
+  pleats: SH.obj({ depth: SH.num(0, 1e3), width: SH.num(1e-6, 1e4) }, { required: ['depth', 'width'] }),
+  obstacles: SH.listOf(SH.obj({ min: V3, max: V3 }, { required: ['min', 'max'] }), 1024),
+  wind: SH.either(V3, SH.obj({ jet: NAME }, { required: ['jet'] }), SH.obj({ breeze: V3, gust: SH.num(0, 100) }, { required: ['breeze'] })),
+});
+const FILL = SH.obj({ body: NAME, box: BOX }, { required: ['box'] });
+const MEASURE = SH.obj({ name: NAME, body: NAME, box: BOX, weigh: SH.bool }, { required: ['name', 'box'] });
+const KEEP = SH.obj({ body: NAME, box: BOX, cyl: SH.obj({ r: SH.vec(2, 0, 1e4), y: SH.vec(2) }, { required: ['r', 'y'] }) });
+// (a stand-in's actions are the machine's own: { load: { body, mass, over } }, { measure: [name, value, over] }, ...)
+const STANDIN = SH.listOf(SH.plain({ max: 64, word: 128 }), 256);
+// (a region's name is checked as one plain name when it cooks, as it names a folder: here only its length)
+const REGION = {
+  name: SH.str(1024), min: V3, max: V3, dx: SH.num(1e-4, 10), start: NAME, seconds: SH.num(0, 3600), fill: SH.listOf(FILL, 256), walls: SH.listOf(NAME, 1024),
+  measures: SH.listOf(MEASURE, 256), keep: SH.listOf(KEEP, 256), particles: SH.int(0, REGION_MAX_PARTICLES), standin: STANDIN, density: SH.num(1, 1e5),
+};
+const LIQUID = SH.obj({ ...REGION, iterations: SH.int(1, 500), transfer: SH.oneOf('apic', 'flip'),
+  jets: SH.listOf(SH.obj({ at: V3, dir: V3, radius: SH.num(0, 100), head: SH.obj({ height: SH.num(0, 1e4), area: SH.num(0, 1e9), volume: SH.num(0, 1e9) }) }, { required: ['at'] }), 64),
+  cache: SH.either(SH.oneOf(false), SH.obj({ fps: SH.num(1e-3, 1000), surface: SH.num(0, 1e4) })) }, { required: ['min', 'max'] });
+const SAND = SH.obj({ ...REGION, floor: SH.num(), friction: SH.num(0, 100), floorFriction: SH.num(0, 100),
+  cache: SH.either(SH.oneOf(false), SH.obj({ fps: SH.num(1e-3, 1000) })) }, { required: ['min', 'max'] });
+const regions = (doc, shape) => ({ type: 'array', default: [], doc, check: SH.shaped(SH.listOf(shape, 16)) });
+// the cells of a region's grid (as startRegion makes it) and the points its fill boxes make at half a cell apart (at most)
+const regionCells = (r, type) => { const dx = r.dx ?? 0.006; return [0, 1, 2].reduce((t, c) => t * (type === 'liquid' ? Math.max(4, Math.ceil((r.max[c] - r.min[c]) / dx)) : Math.ceil((r.max[c] - r.min[c]) / dx) + 6), 1); };
+const fillCount = r => { const sp = (r.dx ?? 0.006) / 2; return (r.fill ?? []).reduce((t, f) => t + [0, 1, 2].reduce((m, c) => m * Math.max(0, Math.ceil((f.box[1][c] - f.box[0][c]) / sp)), 1), 0); };
 
 const machineOp = {
   name: 'machine', version: 1, category: 'simulate',
   summary: 'A chain-reaction machine run from start to end on Rapier: bodies of simple shapes and named materials, hinges, sliders and springs, ropes over pulleys and onto drums, gears and racks, fuses a flame or a focused beam burns through, bellows, floating hulls, triggers and rules (when this, do that); cloth, liquid (GPU) and sand (GPU) coupled to its bodies frame by frame, both ways. Records every hit, rule and stage, writes tracks and caches for pages, and reports the stages in order for checks.',
   inputs: { min: 0, max: 2, doc: "Optional pieces for bodies that take them (a body's piecesFrom: 0: each piece of the input, by its prim attribute 'piece' (fracture's), becomes one of its hull shapes, at the start where it is), then optional scenery (polygons: a fixed triangle-mesh collider)." },
   settings: {
-    seconds: { type: 'number', default: 10, min: 0, doc: 'How long to run (s).' },
+    seconds: { type: 'number', max: 3600, default: 10, min: 0, doc: 'How long to run (s).' },
     rate: { type: 'int', default: 600, min: 60, max: 20000, doc: 'Physics steps per second. Small fast things (a marble on a rail) want 600 or more.' },
     fps: { type: 'int', default: 60, min: 1, max: 1000, doc: 'Frames recorded per second (tracks, caches, couplings). Must divide rate.' },
     gravity: { type: 'number', default: 9.81 },
     iterations: { type: 'int', default: 8, min: 1, max: 64, doc: "Rapier's solver iterations a step." },
-    materials: { type: 'object', default: {}, doc: 'Materials of your own, added to the built-in ones (steel, iron, brass, copper, oak, pine, birch, felt, cork, rubber, ceramic, terracotta, glass, wax, paper, leather, linen): { name: { friction, restitution, rolling, density } }.' },
+    materials: { type: 'object', check: SH.shaped(SH.record(SH.obj({ friction: SH.num(0, 100), restitution: SH.num(0, 10), rolling: SH.num(0, 100), density: SH.num(0, 1e6) }), 256)), default: {}, doc: 'Materials of your own, added to the built-in ones (steel, iron, brass, copper, oak, pine, birch, felt, cork, rubber, ceramic, terracotta, glass, wax, paper, leather, linen): { name: { friction, restitution, rolling, density } }.' },
     bodies: list('bodies', `[{ name, kind: 'dynamic' | 'fixed' | 'kinematic', at: [x, y, z], rotate: [x, y, z] (degrees, about the world's x then y then z) | quat, material, density, mass (kg), ccd, damping: [linear, angular], sleep, canSleep, velocity, angular, gravityScale, rolling (rolling resistance coefficient), radius (rolling radius), breakable (N: its shapes are glued pieces that break off past this), float: { water }, piecesFrom (an input: its pieces become hull shapes), ${SHAPES} }]`),
     joints: list('joints', "[{ name, kind: 'hinge' | 'slider' | 'ball' | 'weld' | 'spring', a, b (omit: the world), at: [x, y, z] (world, at the start), axis: [x, y, z], limits: [lo, hi] (degrees or m, from the start), motor: { speed, force } | { target, stiffness, damping }, friction (N m or N in the joint), rest, stiffness, damping, to (a spring's other end) }]"),
     ropes: list('ropes', "[{ name, ends: [end, end], over: [[x, y, z], ...] (fixed pulleys it runs over), length, slack, stiffness (N/m), strength (N) }]; an end: { body, at } | { world: [x, y, z] } | { drum: body, radius, axis, wrap: 1 | -1 }. Taut only (they never push)."),
@@ -44,10 +87,10 @@ const machineOp = {
     rules: list('rules', '[{ name, when: condition, do: [action, ...], once }] (conditions and actions: see `daedala catalog solvers/machine`).'),
     stages: list('stages', '[{ name, when: condition, done: condition, window: [t0, t1], ...anything for pages (title, caption, focus, shot) }]: checked in order; detail.machine.stages.<name>.t, .done, .ok.'),
     measures: list('measures', "[{ name, kind: 'height' | 'x' | 'z' | 'moved' | 'turned' | 'speed' | 'angle' | 'rope' | 'tension', of }]"),
-    events: { type: 'object', default: {}, doc: '{ hit (N s: the least impulse recorded as a hit, 1e-4), gap (s a pair must have been apart, 0.05) }' },
-    cloths: list('cloths', "[{ name, size: [w, h], cells: [nx, ny], at, rotate | quat (the sheet is made in its own x (across) and -y (down) from its corner, then turned and placed), pins: [{ edge: 'top' | 'bottom' | 'left' | 'right', every, body } | { points: [[i, j], ...], body } | { near: [x, y, z], radius, body }], density, stretch, bend, damping, drag, substeps, pleats: { depth, width } (made folded: a curtain's gathers), settle (s it hangs before the run, 1.5), smooth (frames its pull is smoothed over, 4), couple (share of its pull the bodies feel, 1), wind: [x, y, z] | { jet: bellows } | { breeze: [x, y, z], gust } }]: stepped each frame, its pinned points carried by their bodies, its pull back on them."),
-    liquids: list('liquids', "[{ name, min, max, dx, start (a coupling a rule starts: { start: name }; default its name), seconds, fill: [{ body, box: [[x, y, z], [x, y, z]] (in that body's frame) }], jets: [{ at, dir, radius, head: { height, area, volume } }] (a tap: the speed a head of water gives, v = sqrt(2 g h), the head falling as it drains), walls: [bodies] (their shapes are solids the water moves with and pushes on: boxes as they are, cylinders and capsules as the rounded boxes that fit them), measures: [{ name, body, box, weigh }] (litres held, and the fraction of all the water that is; weigh: that water's weight on the body, as a vessel carries it), keep: [{ body, box } or { body, cyl: { r: [r0, r1], y: [y0, y1] } }] (where the water belongs: its vessels and the way between them, boxes or round vessels in a body's frame; the report's regions.<name>.outsideMax and outsideFinal are the share outside them all), cache: { fps, surface }, particles, iterations, standin: [actions] (when couple is false) }]"),
-    sands: list('sands', "[{ name, min, max, dx, start, seconds, fill: [{ body, box }], walls: [bodies], density (bulk kg/m^3, 1550), floor (y), friction, measures: [{ name, body, box }] (kg held, and the fraction of all the sand that is), keep: [{ body, box }] (where the sand belongs; outsideMax/outsideFinal as for liquids), cache: { fps }, particles, standin }]"),
+    events: { type: 'object', check: SH.shaped(SH.obj({ hit: SH.num(0, 1e9), gap: SH.num(0, 1e9), from: SH.num(0, 3600) })), default: {}, doc: '{ hit (N s: the least impulse recorded as a hit, 1e-4), gap (s a pair must have been apart, 0.05), from (s: no hits recorded before this, while things set down settle, 0.05) }' },
+    cloths: { type: 'array', default: [], check: SH.shaped(SH.listOf(CLOTH, 64)), doc: "[{ name, size: [w, h], cells: [nx, ny], at, rotate | quat (the sheet is made in its own x (across) and -y (down) from its corner, then turned and placed), pins: [{ edge: 'top' | 'bottom' | 'left' | 'right', every, body } | { points: [[i, j], ...], body } | { near: [x, y, z], radius, body }], density, stretch, bend, damping, drag, substeps, pleats: { depth, width } (made folded: a curtain's gathers), settle (s it hangs before the run, 1.5), smooth (frames its pull is smoothed over, 4), couple (share of its pull the bodies feel, 1), thickness (m it keeps off what it meets, 0.004), obstacles: [{ min, max }] (boxes it cannot pass through), wind: [x, y, z] | { jet: bellows } | { breeze: [x, y, z], gust } }]: stepped each frame, its pinned points carried by their bodies, its pull back on them. At most 64 sheets, each at most 512 cells a side, settle at most 60 s; at most 2^34 point-substeps in all." },
+    liquids: regions("[{ name, min, max, dx, start (a coupling a rule starts: { start: name }; default its name), seconds, fill: [{ body, box: [[x, y, z], [x, y, z]] (in that body's frame) }], jets: [{ at, dir, radius, head: { height, area, volume } }] (a tap: the speed a head of water gives, v = sqrt(2 g h), the head falling as it drains), walls: [bodies] (their shapes are solids the water moves with and pushes on: boxes as they are, cylinders and capsules as the rounded boxes that fit them), measures: [{ name, body, box, weigh }] (litres held, and the fraction of all the water that is; weigh: that water's weight on the body, as a vessel carries it), keep: [{ body, box } or { body, cyl: { r: [r0, r1], y: [y0, y1] } }] (where the water belongs: its vessels and the way between them, boxes or round vessels in a body's frame; the report's regions.<name>.outsideMax and outsideFinal are the share outside them all), cache: { fps, surface } (or false: none), particles, iterations, transfer ('apic' | 'flip'), density (kg/m^3 a weigh counts, 1000), standin: [actions] (when couple is false) }]. At most 16 regions; a grid of at most 16 million cells; a fill of at most GEO_LIMITS.builder points (half a cell apart).", LIQUID),
+    sands: regions("[{ name, min, max, dx, start, seconds, fill: [{ body, box }], walls: [bodies], density (bulk kg/m^3, 1550), floor (y), friction (on the walls, 0.45), floorFriction (0.6), measures: [{ name, body, box }] (kg held, and the fraction of all the sand that is), keep: [{ body, box }] (where the sand belongs; outsideMax/outsideFinal as for liquids), cache: { fps }, particles, standin }]. At most 16 regions; a grid of at most 24 million cells; a fill as for liquids.", SAND),
     couple: { type: 'bool', default: true, doc: "Run the liquid and sand regions (GPU). false: their stand-ins instead (each region's standin actions when it starts: { load: { body, mass, over } }), for quick runs without a GPU." },
     out: { type: 'string', default: '', doc: 'A folder (relative to the scene file) to write the run into: tracks/ (every part, cloth and rope, daedala/tracks), machine.json (bodies, stages, hits, events, couplings), liquid/<name>/ and sand/<name>/ (daedala/cache). Written when the node cooks.' },
   },
@@ -60,6 +103,18 @@ const machineOp = {
     'Liquid and sand walls must be at least two cells thick (dx) or they leak; draw them thinner in the page, outward.',
     'Stage conditions are checked every step: a stage needs a when and (to be ok) its done; window bounds the time it may start.',
   ],
+  // the cloths' work, and a region's grid and its fill, from the settings alone: refused when the graph is built (before a
+  // GPU is asked for)
+  check(s, node) {
+    const frames = Math.round(s.seconds * s.fps) + 1;
+    const work = s.cloths.reduce((t, c) => { const [nx, ny] = c.cells ?? [12, 8]; return t + (nx + 1) * (ny + 1) * (c.substeps ?? 16) * (Math.round((c.settle ?? 1.5) * s.fps) + frames); }, 0);
+    if (!(work <= CLOTH_MAX_WORK)) fail('setting_range', `machine (node '${node}'): its cloths would take ${work} point-substeps, settling and running, more than ${CLOTH_MAX_WORK}.`, { node, op: 'machine', hint: 'Coarser sheets (cells), fewer substeps, a shorter settle or run, or a lower fps.' });
+    for (const [kind, type, most] of [['liquids', 'liquid', LIQUID_MAX_CELLS], ['sands', 'sand', SAND_MAX_CELLS]]) for (const [k, r] of s[kind].entries()) {
+      const cells = regionCells(r, type), pts = fillCount(r), hint = 'A larger dx, or a smaller box or fill.';
+      if (!(cells <= most)) fail('setting_range', `machine ${kind}[${k}] (node '${node}'): its grid would have ${cells} cells, more than ${most}.`, { node, op: 'machine', hint });
+      if (!(pts <= GEO_LIMITS.builder)) fail('setting_range', `machine ${kind}[${k}] (node '${node}'): its fill would make about ${pts} particles, more than ${GEO_LIMITS.builder} (GEO_LIMITS.builder).`, { node, op: 'machine', hint });
+    }
+  },
   async cook(ctx, [piecesGeo, scenery], s) {
     if (s.rate % s.fps) ctx.fail('setting_range', `fps (${s.fps}) must divide rate (${s.rate}).`);
     // a liquid's or sand's name names its cache folder: one plain name, and no two the same
@@ -94,6 +149,10 @@ const machineOp = {
     let M;
     try { M = createMachine(R, spec, { rate: s.rate }); } catch (e) { if (e.code === 'bad_machine') ctx.fail('bad_machine', e.message, { hint: e.hint ?? 'See `daedala describe machine` and `daedala catalog solvers/machine`.' }); throw e; }
     const fps = s.fps, every = s.rate / fps, frames = Math.round(s.seconds * fps) + 1, dtf = 1 / fps;
+    // (what the run records every frame, each part's pose and each cloth's and rope's points, held to the node's limits
+    // before any of it is allocated)
+    const clothCount = s.cloths.reduce((t, c) => { const [nx, ny] = c.cells ?? [12, 8]; return t + (nx + 1) * (ny + 1); }, 0), ropeCount = M.ropes.reduce((t, r) => t + 2 + r.over.length, 0);
+    try { plannedFits(ctx.limits, { values: frames * (7 * M.parts.length + 3 * (clothCount + ropeCount)) }, `machine (${frames} frames of ${M.parts.length} parts, ${clothCount} cloth and ${ropeCount} rope points)`); } catch (e) { M.free(); throw e; }
     // (the output folder inside the scene's project, links followed, and through MCP inside the server's root)
     const { root: outRoot, dir: out } = s.out ? opOutDir(ctx, s.out, 'The machine output folder') : { root: null, dir: null };
 
@@ -366,7 +425,7 @@ const machineOp = {
         fuses: report.fuses, hits: M.hits, events: M.events, report,
       };
       // (out is the real folder; whatever stands at machine.json, a link included, is replaced by the rename, not followed)
-      writeFileExclusive(join(out, 'machine.json'), JSON.stringify(doc));
+      writeFileExclusive(fileIn(out, 'machine.json', { what: 'machine.json' }), JSON.stringify(doc), { real: true });
       ctx.output?.(join(out, 'machine.json')); ctx.output?.(join(out, 'tracks', 'tracks.json'));
       report.out = { dir: out, tracks: tm.stored, parts: tm.parts.length };
     }

@@ -170,3 +170,77 @@ test('the face: a nose of its own with nostrils cut into it, gums under the teet
   let onLip = 0; for (let v = 0; v < head.count; v++) for (let k = 0; k < 4; k++) if (head.skinIndex[v * 4 + k] === lipL && head.skinWeight[v * 4 + k] > 0.5) onLip++;
   assert.ok(onLip > 20, `the left corner's bone carries the corner (${onLip})`);
 });
+
+test('the head: a wedge from above (the skull about twice the muzzle\'s width), a stop in profile, the eyes in lids that sit in the face', async () => {
+  const { EYE_RADIUS, LID_THICK } = await import('../../src/character/dog.js');
+  const B = body(), head = B.pieces.find(p => p.name === 'head'), P = head.positions;
+  const slice = z => { let w = 0, top = -1; for (let v = 0; v < head.count; v++) { if (Math.abs(P[v * 3 + 2] - z) > 0.004) continue; w = Math.max(w, Math.abs(P[v * 3])); if (Math.abs(P[v * 3]) < 0.006) top = Math.max(top, P[v * 3 + 1]); } return { w, top }; };
+  const skull = slice(0.44), stop = slice(0.505), nose = slice(0.6);
+  assert.ok(skull.w > 1.4 * stop.w && skull.w > 2.3 * nose.w, `the skull ${skull.w.toFixed(3)} against the muzzle at the stop ${stop.w.toFixed(3)} and near the nose ${nose.w.toFixed(3)}`);
+  assert.ok(stop.w > nose.w * 1.4, 'the muzzle tapers');
+  // the stop: the forehead stands over the bridge and the profile turns in between them (below the straight line from
+  // the forehead to the bridge, where a dome would be above it)
+  const fore = slice(0.47), bridge = slice(0.54), chord = (fore.top + bridge.top) / 2;
+  assert.ok(fore.top - bridge.top > 0.025 && chord - stop.top > 0.002, `a stop (${((chord - stop.top) * 1000).toFixed(1)} mm in from the line)`);
+  // the lids: their outer surface never higher than LID_THICK off the eye, and lowered where the face round them is lower
+  const e = B.joints?.eyeL ?? DOG_JOINTS.eyeL;
+  for (const n of ['lidUL', 'lidLL']) {
+    const L = B.pieces.find(p => p.name === n), outer = 13 * 29;
+    let lowered = 0;
+    for (let v = 0; v < L.count; v++) {
+      const d = dist([L.positions[v * 3], L.positions[v * 3 + 1], L.positions[v * 3 + 2]], e) - EYE_RADIUS;
+      assert.ok(d > 0.001 && d < LID_THICK + 1e-6, `${n} at ${d}`);
+      if (v < outer && d < LID_THICK - 0.0004) lowered++;
+    }
+    assert.ok(lowered > 10, `${n}: lowered to the face in places (${lowered})`);
+  }
+});
+
+test('the ears: a rounded tip, a thick base, pale hair growing only low in the bowl', () => {
+  const B = body(), ear = B.pieces.find(p => p.name === 'earL'), base = DOG_JOINTS.earL, tip = DOG_JOINTS.earLTip;
+  const up = (() => { const d = [tip[0] - base[0], tip[1] - base[1], tip[2] - base[2]], l = Math.hypot(...d); return d.map(x => x / l); })();
+  const side = (() => { const s = [up[1], -up[0], 0], l = Math.hypot(...s); return s.map(x => x / l); })();
+  const h = v => (ear.positions[v * 3] - base[0]) * up[0] + (ear.positions[v * 3 + 1] - base[1]) * up[1] + (ear.positions[v * 3 + 2] - base[2]) * up[2];
+  let apex = -1; for (let v = 0; v < ear.count; v++) apex = Math.max(apex, h(v));
+  let mn = 9, mx = -9;
+  for (let v = 0; v < ear.count; v++) if (Math.abs(h(v) - (apex - 0.004)) < 0.0012) { const s = ear.positions[v * 3] * side[0] + ear.positions[v * 3 + 1] * side[1] + ear.positions[v * 3 + 2] * side[2]; mn = Math.min(mn, s); mx = Math.max(mx, s); }
+  assert.ok(mx - mn > 0.008, `four millimetres below the tip the ear is ${((mx - mn) * 1000).toFixed(1)} mm across (a rounded tip, not a needle)`);
+  let long = 0, high = 0, hairInside = 0;
+  for (let v = 0; v < ear.count; v++) if (ear.tag[v] === DOG_TAGS.innerEar && ear.groom[v * 4 + 3] > 0.012) { long++; high = Math.max(high, h(v) / apex); }
+  for (let t = 0; t < ear.indices.length / 3; t++) if (ear.hair[t] && [0, 1, 2].some(k => ear.tag[ear.indices[t * 3 + k]] === DOG_TAGS.innerEar)) hairInside++;
+  assert.ok(long > 30 && high < 0.6, `long hair inside the ear (${long}) only in its lower part (up to ${high.toFixed(2)} of it)`);
+  assert.ok(hairInside > 100, 'hair grows from the bowl, not only its rim');
+});
+
+test('the mouth: the lips\' line rising into the corners, the canines the longest teeth, the incisors behind the lips, the lower lip\'s edge serrated', async () => {
+  const { lipLineY } = await import('../../src/character/dog.js');
+  assert.ok(lipLineY(0.506) - lipLineY(0.56) > 0.003, 'the line rises into the corner of the mouth');
+  assert.ok(Math.abs(lipLineY(0.62) - lipLineY(0.6)) < 1e-9, 'level under the nose');
+  const B = body(), up = B.pieces.find(p => p.name === 'teethUpper'), lo = B.pieces.find(p => p.name === 'teethLower');
+  let canine = 9, incisor = 9, lowCanine = -1, lowIncisor = -1;
+  for (let v = 0; v < up.count; v++) { const x = Math.abs(up.positions[v * 3]), y = up.positions[v * 3 + 1], z = up.positions[v * 3 + 2]; if (x > 0.012 && z > 0.57 && z < 0.582) canine = Math.min(canine, y - lipLineY(z)); if (x < 0.0125 && z > 0.59) incisor = Math.min(incisor, y - lipLineY(z)); }
+  for (let v = 0; v < lo.count; v++) { const x = Math.abs(lo.positions[v * 3]), y = lo.positions[v * 3 + 1], z = lo.positions[v * 3 + 2]; if (x > 0.012 && z > 0.578 && z < 0.59) lowCanine = Math.max(lowCanine, y - lipLineY(z)); if (x < 0.0085 && z > 0.582) lowIncisor = Math.max(lowIncisor, y - lipLineY(z)); }
+  assert.ok(canine < -0.006 && incisor > -0.0015, `the upper canine ${(-canine * 1000).toFixed(1)} mm below the lips' line, the incisors no more than ${(-incisor * 1000).toFixed(1)} mm`);
+  assert.ok(lowCanine > 0.004 && lowIncisor < 0, 'the lower canine rises past the line, the lower incisors stay under it');
+  // the papillae: their own piece, black, going with the jaw (or the corner's bone)
+  const edge = B.pieces.find(p => p.name === 'lipEdge'), jaw = B.skeleton.bones.findIndex(b => b.name === 'jaw'), lips = ['lipL', 'lipR'].map(n => B.skeleton.bones.findIndex(b => b.name === n));
+  assert.ok(edge && edge.count > 100 && edge.tag.every(t => t === DOG_TAGS.lip));
+  for (let v = 0; v < edge.count; v++) { let w = 0; for (let k = 0; k < 4; k++) if (edge.skinIndex[v * 4 + k] === jaw || lips.includes(edge.skinIndex[v * 4 + k])) w += edge.skinWeight[v * 4 + k]; assert.ok(w > 0.9, `a bump on the lower lip goes with it (${w})`); }
+  // the back of the mouth: its top with the head, its bottom with the jaw (it stretches as the mouth opens)
+  const back = B.pieces.find(p => p.name === 'mouthBack'), head = B.skeleton.bones.findIndex(b => b.name === 'head');
+  let top = 0, bottom = 0;
+  for (let v = 0; v < back.count; v++) { const y = back.positions[v * 3 + 1] - lipLineY(back.positions[v * 3 + 2]); if (y > 0.005 && back.skinIndex[v * 4] === head && back.skinWeight[v * 4] > 0.99) top++; if (y < -0.005 && back.skinIndex[v * 4] === jaw && back.skinWeight[v * 4] > 0.99) bottom++; }
+  assert.ok(top > 20 && bottom > 20);
+});
+
+test('the hair round the eye parts: short and pointing away from it', async () => {
+  const { dogGroom, EYE_RADIUS, LID_THICK } = await import('../../src/character/dog.js');
+  const e = DOG_JOINTS.eyeL;
+  for (const dir of [[0.3, 1, 0.1], [0.4, -1, 0.1], [0.5, 0.2, -1]]) {
+    const l = Math.hypot(...dir), d = dir.map(x => x / l), p = e.map((c, i) => c + d[i] * (EYE_RADIUS + LID_THICK + 0.003)), n = [0.85, 0.3, 0.42].map(x => x / Math.hypot(0.85, 0.3, 0.42));
+    const g = dogGroom(p, n);
+    const along = d.map((x, i) => x - n[i] * (d[0] * n[0] + d[1] * n[1] + d[2] * n[2])), al = Math.hypot(...along);
+    assert.ok(g.length < 0.005, `short by the eye (${g.length})`);
+    assert.ok((g.dir[0] * along[0] + g.dir[1] * along[1] + g.dir[2] * along[2]) / al > 0.5, 'pointing away from the eye');
+  }
+});

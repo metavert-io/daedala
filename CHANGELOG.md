@@ -142,6 +142,8 @@ may change the stable interface described in the README, and a patch version (0.
   way along its grooming.
 - `daedala/solvers/body`: `cuts`, shapes carved out of the skin after the blend (a mouth's slit, an eye's socket,
   nostrils), their walls tagged with each cut's own `tag` or `cutTag`.
+- `daedala/solvers/body`: a cut's `soft` (metres) rounds the edge it leaves over about that width (a smooth maximum), as a
+  lip's edge is round, instead of a sharp edge that the grid shows as steps where the cut is not square to it.
 
 ### Changed
 
@@ -170,7 +172,19 @@ may change the stable interface described in the README, and a patch version (0.
   give and twitch awake (habits `earGive`, `earTwitchEvery`). Where pieces overlap, the coat's pattern and grooming go by
   the body's own surface, so no seam shows. `nodes/fur`: `furStrands` takes `shadows` (default off: the strands' own
   shading carries their self-shadowing) and `shading` ('fast', in sine space, the default; or 'full'); `hairSpec` scales a
-  hair material's highlights (the skin under the fur hardly shines); a hair seen end on does not glow.
+  hair material's highlights (the skin under the fur hardly shines); a hair seen end on does not glow. The head is
+  modelled again from a dog's anatomy: a wedge from above (the skull across the cheekbones about twice the muzzle's width
+  at the stop and three times at the nose), a clear stop under the forehead, brows over the eyes, cheekbones and a cheek
+  that runs forward into the corner of the mouth, a muzzle tapering in width and depth to the nose; the eyes set deeper,
+  the lids' outer surface no higher than the face round them, the hair round the eyes parting (short, pointing away). The
+  ears have a rounded tip (`EAR_SHAPE`: width, tip, wrap, fold), a thick base standing in a muscular cushion, the inner
+  edge rolled in low down, ridges low in the bowl, fur fringing their edges, and pale hair growing out of the lower half of
+  the bowl (inner-ear triangles grow hair now, with a finer down higher up). The mouth's slit follows a lips' line that
+  dips under the flews and rises into the corners (`lipLineY`), its edges round; the upper canine is long and curved back
+  with the lower in front of it, small incisors sit behind the lips, spaced premolars and the carnassial under the flews,
+  gums show only at the mouth's walls, the lower lip has its papillae (piece `lipEdge`), a dark wall that stretches as the
+  jaw drops closes the back of the mouth (piece `mouthBack`), and the tongue is narrow where it passes between the lower
+  canines and broad beyond them.
 
 ### Security
 

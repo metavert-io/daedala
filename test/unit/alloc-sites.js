@@ -13,11 +13,14 @@
 //   - gpu: three.js's instancedArray(n) and attributeArray(n), new StorageBufferAttribute(...),
 //     StorageInstancedBufferAttribute or IndirectStorageBufferAttribute, and WebGPU's device.createBuffer(...);
 //   - texture: new DataTexture, Data3DTexture, DataArrayTexture, StorageTexture, Storage3DTexture, StorageArrayTexture and
-//     RenderTarget (a GPU texture of the size it is given).
+//     RenderTarget (a GPU texture of the size it is given);
+//   - layer: a field and its layers, new Field(...) and field.addLayer(...) (a Float32Array a cell of the dims it is given);
+//   - select: an attribute table's copy for a list of indices, table.select(list) (every attribute, a row an index).
 //
 // The counted calls are found too, as kinds of their own: alloc (ctx.alloc, or alloc on whatever holds the node's account),
-// reserve (the same for reserve) and fits (plannedFits). Not counted as raw: Daedala's own Geometry and Field (what they
-// hold is the node's output, which plannedFits and the cook's checkGeometry hold to its limits), three.js's BufferAttribute
+// reserve (the same for reserve) and fits (plannedFits). Not counted as raw: a Geometry's attributes as an op adds them to
+// its output (table.add: the output's counts, which plannedFits and the cook's checkGeometry hold to its limits, times an
+// attribute's size), three.js's BufferAttribute
 // and geometries (they wrap arrays already made), uniformArray (a uniform buffer, at most 64 KiB on any device), and the
 // copies a plain array makes as it goes (slice, map, spread, push). Comments and the insides of strings and regular
 // expressions are skipped (fs-sites.js codeOf), so a word in a message or a comment is never an allocation.
@@ -28,7 +31,7 @@ import { codeOf } from './fs-sites.js';
 export { codeOf };
 
 const TYPED = '(?:Float32|Float64|Int8|Int16|Int32|Uint8|Uint8Clamped|Uint16|Uint32|BigInt64|BigUint64)Array';
-export const RAW = ['typed', 'dynamic', 'from', 'array', 'buffer', 'gpu', 'texture'];
+export const RAW = ['typed', 'dynamic', 'from', 'array', 'buffer', 'gpu', 'texture', 'layer', 'select'];
 export const COUNTED = ['alloc', 'reserve', 'fits'];
 // built-in classes that are not arrays: new on one of them is no allocation this scan counts
 const BUILTINS = new Set(['Map', 'Set', 'WeakMap', 'WeakSet', 'WeakRef', 'Error', 'TypeError', 'RangeError', 'SyntaxError', 'Promise', 'URL', 'URLSearchParams', 'Worker', 'DataView', 'Date', 'RegExp', 'Proxy', 'Function', 'Object', 'TextEncoder', 'TextDecoder', 'AbortController', 'FinalizationRegistry', 'Intl']);
@@ -46,6 +49,9 @@ const PATTERNS = [
   ['gpu', /\.\s*createBuffer\s*\(/g],
   ['gpu', new RegExp(`(?<![\\w$.])new\\s+(?:[\\w$]+\\.)?(?:${STORAGE})\\s*\\(`, 'g')],
   ['texture', new RegExp(`(?<![\\w$.])new\\s+(?:[\\w$]+\\.)?(?:${TEXTURES})\\s*\\(`, 'g')],
+  ['layer', /(?<![\w$.])new\s+Field\s*\(/g],
+  ['layer', /\.\s*addLayer\s*\(/g],
+  ['select', /\.\s*select\s*\(/g],
   ['alloc', /(?<![\w$.])alloc\s*\(/g],
   ['alloc', /(?:[\w$)\]])\s*\.\s*alloc\s*\(/g],
   ['reserve', /(?<![\w$.])reserve\s*\(/g],

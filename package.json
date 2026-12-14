@@ -137,7 +137,8 @@
     "./character/clip": "./src/character/clip.js",
     "./character/makehuman": "./src/character/makehuman.js",
     "./character/dog": "./src/character/dog.js",
-    "./nodes/human": "./src/nodes/human.js"
+    "./nodes/human": "./src/nodes/human.js",
+    "./nodes/fur": "./src/nodes/fur.js"
   },
   "files": [
     "bin",

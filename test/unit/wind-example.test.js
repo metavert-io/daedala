@@ -44,6 +44,17 @@ test('the example\'s own settings are within the bounds, at the slowest and the 
   }
 });
 
+test('every windslices setting has a bound, as the core ops\' do: object and array settings a check, counts and durations a max', () => {
+  // (the rules of security-settings.test.js, which walks the core's ops; this op is a project plugin's)
+  const durations = ['spinup', 'measure', 'every'];
+  for (const [k, spec] of Object.entries(op.settings)) {
+    if (['object', 'array', 'any'].includes(spec.type)) assert.equal(typeof spec.check, 'function', `${k}: a check`);
+    if (spec.type === 'int') assert.ok(spec.max !== undefined, `${k}: a max`);
+    if (durations.includes(k)) assert.ok(spec.max !== undefined, `${k}: a max`);
+  }
+  assert.equal(typeof op.check, 'function', 'what the settings ask for together is checked when the graph is built');
+});
+
 test('settings that asked for an endless run, a huge record or grid, or a spectrum of hours are refused when the graph is built', () => {
   refused({ measure: 1e6 });                                          // above the setting's max
   refused({ measure: 3600, fps: 1000 });                              // 3.6 million steps

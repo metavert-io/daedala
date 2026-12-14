@@ -737,9 +737,9 @@ export function dogBody(skel = dogSkeleton(), { coat = dogCoatPlain, hair = 1, d
       // (narrow enough to lie inside the jaw closed; it spreads as it lolls out: the page scales its front bones across)
       // (narrow where it passes between the lower canines lolling out, broad and thin beyond them)
       const w = [0.0112, 0.0102, 0.0148, 0.0142][i], th = [0.006, 0.0052, 0.0042, 0.0034][i];
-      const at = i === 2 ? lerp(a, c, 0.62) : lerp(a, c, 0.5), l = i === 2 ? dist(a, c) * 0.46 : dist(a, c) * 0.62;
+      const at = i === 2 ? lerp(a, c, 0.8) : lerp(a, c, 0.5), l = i === 2 ? dist(a, c) * 0.36 : dist(a, c) * 0.62;
       const out = [{ bone: bi(bn), kind: 'ellipsoid', c: at, radii: [w, l, th], axes: [x, y, cross(x, y)], tag: TAG.tongue }];
-      if (i === 2) out.push({ bone: bi(bn), kind: 'ellipsoid', c: lerp(a, c, 0.18), radii: [0.0102, dist(a, c) * 0.3, th * 1.1], axes: [x, y, cross(x, y)], tag: TAG.tongue });
+      if (i === 2) out.push({ bone: bi(bn), kind: 'ellipsoid', c: lerp(a, c, 0.3), radii: [0.0096, dist(a, c) * 0.36, th * 1.1], axes: [x, y, cross(x, y)], tag: TAG.tongue });
       return out;
     }).flat();
     finish('tongue', buildBody({ parts, cell: 0.0024 * fine, blend: 0.004, skinBlend: 0.012 }));

@@ -121,7 +121,7 @@ export function clothMaterial({ map = null, normalMap = null, aoMap = null, look
       }
       case 'denim': return map ? orig.rgb.mul(vec3(0.86, 0.9, 0.95)) : tint;
       case 'leather': return tint.mul(lum.mul(1.1).add(0.35));
-      case 'felt': return tint.mul(lum.mul(0.7).add(0.55)).mul(float(0.95).add(vnoise(vec3(mu, mv, 0).mul(400)).mul(0.1)));
+      case 'felt': return tint.mul(lum.mul(0.35).add(0.72)).mul(float(0.95).add(vnoise(vec3(mu, mv, 0).mul(400)).mul(0.1)));
       case 'twill': {
         const tw = tri(mu.add(mv).mul(1 / 0.0012)).mul(fade(float(1 / 0.0012), vec2(mu, mv)));
         return tint.mul(float(0.92).add(tw.mul(0.1)));

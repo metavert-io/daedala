@@ -833,7 +833,7 @@ export interface ExtrudeSettings {
 
 /** Settings of the `facade` op (build): Buildings from footprints: walls cut into storeys and bays with recessed windows (reveals, frames, glass, sills) or bay windows or ribbon windows, security grilles, balconies (open or caged), fins, ledges and a cornice, shopfronts on front walls (glass, roller shutters, doors, a fascia), units hung under windows, a parapet and roof clutter (tanks, plant, stair huts, masts). Any setting can differ per building (prim attributes). Writes uv in metres, a material id and per-window coordinates for interior mapping. */
 export interface FacadeSettings {
-  /** Height (m) where a footprint has no height attribute. Default: 20. */
+  /** Height (m) where a footprint has no height attribute, at most 1000 (a height attribute too). Default: 20. */
   height?: number;
   /** Storey height (m) where a footprint has no floor attribute. Default: 3.2. */
   floor?: number;
@@ -841,21 +841,21 @@ export interface FacadeSettings {
   groundFloor?: number;
   /** Range of bay widths (m); each wall is divided into whole bays within it. Default: [2.6,3.8]. */
   bay?: Vec2;
-  /** Window: width as a share of the bay, height as a share of the storey, sill height above the floor (m), recess depth (m), frame width (m). */
+  /** Window: width as a share of the bay, height as a share of the storey (each 0 to 1), sill height above the floor (m, at most 100), recess depth and frame width (m, at most 10). */
   window?: SettingsObject;
   /** Sill depth out from the wall and thickness (m); 0 depth: none. Default: [0.07,0.06]. */
   sill?: Vec2;
-  /** A band at every Nth storey line (0: none), its depth and height (m). Default: {"every":1,"depth":0.12,"height":0.16}. */
+  /** A band at every Nth storey line (0: none, at most 1000), its depth and height (m, at most 10). Default: {"every":1,"depth":0.12,"height":0.16}. */
   ledge?: SettingsObject;
   /** Which walls get shopfronts: those facing the footprint's front attribute, all of them, or none. Default: "front". */
   shopfronts?: "front" | "all" | "none";
-  /** Shopfronts: share of bays with a roller shutter down, share that are doors, recess depth, fascia height and the pillar between bays (m). */
+  /** Shopfronts: share of bays with a roller shutter down, share that are doors (each 0 to 1), recess depth (m, at most 10), fascia height and the pillar between bays (m, at most 100). */
   shop?: SettingsObject;
   /** Share of windows with a unit (an air conditioner) hung under them. Default: 0.2. */
   units?: number;
   /** Parapet height and thickness (m); 0 height: none. Default: [0.9,0.22]. */
   parapet?: Vec2;
-  /** Roof clutter: up to this many water tanks and plant boxes, the chance of a stair hut and of a mast (with a beacon). Default: {"tanks":2,"plant":4,"hut":0.6,"mast":0.5}. */
+  /** Roof clutter: up to this many water tanks and plant boxes (at most 64), the chance of a stair hut and of a mast (with a beacon). Default: {"tanks":2,"plant":4,"hut":0.6,"mast":0.5}. */
   roof?: SettingsObject;
   /** Share of upper-storey bays with a balcony: a slab out from the wall with a low wall along its edge. Default: 0. */
   balconies?: number;
@@ -1039,7 +1039,7 @@ export interface GlacierSettings {
   n?: number;
   /** Sliding factor f_s (Pa^-3 m^2 s^-1) in u_b = f_s tau_b^3 / H (Oerlemans 1997); 0: frozen to its bed. Default: 5.7e-20. */
   slide?: number;
-  /** Longest time to run (yr); it stops sooner once steady. Default: 1500. */
+  /** Longest time to run (yr); it stops sooner once steady. At most 4,194,304 time steps in all (dtMax, and cfl cells at maxSpeed, set the step), checked before the first. Default: 1500. */
   years?: number;
   /** Steady when the volume changes by less than this share of the yearly accumulation a year (0: run all the years). Default: 0.0002. */
   steady?: number;
@@ -1061,7 +1061,7 @@ export interface GlacierSettings {
   crevasses?: SettingsObject;
   /** The bergschrund: { thickness (m of ice where it lies, 25), steep (deg: the bed above it, 30), width (m, 4), depth (m, 30), lip (m the upper lip stands higher, 4), minLength (60), plugEvery (m, 140) }. { off: true } for none. Default: {}. */
   schrund?: SettingsObject;
-  /** Carve the bed over deep time: { years, every (yr between updates of the ice, 2000), Kg (1e-4), l (1), talus (deg, 45), relax (yr of ice flow after each update, 40) }: erosion Kg |u_b|^l by sliding. {} is off. Default: {}. */
+  /** Carve the bed over deep time: { years, every (yr between updates of the ice, 2000), Kg (1e-4), l (1), talus (deg, 45), relax (yr of ice flow after each update, 40) }: erosion Kg |u_b|^l by sliding. {} is off. At most 10,000 updates, and 4,194,304 time steps in all (as every run). Default: {}. */
   erode?: SettingsObject;
 }
 
@@ -1305,7 +1305,7 @@ export interface LiquidSettings {
   correction?: number;
   /** The box's sides: { x0, x1, y0, y1, z0, z1 }: 'wall', 'open' (liquid leaves and is gone) or 'flow' (the sea's sides: set by `sea`). Default: walls, open top. Default: {}. */
   sides?: SettingsObject;
-  /** The box set into the sea (src/solvers/liquid-ocean.js): its sea sides open to the waves, which come in and go out through them. { waves: { height, period, heading, depth } (one wave, linear theory) or ocean: { wind, fetch, heading, depth, swell: { height, period, heading }, seed, choppiness } (createOcean); depth (m: the water's depth at the box, its sets brought from the open sea with linear shoaling: openSea), anchor: [x, z], breaking (largest Hs / depth), level (the sea's mean level, 0), sides (at sea: of x0, x1, z0, z1, y0; default the four walls), band (m), rate (1/s), tolerance, time (the sea's clock at the start (s), or 'biggest': the start of the highest-running stretch of the sea at the box within `search` s), search (s, 600), settle (s before measuring, two periods), spinup (s run before the first frame kept, with a cache 3: the box starts flat at the sea's mean level, whatever the waves are doing, and takes a few seconds to settle into them; the sea's clock at the cache's first frame is still `time`), runup (true: the highest ground the water reaches) }. Without fills the box starts filled to the sea's level. Reported in detail.liquid.sea: the mean level against the sea's (first and last period), each sea side's surface against the sea's just inside it, the volumes in and out, the run-up. Default: {}. */
+  /** The box set into the sea (src/solvers/liquid-ocean.js): its sea sides open to the waves, which come in and go out through them. { waves: { height, period, heading, depth } (one wave, linear theory) or ocean: { wind, fetch, heading, depth, swell: { height, period, heading }, seed, choppiness } (createOcean); depth (m: the water's depth at the box, its sets brought from the open sea with linear shoaling: openSea), anchor: [x, z], breaking (largest Hs / depth), level (the sea's mean level, 0), sides (at sea: of x0, x1, z0, z1, y0; default the four walls), band (m), rate (1/s), tolerance, time (the sea's clock at the start (s), or 'biggest': the start of the highest-running stretch of the sea at the box within `search` s), search (s, 600, at most a day: 86400), settle (s before measuring, two periods), spinup (s run before the first frame kept, at most 3600; with a cache 3: the box starts flat at the sea's mean level, whatever the waves are doing, and takes a few seconds to settle into them; the sea's clock at the cache's first frame is still `time`), runup (true: the highest ground the water reaches) }. Without fills the box starts filled to the sea's level. Reported in detail.liquid.sea: the mean level against the sea's (first and last period), each sea side's surface against the sea's just inside it, the volumes in and out, the run-up. Default: {}. */
   sea?: SettingsObject;
   /** Capacity: the most particles at once, at most 16 million (0: from the fills and jets, within the same). Default: 0. */
   particles?: number;
@@ -1317,7 +1317,7 @@ export interface LiquidSettings {
   addedMass?: number;
   /** Spray, foam and bubbles made where the liquid churns and breaks (src/solvers/liquid-whitewater.js). They join the output's points with a `whitewater` attribute (1 spray, 2 foam, 3 bubbles; 0 the liquid's own), age and life. Default: false. */
   whitewater?: boolean;
-  /** For whitewater: { count (pool), tries, trappedAir, crest (rates), life: [min, max], speed: [from, to], buoyancy }. Default: {}. */
+  /** For whitewater: { count (pool, at most 16 million), tries (liquid particles tried a step, at most 16 million), trappedAir, crest (rates), life: [min, max] (s), speed: [from, to] (m/s), buoyancy (m/s^2) }. Default: {}. */
   whitewaterOptions?: SettingsObject;
   /** Write the run as a streamed cache for pages (daedala/cache): { dir (relative to the scene file), fps (default the op's), whitewater (also write its whitewater, to dir/whitewater), surface (m: keep only the water within this depth of the top of its column, the skin a surface drawing needs and what is thrown up; a deep body's cache is then a fraction of the size) }. Written when the node cooks: clear its cache entry to write it again. above (m, at sea, with surface: only the water standing more than this over the sea's surface, and what is thrown up: what a surface drawn over the sea shows; the rest of a region at sea is left out) Default: {}. */
   cache?: SettingsObject;
@@ -1401,13 +1401,13 @@ export interface MachineSettings {
   stages?: readonly unknown[];
   /** [{ name, kind: 'height' | 'x' | 'z' | 'moved' | 'turned' | 'speed' | 'angle' | 'rope' | 'tension', of }] Default: []. */
   measures?: readonly unknown[];
-  /** { hit (N s: the least impulse recorded as a hit, 1e-4), gap (s a pair must have been apart, 0.05) } Default: {}. */
+  /** { hit (N s: the least impulse recorded as a hit, 1e-4), gap (s a pair must have been apart, 0.05), from (s: no hits recorded before this, while things set down settle, 0.05) } Default: {}. */
   events?: SettingsObject;
-  /** [{ name, size: [w, h], cells: [nx, ny], at, rotate | quat (the sheet is made in its own x (across) and -y (down) from its corner, then turned and placed), pins: [{ edge: 'top' | 'bottom' | 'left' | 'right', every, body } | { points: [[i, j], ...], body } | { near: [x, y, z], radius, body }], density, stretch, bend, damping, drag, substeps, pleats: { depth, width } (made folded: a curtain's gathers), settle (s it hangs before the run, 1.5), smooth (frames its pull is smoothed over, 4), couple (share of its pull the bodies feel, 1), wind: [x, y, z] | { jet: bellows } | { breeze: [x, y, z], gust } }]: stepped each frame, its pinned points carried by their bodies, its pull back on them. Default: []. */
+  /** [{ name, size: [w, h], cells: [nx, ny], at, rotate | quat (the sheet is made in its own x (across) and -y (down) from its corner, then turned and placed), pins: [{ edge: 'top' | 'bottom' | 'left' | 'right', every, body } | { points: [[i, j], ...], body } | { near: [x, y, z], radius, body }], density, stretch, bend, damping, drag, substeps, pleats: { depth, width } (made folded: a curtain's gathers), settle (s it hangs before the run, 1.5), smooth (frames its pull is smoothed over, 4), couple (share of its pull the bodies feel, 1), thickness (m it keeps off what it meets, 0.004), obstacles: [{ min, max }] (boxes it cannot pass through), wind: [x, y, z] | { jet: bellows } | { breeze: [x, y, z], gust } }]: stepped each frame, its pinned points carried by their bodies, its pull back on them. At most 64 sheets, each at most 512 cells a side, settle at most 60 s; at most 2^34 point-substeps in all. Default: []. */
   cloths?: readonly unknown[];
-  /** [{ name, min, max, dx, start (a coupling a rule starts: { start: name }; default its name), seconds, fill: [{ body, box: [[x, y, z], [x, y, z]] (in that body's frame) }], jets: [{ at, dir, radius, head: { height, area, volume } }] (a tap: the speed a head of water gives, v = sqrt(2 g h), the head falling as it drains), walls: [bodies] (their shapes are solids the water moves with and pushes on: boxes as they are, cylinders and capsules as the rounded boxes that fit them), measures: [{ name, body, box, weigh }] (litres held, and the fraction of all the water that is; weigh: that water's weight on the body, as a vessel carries it), keep: [{ body, box } or { body, cyl: { r: [r0, r1], y: [y0, y1] } }] (where the water belongs: its vessels and the way between them, boxes or round vessels in a body's frame; the report's regions.<name>.outsideMax and outsideFinal are the share outside them all), cache: { fps, surface }, particles, iterations, standin: [actions] (when couple is false) }] Default: []. */
+  /** [{ name, min, max, dx, start (a coupling a rule starts: { start: name }; default its name), seconds, fill: [{ body, box: [[x, y, z], [x, y, z]] (in that body's frame) }], jets: [{ at, dir, radius, head: { height, area, volume } }] (a tap: the speed a head of water gives, v = sqrt(2 g h), the head falling as it drains), walls: [bodies] (their shapes are solids the water moves with and pushes on: boxes as they are, cylinders and capsules as the rounded boxes that fit them), measures: [{ name, body, box, weigh }] (litres held, and the fraction of all the water that is; weigh: that water's weight on the body, as a vessel carries it), keep: [{ body, box } or { body, cyl: { r: [r0, r1], y: [y0, y1] } }] (where the water belongs: its vessels and the way between them, boxes or round vessels in a body's frame; the report's regions.<name>.outsideMax and outsideFinal are the share outside them all), cache: { fps, surface } (or false: none), particles, iterations, transfer ('apic' | 'flip'), density (kg/m^3 a weigh counts, 1000), standin: [actions] (when couple is false) }]. At most 16 regions; a grid of at most 16 million cells; a fill of at most GEO_LIMITS.builder points (half a cell apart). Default: []. */
   liquids?: readonly unknown[];
-  /** [{ name, min, max, dx, start, seconds, fill: [{ body, box }], walls: [bodies], density (bulk kg/m^3, 1550), floor (y), friction, measures: [{ name, body, box }] (kg held, and the fraction of all the sand that is), keep: [{ body, box }] (where the sand belongs; outsideMax/outsideFinal as for liquids), cache: { fps }, particles, standin }] Default: []. */
+  /** [{ name, min, max, dx, start, seconds, fill: [{ body, box }], walls: [bodies], density (bulk kg/m^3, 1550), floor (y), friction (on the walls, 0.45), floorFriction (0.6), measures: [{ name, body, box }] (kg held, and the fraction of all the sand that is), keep: [{ body, box }] (where the sand belongs; outsideMax/outsideFinal as for liquids), cache: { fps }, particles, standin }]. At most 16 regions; a grid of at most 24 million cells; a fill as for liquids. Default: []. */
   sands?: readonly unknown[];
   /** Run the liquid and sand regions (GPU). false: their stand-ins instead (each region's standin actions when it starts: { load: { body, mass, over } }), for quick runs without a GPU. Default: true. */
   couple?: boolean;
@@ -1443,7 +1443,7 @@ export interface MossSettings {
   tall?: number;
   /** Hair-cap: how dry the shoots are, a range 0..1 (leaves folded up, straw-coloured). Default: [0,0]. */
   dry?: Vec2;
-  /** Hair-cap: spore capsules: a count in a clump, a share of the shoots in a patch. Default: 0. */
+  /** Hair-cap: spore capsules: a count in a clump (one a shoot at most), a share of the shoots in a patch. Default: 0. */
   capsules?: number;
   /** Cushion clump: [[x, radius, height], ...] in metres, at most 64, each at most 1 m across and high (default one dome of 2.35 cm radius); a patch places its own. Default: []. */
   domes?: readonly unknown[];
@@ -1651,7 +1651,7 @@ export interface ParticlesSettings {
   burst?: SettingsObject;
   /** With an sdf input: strikes faster than speed that do not burst cling and run on along the surface: { speed: 0.4, kind: 2, loss: 0.22 (speed lost per m/s of strike), adhesion: 0 (m/s^2 toward the surface), drag: 0 (per second) }. {}: they only slide. Default: {}. */
   cling?: SettingsObject;
-  /** [{ at: [x, y, z], spread: [x, y, z] (half sizes), velocity, velocitySpread, life: [min, max], rate (per s) or burst (a count, at time), until (s), kind, onGround (start on the ground) }] Required. */
+  /** [{ at: [x, y, z], spread: [x, y, z] (half sizes), velocity, velocitySpread, life: [min, max], rate (per s, at most 100000000) or burst (a count, at time), until (s), kind, onGround (start on the ground) }]: at most 256 emitters, adding at most 4294967296 particles over the run in all (each frame at most a poolful each). Required. */
   emitters: readonly unknown[];
 }
 
@@ -1671,7 +1671,7 @@ export interface PatternSettings {
   steps?: number;
   /** Spots of v to start from (more: a more even pattern sooner). Default: 40. */
   seeds?: number;
-  /** Their radius (texels, or mesh edges). Default: 4. */
+  /** Their radius (texels, or mesh edges), at most 256. Default: 4. */
   seedSize?: number;
   /** A little random v everywhere. Default: 0.02. */
   noise?: number;
@@ -2031,7 +2031,7 @@ export interface SeracsSettings {
   cuts?: number;
   /** Share of sites where the blocks have fallen in: a pit with fallen blocks in it. Default: 0.05. */
   holes?: number;
-  /** Fallen blocks per block, lying in the gaps. Default: 0.5. */
+  /** Fallen blocks per block, lying in the gaps (at most 64). Default: 0.5. */
   rubble?: number;
   /** Snow cap thickness on the tops (m): rounded, overhanging the walls a little; 0 for none. Default: 1.2. */
   cap?: number;

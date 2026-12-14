@@ -5,6 +5,7 @@
 import { Geometry } from '../geo/geometry.js';
 import { fail } from '../errors.js';
 import { codeHelpers } from './code.js';
+import { GEO_LIMITS, overLimit, plannedFits } from '../geo/limits.js';
 import trees from './trees.js';
 
 const [colonize, treeskeleton] = trees;
@@ -281,6 +282,8 @@ function merge(parts) {
 }
 
 // ---- polyps along branches
+// the most places along the branches polyps are tried at (each makes a few or none: a fan's two faces, a whip's ring)
+const POLYPS_MAX_PLACES = GEO_LIMITS.iterations / 4;
 const polyps = {
   name: 'polyps', version: 1, category: 'grow',
   summary: "The polyps of a gorgonian, a sea whip or a soft coral: points along branch curves (coral's or any polylines with pscale or radius), each on the branch's surface with the direction it stands out (N), its size, where along its branch (along) and the branch's radius there. A fan's on its two faces (across the plane it grows in), a whip's all round, a soft coral's in bundles at its twigs' tips (tips). In a random order (a page can draw the first n for fewer), for instancing a polyp (eight tentacles) or as a pattern.",
@@ -311,30 +314,49 @@ const polyps = {
       for (let it = 0; it < 60; it++) { const w = [0, 1, 2].map(a => tr * v[a] - (M[a][0] * v[0] + M[a][1] * v[1] + M[a][2] * v[2])); v = norm(w); }
       pn = v;
     }
-    const out = { P: [], N: [], size: [], along: [], radius: [], curve: [] }; let total = 0, k = 0;
+    // (the branches walked twice: counting the polyps first, the places along them and then the polyps held to the node's
+    // limits, then making them; the same steps and draws each time)
+    const curves = [];
     for (let p = 0; p < src.primCount; p++) {
-      const ids = Array.from(src.vertPoint.subarray(src.primStart[p], src.primStart[p + 1])); if (ids.length < 2) continue;
+      const ids = Array.from(src.vertPoint.subarray(src.primStart[p], src.primStart[p + 1]));
+      if (ids.length < 2) { curves.push(null); continue; }
       const pt = i => [P[ids[i] * 3], P[ids[i] * 3 + 1], P[ids[i] * 3 + 2]], lens = [0];
       for (let i = 1; i < ids.length; i++) { const a = pt(i - 1), b = pt(i); lens.push(lens[i - 1] + Math.hypot(b[0] - a[0], b[1] - a[1], b[2] - a[2])); }
-      const L = lens[lens.length - 1]; total += L; if (L <= 0) continue;
-      let j = 0;
-      for (let d = s.spacing * randf(p + 0.5); d < L; d += s.spacing) {
-        const along = d / L; if (s.tips > 0 && along < 1 - s.tips) continue;
-        while (j + 1 < lens.length - 1 && lens[j + 1] < d) j++;
-        const u = (d - lens[j]) / Math.max(lens[j + 1] - lens[j], 1e-9), a = pt(j), b = pt(j + 1), q = a.map((v, c) => v + (b[c] - v) * u);
-        const r = rad ? rad[ids[j]] + (rad[ids[j + 1]] - rad[ids[j]]) * u : 0; if (r > s.maxRadius) continue;
-        const t = norm([b[0] - a[0], b[1] - a[1], b[2] - a[2]]);
-        // (round the branch: as many as fit its girth at the spacing, each step turned; on a fan's faces: one each side)
-        let dirs = [];
-        const e1 = norm(Math.abs(t[1]) < 0.9 ? cross(t, [0, 1, 0]) : cross(t, [1, 0, 0])), e2 = cross(t, e1);
-        if (s.faces === 'plane') { let f = norm([pn[0] - t[0] * (pn[0] * t[0] + pn[1] * t[1] + pn[2] * t[2]), pn[1] - t[1] * (pn[0] * t[0] + pn[1] * t[1] + pn[2] * t[2]), pn[2] - t[2] * (pn[0] * t[0] + pn[1] * t[1] + pn[2] * t[2])]); for (const sg of [1, -1]) { const tw = (randf(k++ * 0.71) - 0.5) * 1.1; dirs.push(rot(f.map(v => v * sg), t, tw)); } }
-        else { const m = Math.max(1, Math.round(2 * Math.PI * Math.max(r, s.spacing / 6) / s.spacing)), ph = randf(k++ * 0.53) * 6.283; for (let i = 0; i < m; i++) { const ang = ph + i / m * 6.283; dirs.push([0, 1, 2].map(c => e1[c] * Math.cos(ang) + e2[c] * Math.sin(ang))); } }
-        for (const nv of dirs) {
-          out.P.push(q[0] + nv[0] * r, q[1] + nv[1] * r, q[2] + nv[2] * r); out.N.push(...nv);
-          out.size.push(s.size * (1 + (randf(k++ * 0.29) - 0.5) * 2 * s.sizeJitter)); out.along.push(along); out.radius.push(r); out.curve.push(p);
+      curves.push({ ids, pt, lens });
+    }
+    const places = curves.reduce((t, c) => { const L = c?.lens[c.lens.length - 1]; return t + (L > 0 && Number.isFinite(L) ? Math.ceil(L / s.spacing) + 1 : 0); }, 0);
+    if (!(places <= POLYPS_MAX_PLACES)) overLimit(`polyps: ${places} places along the branches at a spacing of ${s.spacing} m, more than ${POLYPS_MAX_PLACES}`, 'A larger spacing, or shorter branches.');
+    const out = { P: [], N: [], size: [], along: [], radius: [], curve: [] };
+    let total = 0, k = 0, count = 0;
+    const walk = make => {
+      total = 0; k = 0; count = 0;
+      for (let p = 0; p < src.primCount; p++) {
+        if (!curves[p]) continue;
+        const { ids, pt, lens } = curves[p], L = lens[lens.length - 1]; total += L; if (L <= 0) continue;
+        let j = 0;
+        for (let d = s.spacing * randf(p + 0.5); d < L; d += s.spacing) {
+          const along = d / L; if (s.tips > 0 && along < 1 - s.tips) continue;
+          while (j + 1 < lens.length - 1 && lens[j + 1] < d) j++;
+          const u = (d - lens[j]) / Math.max(lens[j + 1] - lens[j], 1e-9), a = pt(j), b = pt(j + 1), q = a.map((v, c) => v + (b[c] - v) * u);
+          const r = rad ? rad[ids[j]] + (rad[ids[j + 1]] - rad[ids[j]]) * u : 0; if (r > s.maxRadius) continue;
+          const t = norm([b[0] - a[0], b[1] - a[1], b[2] - a[2]]);
+          // (round the branch: as many as fit its girth at the spacing, each step turned; on a fan's faces: one each side)
+          let dirs = [];
+          const e1 = norm(Math.abs(t[1]) < 0.9 ? cross(t, [0, 1, 0]) : cross(t, [1, 0, 0])), e2 = cross(t, e1);
+          if (s.faces === 'plane') { let f = norm([pn[0] - t[0] * (pn[0] * t[0] + pn[1] * t[1] + pn[2] * t[2]), pn[1] - t[1] * (pn[0] * t[0] + pn[1] * t[1] + pn[2] * t[2]), pn[2] - t[2] * (pn[0] * t[0] + pn[1] * t[1] + pn[2] * t[2])]); for (const sg of [1, -1]) { const tw = (randf(k++ * 0.71) - 0.5) * 1.1; dirs.push(rot(f.map(v => v * sg), t, tw)); } }
+          else { const m = Math.max(1, Math.round(2 * Math.PI * Math.max(r, s.spacing / 6) / s.spacing)), ph = randf(k++ * 0.53) * 6.283; for (let i = 0; i < m; i++) { const ang = ph + i / m * 6.283; dirs.push([0, 1, 2].map(c => e1[c] * Math.cos(ang) + e2[c] * Math.sin(ang))); } }
+          if (!make) { count += dirs.length; k += dirs.length; continue; }
+          for (const nv of dirs) {
+            out.P.push(q[0] + nv[0] * r, q[1] + nv[1] * r, q[2] + nv[2] * r); out.N.push(...nv);
+            out.size.push(s.size * (1 + (randf(k++ * 0.29) - 0.5) * 2 * s.sizeJitter)); out.along.push(along); out.radius.push(r); out.curve.push(p);
+          }
         }
       }
-    }
+    };
+    walk(false);
+    // (each polyp: P, N, size, along, radius, curve)
+    plannedFits(ctx.limits, { points: count, values: count * 10 }, `polyps (${count} polyps)`);
+    walk(true);
     let n = out.size.length, order = Array.from({ length: n }, (_, i) => i);
     if (s.shuffle) for (let i = n - 1; i > 0; i--) { const j = Math.floor(randf(i * 1.618 + 0.3) * (i + 1)); [order[i], order[j]] = [order[j], order[i]]; }
     const g = Geometry.fromPositions(Float32Array.from(order.flatMap(i => [out.P[i * 3], out.P[i * 3 + 1], out.P[i * 3 + 2]])));

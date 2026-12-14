@@ -12,7 +12,7 @@
 // a part (0 leaf, 1 stem, 2 stalk, 3 capsule, 4 body). Built in metres, y up.
 import { Geometry } from '../geo/geometry.js';
 import { rng as makeRng } from '../rand.js';
-import { GEO_LIMITS, overLimit } from '../geo/limits.js';
+import { GEO_LIMITS, loopGuard, overLimit } from '../geo/limits.js';
 import { fail } from '../errors.js';
 
 // cushion domes: a few, each a finite [x, radius, height] in metres, a moss cushion's size (at most a metre across and high)
@@ -75,6 +75,10 @@ function lathe(b, C, A, R, cols, shade, part, sides = 6) {
 // ------------------------------------------------------------------ hair-cap
 const HAIR = { low: [0.020, 0.046, 0.012], mid: [0.050, 0.118, 0.022], tip: [0.115, 0.215, 0.040], young: [0.20, 0.31, 0.06], straw: [0.23, 0.19, 0.075], rust: [0.15, 0.09, 0.035], stem: [0.07, 0.04, 0.018] };
 const NL = 30;
+// the fewest points a hair-cap shoot makes (its stem's two crossed strips of four rows, and its leaves of five points each):
+// a clump or patch of more shoots than the builder could hold is refused before they are laid out
+const SHOOT_POINTS = 16 + NL * 5;
+const shootsFit = n => { if (!(n * SHOOT_POINTS <= GEO_LIMITS.builder)) overLimit(`moss: ${n} hair-cap shoots of at least ${SHOOT_POINTS} points each, more than GEO_LIMITS.builder (${GEO_LIMITS.builder}) points`, 'Fewer shoots, or a smaller patch.'); };
 const hairRandom = r => ({ phase: r() * 2 * PI, tone: r(), lean: [normal(r), normal(r)], leaf: Array.from({ length: NL }, () => [r(), r(), r()]), sp: Array.from({ length: 6 }, () => r()) });
 function normal(r) { const u = Math.max(r(), 1e-9), v = r(); return Math.sqrt(-2 * Math.log(u)) * Math.cos(2 * PI * v); }
 
@@ -180,7 +184,7 @@ const moss = {
     shoots: { type: 'int', default: 0, min: 0, max: GEO_LIMITS.builder, doc: 'Shoots (hair-cap, feather fronds) in a clump, or per square metre in a patch (0: by kind). Cushions: shoots of velvet per square centimetre of dome x 10.' },
     tall: { type: 'number', default: 1, min: 0.1, doc: 'Hair-cap: stem length as a share of the usual (2 to 3 cm in a clump, about 3 cm in a patch).' },
     dry: { type: 'vec2', default: [0, 0], min: 0, doc: 'Hair-cap: how dry the shoots are, a range 0..1 (leaves folded up, straw-coloured).' },
-    capsules: { type: 'number', default: 0, min: 0, doc: 'Hair-cap: spore capsules: a count in a clump, a share of the shoots in a patch.' },
+    capsules: { type: 'number', default: 0, min: 0, max: GEO_LIMITS.builder, doc: 'Hair-cap: spore capsules: a count in a clump (one a shoot at most), a share of the shoots in a patch.' },
     domes: { type: 'array', default: [], check: checkDomes, doc: "Cushion clump: [[x, radius, height], ...] in metres, at most 64, each at most 1 m across and high (default one dome of 2.35 cm radius); a patch places its own." },
     rise: { type: 'vec2', default: [0.35, 0.95], min: 0, doc: 'Feather clump: how steeply the fronds climb (0 flat .. 1).' },
     length: { type: 'vec2', default: [0.022, 0.034], min: 0, doc: 'Feather clump: frond lengths (m).' },
@@ -201,12 +205,15 @@ const moss = {
       const W = (s.width || 0.05) * 100 / 5;                                      // (the shapes are drawn for clumps 5 cm wide)
       if (s.kind === 'haircap') {
         const count = s.shoots || 44, low = Math.floor(count * 2 / 3), xs = [], ys = [];
+        shootsFit(count + low);
         for (let i = 0; i < count; i++) xs.push(lerp(-2.4, 2.4, r()) * W); xs.sort((a, c) => a - c); for (let i = 0; i < low; i++) xs.push(lerp(-2.5, 2.5, r()) * W);
         for (let i = 0; i < count; i++) ys.push(normal(r) * 0.7 * W); for (let i = 0; i < low; i++) ys.push(normal(r) * 0.8 * W);
         const all = count + low, cand = [];
         const H = xs.map((x, i) => { const dome = Math.pow(Math.max(1 - (x / (2.9 * W)) ** 2, 0), 0.45); return s.tall * lerp(1.5, 2.9, Math.pow(r(), 0.8)) * lerp(0.55, 1, dome) * (i < count ? 1 : lerp(0.4, 0.62, r())) * W; });
         for (let i = 0; i < count; i++) if (Math.abs(xs[i]) < 1.7 * W && H[i] > 1.5 * s.tall * W) cand.push(i);
-        const spore = new Set(); for (let k = 0; k < Math.min(Math.round(s.capsules), cand.length); k++) { let j; do { j = cand[Math.floor(r() * cand.length)]; } while (spore.has(j)); spore.add(j); }
+        // (shoots picked at random until as many differ as asked for: some tens of tries a shoot at the very most, all of them)
+        const spore = new Set(), tries = loopGuard('moss: picking the shoots that carry capsules', 64 * cand.length + 1024);
+        for (let k = 0; k < Math.min(Math.round(s.capsules), cand.length); k++) { let j; do { tries(); j = cand[Math.floor(r() * cand.length)]; } while (spore.has(j)); spore.add(j); }
         for (let i = 0; i < all; i++) {
           const R = hairRandom(r); R.lean = [R.lean[0] + xs[i] / W * 0.75, R.lean[1] + ys[i] / W * 0.2];          // the shoots at the rim lean outward
           const dry = lerp(s.dry[0], s.dry[1], r()), depth = i < count ? 0.25 * (1 - Math.min(1, Math.abs(xs[i]) / (2.4 * W))) : 0.7;
@@ -255,6 +262,7 @@ const moss = {
         const d = 0.60 * Math.sqrt(1 / ((s.shoots || 31250) / 31250)), nx = Math.round(T / d), ny = Math.round(T / (d * 0.866));
         const swell = waves(r, T, 2, 6), clumps = waves(r, T, 7, 12), yellow = waves(r, T, 4, 8);
         const capsules = s.capsules;
+        shootsFit(nx * ny);
         for (let ix = 0; ix < nx; ix++) for (let iy = 0; iy < ny; iy++) {
           const x = (((ix + 0.5 * (iy % 2)) * T / nx + normal(r) * 0.17) % T + T) % T, y = ((iy * T / ny + normal(r) * 0.17) % T + T) % T;
           const z0 = 0.9 * swell(x, y), H = (2.3 + 0.75 * clumps(x, y) + normal(r) * 0.22) * s.tall, R = hairRandom(r);
@@ -270,6 +278,9 @@ const moss = {
         const lump = waves(r, T, 9, 14);
         const surf = (x, y) => { let acc = 0; for (let i = 0; i < cxs.length; i++) { const dx = ((x - cxs[i] + T / 2) % T + T) % T - T / 2, dy = ((y - cys[i] + T / 2) % T + T) % T - T / 2, h = hgt[i] * Math.sqrt(Math.max(1 - (dx * dx + dy * dy) / (rad[i] * rad[i]), 0)); acc += Math.exp(Math.min(h * 3, 50)); } return Math.log(acc) / 3 + 0.22 * lump(x, y); };
         const step = 0.3, m = 1.0, X = [], Y = [], Z = []; let zmin = Infinity, zmax = -Infinity;
+        // (the surface's grid, a point every 3 mm across the tile, checked against the builder's limit before it is made)
+        const side = Math.floor((T + 2 * m) / step) + 2;
+        if (b.P.length / 3 + side * side > GEO_LIMITS.builder) overLimit(`moss: a cushion surface of ${side} x ${side} points, more than GEO_LIMITS.builder (${GEO_LIMITS.builder})`, 'A smaller patch (width).');
         for (let a = -m; a <= T + m + 1e-9; a += step) { const rx = [], ry = [], rz = []; for (let c = -m; c <= T + m + 1e-9; c += step) { const z = surf(a, c); rx.push(a); ry.push(c); rz.push(z); zmin = Math.min(zmin, z); zmax = Math.max(zmax, z); } X.push(rx); Y.push(ry); Z.push(rz); }
         const deep = z => 1 - sstep(zmin + 0.2, zmin + 1.3, z);
         surface(b, X, Y, Z.map(row => row.map(z => z - 0.06)), Z.map(row => row.map(z => mixc(CUSH.low, [0.02, 0.03, 0.012], deep(z)))), Z.map(row => row.map(z => 0.25 + 0.3 * (1 - deep(z)))));

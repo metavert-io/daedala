@@ -29,20 +29,31 @@ const fill = {
   writes: ['P', 'v', 'material'],
   example: "g.fill('column', { shape: 'cylinder', center: [0, 0, 0], radius: 1, height: 1.5, spacing: 0.05, material: 'sand' })",
   cook(ctx, _, s) {
-    const h = s.spacing, r = rng(s.seed), pts = [];
+    const h = s.spacing;
     let lo, hi;
     if (s.shape === 'box') { lo = s.center.map((c, i) => c - s.size[i] / 2); hi = s.center.map((c, i) => c + s.size[i] / 2); }
     else if (s.shape === 'sphere') { lo = s.center.map(c => c - s.radius); hi = s.center.map(c => c + s.radius); }
     else { lo = [s.center[0] - s.radius, s.center[1], s.center[2] - s.radius]; hi = [s.center[0] + s.radius, s.center[1] + s.height, s.center[2] + s.radius]; }
     const count = lo.map((l, i) => Math.max(0, Math.floor((hi[i] - l) / h + 1e-9)));
     if (count[0] * count[1] * count[2] > 20e6) ctx.fail('too_many_particles', `fill would make about ${(count[0] * count[1] * count[2] / 1e6).toFixed(1)} million particles.`, { hint: 'Increase spacing or shrink the shape.' });
-    for (let k = 0; k < count[2]; k++) for (let j = 0; j < count[1]; j++) for (let i = 0; i < count[0]; i++) {
-      const x = lo[0] + (i + 0.5) * h + (r() - 0.5) * s.jitter * h, y = lo[1] + (j + 0.5) * h + (r() - 0.5) * s.jitter * h, z = lo[2] + (k + 0.5) * h + (r() - 0.5) * s.jitter * h;
-      if (s.shape === 'sphere' && (x - s.center[0]) ** 2 + (y - s.center[1]) ** 2 + (z - s.center[2]) ** 2 > s.radius ** 2) continue;
-      if (s.shape === 'cylinder' && (x - s.center[0]) ** 2 + (z - s.center[2]) ** 2 > s.radius ** 2) continue;
-      pts.push(x, y, z);
-    }
-    const g = Geometry.fromPositions(new Float32Array(pts)), n = g.pointCount;
+    // (the lattice walked twice, with the same draws: counting the particles inside the shape, held to the node's limits
+    // with their v and material, then placing them)
+    const walk = at => {
+      const r = rng(s.seed);
+      let n = 0;
+      for (let k = 0; k < count[2]; k++) for (let j = 0; j < count[1]; j++) for (let i = 0; i < count[0]; i++) {
+        const x = lo[0] + (i + 0.5) * h + (r() - 0.5) * s.jitter * h, y = lo[1] + (j + 0.5) * h + (r() - 0.5) * s.jitter * h, z = lo[2] + (k + 0.5) * h + (r() - 0.5) * s.jitter * h;
+        if (s.shape === 'sphere' && (x - s.center[0]) ** 2 + (y - s.center[1]) ** 2 + (z - s.center[2]) ** 2 > s.radius ** 2) continue;
+        if (s.shape === 'cylinder' && (x - s.center[0]) ** 2 + (z - s.center[2]) ** 2 > s.radius ** 2) continue;
+        if (at) { at[n * 3] = x; at[n * 3 + 1] = y; at[n * 3 + 2] = z; }
+        n++;
+      }
+      return n;
+    };
+    const inside = s.shape === 'box' ? count[0] * count[1] * count[2] : walk(null);
+    plannedFits(ctx.limits, { points: inside, values: 7 * inside }, `fill (${inside} particles)`);
+    const pts = new Float32Array(inside * 3); walk(pts);
+    const g = Geometry.fromPositions(pts), n = g.pointCount;
     const v = new Float32Array(n * 3);
     for (let i = 0; i < n; i++) v.set(s.velocity, i * 3);
     g.points.set('v', 'f32', 3, v);

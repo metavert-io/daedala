@@ -106,12 +106,26 @@ const copytopoints = {
       const tv = targets.points.data(s.variant);
       pick = t => { const v = Math.round(tv[t]), g = pieces.get(v); if (!g) ctx.fail('setting_range', `Target ${t} asks for variant ${v}, which the shape does not have.`, { hint: `Variants in the shape: ${[...pieces.keys()].sort((a, b) => a - b).join(', ')}.` }); return g; };
     }
-    // (every copy, and the merge of them all, held to the node's limits before the first is made)
+    // (every copy, and the merge of them all, held to the node's limits before the first is made: each copy's attributes,
+    // field layers and frames, the characters of its str attributes, and the target's attributes carried to its points,
+    // a str one's characters as many times as the copy has points)
     {
-      const size = g => { let v = 0; for (const t of [g.points, g.verts, g.prims]) for (const a of t.map.values()) v += a.data.length; return v; };
-      const per = new Map(), sz = g => { let z = per.get(g); if (!z) per.set(g, z = { points: g.pointCount, prims: g.primCount, vertices: g.vertCount, values: size(g) }); return z; };
-      const plan = { points: 0, prims: 0, vertices: 0, values: 0 }, carried = carry.reduce((a, c) => a + c.size, 0);
-      for (let t = 0; t < tp; t++) { const z = sz(pick ? pick(t) : shape); plan.points += z.points; plan.prims += z.prims; plan.vertices += z.vertices; plan.values += z.values + z.points * (1 + carried) + z.prims; }
+      const strChars = a => { let c = 0; if (a.type === 'str') for (const x of a.data) c += typeof x === 'string' ? x.length : 0; return c; };
+      const size = g => {
+        let values = 0, chars = 0;
+        for (const t of [g.points, g.verts, g.prims]) for (const a of t.map.values()) { values += a.data.length; chars += strChars(a); }
+        for (const f of g.fields.values()) for (const d of f.layers.values()) values += d.length;
+        if (g.frames) { values += g.frames.times?.length ?? 0; for (const a of g.frames.attribs?.values() ?? []) values += a.data.length; }
+        return { values, chars };
+      };
+      const per = new Map(), sz = g => { let z = per.get(g); if (!z) per.set(g, z = { points: g.pointCount, prims: g.primCount, vertices: g.vertCount, ...size(g) }); return z; };
+      const plan = { points: 0, prims: 0, vertices: 0, values: 0, chars: 0 }, carried = carry.reduce((a, c) => a + c.size, 0), strs = carry.filter(a => a.type === 'str');
+      for (let t = 0; t < tp; t++) {
+        const z = sz(pick ? pick(t) : shape);
+        plan.points += z.points; plan.prims += z.prims; plan.vertices += z.vertices; plan.values += z.values + z.points * (1 + carried) + z.prims;
+        plan.chars += z.chars;
+        for (const a of strs) for (let c = 0; c < a.size; c++) { const x = a.data[t * a.size + c]; plan.chars += z.points * (typeof x === 'string' ? x.length : 0); }
+      }
       plannedFits(ctx.limits, plan, `copytopoints (${tp} copies)`);
     }
     const copies = [];

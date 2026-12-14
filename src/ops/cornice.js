@@ -205,6 +205,14 @@ const cornice = {
       for (let p = 0; p < curves.primCount; p++) { const a = curves.primStart[p], b = curves.primStart[p + 1]; const l = []; for (let v = a; v < b; v++) { const q = curves.vertPoint[v] * 3; l.push([P[q], P[q + 1], P[q + 2]]); } if (l.length > 1) lines.push(l); }
     } else lines = findCrests(h, nx, nz, dx, ox, oz, s.toward, { minSlope: s.minSlope, minLength: s.minLength, lee: s.lee });
     const a = s.toward * Math.PI / 180, wx = Math.cos(a), wz = Math.sin(a);
+    const sec = { cell: s.cell, u0: -6, u1: Math.max(10, s.overhang * 2.6), v0: -Math.max(12, s.overhang * 3), v1: Math.max(7, s.overhang * 1.4), base: 0.4, storms: s.layers, reach: 0.6 + 0.7 * s.overhang, nose: 0.3 + 0.3 * s.overhang, thick: 0, extend: 0, creep: 0 };
+    // (held to the node's limits before any is made: the sections grown at the stations, each kept until the crests are
+    // meshed, and the arrays one is grown in; and each crest's volume)
+    const lens = lines.map(l => { let len = 0; for (let t = 1; t < l.length; t++) len += Math.hypot(l[t][0] - l[t - 1][0], l[t][2] - l[t - 1][2]); return len; });
+    const secCells = Math.round((sec.u1 - sec.u0) / s.cell) * Math.round((sec.v1 - sec.v0) / s.cell), nStations = lens.reduce((t, len) => t + Math.max(2, Math.round(len / s.spacing) + 1), 0);
+    const volume = len => [Math.max(2, Math.ceil((len + 2) / s.voxel) + 1), Math.ceil((sec.u1 - sec.u0) / s.voxel) + 1, Math.ceil((sec.v1 - sec.v0) / s.voxel) + 1];
+    if (lines.length) plannedFits(ctx.limits, { values: (2 * nStations + 6) * secCells }, `cornice (${nStations} sections of ${secCells} cells)`);
+    lens.forEach((len, ci) => { const [NS, NU, NV] = volume(len); plannedFits(ctx.limits, { values: NS * NU * NV }, `cornice (crest ${ci}: ${NS} x ${NV} x ${NU} voxels)`); });
     // stations along each crest, every `spacing` m, with the crest's frame
     const crests = lines.map(l => {
       const cum = [0]; for (let t = 1; t < l.length; t++) cum.push(cum[t - 1] + Math.hypot(l[t][0] - l[t - 1][0], l[t][2] - l[t - 1][2]));
@@ -228,7 +236,6 @@ const cornice = {
       st.supply = supply ? sum : 1;
     }
     let maxSupply = 0; for (const cr of crests) for (const st of cr.stations) maxSupply = Math.max(maxSupply, st.supply);
-    const sec = { cell: s.cell, u0: -6, u1: Math.max(10, s.overhang * 2.6), v0: -Math.max(12, s.overhang * 3), v1: Math.max(7, s.overhang * 1.4), base: 0.4, storms: s.layers, reach: 0.6 + 0.7 * s.overhang, nose: 0.3 + 0.3 * s.overhang, thick: 0, extend: 0, creep: 0 };
     // the reach past the crest: the furthest snow at about the crest's level (not what lies far down the lee)
     const overhangOf = g2 => { let m = 0; for (let r = 0; r < g2.NV; r++) { if (sec.v0 + (r + 0.5) * s.cell < -1.5) continue; for (let u = 0; u < g2.NU; u++) if (g2.occ[r * g2.NU + u] >= 0) m = Math.max(m, sec.u0 + (u + 1) * s.cell); } return m; };
     // per storm: out by extend, up by thick (a lip about 0.55 of its reach thick at the root), sag by the temperature
@@ -257,9 +264,8 @@ const cornice = {
     const Pall = [], Tall = [], strata = [], crackA = [], growA = [], rootA = [];
     let base = 0;
     for (const [ci, cr] of crests.entries()) {
-      const S0 = -1, S1 = cr.len + 1, NS = Math.max(2, Math.ceil((S1 - S0) / V) + 1), NU = Math.ceil((sec.u1 - sec.u0) / V) + 1, NV = Math.ceil((sec.v1 - sec.v0) / V) + 1;
-      // (the crest's volume, voxel by voxel, held to the node's limits before it is made)
-      plannedFits(ctx.limits, { values: NS * NU * NV }, `cornice (crest ${ci}: ${NS} x ${NV} x ${NU} voxels)`);
+      // (the crest's volume, voxel by voxel: held to the node's limits above, before anything was grown)
+      const S0 = -1, [NS, NU, NV] = volume(cr.len);
       const fld = new Field({ kind: 'volume', dims: [NS, NV, NU], origin: [S0 - V / 2, sec.v0 - V / 2, sec.u0 - V / 2], dx: V });
       const d = fld.addLayer('sdf', 1);
       const slotU = new Float32Array(NS), slotW = new Float32Array(NS);

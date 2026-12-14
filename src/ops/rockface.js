@@ -19,6 +19,7 @@
 import { Geometry } from '../geo/geometry.js';
 import { pickField } from './code.js';
 import { fbm3 } from '../rand.js';
+import { plannedFits } from '../geo/limits.js';
 import * as SH from './shapes.js';
 
 const RAD = Math.PI / 180;
@@ -119,6 +120,8 @@ const rockface = {
     const [[bx0, by0, bz0], [bx1, by1, bz1]] = s.box, dx = s.dx;
     const nx = Math.round((bx1 - bx0) / dx) + 1, ny = Math.round((by1 - by0) / dx) + 1, nz = Math.round((bz1 - bz0) / dx) + 1, NC = nx * ny * nz;
     if (NC > 6e7) ctx.fail('too_big', `The box is ${NC} cells.`, { hint: 'Raise dx or shrink the box.' });
+    // (the box's distance field and its columns' ground, slope and weight: held to the node's limits before they are made)
+    plannedFits(ctx.limits, { values: NC + 3 * nx * nz }, `rockface (${nx} x ${ny} x ${nz} cells)`);
     const H = f.layer('height'), [fnx, fnz] = f.dims, fdx = f.dx, fox = f.origin[0], foz = f.origin[2];
     // (the ground by Catmull-Rom between its samples, as a page draws it: bilinear leaves creases along the grid's cells that
     // the face mesh would show as gridded patches)

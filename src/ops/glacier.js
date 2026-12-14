@@ -11,6 +11,12 @@ import * as SH from './shapes.js';
 
 // the most bed updates erode makes in one run (each a solve of the ice): deep time at its default step is a few hundred
 const ERODE_MAX_UPDATES = 10000;
+// the most time steps one glacier cook takes in all (its runs, and with erode every update's relax): the years it may run
+// at the step dtMax and cfl allow are checked before the first, and every step counts against it (a courant shrinks them
+// further). The real runs take some tens of thousands.
+const GLACIER_MAX_STEPS = 1 << 22;
+// fallen blocks per serac block, at most (each is a block of its own, made where it lies)
+const SERACS_MAX_RUBBLE = 64;
 
 export const CREVASSE_KINDS = ['transverse', 'marginal', 'splaying', 'icefall', 'bergschrund'];
 
@@ -47,7 +53,7 @@ const glacier = {
     A: { type: 'number', default: 2.4e-24, min: 0, doc: 'Glen\'s rate factor (Pa^-3 s^-1); 2.4e-24 is temperate ice (Cuffey and Paterson 2010).' },
     n: { type: 'number', default: 3, min: 1, max: 5, doc: 'Glen\'s exponent.' },
     slide: { type: 'number', default: 5.7e-20, min: 0, doc: 'Sliding factor f_s (Pa^-3 m^2 s^-1) in u_b = f_s tau_b^3 / H (Oerlemans 1997); 0: frozen to its bed.' },
-    years: { type: 'number', max: 1e7, default: 1500, min: 0, doc: 'Longest time to run (yr); it stops sooner once steady.' },
+    years: { type: 'number', max: 1e7, default: 1500, min: 0, doc: 'Longest time to run (yr); it stops sooner once steady. At most 4,194,304 time steps in all (dtMax, and cfl cells at maxSpeed, set the step), checked before the first.' },
     steady: { type: 'number', default: 2e-4, min: 0, doc: 'Steady when the volume changes by less than this share of the yearly accumulation a year (0: run all the years).' },
     minYears: { type: 'number', default: 150, min: 0, doc: 'Run at least this long.' },
     start: { type: 'enum', values: ['zero', 'layer'], default: 'zero', doc: "Start from no ice, or from the input's ice layer." },
@@ -58,7 +64,7 @@ const glacier = {
     smooth: { type: 'number', default: 40, min: 0, doc: 'Strain rates are taken from the velocity smoothed over this many metres (longitudinal stresses couple the ice over a few thicknesses).' },
     crevasses: { type: 'object', check: SH.shaped(SH.obj({ off: SH.bool, threshold: SH.num(0, 1e12), maxWidth: SH.num(0, 1e4), minWidth: SH.num(0, 1e4), minSpacing: SH.num(0.5, 1e6), maxSpacing: SH.num(0.5, 1e6), spacing: SH.either(SH.oneOf(0), SH.num(0.5, 1e6)), minLength: SH.num(0, 1e7), maxLength: SH.num(0, 1e7), minIce: SH.num(0, 1e5), icefallSlope: SH.num(0, 90), marginBand: SH.num(0, 1e6), seed: SH.num(), step: SH.either(SH.oneOf(0), SH.num(0.05, 1e4)) })), default: {}, doc: 'Crevasse lines: { threshold (Pa, 120e3), maxWidth (m, 4), minWidth (m, 0.25: the narrowest a gap opens away from its tips, which taper to nothing), minSpacing (m, 14), maxSpacing (60), spacing (fixed, 0: 1.6 x depth), minLength (12), maxLength (400), minIce (m, 8), icefallSlope (deg, 22), marginBand (m, 70), seed }. { off: true } for none.' },
     schrund: { type: 'object', check: SH.shaped(SH.obj({ off: SH.bool, thickness: SH.num(0, 1e5), steep: SH.num(0, 90), width: SH.num(0, 1e4), depth: SH.num(0, 1e5), lip: SH.num(0, 1e4), minLength: SH.num(0, 1e7), plugEvery: SH.num(1, 1e7), seed: SH.num() })), default: {}, doc: 'The bergschrund: { thickness (m of ice where it lies, 25), steep (deg: the bed above it, 30), width (m, 4), depth (m, 30), lip (m the upper lip stands higher, 4), minLength (60), plugEvery (m, 140) }. { off: true } for none.' },
-    erode: { type: 'object', check: SH.shaped(SH.obj({ years: SH.num(0, 1e12), every: SH.num(0, 1e12), Kg: SH.num(0, 1e3), l: SH.num(0, 10), talus: SH.num(0, 90), relax: SH.num(0, 1e9) })), default: {}, doc: 'Carve the bed over deep time: { years, every (yr between updates of the ice, 2000), Kg (1e-4), l (1), talus (deg, 45), relax (yr of ice flow after each update, 40) }: erosion Kg |u_b|^l by sliding. {} is off.' },
+    erode: { type: 'object', check: SH.shaped(SH.obj({ years: SH.num(0, 1e12), every: SH.num(0, 1e12), Kg: SH.num(0, 1e3), l: SH.num(0, 10), talus: SH.num(0, 90), relax: SH.num(0, 1e7) })), default: {}, doc: 'Carve the bed over deep time: { years, every (yr between updates of the ice, 2000), Kg (1e-4), l (1), talus (deg, 45), relax (yr of ice flow after each update, 40) }: erosion Kg |u_b|^l by sliding. {} is off. At most 10,000 updates, and 4,194,304 time steps in all (as every run).' },
   },
   reads: ['field: height (the bed), ice? (start), balanceLayer?'],
   writes: ['field: ice (m), surface (m), bed (m), ux, uz (surface velocity, m/yr), speed, slide (sliding speed, m/yr), balance (m/yr), e1, e2 (principal surface strain rates, 1/yr), eAngle (rad, e1\'s axis from +x toward +z), sigma1 (kPa, tensile deviatoric stress), nye (m, crevasse depth), crevasse (0..1: 1 inside a crevasse\'s gap), erosion (m, with erode: the net lowering, after the talus); height becomes the bed carved (with erode) and stays the bed otherwise',
@@ -88,19 +94,27 @@ const glacier = {
       for (const k of ['years', 'every', 'relax', 'Kg', 'l', 'talus']) if (typeof E[k] !== 'number' || !Number.isFinite(E[k])) ctx.fail('setting_type', `erode.${k} must be a finite number, got ${JSON.stringify(E[k])}.`);
       if (!(E.every > 0) || E.relax < 0) ctx.fail('setting_range', `erode needs every > 0 and relax >= 0 (years), got every ${E.every}, relax ${E.relax}.`);
       if (E.years / E.every > ERODE_MAX_UPDATES) ctx.fail('setting_range', `erode: ${E.years} years in steps of ${E.every} is ${Math.ceil(E.years / E.every)} updates of the ice, more than ${ERODE_MAX_UPDATES}.`, { hint: 'A larger every (years between updates).' });
+    }
+    // the time steps: the years its runs may take (each update's relax as well, with erode) at the longest step the settings
+    // allow (dtMax, and cfl cells at maxSpeed), before the first; then every step taken (a courant shrinks them further)
+    // against GLACIER_MAX_STEPS
+    const dtMost = Math.min(s.dtMax, s.cfl * dx / s.maxSpeed), most = E ? 2 * s.years + Math.ceil(E.years / E.every) * E.relax : s.years;
+    if (!(most / dtMost <= GLACIER_MAX_STEPS)) ctx.fail('setting_range', `glacier: ${most} years at steps of at most ${+dtMost.toPrecision(4)} yr is ${Math.ceil(most / dtMost)} time steps, more than ${GLACIER_MAX_STEPS}.`, { hint: 'Fewer years (it stops sooner once steady), a longer dtMax, a larger cfl, a lower maxSpeed or a coarser field.' });
+    const onStep = loopGuard('glacier: time steps', GLACIER_MAX_STEPS);
+    if (E) {
       const bed0 = Float64Array.from(G.bed);
-      G.run(s.years, { tol: s.steady, minYears: s.minYears });
+      G.run(s.years, { tol: s.steady, minYears: s.minYears, onStep });
       for (let t = 0; t < E.years; t += E.every) {
         erodeBed(G, G.velocity(), { Kg: E.Kg, l: E.l, dt: Math.min(E.every, E.years - t), talus: E.talus });
         // (a fresh solver on the new bed, carrying the ice over)
         const budget = G.budget; G = make(G.bed, G.H); Object.assign(G.budget, { ...budget, volume0: budget.volume0 });
-        G.run(E.relax, {});
+        G.run(E.relax, { onStep });
       }
-      G.run(s.years, { tol: s.steady, minYears: Math.min(s.minYears, 50) });
+      G.run(s.years, { tol: s.steady, minYears: Math.min(s.minYears, 50), onStep });
       // (the net lowering: what sliding took, less what slid back in from the walls at the talus angle)
       erosion = Float64Array.from(bed0, (b, c) => b - G.bed[c]);
     }
-    const runInfo = E ? { years: G.budget.years, steady: 0 } : G.run(s.years, { tol: s.steady, minYears: s.minYears });
+    const runInfo = E ? { years: G.budget.years, steady: 0 } : G.run(s.years, { tol: s.steady, minYears: s.minYears, onStep });
     const vel = G.velocity(); G.vel = vel;
     const F = strainField({ nx, nz, dx, H: G.H, ux: vel.ux, uz: vel.uz, A: s.A, n: s.n, smooth: s.smooth });
     const origin = [f.origin[0], f.origin[2]];
@@ -313,7 +327,7 @@ const seracs = {
     split: { type: 'number', default: 0.4, min: 0, max: 1, doc: 'Share of big blocks (wider than 12 m) split by a fresh crack into two leaning pieces.' },
     cuts: { type: 'int', default: 4, min: 0, max: 8, doc: 'Most fresh fracture cuts across a block\'s corners and top edges.' },
     holes: { type: 'number', default: 0.05, min: 0, max: 1, doc: 'Share of sites where the blocks have fallen in: a pit with fallen blocks in it.' },
-    rubble: { type: 'number', default: 0.5, min: 0, doc: 'Fallen blocks per block, lying in the gaps.' },
+    rubble: { type: 'number', default: 0.5, min: 0, max: SERACS_MAX_RUBBLE, doc: `Fallen blocks per block, lying in the gaps (at most ${SERACS_MAX_RUBBLE}).` },
     cap: { type: 'number', default: 1.2, min: 0, doc: 'Snow cap thickness on the tops (m): rounded, overhanging the walls a little; 0 for none.' },
     corridor: { type: 'array', check: SH.shaped(SH.listOf(SH.obj({ points: SH.listOf(SH.vec(2), 4096, 1), width: SH.num(0, 1e6) }, { required: ['points'] }), 64)), default: [], doc: 'Lanes kept free of blocks, every point of them: [{ points: [[x, z], ...], width (m) }] (a route through the icefall).' },
     region: { type: 'array', check: SH.shaped(SH.listOf(SH.listOf(SH.vec(2), 2, 2), 64)), default: [], doc: 'Only within these rectangles [[x0, z0], [x1, z1]] (one icefall of several glaciers); [] everywhere.' },

@@ -4,6 +4,19 @@ import { Geometry } from '../geo/geometry.js';
 import { fail } from '../errors.js';
 import { trapGpuErrors } from '../host/gpu.js';
 import { SPECIES } from '../solvers/boids-species.js';
+import { plannedFits } from '../geo/limits.js';
+
+/** A column's empty levels: the agents' places along its axis (al, sorted) between lo and hi (its 5th and 95th
+ *  percentiles) counted in 1 m slices, and the slices holding under a fifth of the mean. The slices are as many as the
+ *  column is metres tall, so they are held to the node's limits (a flock spread over a great height) before they are made. */
+export function columnGaps(al, lo, hi, limits) {
+  const nb = Math.max(1, Math.round(hi - lo));
+  plannedFits(limits, { values: nb }, `boids (a column ${nb} m tall, in 1 m slices)`);
+  const bins = new Uint32Array(nb);
+  for (const a of al) if (a >= lo && a <= hi) bins[Math.min(nb - 1, Math.floor((a - lo) / (hi - lo || 1) * nb))]++;
+  const meanBin = bins.reduce((t, b) => t + b, 0) / nb;
+  return bins.filter(b => b < meanBin * 0.2).length;
+}
 
 const VEC3 = ['goal', 'vortex', 'vortexAxis', 'vortexLean'];
 const checkSpecies = (v, key, op, node) => {
@@ -118,9 +131,7 @@ const boids = {
         // the axis at each level), the empty levels in it (1 m slices holding under a fifth of the mean: a column broken
         // into balls has them), and how far its top quarter is carried off its bottom quarter (the lean)
         const al = ids.map(i => [0, 1, 2].reduce((t, c) => t + (P[i * 3 + c] - Q.vortex[c]) * ax[c], 0)).sort((a, b) => a - b);
-        const lo = al[Math.floor(al.length * 0.05)] ?? 0, hi = al[Math.floor(al.length * 0.95)] ?? 0, nb = Math.max(1, Math.round(hi - lo)), bins = new Array(nb).fill(0);
-        for (const a of al) if (a >= lo && a <= hi) bins[Math.min(nb - 1, Math.floor((a - lo) / (hi - lo || 1) * nb))]++;
-        const meanBin = bins.reduce((t, b) => t + b, 0) / nb, gaps = bins.filter(b => b < meanBin * 0.2).length;
+        const lo = al[Math.floor(al.length * 0.05)] ?? 0, hi = al[Math.floor(al.length * 0.95)] ?? 0, gaps = columnGaps(al, lo, hi, ctx.limits);
         const quarter = (from, to) => { const c = [0, 0, 0]; let n = 0; for (const i of ids) { const a = [0, 1, 2].reduce((t, k) => t + (P[i * 3 + k] - Q.vortex[k]) * ax[k], 0); if (a >= from && a <= to) { for (let k = 0; k < 3; k++) c[k] += P[i * 3 + k]; n++; } } return c.map(v => v / (n || 1)); };
         const span = hi - lo, bot = quarter(lo, lo + span / 4), top = quarter(hi - span / 4, hi), d = top.map((v, c) => v - bot[c]), dl = d[0] * ax[0] + d[1] * ax[1] + d[2] * ax[2];
         let wsum = 0; const cAt = a => { const t = Math.min(1, Math.max(0, (a - lo) / (span || 1))); return bot.map((v, c) => v + (top[c] - v) * t - ax[c] * 0); };

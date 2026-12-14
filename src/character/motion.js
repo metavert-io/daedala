@@ -356,8 +356,11 @@ export function createPerformer(rig, { actor = 'actor', actions, ground = () => 
           const g = gripFor('L', o, { at: 0 });
           const mouth = frame.mouth;
           if (u < 0.22 && frame.foodPose) {
-            if (!holds.has(food)) placedAt.set(food, frame.foodPose);
-            const tgt = pmul(frame.foodPose, pinv(g.offset));
+            // (the hot dog where the fork really has it: the fork in the right hand as it is, not as it was asked to be)
+            const forkNow = hold ? objNow(T.prop) : null;
+            const foodAt = forkNow ? pmul(forkNow, { pos: [0, (objects[T.prop]?.length ?? 0.9) / 2 - 0.07, 0], rot: [0, 0, 0, 1] }) : frame.foodPose;
+            if (!holds.has(food)) placedAt.set(food, foodAt);
+            const tgt = pmul(foodAt, pinv(g.offset));
             out.L = { ...lerpPose(seg.handStart?.L ?? frame.restHand.L, tgt, ease(u, 0, 0.16)), w: 1, grip: g.fingers, gripW: ease(u, 0.12, 0.18), grasp: u >= 0.18 ? [food] : null };
           } else if (mouth) {
             // four bites: the hand up to the mouth and back down to the lap between them, the last bite finishing it

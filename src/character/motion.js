@@ -230,7 +230,8 @@ export function createPerformer(rig, { actor = 'actor', actions, ground = () => 
         const hold = holds.get(id);
         const fromBundle = hold && T.hand !== 'both' && hold.hand !== T.hand;
         hs.forEach((hh, k) => {
-          const at = T.hand === 'both' ? (k ? 1 : -1) * (o.length ?? 0.4) * 0.28 : (o.length ?? 0.3) * 0.32;
+          // (a stick is set in by its top end, held a hand's width from it: the top leans in to the middle, nearest)
+          const at = T.hand === 'both' ? (k ? 1 : -1) * (o.length ?? 0.4) * 0.28 : (o.length ?? 0.3) * 0.5 - 0.045;
           const designed = gripFor(hh, o, { at });
           const off = hold && hold.hand === hh ? hold.offset : designed.offset;
           const tgt = pmul(fin, pinv(off));

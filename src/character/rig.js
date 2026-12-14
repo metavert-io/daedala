@@ -70,6 +70,9 @@ const DEG = Math.PI / 180;
 
 export function createRig(fitted, { roles = null, limits = LIMITS, forward = [0, 0, 1], up = [0, 1, 0] } = {}) {
   const src = fitted.bones;
+  // parents before their children (what fitSkeleton gives): forward kinematics and the IK's walks down the children
+  // rely on it, and a bone that is its own ancestor would never end them
+  src.forEach((b, i) => { if (!Number.isInteger(b.parent) || b.parent < -1 || b.parent >= i) throw new Error(`createRig: bone ${i} (${b.name}) has parent ${b.parent}: a bone's parent comes before it (-1: none)`); });
   const bones = src.map((b, i) => {
     const y = normalize(sub(b.tail, b.head));
     let x = reject(b.normal ?? [1, 0, 0], y);

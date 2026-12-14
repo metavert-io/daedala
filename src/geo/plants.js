@@ -1016,11 +1016,18 @@ export function ocotilloSpray(geo, rnd, cw, ch, v, rich = 0) {
   }
 }
 const TAU0 = 2 * PI;
+// A desert spray is drawn at its real size, so a bigger cell grows a longer one (palo verde's twigs branch four deep, each
+// level's count growing with its length): built in a cell of at most DESERT_SPRAY_CELL cm a side and `rich` within
+// +-DESERT_SPRAY_RICH, the work stays bounded whatever the cell; in a bigger cell the spray stands at its foot with room
+// round it.
+export const DESERT_SPRAY_CELL = 40, DESERT_SPRAY_RICH = 8;
 /** Fit a desert spray into its cell: shifted across so its reach is centred, scaled about the stem's foot if it overflows. */
 function fitCell(build) {
   return (geo, rnd, cw, ch, v, rich) => {
-    const from = geo.co.length;
-    build(geo, rnd, cw, ch, v, rich);
+    const from = geo.co.length, bw = Math.min(cw, DESERT_SPRAY_CELL), bh = Math.min(ch, DESERT_SPRAY_CELL);
+    build(geo, rnd, bw, bh, v, Math.max(-DESERT_SPRAY_RICH, Math.min(DESERT_SPRAY_RICH, rich)));
+    // (built in a smaller cell: its foot moved up to where this cell's stem starts)
+    if (bh < ch) for (let i = from + 1; i < geo.co.length; i += 3) geo.co[i] += stemAt(ch) - stemAt(bh);
     const box = cellBox(cw, ch, 0.1), [lo, hi] = geo.bounds(from), y0 = stemAt(ch);
     const shift = -(lo[0] + hi[0]) / 2 * 0.6, k = Math.min(1, (box[1] - box[0]) / Math.max(1e-6, hi[0] - lo[0]), (box[3] - y0) / Math.max(1e-6, hi[1] - y0));
     for (let i = from; i < geo.co.length; i += 3) { geo.co[i] = (geo.co[i] + shift) * k; geo.co[i + 1] = y0 + (geo.co[i + 1] - y0) * k; geo.co[i + 2] *= k; }

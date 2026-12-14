@@ -217,7 +217,7 @@ export interface CacheSettings {
 
 /** Settings of the `campfire` op (simulate): A campfire built piece by piece: tinder, kindling, sticks, splits and logs laid by hand over time, lit by a match, burning through the fuel, air and heat cycle. Each piece is cut into segments that heat by radiation (view factors between pieces, the flames, the ember bed) and convection, dry, char inward at the rate burning wood does, give off gas that flames when there is enough of it and a pilot, glow where their char meets air, break where they have burned through and settle; the draft through the structure limits what burns inside; the bed of coals and ash builds up beneath. Outputs the live wood at a time as points; detail.campfire has the heat release, flame height (Heskestad), the plume, smoke, sparks, light and the bookkeeping. */
 export interface CampfireSettings {
-  /** The pieces in the order they are laid: { id, type: tinder | kindling | stick | split | log, length (m), diameter (m; a split's log), tPlace (s), pose: { pos: [x, y, z] (its middle), quat: [x, y, z, w] (its long axis is local +Y; a split's bark faces local +Z) }, moisture? }. Default: []. */
+  /** The pieces in the order they are laid: { id, type: tinder | kindling | stick | split | log, length (m), diameter (m; a split's log), tPlace (s), pose: { pos: [x, y, z] (its middle), quat: [x, y, z, w] (its long axis is local +Y; a split's bark faces local +Z) }, moisture? }. At most 256 pieces, each at most 5 m long and 1 m across (CAMPFIRE_LIMITS). Default: []. */
   fuel?: readonly unknown[];
   /** The match: { t (s), point: [x, y, z] }, held to the piece nearest the point for burn (9) seconds; empty: no match. Default: {}. */
   ignition?: SettingsObject;
@@ -647,7 +647,7 @@ export interface DesertscatterSettings {
   species?: readonly string[];
   /** A multiplier on every species' density (each species has its number: plants per square metre where its habitat is perfect, times the area, times its mean habitat there). Default: 1. */
   density?: number;
-  /** Multipliers per species, e.g. { creosote: 0.5, chainfruit: 0.2 }. Default: {}. */
+  /** Multipliers per species, e.g. { creosote: 0.5, chainfruit: 0.2 } (each 0 to 10). Default: {}. */
   densities?: SettingsObject;
   /** Plants of one species stand at least this x the sum of their root radii apart (1: roots just touching). Default: 0.85. */
   competition?: number;
@@ -659,7 +659,7 @@ export interface DesertscatterSettings {
   variants?: SettingsObject;
   /** Default: 1. */
   seed?: number;
-  /** Only within [x0, z0, x1, z1] (default: the whole field). Default: []. */
+  /** Only within [x0, z0, x1, z1] (default: the whole field; clipped to it). Default: []. */
   area?: readonly unknown[];
 }
 
@@ -2673,7 +2673,7 @@ export interface TwigSettings {
   variant?: number;
   /** The prim attribute cell for bake's atlas mode (-1: the variant). Default: -1. */
   cell?: number;
-  /** Cell width and height in metres (default: the preset's: maple 0.30, pine 0.16, bamboo 0.24, azalea 0.09, fern 0.14 x 0.56, cedar 0.60, maple_leaf 0.07, petal 0.02, fern_pinna 0.072 x 0.036). Default: []. */
+  /** Cell width and height in metres, at most 2 (default: the preset's: maple 0.30, pine 0.16, bamboo 0.24, azalea 0.09, fern 0.14 x 0.56, cedar 0.60, maple_leaf 0.07, petal 0.02, fern_pinna 0.072 x 0.036, the desert sprays 0.20; a desert spray in a cell over 0.40 keeps its 0.40 length). Default: []. */
   size?: readonly number[];
   /** Default: 0. */
   seed?: number;

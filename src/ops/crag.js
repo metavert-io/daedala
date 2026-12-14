@@ -12,7 +12,7 @@
 // same field elsewhere: cragField), the drips (icicle sites under roofs and ice lips: [x, y, z, rate]) and counts.
 import { Geometry } from '../geo/geometry.js';
 import { cragField, volumeSampler, gridSampler2, CRAG_DEFAULTS } from '../solvers/crag.js';
-import { loopGuard } from '../geo/limits.js';
+import { GEO_LIMITS, loopGuard, overLimit, plannedFits } from '../geo/limits.js';
 import { fail } from '../errors.js';
 import * as SH from './shapes.js';
 
@@ -29,6 +29,9 @@ function checkLods(v, key, op, node) {
 }
 
 const smooth = (a, b, x) => { const t = Math.max(0, Math.min(1, (x - a) / (b - a))); return t * t * (3 - 2 * t); };
+// the most chunks a level may find near the path, each held in a map until it is meshed (some 150 bytes a chunk): many
+// times what any route's levels need (a reach of kilometres at a fine cell asks for billions)
+const CRAG_MAX_CHUNKS = 1 << 20;
 
 const crag = {
   name: 'crag', version: 1, category: 'make',
@@ -88,6 +91,12 @@ const crag = {
     const corners = [[0, 0, 0], [1, 0, 0], [0, 1, 0], [1, 1, 0], [0, 0, 1], [1, 0, 1], [0, 1, 1], [1, 1, 1]];
     const edges = [[0, 1], [2, 3], [4, 5], [6, 7], [0, 2], [1, 3], [4, 6], [5, 7], [0, 4], [1, 5], [2, 6], [3, 7]];
     const margin = s.relief + s.swell + Math.max(s.missingDepth[1], s.crackDepth[1]) + (s.ice?.max ?? 0.4) * 1.7 + 0.3;
+    // (the mesh, counted as it is made: the triangles kept and the points they use are what the output holds (14 numbers a
+    // point, 3 a triangle), held to the node's limits as each triangle is kept; every point made, used or not, is held in
+    // plain arrays until the end, to the builder's limit)
+    const lim = ctx.limits ?? GEO_LIMITS, seen = [];
+    let kept = 0, np1 = 0;
+    const use = v => { if (!seen[v]) { seen[v] = 1; np1++; } };
     for (let L = 0; L < s.lods.length; L++) {
       const { dx, reach } = s.lods[L], size = C * dx, keys = new Map(), guard = loopGuard(`crag: chunks of level ${L} along the path`);
       // (chunks within reach of the path, and the base surface near them)
@@ -100,6 +109,7 @@ const crag = {
             const k = `${cx},${cy},${cz}`; if (keys.has(k)) continue;
             const mx = (cx + 0.5) * size, my = (cy + 0.5) * size, mz = (cz + 0.5) * size;
             if (Math.hypot(mx - p[0], my - p[1], mz - p[2]) > reach + size * 0.9) continue;
+            if (keys.size >= CRAG_MAX_CHUNKS) overLimit(`crag: level ${L} (cells of ${dx} m out to ${reach} m) finds more than ${CRAG_MAX_CHUNKS} chunks of ${C} cells a side near the path`, 'A coarser dx, a smaller reach, or a larger chunk.');
             keys.set(k, [cx, cy, cz]);
           }
         }
@@ -134,7 +144,8 @@ const crag = {
           const gy = ((c8[2] - c8[0]) * (1 - fx) + (c8[3] - c8[1]) * fx) * (1 - fz) + ((c8[6] - c8[4]) * (1 - fx) + (c8[7] - c8[5]) * fx) * fz;
           const gz = ((c8[4] - c8[0]) * (1 - fx) + (c8[5] - c8[1]) * fx) * (1 - fy) + ((c8[6] - c8[2]) * (1 - fx) + (c8[7] - c8[3]) * fx) * fy;
           const gl = Math.hypot(gx, gy, gz) || 1;
-          const v = P.length / 3; P.push(x, y, z); N.push(gx / gl, gy / gl, gz / gl);
+          if (P.length >= 3 * GEO_LIMITS.builder) overLimit(`crag: more than GEO_LIMITS.builder (${GEO_LIMITS.builder}) points made by level ${L}`, 'A coarser dx, a smaller reach or band, or a mask.');
+          const v = P.length / 3; P.push(x, y, z); N.push(gx / gl, gy / gl, gz / gl); seen.push(0);
           const q = F.sample(x, y, z);
           A.ice.push(q.ice); A.wet.push(q.wet); A.crack.push(q.crack); A.recess.push(q.recess); A.proud.push(q.proud); A.block.push(q.block); A.gone.push(q.gone);
           vid[key] = v; return v;
@@ -144,6 +155,8 @@ const crag = {
           const near = F.pathAt(x, y, z, reach + 1);
           if (!(near.d < reach)) return;
           if (mask && !(maskSpec.raw(x, z) > s.maskAbove)) return;
+          use(a); use(b); use(c); kept++;
+          if (np1 > lim.points || kept > lim.prims || 3 * kept > lim.vertices || 14 * np1 + 3 * kept > lim.values) plannedFits(lim, { points: np1, prims: kept, vertices: 3 * kept, values: 14 * np1 + 3 * kept }, `crag (${kept} triangles by level ${L})`);
           T.push(a, b, c); primLod.push(L); primS.push(near.s); primSide.push(near.d);
         };
         const quad = (a, b, c, e, flip) => { if (flip) { tri(a, c, b); tri(a, e, c); } else { tri(a, b, c); tri(a, c, e); } };

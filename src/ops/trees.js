@@ -1,6 +1,7 @@
 // Trees: growth by space colonisation, and the skeleton that turns a grown graph into sized branch curves.
 import { Geometry } from '../geo/geometry.js';
 import { codeHelpers } from './code.js';
+import { GEO_LIMITS, overLimit, plannedFits } from '../geo/limits.js';
 
 // A hash grid of points for "nearest within a radius" queries.
 class PointGrid {
@@ -112,6 +113,15 @@ const colonize = {
       return true;
     };
     let iter = 0, grewLast = 0;
+    // (the graph grows in plain arrays, each growing node adding at most one an iteration: every new node is held to the
+    // node's limits (its P, parent, order and age, and a segment back to its parent) and to the builder's as it is added,
+    // so many iterations at a tiny step stop at once, not when memory runs out)
+    const lim = ctx.limits ?? GEO_LIMITS, roots = parent.filter(p => !(p >= 0)).length;
+    const most = Math.min(lim.points, lim.values / 6, lim.prims + roots, lim.vertices / 2 + roots, GEO_LIMITS.builder);
+    const tooMany = n => {
+      plannedFits(lim, { points: n, values: 6 * n, prims: n - roots, vertices: 2 * (n - roots) }, `colonize (${n} nodes by iteration ${iter + 1})`);
+      overLimit(`colonize: ${n} nodes by iteration ${iter + 1}, more than GEO_LIMITS.builder (${GEO_LIMITS.builder})`, 'Fewer iterations, a longer step, or fewer attraction points.');
+    };
     for (; iter < s.iterations; iter++) {
       const n = P.length, all = new PointGrid(Math.max(s.reach, D) * 2), opens = new PointGrid(Math.max(s.influence / 4, D * 2));
       for (let k = 0; k < n; k++) { all.add(k, ...P[k]); if (open[k]) opens.add(k, ...P[k]); }
@@ -150,6 +160,7 @@ const colonize = {
         d = shape(p, d);
         const q = place([0, 1, 2].map(c => p[c] + d[c] * D));
         if (all.nearest(...q, D * 0.55) >= 0) continue;   // something already grew there
+        if (P.length + 1 > most) tooMany(P.length + 1);
         const id = P.length;
         P.push(q); parent.push(k); dir.push(d); age.push(iter + 1); ppt.push(k); kpt.push(-1); kids.push(0); kiddir.push(d);
         ord.push(ord[k] + (nk > 0 ? 1 : 0)); bud.push(rnd(id * 7.31 + s.seed * 1.3, 0) < s.budChance ? 1 : 0); open.push(true);

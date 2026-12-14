@@ -115,6 +115,27 @@ export function groundFromHeights({ nx, nz, dx, origin, height, snow = null }) {
   };
 }
 
+// a line's anchors: the ones given and both ends (ends: 'first' leaves the last end free: a rope hanging from one anchor)
+const anchorsOf = L => [...new Set([0, ...(L.anchors ?? []), L.points.length - 1])].sort((a, b) => a - b);
+// the segments of a span of the drawn course this long (m)
+const spanSegments = (len, segment) => Math.max(2, Math.round(len / segment));
+
+/** How many nodes createRope lays along these lines (o.lines, o.segment), counted from their courses before any is made:
+ *  a span kilometres long at a fine segment is hundreds of millions (the rope op holds them to its node's limits). */
+export function ropeNodes(o) {
+  const segment = o.segment ?? 0.5;
+  let nodes = 0;
+  for (const L of o.lines) {
+    const pts = L.points, anchors = anchorsOf(L);
+    for (let k = 0; k + 1 < anchors.length; k++) {
+      let len = 0; for (let i = anchors[k] + 1; i <= anchors[k + 1]; i++) len += Math.hypot(pts[i][0] - pts[i - 1][0], pts[i][1] - pts[i - 1][1], pts[i][2] - pts[i - 1][2]);
+      // (a span's segments and, for the first, its first node; none for a span whose length is not a number)
+      const segs = spanSegments(len, segment); if (segs >= 2) nodes += segs + (k === 0 ? 1 : 0);
+    }
+  }
+  return nodes;
+}
+
 export function createRope(o) {
   const segment = o.segment ?? 0.5, lines = [], P = [], along = [];
   let nodes = 0;
@@ -122,14 +143,13 @@ export function createRope(o) {
   for (const L of o.lines) {
     const model = ROPE_MODELS[L.model ?? 'static-10.5'];
     if (!model) throw new Error(`rope: no model '${L.model}' (models: ${Object.keys(ROPE_MODELS).join(', ')})`);
-    // anchors: the ones given and both ends (ends: 'first' leaves the last end free: a rope hanging from one anchor)
-    const pts = L.points, free = L.ends === 'first', anchors = [...new Set([0, ...(L.anchors ?? []), pts.length - 1])].sort((a, b) => a - b);
+    const pts = L.points, free = L.ends === 'first', anchors = anchorsOf(L);
     const first = nodes, pinned = [], rest = [], spans = [];
     let u = 0;
     for (let k = 0; k + 1 < anchors.length; k++) {
       const a = anchors[k], b = anchors[k + 1], cum = [0];
       for (let i = a + 1; i <= b; i++) cum.push(cum[cum.length - 1] + Math.hypot(pts[i][0] - pts[i - 1][0], pts[i][1] - pts[i - 1][1], pts[i][2] - pts[i - 1][2]));
-      const len = cum[cum.length - 1], segs = Math.max(2, Math.round(len / segment)), slack = L.slack ?? o.slack ?? 0.03;
+      const len = cum[cum.length - 1], segs = spanSegments(len, segment), slack = L.slack ?? o.slack ?? 0.03;
       const chord = Math.hypot(pts[b][0] - pts[a][0], pts[b][1] - pts[a][1], pts[b][2] - pts[a][2]);
       // the rope in this span: the drawn course plus slack (on a chord's measure: a span drawn straight sags by slack)
       const ropeLen = Math.max(len, chord * (1 + slack));

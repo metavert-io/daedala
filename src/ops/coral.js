@@ -328,6 +328,8 @@ const polyps = {
     if (!(places <= POLYPS_MAX_PLACES)) overLimit(`polyps: ${places} places along the branches at a spacing of ${s.spacing} m, more than ${POLYPS_MAX_PLACES}`, 'A larger spacing, or shorter branches.');
     const out = { P: [], N: [], size: [], along: [], radius: [], curve: [] };
     let total = 0, k = 0, count = 0;
+    // (each polyp: P, N, size, along, radius, curve; counting stops as soon as there are more than the node may have)
+    const lim = ctx.limits ?? GEO_LIMITS, most = Math.min(lim.points, lim.values / 10);
     const walk = make => {
       total = 0; k = 0; count = 0;
       for (let p = 0; p < src.primCount; p++) {
@@ -339,13 +341,15 @@ const polyps = {
           while (j + 1 < lens.length - 1 && lens[j + 1] < d) j++;
           const u = (d - lens[j]) / Math.max(lens[j + 1] - lens[j], 1e-9), a = pt(j), b = pt(j + 1), q = a.map((v, c) => v + (b[c] - v) * u);
           const r = rad ? rad[ids[j]] + (rad[ids[j + 1]] - rad[ids[j]]) * u : 0; if (r > s.maxRadius) continue;
-          const t = norm([b[0] - a[0], b[1] - a[1], b[2] - a[2]]);
           // (round the branch: as many as fit its girth at the spacing, each step turned; on a fan's faces: one each side)
+          const m = s.faces === 'plane' ? 2 : Math.max(1, Math.round(2 * Math.PI * Math.max(r, s.spacing / 6) / s.spacing));
+          // (counting: how many, not their directions: a thick branch at a fine spacing has billions round it)
+          if (!make) { if (m >= 1) count += m; if (count > most) plannedFits(lim, { points: count, values: count * 10 }, `polyps (${count} polyps or more)`); continue; }
+          const t = norm([b[0] - a[0], b[1] - a[1], b[2] - a[2]]);
           let dirs = [];
           const e1 = norm(Math.abs(t[1]) < 0.9 ? cross(t, [0, 1, 0]) : cross(t, [1, 0, 0])), e2 = cross(t, e1);
           if (s.faces === 'plane') { let f = norm([pn[0] - t[0] * (pn[0] * t[0] + pn[1] * t[1] + pn[2] * t[2]), pn[1] - t[1] * (pn[0] * t[0] + pn[1] * t[1] + pn[2] * t[2]), pn[2] - t[2] * (pn[0] * t[0] + pn[1] * t[1] + pn[2] * t[2])]); for (const sg of [1, -1]) { const tw = (randf(k++ * 0.71) - 0.5) * 1.1; dirs.push(rot(f.map(v => v * sg), t, tw)); } }
-          else { const m = Math.max(1, Math.round(2 * Math.PI * Math.max(r, s.spacing / 6) / s.spacing)), ph = randf(k++ * 0.53) * 6.283; for (let i = 0; i < m; i++) { const ang = ph + i / m * 6.283; dirs.push([0, 1, 2].map(c => e1[c] * Math.cos(ang) + e2[c] * Math.sin(ang))); } }
-          if (!make) { count += dirs.length; k += dirs.length; continue; }
+          else { const ph = randf(k++ * 0.53) * 6.283; for (let i = 0; i < m; i++) { const ang = ph + i / m * 6.283; dirs.push([0, 1, 2].map(c => e1[c] * Math.cos(ang) + e2[c] * Math.sin(ang))); } }
           for (const nv of dirs) {
             out.P.push(q[0] + nv[0] * r, q[1] + nv[1] * r, q[2] + nv[2] * r); out.N.push(...nv);
             out.size.push(s.size * (1 + (randf(k++ * 0.29) - 0.5) * 2 * s.sizeJitter)); out.along.push(along); out.radius.push(r); out.curve.push(p);
@@ -354,8 +358,6 @@ const polyps = {
       }
     };
     walk(false);
-    // (each polyp: P, N, size, along, radius, curve)
-    plannedFits(ctx.limits, { points: count, values: count * 10 }, `polyps (${count} polyps)`);
     walk(true);
     let n = out.size.length, order = Array.from({ length: n }, (_, i) => i);
     if (s.shuffle) for (let i = n - 1; i > 0; i--) { const j = Math.floor(randf(i * 1.618 + 0.3) * (i + 1)); [order[i], order[j]] = [order[j], order[i]]; }

@@ -1,7 +1,7 @@
 // City ops: networks (planar graphs of roads, rail, rivers, power lines) and the blocks between them. The work is done by
 // the browser-safe modules in src/city/, which pages import directly (daedala/city).
 import { Geometry } from '../geo/geometry.js';
-import { loopGuard } from '../geo/limits.js';
+import { GEO_LIMITS, loopGuard, overLimit } from '../geo/limits.js';
 import { Network } from '../city/network.js';
 import { straightSkeleton, inset as insetPoly, roof as roofOf } from '../city/skeleton.js';
 import { stripParcels, obbParcels } from '../city/parcels.js';
@@ -273,9 +273,13 @@ const streets = {
       info = { added: r.added.length };
     } else {
       if (!guide || !guide.pointCount) ctx.fail('missing_input', "method 'walk' needs places: points as the second input (a weight attribute ranks them).");
+      // (every place walks to every other: no more trips than the walk may hold (wornPaths), counted before the places are read)
+      const np = guide.pointCount;
+      if (!(np * (np - 1) <= GEO_LIMITS.builder)) overLimit(`streets: ${np} places walking to each other, ${np * (np - 1)} trips, more than GEO_LIMITS.builder (${GEO_LIMITS.builder})`, 'Fewer places.');
       const W = guide.points.has('weight') ? guide.points.data('weight') : null, places = [];
       for (let i = 0; i < guide.pointCount; i++) places.push({ x: guide.P[i * 3], z: guide.P[i * 3 + 2], weight: W ? W[i] : 1 });
-      const r = wornPaths({ places, box: s.box, cell: s.cell, walkers: s.walkers, steps: s.steps, attraction: s.attraction, seed: s.seed, ground: H ? (x, z) => bilinear(H, x, z) : null });
+      // (the walk's ground grid is held to this node's limits before it is made)
+      const r = wornPaths({ places, box: s.box, cell: s.cell, walkers: s.walkers, steps: s.steps, attraction: s.attraction, seed: s.seed, ground: H ? (x, z) => bilinear(H, x, z) : null, limits: ctx.limits });
       for (const e of r.network.edges()) net.addSegment(r.network.x[r.network.a[e]], r.network.z[r.network.a[e]], r.network.x[r.network.b[e]], r.network.z[r.network.b[e]], attr);
       info = { paths: r.paths.length };
     }

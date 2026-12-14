@@ -17,10 +17,12 @@
 //   relief.mounds, .hollows, .rills: the features (plain data: { x, z, radius, height, tail, size, bare }, { x, z, rx, rz,
 //     yaw, depth }, { a, b, width, depth, meander, wave, phase }), placed by one seeded draw clear of the sites and routes
 //
-//   reliefMaps(relief, { origin, size, n, trample, litter }) -> { features, litter }: the relief's surface as maps for a
-//     material (RGBA bytes): features R windblown sand (on the mounds, trailing downwind), G a rill's washed floor, B the
-//     crust of a hollow, A how trampled the ground is (round the sites and along the routes); litter R leaves and twig bits
-//     under each shrub (its mound's upwind head), G the canopy's shade over the years
+//   reliefMaps(relief, { origin, size, n, trample, litter, exposure }) -> { features, litter, exposure }: the relief's surface
+//     as maps for a material (RGBA bytes): features R windblown sand (on the mounds, trailing downwind), G a rill's washed
+//     floor, B the crust of a hollow, A how trampled the ground is (round the sites and along the routes); litter R leaves and
+//     twig bits under each shrub (its mound's upwind head), G the canopy's shade over the years; exposure (when asked:
+//     { n, scale, depth }) R how far the ground stands above a ring `scale` m round it (a crest: depth m above is 1), G how far
+//     below (a hollow)
 //   gradientNoise(seed) -> (x, z) => -1..1 (mostly within +-0.7): 2-D gradient noise (quintic fade, eight gradients)
 //   braidedBed({ noise, flow, ... }) -> (x, z) => height: a dry wash's bed, bars of sand and gravel drawn out along the flow
 //     and the last flood's low-water threads between them
@@ -274,7 +276,28 @@ export function reliefMaps(relief, o = {}) {
     }
     litter = { data: L, origin: bo, size, n: ln };
   }
-  return { features, litter };
+  // ---- exposure: where the ground stands above its surroundings (crests, where the wind takes the sand and leaves the
+  // stones) and below them (hollows, where sand gathers): the height against the mean of a ring `scale` m round it
+  let exposure = null;
+  if (o.exposure) {
+    const ex = { scale: 1.2, depth: 0.03, ...o.exposure };
+    if (Array.isArray(o.n)) fail('setting_value', `${W}: an exposure map is made over a square only (size and n single numbers)`);
+    const en = finite(W, 'exposure.n', ex.n, { int: true, min: 1, max: 1 << 13 }), edx = sizes[0] / en;
+    finite(W, 'exposure.scale', ex.scale, { min: edx, max: sizes[0] / 2 }); finite(W, 'exposure.depth', ex.depth, { min: 1e-5, max: 100 });
+    const m = Math.ceil(ex.scale / edx), w2 = en + 2 * m;
+    if (w2 * w2 > RELIEF_LIMITS.texels) overLimit(`${W}: an exposure map of ${w2} x ${w2} samples, more than RELIEF_LIMITS.texels (${RELIEF_LIMITS.texels})`, 'Lower exposure.n or its scale.');
+    const Hg = new Float64Array(w2 * w2);
+    for (let j = 0; j < w2; j++) for (let i = 0; i < w2; i++) Hg[j * w2 + i] = relief.heightAt(bo[0] + (i - m + 0.5) * edx, bo[1] + (j - m + 0.5) * edx);
+    const ring = Array.from({ length: 8 }, (_, k) => [Math.round(Math.cos(k * Math.PI / 4) * ex.scale / edx), Math.round(Math.sin(k * Math.PI / 4) * ex.scale / edx)]);
+    const E = new Uint8Array(en * en * 4);
+    for (let j = 0; j < en; j++) for (let i = 0; i < en; i++) {
+      const c = (j + m) * w2 + i + m; let mean = 0; for (const [a, b] of ring) mean += Hg[c + b * w2 + a]; mean /= 8;
+      const d = (Hg[c] - mean) / ex.depth, o2 = (j * en + i) * 4;
+      E[o2] = Math.round(Math.max(0, Math.min(1, d)) * 255); E[o2 + 1] = Math.round(Math.max(0, Math.min(1, -d)) * 255);
+    }
+    exposure = { data: E, origin: bo, size, n: en };
+  }
+  return exposure ? { features, litter, exposure } : { features, litter };
 }
 
 // ---------------------------------------------------------------------------------------------------- a wash's bed

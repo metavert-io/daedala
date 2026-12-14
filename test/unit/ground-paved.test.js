@@ -9,7 +9,7 @@
 import { test, after } from 'node:test';
 import assert from 'node:assert/strict';
 import * as THREE from 'three/webgpu';
-import { vec3, float } from 'three/tsl';
+import { vec3, float, mix, step } from 'three/tsl';
 import { getGpu, closeGpu } from '../../src/host/gpu.js';
 import * as GROUND from '../../src/nodes/ground.js';
 import { pavedGround, stoneTextures, mapTexture, sampleMap, stoneDensity, PAVED_DEFAULTS } from '../../src/nodes/ground.js';
@@ -96,4 +96,23 @@ gpuTest('pavedGround: its stones shade the ground toward a low light, not an ove
 gpuTest('pavedGround: far off the stones melt into their mean', async () => {
   const near = stats(await draw(ground(), { span: 1, W: 96 })), far = stats(await draw(ground(), { span: 400, W: 96, height: 3 }));
   assert.ok(far.sd < 0.35 * near.sd, `far ${far.sd.toFixed(2)} against near ${near.sd.toFixed(2)}`);
+});
+
+gpuTest("pavedGround: a tile's occlusion shades the ground round its stones, and goes with them where density thins them", async () => {
+  const T2 = stoneTile({ size: 256, tile: 0.5, seed: 2, cover: 0.75, radius: [0.004, 0.03], height: 0.02, grain: 0.0015, profile: 'dome', occlusion: { radius: 0.006 } }), X2 = stoneTextures(T2);
+  const st = { data: X2.data, albedo: X2.albedo, tile: T2.tile, height: T2.height, grain: T2.grain, size: T2.size, cover: coverTable(T2), mean: T2.mean };
+  const g = (occ, keep) => pavedGround({ stones: { ...st, occlusion: occ }, density: () => float(keep), sand: () => vec3(0.5, 0.42, 0.33), occlusion: 0.8 });
+  const shaded = stats(await draw(g(true, 0.9), { basic: true })).mean, plain = stats(await draw(g(false, 0.9), { basic: true })).mean;
+  assert.ok(T2.occlusion && shaded < plain - 3, `with the tile's occlusion ${shaded.toFixed(1)}, without ${plain.toFixed(1)}`);
+  const bare = stats(await draw(g(true, 0), { basic: true })).mean, bare0 = stats(await draw(g(false, 0), { basic: true })).mean;
+  assert.ok(Math.abs(bare - bare0) < 0.5, `no stones kept, no shade: ${bare.toFixed(2)} against ${bare0.toFixed(2)}`);
+});
+
+gpuTest("pavedGround: stone(colour, S) changes the stones by place, each by its own stoneHash; the sand untouched", async () => {
+  const white = c => vec3(1, 1, 1);
+  const half = (c, S) => mix(c, vec3(1, 1, 1), step(S.stoneHash, 0.5));
+  const base = stats(await draw(ground({ keep: 0.95 }), { basic: true })).mean, all = stats(await draw(ground({ keep: 0.95, stone: white }), { basic: true })).mean, some = stats(await draw(ground({ keep: 0.95, stone: half }), { basic: true })).mean;
+  assert.ok(all > some + 3 && some > base + 3, `stones whitened: none ${base.toFixed(1)}, about half ${some.toFixed(1)}, all ${all.toFixed(1)}`);
+  const sand = stats(await draw(ground({ keep: 0, stone: white }), { basic: true })).mean, sand0 = stats(await draw(ground({ keep: 0 }), { basic: true })).mean;
+  assert.ok(Math.abs(sand - sand0) < 0.5, 'no stones kept: nothing changes');
 });

@@ -69,12 +69,21 @@ may change the stable interface described in the README, and a patch version (0.
   light (the sun, or a fire's point after dark); normals from the same field, the marks' by central differences so their
   outlines are curves; the stones kept by a density the caller gives (`stoneDensity`: noises at several scales, masks
   that thin it), pressed in where the ground is trodden, faded to their mean colour at the cover kept where they are
-  smaller than a pixel; the matrix's colour, ash and soot, and anything over it from the caller. With `stoneTextures`,
+  smaller than a pixel; the tile's occlusion when it has one (fading with the stones that cast it); `stone(colour, S)`
+  to change the stones by place, each by its own `S.stoneHash` (stones turned over on a path); the matrix's colour,
+  ash and soot, and anything over it from the caller. With `stoneTextures`,
   `mapTexture` and `sampleMap`. Opt-in: nothing in nodes/ground that was there before changes.
 - `daedala/ground/stones` (plain JavaScript, for a worker): `stoneTile`, a wrapping tile of packed stones: rounded convex
   slabs of `sides` worn round by `wear`, power-law sizes laid largest first to a `cover`, standing `proud` of a fine silt
   matrix, coloured from a `palette` of kinds (varnish darkening their tops, granite speckled), ranked so a density thins
-  the small ones first; its cover at each density (`coverTable`) and its stones' mean colour.
+  the small ones first; its cover at each density (`coverTable`) and its stones' mean colour. Its look, each control off
+  unless given: `profile: 'dome'` (rounded stones with thickness, `round` from subrounded to subangular, `facets`),
+  `rounded` (a water-worn share, the rest angular), `bury` (sunk part of their thickness), `lip` (sand banked against the
+  bigger ones, thinned with them), `coat` (desert varnish on a share's exposed tops, brown to dark brown), `occlusion`
+  (dark at their feet, for `pavedGround`'s `stones.occlusion`), `grit` (the fine fraction in the matrix, partly showing,
+  following its stones' ranks), `cluster` (gathered at several scales, the clusters thinned last), `jitter` (each stone's
+  own value and saturation); and `paletteFrom`, stones drawn from a ground's own colour. The tile is quicker to make (its
+  stones' outlines skip their powers outside them): the same bytes in about two thirds of the time.
 - `daedala/ground/marks` (plain JavaScript): `createMarks`, a map of the marks people, animals and things leave: boot
   prints along each walk (heel and forefoot pressed in, lugs, the sand kicked back from the toe), alternating feet at a
   stride that grows with speed, each along its heading; crouches and kneels, paw prints, where an animal lay, feet's
@@ -86,10 +95,12 @@ may change the stable interface described in the README, and a patch version (0.
   at a centre and growing outward, coppice mounds trailing downwind, hollows, rills down the ground's fall, placed clear
   of the sites and routes; on the sites the ground is the settled ground exactly. `reliefMaps` makes the windblown sand,
   rill floor, crust, trampled and leaf-litter maps a material reads; `braidedBed` a dry wash's bed of bars and low-water
-  threads; `gradientNoise`. `test/physics/microrelief.ts` holds the sites flat and the mounds' sand in their lee.
+  threads; `gradientNoise`; an `exposure` map of crests and hollows for a density. `test/physics/microrelief.ts` holds the
+  sites flat and the mounds' sand in their lee.
 - `daedala/nodes/litter`: `scatterLitter`, what lies loose near the camera as instanced meshes: pebbles (sunk by their
   size, coloured from a stone palette), twigs and bark chips, placed by a function, a density (`keep`), exclusions and
-  sources (`aroundSources`: under shrubs, blown downwind; `annulus`), from one seeded draw.
+  sources (`aroundSources`: under shrubs, blown downwind; `annulus`), from one seeded draw; pebbles' `jitter` of
+  saturation; `pebbleGeometry`'s `cuts` (planes through it: an angular clast).
 - `desertplant`: the plants of an upland desert of the American Southwest, modelled whole by species, at three levels of
   detail from one structure per seed: saguaro (pleated ribs, an areole every 2.5 cm along each crest with its spines, arms
   by age, a corky foot, woodpecker cavities with their callused rims), teddy-bear and chain-fruit cholla (joints of

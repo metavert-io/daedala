@@ -178,13 +178,17 @@ export function flattenImage(rgba, size, { radius = Math.max(1, Math.round(size 
 //   flat(xz) -> 0..1      where the ground is smooth and bare (under a tent's floor): no relief there
 //   sand(S) -> colour     the matrix's colour (linear) before its grain, ripples and the stones' shade (S.grit(c) adds
 //                         the odd dark and pale grain); finish(colour, S) -> colour: anything drawn over it all
+//   stone(colour, S)      the stones' colour (linear) changed by place (S.stoneHash: 0..1, each stone's own), e.g. the
+//                         pale undersides of stones turned over on trodden ground
 // S0 = { xz, P, dist, V, loose, ash, soot, flat }: the mesh's point (marks sampled there); S = S0 + { at (where the ray
 // landed), height, shadow, grain, tone, stone, kept, ripple, grit }.
 //
 //   const g = pavedGround({ stones, marks, density, press, rippleAmount, flat, sand, finish, ...settings })
 //   material.positionNode = g.positionNode; material.normalNode = g.normalNode; material.colorNode = g.colorNode;
 //   material.receivedShadowNode = g.receivedShadowNode;  g.uniforms: { enabled, wind, lightDir, lightPoint, pointLight }
-//   stones: { data, albedo (textures: stoneTextures(tile)), tile, height, grain, size, cover (coverTable(tile)), mean, turn }
+//   stones: { data, albedo (textures: stoneTextures(tile)), tile, height, grain, size, cover (coverTable(tile)), mean, turn,
+//     occlusion (true when the tile was made with stoneTile's occlusion: its B is then how open each texel is, and the ground
+//     is darkened by `occlusion` (0.6) times its shade, with the stone that casts it) }
 //   marks:  { texture (mapTexture(m.data, m.nx, m.nz)), origin, size: [w, d], step } or null
 // The mesh is drawn in world space (no transform); it is lifted by `top - offset - 0.55 x grain` close up, so the sand
 // between the stones lies where the mesh would be.
@@ -223,7 +227,7 @@ export const PAVED_DEFAULTS = Object.freeze({
   ripples: Object.freeze({ wavelength: 0.075, wander: 0.9, swing: 2.2, skew: 0.65, shade: 0.06 }),
   grain: Object.freeze({ shade: 0.14, base: 0.93 }), keep: 0.015, cavity: 0.5, blur: 6, tint: [0.16, 0.92], toneScale: 2.1, toneLift: 0.08,
   far: Object.freeze({ fade: [5, 16], mean: 1.05, cover: 0.9 }),
-  colours: Object.freeze({ ash: '#a9a49c', ashDark: '#5f5b56', soot: '#1c1916' }), ashNoise: 14,
+  colours: Object.freeze({ ash: '#a9a49c', ashDark: '#5f5b56', soot: '#1c1916' }), ashNoise: 14, occlusion: 0.6,
 });
 export function pavedGround(o = {}) {
   const D = PAVED_DEFAULTS, S = o.stones;
@@ -322,9 +326,12 @@ export function pavedGround(o = {}) {
   // (each repeat of the tile a little differently tinted, so no two neighbouring patches of stones match)
   const tileId = floor(tileUV(xz)), tint = vec3(hash(tileId.dot(vec2(1, 157))), hash(tileId.dot(vec2(7, 311))), hash(tileId.dot(vec2(13, 59)))).mul(tintK).add(tintB);
   const grain = T.a, tone = mx_noise_float(vec3(xz.x.mul(toneScale), 5.3, xz.y.mul(toneScale))).mul(0.5).add(0.5);
-  const stoneLin = pow(Ta.rgb.div(max(Ta.a, 0.004)), vec3(2.2)).mul(tint).mul(mix(1, 1 + toneLift, smoothstep(0.65, 0.85, tone)));
+  let stoneLin = pow(Ta.rgb.div(max(Ta.a, 0.004)), vec3(2.2)).mul(tint).mul(mix(1, 1 + toneLift, smoothstep(0.65, 0.85, tone)));
   const grit = c => c.mul(float(1).sub(smoothstep(0.82, 0.95, grain).mul(0.28)).add(smoothstep(0.16, 0.05, grain).mul(0.18)));
-  const SX = { ...S0, at: xz, height: h, shadow: pom.w, grain, tone, stone, kept, ripple: ripple(xz), grit, density: dens, press, rippleAmount: ripAmt, relief: k };
+  // (a value of each stone's own, from its rank's bits, for a caller to vary stones by: which are turned over, say)
+  const stoneHash = fract(T.g.mul(255 * 0.6180339887));
+  const SX = { ...S0, at: xz, height: h, shadow: pom.w, grain, tone, stone, kept, ripple: ripple(xz), grit, density: dens, press, rippleAmount: ripAmt, relief: k, stoneHash };
+  if (o.stone) stoneLin = o.stone(stoneLin, SX);
   let sand = o.sand(SX);
   sand = sand.mul(grain.mul(GN.shade).add(GN.base)).mul(ripple(xz).mul(RP.shade).mul(ripAmt).add(1 - RP.shade / 2));
   // (the sand round a stone's foot in its shade: the blurred height above this point's)
@@ -336,6 +343,9 @@ export function pavedGround(o = {}) {
   const meanCol = mix(sand, vec3(...S.mean).mul(FAR.mean), covAt(dens).mul(FAR.cover));
   const fpA = abs(dFdx(xz0).x.mul(dFdy(xz0).y).sub(dFdx(xz0).y.mul(dFdy(xz0).x))).sqrt();
   col = mix(col, meanCol, smoothstep(FAR.fade[0], FAR.fade[1], fpA.mul(S.size / S.tile)));
+  // (the tile's occlusion, when it has one: the sand at a stone's foot and its lower flanks in their shade, fading with
+  // the stone where the density thins it; mip-filtered far off)
+  if (S.occlusion) col = col.mul(float(1).sub(float(1).sub(T.b).mul(kept).mul(o.occlusion ?? D.occlusion)));
   // the marks' ash and soot
   if (Mk) {
     col = mix(col, mix(ashC, ashDarkC, mx_noise_float(vec3(xz.x.mul(o.ashNoise ?? D.ashNoise), 2.2, xz.y.mul(o.ashNoise ?? D.ashNoise))).mul(0.5).add(0.5).mul(0.6)), ash.mul(0.92));

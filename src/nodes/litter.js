@@ -9,12 +9,14 @@
 //     (density: a draw over it is passed by), size: drawn [least, spread(, power)] (its scale), sink: drawn [least,
 //     spread] (sunk by size x that) or lift (m above the ground), tilt: [x, z] (radians, either way), turn (its yaw's
 //     range), palette (daedala/ground/stones palette: a colour per instance), shade: [least, spread] and varnish (how
-//     much a varnished kind is darkened), tone(random) -> 0..1 (a 'tone' instance attribute instead), material,
+//     much a varnished kind is darkened), jitter: { saturation } (each pebble's own, either way), tone(random) -> 0..1 (a
+//     'tone' instance attribute instead), material,
 //     castShadow, receiveShadow }
 //   Sets are placed in order from one seeded draw, each variant in turn; within a variant, up to `tries` places, until
 //   `count` stand. The draw order within a set is: the place, keep, size, sink, tilt x, yaw, tilt z, then the colour or tone.
 //
-//   pebbleGeometry(seed, { detail }), twigGeometry(seed, { length, radius }), barkChipGeometry({ curl })
+//   pebbleGeometry(seed, { detail, cuts }) (cuts: planes through it, an angular clast), twigGeometry(seed, { length, radius }),
+//   barkChipGeometry({ curl })
 //   pebbleMaterial(), litterMaterial({ dark, pale, roughness, grain })   (a tone attribute mixes dark to pale)
 //   annulus({ centre, radius: [least, spread], bias }) -> place: evenly round a centre (bias 0.5: even over the area)
 //   aroundSources(sources, { share, spread, drift, skip, elsewhere }) -> place: near sources ({ x, z, radius }: shrubs, a
@@ -28,8 +30,9 @@ export const LITTER_LIMITS = Object.freeze({ sets: 64, variants: 64, count: 1 <<
 const lin = c => (c / 255) ** 2.2;
 
 /** A pebble: an icosphere pushed about by noise, flattened, worn angular, its base cut flat-ish (radius about 1). */
-export function pebbleGeometry(seed, { detail = 2 } = {}) {
+export function pebbleGeometry(seed, { detail = 2, cuts = 0 } = {}) {
   const g = new THREE.IcosahedronGeometry(1, Math.max(0, Math.min(5, detail | 0))), P = g.attributes.position, R = seeded(seed);
+  if (!(Number.isInteger(cuts) && cuts >= 0 && cuts <= 16)) throw new Error(`pebbleGeometry: cuts must be a whole number from 0 to 16, got ${cuts}`);
   const k = [R() * 9, R() * 9, R() * 9], fl = 0.45 + 0.3 * R(), sx = 0.8 + 0.4 * R();
   for (let i = 0; i < P.count; i++) {
     let x = P.getX(i), y = P.getY(i), z = P.getZ(i);
@@ -38,6 +41,18 @@ export function pebbleGeometry(seed, { detail = 2 } = {}) {
     const facet = Math.max(0, Math.abs(x * 0.6 + z * 0.8) - 0.75) * 0.6;
     x *= n * sx; z *= n / sx; y *= n * fl; y = y < -0.2 * fl ? -0.2 * fl + (y + 0.2 * fl) * 0.3 : y;
     P.setXYZ(i, x * (1 - facet), y, z * (1 - facet));
+  }
+  // (an angular clast: planes cut through it, each point beyond one brought back onto it, so its faces are flat and its
+  // edges sharp; drawn after the shape, so a pebble without cuts is as it always was)
+  if (cuts) {
+    const planes = Array.from({ length: cuts }, () => { const a = R() * Math.PI * 2, e = (R() - 0.3) * 1.2, n = [Math.cos(a) * Math.cos(e), Math.sin(e), Math.sin(a) * Math.cos(e)]; return [n, 0.55 + 0.3 * R()]; });
+    for (let i = 0; i < P.count; i++) {
+      let x = P.getX(i), y = P.getY(i), z = P.getZ(i);
+      for (const [n, d] of planes) { const t = x * n[0] + y * n[1] * 2 + z * n[2] - d; if (t > 0) { x -= t * n[0]; y -= t * n[1] / 2; z -= t * n[2]; } }
+      P.setXYZ(i, x, y, z);
+    }
+    // (flat faces shade flat: no shared normals across an edge)
+    const flat = g.toNonIndexed(); flat.computeVertexNormals(); return flat;
   }
   g.computeVertexNormals(); return g;
 }
@@ -115,7 +130,7 @@ export function scatterLitter({ heightAt, seed = 1, sets = [] } = {}) {
     if (typeof set.geometry !== 'function' || typeof set.place !== 'function') throw new Error(`scatterLitter: ${name}: geometry(variant) and place(random) are required`);
     const palette = set.palette ? checkPalette(set.palette, `scatterLitter: ${name}`) : null, cum = [];
     if (palette) { let c = 0; for (const p of palette) cum.push(c += p.share); }
-    const size = set.size ?? [1, 0], sink = set.sink ?? null, lift = set.lift ?? 0, tilt = set.tilt ?? [0, 0], turn = set.turn ?? Math.PI * 2, shade = set.shade ?? [0.85, 0.25], varnish = set.varnish ?? 0.15;
+    const size = set.size ?? [1, 0], sink = set.sink ?? null, lift = set.lift ?? 0, tilt = set.tilt ?? [0, 0], turn = set.turn ?? Math.PI * 2, shade = set.shade ?? [0.85, 0.25], varnish = set.varnish ?? 0.15, jitter = set.jitter ?? null;
     const material = set.material ?? (palette ? pebbleMaterial() : litterMaterial());
     counts[name] = 0;
     for (let v = 0; v < V; v++) {
@@ -135,6 +150,7 @@ export function scatterLitter({ heightAt, seed = 1, sets = [] } = {}) {
         if (palette) {
           const pick = R() * cum[cum.length - 1], kind = Math.max(0, cum.findIndex(c => pick <= c)), K = palette[kind], ca = K.from, cb = K.to, w = R();
           col.setRGB(lin(ca[0] * (1 - w) + cb[0] * w), lin(ca[1] * (1 - w) + cb[1] * w), lin(ca[2] * (1 - w) + cb[2] * w)).multiplyScalar((shade[0] + shade[1] * R()) * (1 - varnish * (K.varnish ?? 0)));
+          if (jitter) { const sv = 1 + (jitter.saturation ?? 0) * (2 * R() - 1), l = 0.2126 * col.r + 0.7152 * col.g + 0.0722 * col.b; col.setRGB(Math.max(0, l + (col.r - l) * sv), Math.max(0, l + (col.g - l) * sv), Math.max(0, l + (col.b - l) * sv)); }
           mesh.setColorAt(n, col);
         } else tone[n] = set.tone ? set.tone(R) : R();
         n++;

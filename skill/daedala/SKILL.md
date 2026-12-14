@@ -776,6 +776,13 @@ Use these instead of guessing what happened:
   mounds, hollows and rills, flat on the sites where things stand, and `reliefMaps` the sand, rill, crust and trample maps
   the density and colour read; `daedala/nodes/litter`'s `scatterLitter` puts pebbles, twigs and chips near the camera as
   meshes (they cast shadows a texture cannot). Drawn settings in these are [least, spread] (least + spread x a draw).
+  Stones that read as flat dark discs sprinkled evenly: give `stoneTile` `profile: 'dome'` (angular: a high `round`,
+  `facets: 1`, high `wear`; `rounded` for the water-worn share) with `bury`, a thin `lip` only `from` 1.5 cm, `occlusion`
+  (and `stones.occlusion` in `pavedGround`), `paletteFrom(the sand's colour)` with a `coat` of varnish on about a third
+  rather than black stones, `jitter`, a wider `radius` range with `grit` below it (`follow: 0.85`, or a thinned stone
+  leaves a ring of grit), and a light `cluster`; then thin by the ground in `density` (reliefMaps' `exposure`: more on
+  crests, fewer in hollows) and keep a third on trodden ground, pressed flush, bare only in the lanes. Bigger clasts as
+  `scatterLitter` meshes (`pebbleGeometry` with `cuts`).
 - **Rivers and lakes:** `daedala/nodes/water`: `flowNormal` carries a `rippleTexture` downstream (two-phase flow map,
   contrast kept through the cycle; a layer's `stretch` gives a river's streaks; fade fine layers with distance by giving a
   node weight), `sceneViewZ` gives the path through the water for `createMedium({ type: 'river' })`'s `beam`/`body`, and

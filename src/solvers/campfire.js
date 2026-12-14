@@ -45,7 +45,7 @@
 //   ignition: { t, point }, blow: [[t0, t1, point]], wind: (t) => [vx, vz] (m/s at 2 m) | [vx, vz], groundAt: (x, z) => y,
 //   ring: { centre, innerRadius }, ambient: 300, seed: 0, dt: 0.1, exposure?: { flux (kW/m^2), flames: false },
 //   burner?: { hrr (kW), diameter (m), at: [x, y, z], until (s) }, bed?: { mass (kg of coals), T } })
-// -> { step(), advance(t), t, pieces, segments (S), state, bed, events (since the last step), series(), heatAt(p),
+// -> { step(), advance(t), lay(pieces) (more fuel while it burns), t, pieces, segments (S), state, bed, events (since the last step), series(), heatAt(p),
 //   sources(), snapshot() }. runCampfire(options, { until, every }) runs it and records frames (see its own note).
 import { rng } from '../rand.js';
 
@@ -70,7 +70,7 @@ export const CAMPFIRE = Object.freeze({
   oxA: 7e4, oxE: 130e3, sO2: 1.33, yO2: 0.233,
   critFlux: 2.5e-3, extFlux: 1.5e-3, autoIgnition: 870, pilotRise: 300,
   radiantFraction: 0.3, flameKappa: 1.2, chi: 0.95, selfFlux: 12e3, charK: [0.08, 1.2e-10],
-  layer: 0.002, thin: 0.0025, segment: 0.08,
+  layer: 0.002, thin: 0.0025, segment: 0.08, frontCap: 1.5,
   shelter: 0.55, airPerMJ: 1 / 3.0,
   bedBulk: 130, ashBulk: 90, spreadFlux: 60e3, fibreBurn: 6,
 });
@@ -232,8 +232,9 @@ export function createCampfire(o = {}) {
       piece.mass0 += F.mV0[s];
     }
     placeSegments(piece);
-    // what everything leans on, now that this piece is there too
+    // what everything leans on, now that this piece is there too; a piece laid with nothing under it or beside it falls
     for (const q of pieces) if (q.died === Infinity) q.supports = findSupports(q);
+    if (!piece.supports.length && shape !== 'bundle') { piece.rested = false; piece.dirty = true; piece.settledAt = t - 10; }
     emit({ kind: 'place', piece: pi, id: f.id });
     // laid on a hot fire, it throws sparks
     const hot = Math.max(0, (bed.T - 700) / 400) * Math.min(1, bed.mC / 0.3) + Math.min(1, glob.Qflame / 20);
@@ -334,7 +335,7 @@ export function createCampfire(o = {}) {
     p.settles++; p.rested = true;
     const cx = p.pos[0] + (bed.x - p.pos[0]) * pull, cz = p.pos[2] + (bed.z - p.pos[2]) * pull;
     const K = 7, xs = [], ys = [];
-    const [e0, e1] = ends(p), below = Math.max(e0[1], e1[1]) + 0.01;   // (it falls: it lands only on what is below it)
+    const below = p.pos[1] + 0.01;   // (it falls: it lands only on what is below its middle)
     for (let k = 0; k < K; k++) {
       const u = (k / (K - 1) - 0.5) * L * 0.92, x = cx + hx * u, z = cz + hz * u;
       let top = bedTop(x, z);
@@ -359,7 +360,7 @@ export function createCampfire(o = {}) {
     }
     if (!best) { const top = Math.max(...ys); best = { c: top, m: 0 }; }
     const dir = norm([hx, best.m, hz]);
-    const newPos = [cx, best.c, cz];
+    const newPos = [cx, Math.min(best.c, p.pos[1]), cz];   // (a fall never lifts a piece)
     // keep its roll about its own axis (a split stays a split) by turning its old axis onto the new one
     const q = qmul(qFromTo(norm(axis), dir), p.quat);
     const drop = Math.max(0, p.pos[1] - newPos[1]);
@@ -679,7 +680,10 @@ export function createCampfire(o = {}) {
       const left = Math.max(0, qcond - Math.max(toCore, 0));
       const water = Vcore > 1e-12 ? F.mWc[i] / Vcore : 0;   // kg of water per m^3 of core
       const Hv = rho * (P.cWood * Math.max(P.Tp - F.Tc[i], 0) + P.Lp) + water * (P.Lv + P.cWater * Math.max(0, 373 - F.Tc[i]));
-      dV = Math.min(left / Hv, Vcore);
+      // (pyrolysis takes time: wood heated right through does not gas all at once. The front goes no faster than a small
+      // multiple of the regression of burning wood that thick, 2.2e-6 b^-0.6 m/s, Block's and Heskestad's crib rate)
+      const bMax = P.frontCap * 2.2e-6 * Math.pow(Math.max(2 * F.r0[i] * kP, 0.004), -0.6) * h;
+      dV = Math.min(left / Hv, Vcore, Math.max(0, Vcore - Math.PI * Math.max(rv - bMax, 0) ** 2 * len));
       evap += heatCore(i, toCore, Vcore);
       if (dV > 0) {
         const dm = rho * dV, dw = water * dV;
@@ -909,7 +913,7 @@ export function createCampfire(o = {}) {
       const lying = p.supports.some(sp => sp.piece === -1 && sp.s === 0) && p.supports.some(sp => sp.piece === -1 && sp.s === 1);
       // burned down: a small piece lying in the bed crumbles into it
       const left = live.reduce((a, s) => a + F.mV[s] + F.mC[s], 0);
-      if ((thin && sound < 0.04 * total && (lying || p.parent >= 0)) || left < 0.003) { merge(p); changed = true; continue; }
+      if ((thin && sound < 0.15 * total && (lying || p.parent >= 0)) || left < 0.003) { merge(p); changed = true; continue; }
       if (wv < breakAt && live.length >= 2 && !(lying && p.parent >= 0 && live.length < 3)) { breakPiece(p, weakest); changed = true; continue; }
       if (wv < breakAt * 0.5 && live.length === 1 && thin) { merge(p); changed = true; continue; }
     }
@@ -1037,6 +1041,12 @@ export function createCampfire(o = {}) {
       return lo;
     },
     advance(until) { while (t < until - 1e-9) step(); return events; },
+    // lay more pieces as the fire burns (a camper tending it): each at its tPlace, or now if that has passed
+    lay(more) {
+      for (const f of [].concat(more)) fuel.push({ ...f, tPlace: Math.max(f.tPlace ?? t, t), index: fuel.length });
+      const tail = fuel.splice(nextFuel).sort((a, b) => a.tPlace - b.tPlace || a.index - b.index);
+      fuel.push(...tail);
+    },
     rebuild: rebuildGeometry, constants: P,
   };
 }

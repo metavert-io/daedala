@@ -32,9 +32,9 @@ class SkinLightingModel extends PhysicalLightingModel {
       reflectedLight.directDiffuse.addAssign(wrapped.sub(Nb.dot(L).clamp()).mul(lightColor).mul(diffuseColor.rgb).mul(1 / Math.PI));
       if (m.thinNode) {
         // through thin parts lit from behind (ears, nostrils' wings, fingers): what survives the skin's thickness, by colour
-        const d = float(0.045).sub(m.thinNode.clamp().mul(0.037)), T = exp(d.negate().div(m.transmitNode));
-        const back = Ns.dot(L).negate().add(0.3).div(1.3).clamp();
-        reflectedLight.directDiffuse.addAssign(T.mul(back).mul(lightColor).mul(m.translucencyNode).mul(diffuseColor.rgb.add(0.15)));
+        const th = smoothstep(0.45, 0.95, m.thinNode), d = float(0.03).sub(th.mul(0.024)), T = exp(d.negate().div(m.transmitNode)).mul(th);
+        const back = Ns.dot(L).negate().add(0.2).div(1.2).clamp();
+        reflectedLight.directDiffuse.addAssign(T.mul(back).mul(lightColor).mul(m.translucencyNode).mul(diffuseColor.rgb.add(0.1)));
       }
       if (m.oilNode) {
         // a second, sharper lobe where the skin is oily (the forehead and nose) or wet (the lips)
@@ -67,7 +67,7 @@ export class SkinNodeMaterial extends MeshPhysicalNodeMaterial {
     this.thinNode = null;
     // (the close-up model: each colour's wrap, the depths light survives through the skin by colour (m), the oily lobe)
     this.profileNode = null;
-    this.transmitNode = vec3(0.0035, 0.0011, 0.0007);
+    this.transmitNode = vec3(0.003, 0.0011, 0.0007);
     this.oilNode = null;
     this.oilRoughnessNode = float(0.22);
   }
@@ -354,7 +354,7 @@ export function skinMaterial({ map, tint = [1, 1, 1], stubble = 0, thin = null, 
     m.oilNode = oil; m.oilRoughnessNode = rough.mul(0.42).max(0.08);
     m.specularIntensityNode = spec;
     m.clearcoatNode = coat; m.clearcoatRoughnessNode = float(0.12);
-    m.translucencyNode = float(1);
+    m.translucencyNode = float(0.45);
     m.normalNode = bumpNormal(h, normalView);
     m.sheen = 0.04; m.sheenRoughness = 0.7; m.sheenColor?.setRGB?.(0.9, 0.75, 0.7);
   } else {
@@ -749,14 +749,17 @@ export class HairNodeMaterial extends MeshPhysicalNodeMaterial {
 // hair is lit along its strands (HairNodeMaterial), darker at the roots (`along`: a node 0 root .. 1 tip, else the
 // atlas's green), each hair its own shade and its highlights a little shifted from its neighbours'; soft: the blended
 // pass for the cards' soft edges (drawn after a cut-out pass of the same cards: no sorting needed, the fringe smooth).
-// hang: { tie, axis, angle, sway } (uniforms, in the mesh's space after skinning): a ponytail turned about its tie by
-// angle round axis, the turn growing over the first third from the tie (the tie holds the root), and swayed by sway
-// (m) toward its tip: set each frame from where gravity and the head's motion take it (the page's own spring)
+// hang: { carry, tie, axis, angle, sway } (uniforms, in the mesh's space after skinning): a ponytail on one bone, carried
+// by `carry` (a mat4: that bone's world matrix times its inverse bind; three.js puts positionNode in place of the skinned
+// position, so the part's own skinning is done here), turned about its tie by angle round axis, the turn growing over
+// the first third from the tie (the tie holds the root), and swayed by sway (m) toward its tip: set each frame from where
+// gravity and the head's motion take it (the page's own spring)
 export function hairMaterial({ map, tint = [0.3, 0.22, 0.15], alphaTest = 0.45, strands = true, tangents = false, along = null, soft = false, highlight = 1, hang = null } = {}) {
   if (tangents) {
     const m = new HairNodeMaterial({ side: DoubleSide });
     if (hang && along) {
-      const ramp = smoothstep(0, 0.35, along), p0 = positionLocal.sub(hang.tie), k = hang.axis, a = hang.angle.mul(ramp), c = cos(a), sn = sin(a);
+      const carried = hang.carry ? hang.carry.mul(vec4(positionLocal, 1)).xyz : positionLocal;
+      const ramp = smoothstep(0, 0.35, along), p0 = carried.sub(hang.tie), k = hang.axis, a = hang.angle.mul(ramp), c = cos(a), sn = sin(a);
       const rot = p0.mul(c).add(k.cross(p0).mul(sn)).add(k.mul(k.dot(p0)).mul(float(1).sub(c)));
       m.positionNode = hang.tie.add(rot).add(hang.sway.mul(pow(along, 1.5)));
     }

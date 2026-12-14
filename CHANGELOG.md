@@ -129,6 +129,26 @@ may change the stable interface described in the README, and a patch version (0.
 
 ### Security
 
+- **`export` and `load` could reach outside the project, and an MCP server's root (affects 0.1.1).** `export` wrote its
+  `file` where it pointed (an absolute path, a `..` that climbs out, a link) and made the folders on the way; `load` read
+  its model the same way. A scene whose path came from a param could be pointed anywhere by an agent's `set` through
+  `daedala mcp --root`, overwriting files outside the root or reading models from anywhere. Both are now confined like
+  `machine`'s `out`: inside the scene's project (links followed at every step, the last one included) and, through MCP,
+  inside the server's root, checked in `load`'s cache key and cook alike before a byte is read; `export` writes the real
+  path by an exclusive temporary file and a rename, never through a link, a pipe or a device. A link inside the project
+  to a file inside it still works. `writeImage`, `writeVat` and `writeImpostor` write by rename too and stay inside the
+  server's root when called within an MCP call. A graph built in code (no scene file) reads and writes inside the working
+  folder's project, as `machine`, `cache` and `liquid` already did.
+- Disk cache files are checked before they are read: at most `DGEO_LIMITS.bytes` (1 GiB), a header of at most
+  `DGEO_LIMITS.header` that lists only blobs inside the file, and what it says it holds within the node's limits, all
+  before its body is read; once decoded it is held to the limits again before it is kept in memory, so an entry over
+  them is never kept. A result larger than a cache file may be stays in memory only.
+- Loops a setting could make endless are bounded: a deterministic L-system rule counts against the length cap; `leaf`'s
+  `shape` is checked like `twig`'s, its size and width are at most 10 m and a maple lobe of no length is refused;
+  `conifer`'s `overrides` take only a preset's own values within range; `glacier`'s `erode` needs a positive step and at
+  most 10,000 updates; `seracs`' `tier` must be in order; `traffic`, `firespread`, `snowcover`, `drift` and `rime` have
+  maximum durations; `ecoscatter` visits at most 2^26 lattice sites; `bake`'s `occlusion` takes 1 to 256 directions and 1
+  to 64 elevations; particle bursts, rates and pools are capped; `crag`'s levels of detail are checked.
 - `machine`'s `out`, the liquid op's `cache.dir` and the cache op's `dir` are confined: inside the scene's project (links
   followed) and, through MCP, inside the server's root. A liquid's or sand's name must be one plain name (it names its
   cache folder). `createCacheWriter` needs a `root` to stay in and removes only a cache's own files from its folder (never

@@ -18,17 +18,17 @@
 //
 // Each graph has its edition, fixed when it is built: graph(name, build, { edition }) or loadGraph(file, { edition }) say it
 // (`daedala project edition --set N --dry-run` builds the scenes at N that way); otherwise its scene's project's. One graph's
-// edition never changes another's: what a loadGraph asked for holds for the scene it imports only (an async-local store,
-// not a setting of the process).
+// edition never changes another's: a load's edition (asked for, or its scene's project's) holds for the scene it imports
+// only (an async-local store with the rest of that load, project/loading.js; not a setting of the process).
 //
 // An op declares an edition-dependent setting with `editions: { 2: value }` beside (or instead of) its `default`: the value
 // of the highest edition at or below the project's; below the lowest listed, `default` (or the setting is left out).
 import { dirname, resolve } from 'node:path';
 import { existsSync, statSync } from 'node:fs';
-import { AsyncLocalStorage } from 'node:async_hooks';
 import { findProjectRoot, readManifest } from './manifest.js';
 import { trustRootOf } from './trust.js';
 import { realish } from './confine.js';
+import { loadingNow, withLoading } from './loading.js';
 
 export const LATEST_EDITION = 2;
 export const EDITIONS = Object.freeze({
@@ -63,11 +63,11 @@ export function editionDefault(spec, edition) {
   return spec?.default;
 }
 
-// The edition a loadGraph asked for, for the graph its scene builds (index.js loadGraph(file, { edition })): held in an
-// async-local store for fn's own work only, so two loads at once, or a load never awaited, cannot change another's edition.
-const asked = new AsyncLocalStorage();
+// The edition the load this code runs in builds its graph at (load-graph.js: the one it was asked for, else its scene's
+// project's), held with the rest of that load in an async-local store (loading.js) for its own work only: two loads at
+// once, or a load never awaited, cannot change another's edition, nor that of a graph built in code. null outside a load.
 export function withEdition(edition, fn) {
   if (!isEdition(edition)) throw new Error(`withEdition: ${edition} is not an edition (1 to ${LATEST_EDITION})`);
-  return asked.run({ edition }, fn);
+  return withLoading({ edition }, fn);
 }
-export const editionOverride = () => asked.getStore()?.edition ?? null;
+export const editionOverride = () => loadingNow()?.edition ?? null;

@@ -17,6 +17,7 @@ import { findProjectRoot } from '../project/manifest.js';
 import { startCook } from '../project/track.js';
 import { confine, fileIn, makeFolder, openPlainFile, realish, statePath } from '../project/confine.js';
 import { runBox } from '../project/context.js';
+import { inGraphLoad } from '../project/loading.js';
 import { writeFileExclusive } from '../cache/writer.js';
 import { DGEO_LIMITS, dgeoHeader, dgeoHeaderLength, dgeoHeaderScan, dgeoShape } from '../geo/geometry.js';
 
@@ -38,7 +39,14 @@ export function cacheDirFor(graph) {
 //           no op's own settings raise them past; work: a multiplier for every op's work budget (WORK_LIMITS: the steps,
 //           iterations and frames its settings ask for), at most WORK_CEILING (64) (src/geo/limits.js)
 // Returns { values: Map(name -> Geometry), nodes: [{ name, op, key, ms, cached }], asserts: [...] }
+// A graph cooks in its own load (project/loading.js inGraphLoad): its file (else that of the load it was built in),
+// edition, plugins and --set values, as it was built. What its ops do as they cook (import a daedala:<plugin>/... module
+// or resolve one, build a graph, read the params) is its own, whoever calls cook and whenever, from inside whatever
+// load or cook, whatever plugins the process chose meanwhile.
 export async function cook(graph, opts = {}) {
+  return inGraphLoad(graph, () => cookGraph(graph, opts));
+}
+async function cookGraph(graph, opts) {
   const { force = false, keepGoing = false, log = () => {} } = opts;
   // the project's cache, where it really is: inside the project (or, for a trusted project, where its person linked it),
   // and through MCP inside the server's root (project/confine.js); a cache folder a script names itself is its own

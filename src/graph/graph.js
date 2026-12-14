@@ -23,7 +23,7 @@ import { dirname, join } from 'node:path';
 import { paramsFileFor, readParamsFile, paramOverrides, loadingFileNow } from '../project/params.js';
 import { editionAt, editionDefault, editionOverride, isEdition, LATEST_EDITION } from '../project/edition.js';
 import { openPlainFile } from '../project/confine.js';
-import { loadingNow } from '../project/loading.js';
+import { BUILT_IN, inGraphLoad, loadingNow } from '../project/loading.js';
 
 export const ENGINE_VERSION = 1;   // bump when cooking semantics change in a way that invalidates every cache entry
 
@@ -87,8 +87,12 @@ export class Graph {
     this.edition = edition ?? sceneEdition();
     this.ops = this.plugins.ops;
     // the --set values of the load it was built in (project/loading.js), null for a graph built in code outside every load;
-    // with its file, edition and plugins, what it cooks in (graph/cook.js)
-    this.overrides = loadingNow()?.overrides ?? null;
+    // with its file, edition and plugins, what it cooks and is keyed in (graph/cook.js, keys())
+    const load = loadingNow();
+    this.overrides = load?.overrides ?? null;
+    // (and, out of sight, that load's file and isolation: a graph a scene cooks before it exports it, or an op builds as it
+    // cooks, has no g.file of its own, but cooks with its load's params file all the same)
+    Object.defineProperty(this, BUILT_IN, { value: Object.freeze({ file: load?.file ?? null, isolated: !!load?.isolated }) });
   }
   node(name) {
     const n = this.nodes.get(name);
@@ -107,13 +111,18 @@ export class Graph {
   // Cache keys for every node: op, op version, settings and the inputs' keys; for a plugin's op also the plugin's name,
   // version and code hash (under the op's namespaced name, however the scene spelled it), so updating a plugin re-cooks its
   // nodes and nothing else. A core op's code is in the engine hash.
+  // Made in the graph's own load (project/loading.js inGraphLoad), as cook makes them: an op's keyExtra sees the graph's
+  // plugins, edition, params and --set values wherever the keys are asked for (daedala graph, the console, recordOutput,
+  // another graph's cook), so they are the keys cook uses.
   keys() {
-    const keys = new Map();
-    for (const n of this.nodes.values()) {
-      const op = this.ops.get(n.op), id = opIdentity(op);
-      keys.set(n.name, hashOf(`daedala/${ENGINE_VERSION}/${engineCodeHash()}`, id ? id.qualified : n.op, String(op.version), canonical(n.settings), n.inputs.map(i => keys.get(i)), ...(op.keyExtra ? [op.keyExtra(n.settings, this)] : []), ...(id ? [id.tag] : [])));
-    }
-    return keys;
+    return inGraphLoad(this, () => {
+      const keys = new Map();
+      for (const n of this.nodes.values()) {
+        const op = this.ops.get(n.op), id = opIdentity(op);
+        keys.set(n.name, hashOf(`daedala/${ENGINE_VERSION}/${engineCodeHash()}`, id ? id.qualified : n.op, String(op.version), canonical(n.settings), n.inputs.map(i => keys.get(i)), ...(op.keyExtra ? [op.keyExtra(n.settings, this)] : []), ...(id ? [id.tag] : [])));
+      }
+      return keys;
+    });
   }
   toJSON() {
     const keys = this.keys();

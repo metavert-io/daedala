@@ -250,13 +250,20 @@ export default definePlugin({ name: 'marks', version: '1.0.0', description: 'a t
 // script chose meanwhile.
 // a plugin 'marks' with a page module (tint) and two ops: one reads the page module as it cooks, the other builds a graph
 const cookPlugin = tint => ({
-  'plugins/marks/index.js': `import { definePlugin, Geometry, graph, resolvePluginModule } from 'daedala';
+  'plugins/marks/index.js': `import { definePlugin, Geometry, graph, cook as cookGraph, resolvePluginModule, activeSet } from 'daedala';
 const point = () => Geometry.fromPositions(new Float32Array([0, 0, 0]));
 export default definePlugin({ name: 'marks', version: '1.0.0', description: 'a test plugin', nodes: { tint: './tint.js' }, ops: [
   { name: 'late', version: 1, category: 'make', summary: 'A point; reads its page module as it cooks (a test op).', settings: {}, example: "g.late('l', {})",
     async cook() { const { tint } = await import('daedala:marks/nodes/tint'); globalThis.__late = { tint, file: resolvePluginModule('daedala:marks/nodes/tint') }; return point(); } },
   { name: 'sub', version: 1, category: 'make', summary: 'A point; builds a graph as it cooks (a test op).', settings: {}, example: "g.sub('s', {})",
     cook() { globalThis.__sub = graph('sub', s => { const size = s.param('size', { type: 'number', default: 1, min: 1 }); s.box('b', { size: [size, 1, 1] }); }); return point(); } },
+  { name: 'nest', version: 1, category: 'make', summary: 'A point; builds a graph with a sub node and cooks it as it cooks (a test op).', settings: {}, example: "g.nest('n', {})",
+    async cook() { await cookGraph(graph('inner', s => { s.sub('s', {}); }), { force: true }); return point(); } },
+  { name: 'keyed', version: 1, category: 'make', summary: 'A point whose key holds its page module and its plugin (a test op).', settings: {}, example: "g.keyed('k', {})",
+    keyExtra: () => [resolvePluginModule('daedala:marks/nodes/tint'), activeSet().plugin('marks')?.info.codeHash ?? 'none'],
+    cook(ctx) { globalThis.__keyed = ctx.key; return point(); } },
+  { name: 'peek', version: 1, category: 'make', summary: 'A point; asks another graph for its keys as it cooks (a test op).', settings: {}, example: "g.peek('p', {})",
+    cook() { globalThis.__peeked = globalThis.__peekAt.keys().get('k'); return point(); } },
 ] });\n`,
   'plugins/marks/tint.js': `export const tint = ${tint};\n`,
 });
@@ -446,5 +453,45 @@ test("a project's plugins load sealed: the core alone and no params, whatever th
     const outer = editionProject(2, 5, { files: { ...cookPlugin(0.5), 'scenes/o.ts': `import { graph, loadGraph } from 'daedala';\nawait loadGraph(${JSON.stringify(scene(d))});\nexport default graph('o', g => { g.box('b', { size: [1, 1, 1] }); });\n` } });
     await loadGraph(scene(outer, 'o'));
     assert.deepEqual(probed('d'), SEALED);
+  });
+});
+
+// ---------------------------------------------------------------- a graph with no g.file of its own
+test('a graph an op builds and cooks as it cooks reads its load\'s params file, wherever the process runs', async () => {
+  const elsewhere = editionProject(1, 999);   // the working folder: a project with params of its own
+  const a = editionProject(2, 5, { files: { ...cookPlugin(0.5), 'scenes/n.ts': cookScene("g.nest('n', {});") } });
+  const g = await loadGraph(scene(a, 'n'));
+  await inDir(elsewhere, () => cook(g, { force: true }));
+  const sub = globalThis.__sub;
+  assert.deepEqual({ size: sub.params.get('size').value, edition: sub.edition, plugins: sub.plugins === g.plugins }, { size: 5, edition: 2, plugins: true });
+});
+
+test('a graph a scene cooks before it exports it reads its load\'s params file, wherever the process runs', async () => {
+  const elsewhere = editionProject(1, 999);
+  const a = editionProject(2, 5, { files: { ...cookPlugin(0.5), 'scenes/t.ts': `import { graph, cook } from 'daedala';
+const G = graph('t', g => { g.sub('s', {}); });
+await cook(G, { force: true });
+globalThis.__topSub = globalThis.__sub;
+export default G;\n` } });
+  const g = await inDir(elsewhere, () => loadGraph(scene(a, 't')));
+  const sub = globalThis.__topSub;
+  assert.deepEqual({ size: sub.params.get('size').value, edition: sub.edition, plugins: sub.plugins === g.plugins }, { size: 5, edition: 2, plugins: true });
+  assert.equal(g.file, scene(a, 't'));
+});
+
+// ---------------------------------------------------------------- keys
+test("a graph's keys are made in its own load: the same before its cook, during it, and from inside another graph's cook", async () => {
+  await keepingScriptPlugins(async () => {
+    const a = editionProject(1, 3, { files: { ...cookPlugin(0.25), 'scenes/k.ts': cookScene("g.keyed('k', {});") } });
+    const b = editionProject(1, 4, { files: { ...cookPlugin(0.75), 'scenes/p.ts': cookScene("g.peek('p', {});") } });
+    await usePlugins(b);   // (the script chose B's plugins: A's graph's keys are still A's)
+    const g = await loadGraph(scene(a, 'k'));
+    const before = g.keys().get('k');
+    await cook(g, { force: true });
+    const during = globalThis.__keyed;
+    globalThis.__peekAt = g;
+    await cook(await loadGraph(scene(b, 'p')), { force: true });
+    assert.deepEqual({ before, inAnotherCook: globalThis.__peeked }, { before: during, inAnotherCook: during });
+    assert.equal(g.toJSON().nodes.find(n => n.name === 'k').key, during.slice(0, 16), 'toJSON too');
   });
 });

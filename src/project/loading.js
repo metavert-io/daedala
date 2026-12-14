@@ -4,7 +4,7 @@
 // resolving those imports (plugins/load.js) and whatever they start (timers, promises) see their own load and no other.
 // graph/cook.js runs a cook in its graph's (the file, edition, plugins and --set values the graph was built with): an op
 // that imports a daedala:<plugin>/... module, resolves one or builds a graph while it cooks gets its graph's, whoever
-// cooks it and whenever. Two loads at once (the console, the MCP server, Promise.all),
+// cooks it and whenever (and its keys are made in it too). Two loads at once (the console, the MCP server, Promise.all),
 // or a load never awaited or never finished, never see each other's; a graph built in code, outside every load, sees
 // none; and a project's plugins load in a sealed load of the core alone (inSealedLoad), so neither the load that asked
 // for them nor the process lends them anything.
@@ -22,6 +22,18 @@ const store = new AsyncLocalStorage();
 export function withLoading(load, fn) { return store.run(Object.freeze({ ...store.getStore(), ...load, isolated: false }), fn); }
 // The load this code runs in, or null outside every load.
 export const loadingNow = () => store.getStore() ?? null;
+
+// The load a graph was built in, kept on it (graph/graph.js) out of sight of the scene: its file (the scene's, though the
+// graph's own g.file is set only once loadGraph has it, and only on the graph the scene exports) and whether it was the
+// plugins' sealed load.
+export const BUILT_IN = Symbol('daedala.builtIn');
+// Run fn in a graph's own load (graph/cook.js cook, Graph.keys): its file (else the file of the load it was built in),
+// edition, plugins and --set values, and its load's isolation, in place of the load fn is called from. A graph cooks,
+// and its keys are made (an op's keyExtra included), in the same load wherever and whenever that happens.
+export function inGraphLoad(g, fn) {
+  const built = g?.[BUILT_IN];
+  return store.run(Object.freeze({ file: g?.file ?? built?.file ?? null, edition: g?.edition, plugins: g?.plugins, overrides: g?.overrides ?? null, isolated: !!built?.isolated }), fn);
+}
 
 // Run fn in a sealed load (plugins/load.js: a project's plugins load in it): these plugins (the core's), this edition, no
 // file, no --set values, and isolated, so no params file either (params.js paramsFileFor). What a plugin's entry module

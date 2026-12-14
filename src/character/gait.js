@@ -69,6 +69,8 @@ const lerpAng = (a, b, t) => a + angDiff(b, a) * t;
 // the same at every speed (Sekiya and Nagasaki 1998); step length and cadence at a speed follow from it
 // the longest step a walk plans, as a fraction of the leg (hip to ankle)
 export const STEP_MAX = 0.82;
+// the least room across the heading between one footfall and the next (m)
+export const FOOT_GAP = 0.07;
 export function walkRatio(dims) { return 0.0068 * dims.leg / 0.92; }
 export function stepAt(dims, speed) { const C = Math.sqrt(Math.max(0.05, speed) * 60 / walkRatio(dims)); return { cadence: C, step: walkRatio(dims) * C, time: 60 / C }; }
 
@@ -134,6 +136,10 @@ export function planGait(path0, from, t0, t1, dims, { seed = 1, ground = () => 0
     const off = last ? sSide : wSide;
     const p = add(sp.p, scale(r, sd * off));
     p[1] = ground(p[0], p[2]);
+    // (on a turn, each foot lands on its own side of the one before it by at least FOOT_GAP, measured across the way the
+    // walker is now heading: offsets taken across each footfall's own heading alone can bring the feet in line)
+    const prev = falls[falls.length - 1];
+    if (prev && prev.foot !== foot) { const sep = sd * ((p[0] - prev.pos[0]) * r[0] + (p[2] - prev.pos[2]) * r[2]); if (sep < FOOT_GAP) { const q = add(p, scale(r, sd * (FOOT_GAP - sep))); p[0] = q[0]; p[2] = q[2]; p[1] = ground(p[0], p[2]); } }
     falls.push({ k, foot, pos: p, yaw: yaw + sd * -0.1, s: closing ? L : s, closing });
   }
   // times: the first foot rises onto its ball and pushes off after the weight has gone onto the other (the anticipatory

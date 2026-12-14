@@ -40,6 +40,8 @@ const TOSS_RISE = 0.25;
 // keeping a limb out of the body: what a turn of the elbow or knee costs per metre it travels in a frame (against 20 per
 // metre of overlap cleared), and the overlap below which a limb is let be
 const SWIVEL_TRAVEL = 1, SWIVEL_SLACK = 0.003;
+// sticks taken in one grab lie this far apart side by side in the hand (m)
+const GATHER_GAP = 0.014;
 // eating off a fork longer than EAT_SLIDE_FROM (m), the hand slides up its shaft to EAT_GRIP_AT of its length from its
 // middle (toward the tip) while the hot dog is taken off
 const EAT_SLIDE_FROM = 0.8, EAT_GRIP_AT = 0.03;
@@ -273,7 +275,7 @@ export function createPerformer(rig, { actor = 'actor', actions, ground = () => 
       // getting ready to stand: the hands go to the armrests (or the thighs) in the last moments seated
       const v = smooth((t - seg.prepT0) / Math.max(1e-3, (a.t1 - seg.prepT0) * 0.8));
       for (const h of ['L', 'R']) {
-        const H = Seat.hands(seg.prepChair, 'rise', 0, h, frame, { useArms: seg.prepUseArms });
+        const H = Seat.hands(seg.prepChair, 'rise', 0, h, frame, { useArms: seg.prepUseArms, above: thighTop(h) });
         if (H) out[h] = { pos: lerp(frame.restHand[h].pos, H.pos, v), rot: qslerp(frame.restHand[h].rot, gripRot(h, frame, seg.prepUseArms), v), w: 1, grip: gripPose(rig, h, { kind: seg.prepUseArms ? 'power' : 'relaxed', radius: 0.012 }), gripW: v, prep: true, noReach: true };
       }
     }
@@ -298,7 +300,11 @@ export function createPerformer(rig, { actor = 'actor', actions, ground = () => 
           // (a roasting fork is held near its handle's end: its local -Y; it is taken where its shaft is easiest to reach
           // (nearest the shoulder, between 9 cm up the handle and just past its middle), and the hand slides down to the
           // handle as it is lifted)
-          const along = T.hand === 'both' ? (k === 0 ? -1 : 1) * (o.length ?? 0.4) * 0.28 : T.hold === 'stick' ? -(o.length ?? 0.9) / 2 + 0.09 : 0;
+          // (with both hands, each takes the end on its own side: the right hand the end that lies to the right)
+          if (T.hand === 'both' && seg.bothSide == null) { const axp = qrot(p.rot, [0, 1, 0]); seg.bothSide = dot(axp, right) >= 0 ? 1 : -1; }
+          // (squatting, nearer the middle: the arms come down between the knees)
+          const spread = frame.state.kind === 'crouch' ? 0.17 : 0.28;
+          const along = T.hand === 'both' ? (h === 'R' ? 1 : -1) * (seg.bothSide ?? 1) * (o.length ?? 0.4) * spread : T.hold === 'stick' ? -(o.length ?? 0.9) / 2 + 0.09 : 0;
           if (T.hold === 'stick' && seg.takeAt == null) {
             const ax = qrot(p.rot, [0, 1, 0]), sh = frame.shoulder[h], lo = along, hi = 0.05;
             // (the reach measured from a point a little in front of the shoulder and below it: where a crouching hand
@@ -329,7 +335,23 @@ export function createPerformer(rig, { actor = 'actor', actions, ground = () => 
           // (from the grip it was really taken by)
           const hd = holds.get(main); if (take !== grip && hd?.hand === h && !seg.takenOff) seg.takenOff = hd.offset;
           const regrip = take !== grip && seg.takenOff ? { id: main, offset: lerpPose(seg.takenOff, grip.offset, ease(u, 0.55, 0.9)), u0: 0.55, u1: 0.9 } : null;
-          out[h] = { ...pose, w: 1, grip: take.fingers, gripW: gather && u > 0.86 ? 1 - ease(u, 0.86, 0.92) : ease(u, 0.42, 0.5), grasp: u >= 0.5 && u < 0.86 ? ids : null, regrip };
+          // (several taken in one grab are drawn together in the closing hand as it lifts: each slides to lie along the one
+          // taken by the middle, side by side, keeping where along it it was, so none is left hanging off where it lay)
+          let together = null;
+          if (ids.length > 1 && u >= 0.5) {
+            const mh = holds.get(main);
+            if (mh?.hand === h) {
+              seg.gathered = seg.gathered ?? {};
+              const ax = qrot(mh.offset.rot, [0, 1, 0]), across = normalize(reject(qrot(mh.offset.rot, [1, 0, 0]), ax));
+              together = ids.filter(id => id !== main && holds.get(id)?.hand === h).map((id, k) => {
+                const hd = holds.get(id), base = (seg.gathered[id] ??= hd.offset);
+                const along = dot(sub(base.pos, mh.offset.pos), ax), side = (k % 2 ? 1 : -1) * (Math.floor(k / 2) + 1) * GATHER_GAP;
+                const packed = { pos: add(mh.offset.pos, add(scale(ax, along), scale(across, side))), rot: mh.offset.rot };
+                return { id, offset: lerpPose(base, packed, ease(u, 0.55, 0.8)), u0: 0.55, u1: 0.8 };
+              });
+            }
+          }
+          out[h] = { ...pose, w: 1, grip: take.fingers, gripW: gather && u > 0.86 ? 1 - ease(u, 0.86, 0.92) : ease(u, 0.42, 0.5), grasp: u >= 0.5 && u < 0.86 ? ids : null, regrip, regrips: together };
         });
         if (gather) {
           const fromL = seg.handStart?.L ?? frame.restHand.L, carryL = carryPose('L', 'one-hand', frame, o);
@@ -392,8 +414,9 @@ export function createPerformer(rig, { actor = 'actor', actions, ground = () => 
               for (let up = 0.03; up <= 0.3 + 1e-9 && !D_; up += 0.03) {
                 const pose = { pos: add(fin.pos, [0, up, 0]), quat: fin.rot };
                 if (hazard.clear && !hazard.clear(id, pose, relAt)) continue;
-                const d = safeRelease({ pos: fin.pos, quat: fin.rot }, { along: seg.far.along, at: hazard.at, t: relAt, limit: hazard.limit ?? 9, centre: C_, toward: frame.state.base, min: 0, max: 0, lift: up });
-                D_ = d.hazard <= (hazard.limit ?? 9) ? { ...d, dropped: true } : null;
+                const d = safeRelease({ pos: fin.pos, quat: fin.rot }, { along: seg.far.along, at: hazard.at, t: relAt, limit: hazard.peak ?? hazard.limit ?? 9, centre: C_, toward: frame.state.base, min: 0, max: 0, lift: up });
+                // (a moment's reach over the fire: under the brief peak a hand may take, `hazard.peak`, else the limit)
+                D_ = d.hazard <= (hazard.peak ?? hazard.limit ?? 9) ? { ...d, dropped: true } : null;
                 if (!D_) break;
               }
             }
@@ -410,8 +433,20 @@ export function createPerformer(rig, { actor = 'actor', actions, ground = () => 
               const toF = normalize([C_[0] - gRel[0], 0, C_[2] - gRel[2]]);
               const pointing = tilt => { const axN = scale(normalize(add(toF, [0, tilt, 0])), seg.far.along >= 0 ? -1 : 1); return { pos: sub(gRel, scale(axN, seg.far.along)), quat: qmul(qbetween(ax0, axN), R_.pose.quat) }; };
               const far = Math.hypot(R_.pose.pos[0] - fin.pos[0], R_.pose.pos[2] - fin.pos[2]) > TOSS_TURN_FROM;
-              const tries = [far ? pointing(-0.3) : R_.pose, ...(hazard.clear ? [pointing(-0.12), pointing(0.1), pointing(0.35), pointing(0.7)] : [])];
-              const pick = hazard.clear ? tries.find(p => hazard.clear(id, p, tPlace - glideT)) ?? tries[0] : tries[0];
+              // (or let go lying as it will lie, drawn back along its own line toward its outer end until the hand is out of
+              // the heat: it slides in end first, along itself, past nothing)
+              const axOut = scale(qrot(fin.rot, [0, 1, 0]), Math.sign(seg.far.along) || 1), endOn = [];
+              // (only when its outer end points back toward the one throwing it, and the hand there is within their reach)
+              const B0_ = frame.state.base, toT = normalize([B0_[0] - fin.pos[0], 0, B0_[2] - fin.pos[2]]), hzOut = normalize([axOut[0], 0, axOut[2]]);
+              if (hazard.clear && hzOut[0] * toT[0] + hzOut[2] * toT[2] > 0.6) for (let k = 1; k <= 10; k++) {
+                const D = 0.05 * k, pose = { pos: add(fin.pos, scale(axOut, D)), quat: fin.rot }, g = add(pose.pos, scale(axOut, Math.abs(seg.far.along)));
+                if (Math.hypot(g[0] - B0_[0], g[2] - B0_[2]) < reachD - 0.05) break;
+                if (hazard.at(g, tPlace - glideT) <= (hazard.limit ?? 9)) { if (Math.hypot(g[0] - B0_[0], g[2] - B0_[2]) <= reachD + 0.15) endOn.push(pose); break; }
+              }
+              const tries = far ? [pointing(-0.3), ...(hazard.clear ? [...endOn, pointing(-0.12), pointing(0.1), pointing(0.35), pointing(0.7)] : [])] : [...endOn, R_.pose, ...(hazard.clear ? [pointing(-0.12), pointing(0.1), pointing(0.35), pointing(0.7)] : [])];
+              // (better still, one whose way in is clear too: straight to its place, turning as it goes, up to its landing)
+              const wayClear = p0 => { for (const u of [0, 0.15, 0.3, 0.45, 0.6, 0.7]) { const v = Math.min(1, u / 0.6), e = v * v * (3 - 2 * v); if (!hazard.clear(id, { pos: lerp(p0.pos, fin.pos, u), quat: qslerp(p0.quat, fin.rot, e) }, tPlace - glideT * (1 - u))) return false; } return true; };
+              const pick = hazard.clear ? tries.find(wayClear) ?? tries.find(p => hazard.clear(id, p, tPlace - glideT)) ?? R_.pose : tries[0];
               if (pick !== R_.pose) seg.rel = { ...R_, pose: pick, toss: true };
             }
           }
@@ -534,8 +569,8 @@ export function createPerformer(rig, { actor = 'actor', actions, ground = () => 
         // into or out of a chair: the hands on the armrests (or the thighs) while they help carry the weight
         if (!seg.chair || (a.kind === 'sit' && !T.at) || (a.kind === 'stand' && !seg.prepared)) break;
         for (const h of ['L', 'R']) {
-          const H = Seat.hands(seg.chair, a.kind === 'stand' ? 'rise' : 'sit', u, h, frame, { useArms: seg.useArms });
-          if (H) out[h] = { pos: H.pos, rot: qslerp(frame.restHand[h].rot, gripRot(h, frame, seg.useArms), H.w), w: 1, grip: gripPose(rig, h, { kind: seg.useArms ? 'power' : 'relaxed', radius: 0.012 }), gripW: H.w, noReach: true };
+          const H = Seat.hands(seg.chair, a.kind === 'stand' ? 'rise' : 'sit', u, h, frame, { useArms: seg.useArms, above: thighTop(h) });
+          if (H) out[h] = { pos: H.pos, rot: qslerp(frame.restHand[h].rot, gripRot(h, frame, seg.useArms), H.w), w: 1, grip: gripPose(rig, h, { kind: seg.useArms ? 'power' : 'relaxed', radius: 0.012 }), gripW: H.w, noReach: true, pole: seg.useArms ? null : elbowsOut(h, frame) };
         }
         break;
       }
@@ -695,6 +730,10 @@ export function createPerformer(rig, { actor = 'actor', actions, ground = () => 
     return frame.restHand[h];
   }
   const kneesOf = frame => scale(add(frame.world.pos[R.sides.L.shin], frame.world.pos[R.sides.R.shin]), 0.5);
+  // (how far over a thigh's line a hand resting on it is: the thigh's flesh and the hand's own thickness; an arm resting a
+  // hand on its own thigh with the elbow out to that side)
+  const thighTop = h => (CAPS ? CAPS.caps[CAPS.index.get('thigh' + h)].r / 0.9 : 0.08) + 0.045;
+  const elbowsOut = (h, frame) => normalize(add(scale(rightOf(frame.state.yaw), h === 'L' ? -1 : 1), [0, -0.5, 0]));
   // (a bundle of sticks in one hand, kneeling, held lying forward and a little up, its loose ends out in front where the
   // other hand takes them: the hand turned from its resting turn as little as does that; the sticks' line in the hand is
   // the first held one's)
@@ -1124,12 +1163,14 @@ export function createPerformer(rig, { actor = 'actor', actions, ground = () => 
       // (where along a held thing (its local Y from its middle) the hand holds it now)
       gripAlong: id => { const hd = holds.get(id); return hd ? alongOf(hd.offset, hd.hand) : null; },
     };
+    // (squatting, the forearms over the knees with the elbows out beside them: a resting arm's pole)
+    const restPole = { L: null, R: null };
     const restOf = (h, s) => {
       const sgn = h === 'L' ? -1 : 1, right = rightOf(s.yaw), fwd = fwdOf(s.yaw);
       // a relaxed hand hangs a little forward of the thigh, palm in; walking swings it with the other leg (the gait's
       // shoulder and elbow angles, in the thorax's frame)
       const swing = 0;
-      let p = add(add(frame.shoulder[h], [0, -dims.arm * 0.93, 0]), add(scale(fwd, 0.045 + swing), scale(right, sgn * 0.035)));
+      let p = add(add(frame.shoulder[h], [0, -dims.arm * 0.93, 0]), add(scale(fwd, 0.045 + swing), scale(right, sgn * 0.05)));
       if (s.arms) { const A = armFK(frame.shoulder[h], s.arms[h], s.yaw + (s.pelvisYaw ?? 0) + (s.spine.twist ?? 0), h); return { pos: A.wrist, rot: handRot(h, A.along, A.palm, frame) }; }
       if (s.kind === 'sit' && s.chair?.grips) {
         // (in a chair with arms, the forearms lie along them, the hands over their front ends)
@@ -1141,21 +1182,23 @@ export function createPerformer(rig, { actor = 'actor', actions, ground = () => 
         // (on top of the thigh, two thirds of the way to the knee, the palm on the cloth)
         const hip = world.pos[S[h].thigh], kn = world.pos[S[h].shin], ax = normalize(sub(kn, hip)), up = normalize(reject([0, 1, 0], ax));
         const rT = CAPS ? CAPS.caps[CAPS.index.get('thigh' + h)].r / 0.9 : 0.08;
-        p = add(lerp(hip, kn, 0.74), scale(up, rT + 0.045));
+        p = add(lerp(hip, kn, 0.74), scale(up, rT + 0.06));
       }
       // (squatting, the forearms on the knees, the hands just past them; kneeling, both on the raised knee)
       // (kneeling, the hand on the raised knee's side rests on it, the other hangs beside the thigh that is down)
       if (s.kind === 'crouch' || (s.kind === 'kneel' && s.kneeDown?.side !== h)) {
         const kn = world.pos[S[h].shin], rT = CAPS ? CAPS.caps[CAPS.index.get('thigh' + h)].r / 0.9 : 0.08;
         p = add(add(kn, scale(fwd, 0.06)), [0, rT + 0.045, 0]);
+        restPole[h] = normalize(add(scale(right, sgn), [0, -0.4, 0]));
         // (by a burning fire, back from the heat: on the thigh nearer the hip)
         if (hazard?.at && hazard.at(p, t) > (hazard.rest ?? 3)) { const hip = world.pos[S[h].thigh], ax = normalize(sub(kn, hip)), up = normalize(reject([0, 1, 0], ax)); p = add(lerp(hip, kn, 0.45), add(scale(up, rT + 0.03), scale(right, sgn * 0.02))); }
       } else if (s.kind === 'kneel') {
         const hip = world.pos[S[h].thigh], kn = world.pos[S[h].shin];
         p = add(lerp(hip, kn, 0.45), add(scale(right, sgn * 0.13), scale(fwd, 0.04)));
       }
-      const rot = s.kind === 'sit' ? handRot(h, normalize(add(fwd, [0, -0.15, 0])), [0, -1, 0], frame) : s.kind === 'kneel' && s.kneeDown?.side === h ? handRot(h, normalize(add([0, -1, 0], scale(fwd, 0.15))), scale(right, -sgn), frame) : s.kind === 'kneel' || s.kind === 'crouch' ? handRot(h, normalize(add(fwd, [0, -0.6, 0])), [0, -1, 0], frame) : handRot(h, normalize(add([0, -1, 0], scale(fwd, 0.15 + swing))), scale(right, -sgn), frame);
-      return { pos: p, rot };
+      const pole = restPole[h]; restPole[h] = null;
+      const rot = s.kind === 'sit' ? handRot(h, normalize(add(fwd, [0, -0.05, 0])), [0, -1, 0], frame) : s.kind === 'kneel' && s.kneeDown?.side === h ? handRot(h, normalize(add([0, -1, 0], scale(fwd, 0.15))), scale(right, -sgn), frame) : s.kind === 'kneel' || s.kind === 'crouch' ? handRot(h, normalize(add(fwd, [0, -0.6, 0])), [0, -1, 0], frame) : handRot(h, normalize(add([0, -1, 0], scale(fwd, 0.15 + swing))), scale(right, -sgn), frame);
+      return { pos: p, rot, pole };
     };
     // (changing posture (squatting, kneeling, standing), the hands' rest goes from the one posture's to the other's with
     // the body, not in a jump half way)
@@ -1417,6 +1460,7 @@ export function createPerformer(rig, { actor = 'actor', actions, ground = () => 
           placedAt.delete(id);
         }
         if (W.regrip) { const hd = holds.get(W.regrip.id); if (hd && hd.hand === h) holds.set(W.regrip.id, { ...hd, offset: W.regrip.offset }); }
+        for (const g of W.regrips ?? []) { const hd = holds.get(g.id); if (hd && hd.hand === h) holds.set(g.id, { ...hd, offset: g.offset }); }
         if (W.settle) { const hd = holds.get(W.settle.id); if (hd && hd.hand === h) holds.set(W.settle.id, { ...hd, offset: settleOffset(W.regrip?.offset ?? hd.offset, handW, W.settle, h) }); }
         if (W.receive) for (const id of W.receive) { const hd = holds.get(id); if (hd && hd.hand !== h) { const op = pmul(handNowOf(F, hd.hand), hd.offset); holds.set(id, { ...hd, hand: h, offset: W.receiveOffset ?? pmul(pinv(handW), op), grip: W.grip }); seg.mark[h] = handW; } }
         if (W.release && holds.has(W.release)) { holds.delete(W.release); placedAt.set(W.release, { pos: W.releasePose.pos, rot: W.releasePose.rot }); }

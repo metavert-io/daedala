@@ -160,3 +160,29 @@ test('motion: kneeling on one knee to blow on a fire, both hands braced on the g
   } });
   assert.ok(worst < 0.005, `an arm ${(worst * 100).toFixed(1)} cm into a leg while blowing`);
 });
+
+test('motion: sticks taken in one grab are drawn together in the hand, none left hanging where it lay', () => {
+  const objs = {
+    a: { pose: { pos: [0.02, 0.006, 0.42], quat: qframe([1, 0, 0], [0, 1, 0]) }, length: 0.3, diameter: 0.01, type: 'kindling' },
+    b: { pose: { pos: [0.0, 0.006, 0.44], quat: qframe([1, 0, 0], [0, 1, 0]) }, length: 0.3, diameter: 0.01, type: 'kindling' },
+    c: { pose: { pos: [0.24, 0.006, 0.36], quat: qframe([1, 0, 0.2], [0, 1, 0]) }, length: 0.3, diameter: 0.01, type: 'kindling' },
+  };
+  const P = createPerformer(rig, { actions: [
+    { t0: 0, t1: 0.9, kind: 'crouch', target: { at: [0, 0], facing: [0, 1] } },
+    { t0: 0.9, t1: 3.35, kind: 'pick', target: { pieces: ['a', 'b', 'c'], hand: 'L', hold: 'one-hand' } },
+    { t0: 3.35, t1: 5, kind: 'wait', target: {} },
+  ], objects: objs, start: { pos: [0, -0.1], facing: [0, 1] }, seed: 4, capsules: C, idle: false });
+  let far = 0;
+  P.run({ t0: 0, t1: 5, fps: 30, onFrame: (t, pose, info) => {
+    if (t < 3.6) return;
+    // (how far each stick's middle lies off the line of the one the hand took by the middle: a bundle, not a scatter)
+    const W2 = h => pmul({ pos: info.world.pos[S[h.hand].hand], rot: info.world.rot[S[h.hand].hand] }, h.offset);
+    const m = info.holds.find(h => h.item === 'b'); if (!m) return;
+    const M = W2(m), a = pmul(M, { pos: [0, -0.15, 0], rot: [0, 0, 0, 1] }).pos, ab = sub(pmul(M, { pos: [0, 0.15, 0], rot: [0, 0, 0, 1] }).pos, a);
+    for (const h of info.holds) {
+      const q = W2(h).pos, u = ((q[0] - a[0]) * ab[0] + (q[1] - a[1]) * ab[1] + (q[2] - a[2]) * ab[2]) / (ab[0] ** 2 + ab[1] ** 2 + ab[2] ** 2);
+      far = Math.max(far, dist(q, add(a, scale(ab, u))));
+    }
+  } });
+  assert.ok(far < 0.05, `a stick ${(far * 100).toFixed(0)} cm off the bundle's line`);
+});

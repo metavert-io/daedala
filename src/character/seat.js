@@ -135,7 +135,7 @@ export function sitState(from, to, u, dims, prepared) {
 }
 // the hands while rising or sitting: on the armrests' grips (or the thighs above the knees) while they help carry the
 // weight, else free
-export function hands(chair, kind, u, h, frame, { useArms = true } = {}) {
+export function hands(chair, kind, u, h, frame, { useArms = true, above = 0.075 } = {}) {
   const grips = useArms ? chair?.grips : null;
   const on = kind === 'rise' ? 1 - smooth((u - 0.48) / 0.16) : smooth((u - 0.3) / 0.16) * (1 - smooth((u - 0.8) / 0.15));
   if (on <= 0) return null;
@@ -143,9 +143,10 @@ export function hands(chair, kind, u, h, frame, { useArms = true } = {}) {
   let p;
   if (grips) p = grips[h];
   else {
-    // on the thigh a hand's width above the knee, from the pose as it is
+    // on the thigh a hand's width above the knee, from the pose as it is (`above`: how far over the thigh's line, its
+    // flesh and the hand's own thickness)
     const S = frame.roles.sides[h], hip = frame.world.pos[S.thigh], knee = frame.world.pos[S.shin];
-    p = add(lerp(hip, knee, 0.78), [0, 0.075, 0]);
+    p = add(lerp(hip, knee, 0.78), [0, above, 0]);
   }
   return { pos: lerp(R.pos, p, on), w: on, onGrip: on > 0.95 };
 }

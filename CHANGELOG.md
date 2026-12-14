@@ -229,6 +229,17 @@ may change the stable interface described in the README, and a patch version (0.
   tipped up until it is clear, and a `'drop'` piece too hot to set down by hand is let go straight over its place, as
   little above it as clears what is there. Resting and fidgeting hands sit on the thighs and knees, not in them (the lean
   rests the elbows on the thighs' outer sides; rubbed hands touch, not overlap).
+- `character/gait`: round a corner each foot lands on its own side of the last by at least `FOOT_GAP` (7 cm) across the
+  heading the walker now has (offsets across each footfall's own heading alone could bring the feet in line).
+- `character/motion`, gathering and tossing: sticks taken in one grab are drawn together in the closing hand as it lifts
+  (side by side along the one taken by its middle: none left hanging where it lay; a target's `regrips` carries each
+  one's stage for a page). With both hands each takes the end on its own side, nearer the middle when squatting, so the
+  arms come down between the knees. A short toss is let go lying as it will lie, drawn back along its own line toward its
+  outer end until the hand is out of the heat, when that end points back at the thrower (it slides in end first); a toss
+  whose straight way in is clear (`hazard.clear` along it) is preferred; a `'drop'` piece may be let go straight over its
+  place where the hand takes no more than `hazard.peak` for that moment. Hands resting on the thighs sitting down or
+  rising sit on top of them (`seat.hands`' `above`), the elbows out; squatting, the forearms rest over the knees with the
+  elbows out beside them.
 - `character/motion`, keeping limbs out of the body: a turn of the elbow or knee costs what it travels in the frame and
   an overlap under 3 mm is let be (a millimetre bought a 0.2 rad flick of the elbow, chasing a pinned hand's contact
   with the head from frame to frame); a precise hand's elbow turn goes on from the last frame's, a change paying for the

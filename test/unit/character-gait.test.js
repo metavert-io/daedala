@@ -112,3 +112,21 @@ test('gait: a slow walk over a long window plans more steps, not over-long ones 
   for (let i = 1; i < F.length; i++) longest = Math.max(longest, Math.hypot(F[i].pos[0] - F[i - 1].pos[0], F[i].pos[2] - F[i - 1].pos[2]));
   assert.ok(longest <= dims.leg * 0.82 + 0.02, `a step of ${(longest / dims.leg).toFixed(2)} legs`);
 });
+
+test('gait: round a sharp corner each foot lands on its own side of the last, with room across the heading', async () => {
+  const { planGait, FOOT_GAP } = await import('../../src/character/gait.js');
+  const { measure, posture } = await import('../../src/character/motion.js');
+  const { createRig: cr, ROLES_MAKEHUMAN: roles, humanoidSkeleton: hs } = await import('../../src/character/rig.js');
+  const r = cr(hs({ height: 1.85 }), { roles }), dims = measure(r);
+  const from = posture('stand', { base: [0, 0, 0], yaw: 0, dims });
+  let worst = Infinity;
+  for (const [x, z] of [[1.2, 1.0], [-1.0, 1.1], [0.9, 0.6]]) {
+    const plan = planGait([[0, 0, 0], [0, 0, 1.0], [x, 0, 1.0 + z]], from, 0, 3.0, dims, { seed: 5 });
+    for (let i = 1; i < plan.falls.length; i++) {
+      const f = plan.falls[i], p = plan.falls[i - 1]; if (f.foot === p.foot) continue;
+      const sd = f.foot === 'L' ? -1 : 1, yaw = f.yaw + sd * 0.1, rt = [-Math.cos(yaw), 0, Math.sin(yaw)];
+      worst = Math.min(worst, sd * ((f.pos[0] - p.pos[0]) * rt[0] + (f.pos[2] - p.pos[2]) * rt[2]));
+    }
+  }
+  assert.ok(worst >= 0.06, `feet ${(worst * 100).toFixed(1)} cm apart across the heading on a corner`);
+});

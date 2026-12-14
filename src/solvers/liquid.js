@@ -25,15 +25,19 @@
 //   'open' | 'flow' (default walls, open top), ground ({ height, nx, nz, dx, origin }: a height field, solid below, particles
 //   kept above), maxBodies, cfl })
 // -> { step(dt, substeps), fill(spec), emit(spec), setBodies(list), readBodyForces(), readback(), readGrid(), stats(),
-//      velocityNode(p), densityNode(p), buffers, U, hooks, tsl helpers for coupling (spawn, kill, cell, face) }
+//      velocityNode(p), densityNode(p), buffers, U, hooks, tsl helpers for coupling (spawn, kill, cell, face, particleId) }
 import * as THREE from 'three/webgpu';
 import {
   Fn, If, Loop, float, int, vec2, vec3, vec4, ivec3, instancedArray, instanceIndex, uniform, uniformArray, atomicAdd, atomicSub, atomicLoad,
   atomicStore, atomicMax, storageBarrier, floor, round, clamp, max, min, abs, select, length, normalize, dot, cross, hash, sqrt, mix,
+  floatBitsToUint, uint,
 } from 'three/tsl';
 
 const FP = 65536;            // fixed point for the grid's sums (headroom: a face's sums stay below 2^31 / 32)
 const FPF = 64;              // fixed point for forces (N) and torques (N m) on bodies
+// Particles' ids (tsl.particleId): for draws that must pick the same particles whatever slots they ended up in (the free
+// list hands slots out in whatever order the GPU ran the passes that freed and took them)
+const ID_RANGE = 1 << 20;
 const fix = (x, s = FP) => int(round(x.mul(s)));
 const SIDES = ['x0', 'x1', 'y0', 'y1', 'z0', 'z1'];
 const AIR = 0, LIQUID = 1, SOLID = 2;
@@ -60,7 +64,8 @@ export function createLiquid(renderer, o) {
   // ---- state
   const pPos = instancedArray(NP, 'vec4');                 // world position, w: 1 alive, 0 free
   const pVel = instancedArray(NP, 'vec4');                 // velocity, w: age (s)
-  const pC = instancedArray(NP * 3, 'vec4');               // APIC: the affine vectors of u, v and w
+  // APIC: the affine vectors of u, v and w; the first one's w is the particle's id (ID_RANGE), fixed from where it was made
+  const pC = instancedArray(NP * 3, 'vec4');
   const freeIdx = instancedArray(Int32Array.from({ length: NP }, (_, k) => NP - 1 - k), 'int');
   // counters: [0] the free list's top, [1] particles that left through open sides, [2] removed by coupling, [3] spawned,
   // [4] the fastest particle's speed this step (mm/s)
@@ -573,7 +578,7 @@ export function createLiquid(renderer, o) {
       const v = vec3(0).toVar();
       if (apic) {
         v.assign(vPic);
-        pC.element(int(instanceIndex).mul(3)).assign(vec4(su.grad, 0)); pC.element(int(instanceIndex).mul(3).add(1)).assign(vec4(sv.grad, 0)); pC.element(int(instanceIndex).mul(3).add(2)).assign(vec4(sw.grad, 0));
+        pC.element(int(instanceIndex).mul(3)).assign(vec4(su.grad, pC.element(int(instanceIndex).mul(3)).w)); pC.element(int(instanceIndex).mul(3).add(1)).assign(vec4(sv.grad, 0)); pC.element(int(instanceIndex).mul(3).add(2)).assign(vec4(sw.grad, 0));
       } else {
         const vFlip = V.xyz.add(vPic.sub(vec3(su.old, sv.old, sw.old)));
         v.assign(mix(vPic, vFlip, U.flip));
@@ -717,9 +722,11 @@ export function createLiquid(renderer, o) {
     const old = atomicSub(ctr.element(0), int(1)).toVar();
     return { ok: old.greaterThan(0), slot: freeIdx.element(max(old.sub(1), 0)).toVar() };
   };
+  // (a particle's id comes from where it is made, which the GPU's order of work never changes, unlike its slot)
+  const idOf = p => floor(hash(floatBitsToUint(p.x).bitXor(floatBitsToUint(p.y).mul(uint(0x9e3779b1))).bitXor(floatBitsToUint(p.z).mul(uint(0x85ebca77)))).mul(ID_RANGE));
   const write = (slot, p, v) => {
     pPos.element(slot).assign(vec4(p, 1)); pVel.element(slot).assign(vec4(v, 0));
-    const b = slot.mul(3); pC.element(b).assign(vec4(0)); pC.element(b.add(1)).assign(vec4(0)); pC.element(b.add(2)).assign(vec4(0));
+    const b = slot.mul(3); pC.element(b).assign(vec4(0, 0, 0, idOf(p))); pC.element(b.add(1)).assign(vec4(0)); pC.element(b.add(2)).assign(vec4(0));
     atomicAdd(ctr.element(3), int(1));
   };
   const inDomain = p => { const q = toCell(p); return q.x.greaterThanEqual(0).and(q.y.greaterThanEqual(0)).and(q.z.greaterThanEqual(0)).and(q.x.lessThan(NX)).and(q.y.lessThan(NY)).and(q.z.lessThan(NZ)); };
@@ -829,10 +836,12 @@ export function createLiquid(renderer, o) {
     if (n > NP) throw new Error(`setParticles: ${n} particles, the capacity is ${NP}`);
     const pa = pPos.value.array, va = pVel.value.array, fa = freeIdx.value.array, ca = ctr.value.array;
     pa.fill(0); va.fill(0);
+    const Ca = pC.value.array; Ca.fill(0);
+    for (let i = 0; i < n; i++) Ca[i * 12 + 3] = i % ID_RANGE;
     for (let i = 0; i < n; i++) { pa.set([pos[i * 3], pos[i * 3 + 1], pos[i * 3 + 2], 1], i * 4); if (vel) va.set([vel[i * 3], vel[i * 3 + 1], vel[i * 3 + 2], 0], i * 4); }
     for (let k = 0; k < NP - n; k++) fa[k] = NP - 1 - k;
     ca[0] = NP - n; ca[3] = n;
-    for (const b of [pPos, pVel, freeIdx, ctr]) b.value.needsUpdate = true;
+    for (const b of [pPos, pVel, pC, freeIdx, ctr]) b.value.needsUpdate = true;
   }
   // a jet: a disc of radius r at `centre` pointing along `velocity`; per step it adds the volume that flowed through it
   const jets = [];
@@ -926,7 +935,7 @@ export function createLiquid(renderer, o) {
     buffers: { pos: pPos, vel: pVel, C: pC, cells: cInfo, faces: gF, pressure: CG, counters: ctr, free: freeIdx, solid: cStatic, bodies, bodyForces: bodyAcc },
     step, substepsFor, get lastSpeed() { return lastSpeed; }, fill, emit, setParticles, relocate, addJet, jets, setBodies, readBodyForces, readback, readGrid, stats, velocityNode, densityNode,
     // for coupling modules: making and removing particles inside their own passes, and the grid's layout
-    tsl: { takeSlot, write, toCell, cid, cl, fid, inside, cellCentre, velAtCell, kill: (i, counter = 2) => { const t = atomicAdd(ctr.element(0), int(1)); freeIdx.element(t).assign(int(i)); atomicAdd(ctr.element(counter), int(1)); pPos.element(i).assign(vec4(0, -1e4, 0, 0)); } },
+    tsl: { takeSlot, write, particleId: i => pC.element(int(i).mul(3)).w, toCell, cid, cl, fid, inside, cellCentre, velAtCell, kill: (i, counter = 2) => { const t = atomicAdd(ctr.element(0), int(1)); freeIdx.element(t).assign(int(i)); atomicAdd(ctr.element(counter), int(1)); pPos.element(i).assign(vec4(0, -1e4, 0, 0)); } },
     passes: { fixTop },
     faceLayout: { FD, FO, FN },
   };

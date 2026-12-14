@@ -162,7 +162,7 @@ export function coupleOcean(renderer, liquid, sea, o = {}) {
   // heaped up along the side as a ridge. Faces against a solid (rock inside the zone) are left as the solid sets them: drawn
   // toward the sea's velocity, the rock pumped water in and out of itself.
   const OFF = [[0, 0.5, 0.5], [0.5, 0, 0.5], [0.5, 0.5, 0]];
-  const relax = c => Fn(() => {
+  const relax = (c, edgesAbove) => Fn(() => {
     const id = int(instanceIndex), A = FD[c][0], B = FD[c][1], k = id.div(A * B), r = id.sub(k.mul(A * B)), j = r.div(A), i = r.mod(A);
     const p = vec3(float(i).add(OFF[c][0]), float(j).add(OFF[c][1]), float(k).add(OFF[c][2])).mul(dx).add(org).toVar();
     const w = weight(p).toVar();
@@ -174,20 +174,28 @@ export function coupleOcean(renderer, liquid, sea, o = {}) {
     const edge = edge0 && edge1 ? edge0.or(edge1) : edge0 ?? edge1;
     If(w.greaterThan(0).and(solidBy.not()), () => {
       const e = gF.element(id.add(FO[c])), eta = seaAt(p);
-      If(p.y.lessThan(eta), () => {
-        const v = seaVel(p), tv = c === 0 ? v.x : c === 1 ? v.y : v.z;
-        const kk = clamp(w.mul(U.rate).mul(liquid.U.dt), 0, 1);
-        e.x.assign(e.x.add(tv.sub(e.x).mul(edge ? select(edge, float(1), kk) : kk)));
-      }).Else(() => {
-        const stride = c === 0 ? 1 : c === 1 ? A : A * B;
-        if (edge0) If(edge0, () => { e.x.assign(min(gF.element(id.add(FO[c] + stride)).x, 0)); });
-        if (edge1) If(edge1, () => { e.x.assign(max(gF.element(id.add(FO[c] - stride)).x, 0)); });
-      });
+      if (!edgesAbove) {
+        If(p.y.lessThan(eta), () => {
+          const v = seaVel(p), tv = c === 0 ? v.x : c === 1 ? v.y : v.z;
+          const kk = clamp(w.mul(U.rate).mul(liquid.U.dt), 0, 1);
+          e.x.assign(e.x.add(tv.sub(e.x).mul(edge ? select(edge, float(1), kk) : kk)));
+        });
+      } else if (edge) {
+        If(p.y.greaterThanEqual(eta), () => {
+          const stride = c === 0 ? 1 : c === 1 ? A : A * B;
+          if (edge0) If(edge0, () => { e.x.assign(min(gF.element(id.add(FO[c] + stride)).x, 0)); });
+          if (edge1) If(edge1, () => { e.x.assign(max(gF.element(id.add(FO[c] - stride)).x, 0)); });
+        });
+      }
     });
   })().compute(FD[c][0] * FD[c][1] * FD[c][2]);
+  // (the side faces above the sea read the face next to them: in a pass of their own, after that face is drawn, or which
+  // value they read would depend on the order the GPU ran the faces in, and the run would differ from one time to the next)
+  const relaxPasses = () => [...[0, 1, 2].map(c => relax(c, false)), ...[0, 1, 2].map(c => relax(c, true))];
   // (how hard the level is drawn per substep: the zone's weight times the rate, a little faster than the velocity)
   const pull = w => clamp(w.mul(U.rate).mul(liquid.U.dt).mul(2), 0, 1);
-  // particles in a cell over its target go, each with the chance that brings the cell to it
+  // particles in a cell over its target go, each with the chance that brings the cell to it (drawn by the particle's id, not
+  // its slot: the slots come off the free list in whatever order the GPU ran the passes that freed and took them)
   const trim = Fn(() => {
     const P = pPos.element(instanceIndex);
     If(P.w.greaterThan(0.5), () => {
@@ -196,7 +204,7 @@ export function coupleOcean(renderer, liquid, sea, o = {}) {
         const c = T.cl(int(floor(p.x.sub(org.x).div(dx))), int(floor(p.y.sub(org.y).div(dx))), int(floor(p.z.sub(org.z).div(dx)))).toVar();
         const yc = org.y.add(float(c.div(NX).mod(NY)).add(0.5).mul(dx)), den = cells.element(c).x, want = target(seaAt(p).sub(yc).div(dx));
         If(den.greaterThan(want.add(U.tol)), () => {
-          If(hash(float(instanceIndex).mul(0.61).add(U.seed)).lessThan(den.sub(want).div(max(den, 0.05)).mul(pull(w))), () => { T.kill(int(instanceIndex)); atomicAdd(acc.element(1), int(1)); });
+          If(hash(T.particleId(instanceIndex).mul(0.61).add(U.seed)).lessThan(den.sub(want).div(max(den, 0.05)).mul(pull(w))), () => { T.kill(int(instanceIndex)); atomicAdd(acc.element(1), int(1)); });
         });
       });
     });
@@ -258,8 +266,8 @@ export function coupleOcean(renderer, liquid, sea, o = {}) {
   });
   // before the projection (so the pressure feels the sea at the sides) and after it (so the zone holds the sea's motion, as a
   // wave tank's relaxation zone does)
-  liquid.hooks.afterForces.push(...[0, 1, 2].map(relax));
-  liquid.hooks.afterProject.push(...[0, 1, 2].map(relax));
+  liquid.hooks.afterForces.push(...relaxPasses());
+  liquid.hooks.afterProject.push(...relaxPasses());
   liquid.hooks.afterMove.push(...inflow, trim, top, liquid.passes.fixTop);
   let seed = 0;
   liquid.hooks.substep.push(() => { U.seed.value = (seed = (seed + 1) % 10007) * 0.137; });

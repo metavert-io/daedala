@@ -185,3 +185,25 @@ test('a region at sea bakes a stretch of big sets into a streamed cache, the sea
   let n = 0; for (let i = 0; i < player.NP; i++) if (pos[i * 4 + 3] > 0.5) n++;
   assert.ok(n > 5000, `${n} particles in the frame at 0.5 s`);
 });
+
+test('a region at sea comes out the same every time: which particles go and which slots new ones take do not depend on the GPU\'s order of work', { skip: gpuReason ?? false }, async () => {
+  const { createLiquid } = await import('../../src/solvers/liquid.js');
+  const { createOcean } = await import('../../src/solvers/ocean.js');
+  const { coupleOcean } = await import('../../src/solvers/liquid-ocean.js');
+  const gpu = await getGpu();
+  // the sea region above, run twice from the same start; particles are compared by where they are (their slots may differ)
+  const run = async () => {
+    const ocean = createOcean({ wind: 0.5, fetch: 1000, depth: 1, swell: { height: 0.3, period: 3, heading: 0 }, seed: 1 });
+    const liquid = createLiquid(gpu.renderer, { nx: 32, ny: 24, nz: 32, dx: 0.0625, origin: [-1, 0, -1], particles: 200000, iterations: 10, sides: { x0: 'flow', x1: 'flow', z0: 'flow', z1: 'flow' } });
+    const sea = coupleOcean(gpu.renderer, liquid, ocean, { level: 1 });
+    sea.fillToSea();
+    for (let f = 0; f < 240; f++) liquid.step(1 / 60, 2);
+    const { pos } = await liquid.readback(), rows = [];
+    for (let i = 0; i < pos.length / 4; i++) if (pos[i * 4 + 3] > 0.5) rows.push(`${pos[i * 4]},${pos[i * 4 + 1]},${pos[i * 4 + 2]}`);
+    return rows.sort();
+  };
+  const a = await run(), b = await run();
+  assert.ok(a.length > 10000, `${a.length} particles`);
+  assert.equal(b.length, a.length, 'as many particles both times');
+  assert.ok(a.every((r, i) => r === b[i]), `the particles differ: ${a.filter((r, i) => r !== b[i]).length} of ${a.length}`);
+});

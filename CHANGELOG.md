@@ -140,6 +140,15 @@ may change the stable interface described in the README, and a patch version (0.
   edges shared by four triangles once the bevel op's stones had points in one place. For existing projects: pieces cut
   without any such sliver are unchanged; the rest have the same shapes and volumes in fewer, cleaner triangles (the
   destruction example's cut, 971 k triangles where it was 1.59 M), so a rigid run of them comes out differently.
+- The liquid at sea (`sea` in the liquid op, `coupleOcean`) comes out the same every time it runs. Two passes depended on
+  the order the GPU ran their work in: the relaxation zone's side faces above the sea read the face next to them while
+  that face was being written in the same pass, and the cells over the sea's level drew which particles to remove by the
+  particle's slot, and slots come off the free list in whatever order the passes that freed and took them ran. The
+  liquid-lab example's `notch` came out differently on every run (the slot's water 0.52 to 0.78 over ten runs, which its
+  check needs above 0.5); now the faces above the sea are drawn in a pass of their own, after the faces they read, and
+  each particle carries an id from where it was made (`tsl.particleId`), which the draw uses as it used the slot. Either
+  change alone still leaves runs that differ. For existing projects: a sea run is one of the runs it could have been
+  before, the same from then on; its statistics are as before (the draw is the same kind of draw).
 - The wind example's shedding check measured the wrong thing: one probe's dominant frequency over 9 s that began
   during the spin-up. Behind its twisted sculpture the wake is turbulent at every frequency and now and then sheds at
   twice its rate, so the number was chance: the remesh op's fix for folds (0.1.0) moved the sculpture's mesh by three

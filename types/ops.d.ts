@@ -625,8 +625,8 @@ export interface DesertplantSettings {
   ribs?: number;
   /** saguaro: woodpecker cavities (-1: by chance on old plants). Default: -1. */
   holes?: number;
-  /** ocotillo: in leaf (after rain) or bare. Default: true. */
-  leafy?: boolean;
+  /** ocotillo: the share of its canes in leaf (1 after rain, 0 bare in drought; between, some canes leafing from part way up). Default: 1. */
+  leafy?: number;
   /** barrel: a few late-summer flowers among the fruit. Default: true. */
   flowers?: boolean;
 }
@@ -645,8 +645,10 @@ export interface DesertscatterSettings {
   exclude?: string;
   /** Which species, from mesquite, paloverde, saguaro, ocotillo, chainfruit, creosote, pricklypear, barrel, brittlebush, teddybear. */
   species?: readonly string[];
-  /** A multiplier on every species' density. Default: 1. */
+  /** A multiplier on every species' density (each species has its number: plants per square metre where its habitat is perfect, times the area, times its mean habitat there). Default: 1. */
   density?: number;
+  /** Multipliers per species, e.g. { creosote: 0.5, chainfruit: 0.2 }. Default: {}. */
+  densities?: SettingsObject;
   /** Plants of one species stand at least this x the sum of their root radii apart (1: roots just touching). Default: 0.85. */
   competition?: number;
   /** The same between plants of different species. Default: 0.5. */

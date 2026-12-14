@@ -17,7 +17,7 @@ const desertplant = {
     arms: { type: 'int', default: -1, min: -1, doc: 'saguaro: how many arms (-1: by its height, as its age gives them: none under 4 m).' },
     ribs: { type: 'int', default: 0, min: 0, doc: 'saguaro: how many ribs (0: 12 to 24 by its size).' },
     holes: { type: 'int', default: -1, min: -1, doc: 'saguaro: woodpecker cavities (-1: by chance on old plants).' },
-    leafy: { type: 'bool', default: true, doc: 'ocotillo: in leaf (after rain) or bare.' },
+    leafy: { type: 'number', default: 1, min: 0, max: 1, doc: 'ocotillo: the share of its canes in leaf (1 after rain, 0 bare in drought; between, some canes leafing from part way up).' },
     flowers: { type: 'bool', default: true, doc: 'barrel: a few late-summer flowers among the fruit.' },
   },
   writes: ['points: P (m, the foot at the origin), N, part (geo/desert.js PART), mat (0 body, 1 spine, 2 card, 3 fuzz), along (m from the stem\'s base), crest (1 on a rib\'s crest; a card\'s depth in the crown), tone, uv (a card\'s 0..1, a pad\'s metres, a fuzz shell\'s metres), kind (a card\'s atlas cell: 4 x spray + variant, sprays creosote, paloverde, mesquite, brittlebush, ocotillo; a pad\'s face; a spine\'s colour 0 living, 1 grey, 2 red-tan, 3 white), sway (0 foot .. 1 limber tips)', 'prims: triangles', 'detail.desertplant: preset, seed, lod, height and the species\' numbers (ribs, arms, holes, lean, canes...), triangles by mat'],
@@ -64,7 +64,8 @@ const desertscatter = {
     wash: { type: 'string', default: 'wash', doc: "Layer of a wash's sandy bed 0..1: no plants there." },
     exclude: { type: 'string', default: 'exclude', doc: 'Layer 0..1: no plants where it is over 0.5 (a campsite, paths).' },
     species: { type: 'strings', default: Object.keys(DESERT_SPECIES), doc: 'Which species, from mesquite, paloverde, saguaro, ocotillo, chainfruit, creosote, pricklypear, barrel, brittlebush, teddybear.' },
-    density: { type: 'number', default: 1, min: 0, doc: 'A multiplier on every species\' density.' },
+    density: { type: 'number', default: 1, min: 0, doc: 'A multiplier on every species\' density (each species has its number: plants per square metre where its habitat is perfect, times the area, times its mean habitat there).' },
+    densities: { type: 'object', default: {}, doc: "Multipliers per species, e.g. { creosote: 0.5, chainfruit: 0.2 }." },
     competition: { type: 'number', default: 0.85, min: 0, doc: 'Plants of one species stand at least this x the sum of their root radii apart (1: roots just touching).' },
     between: { type: 'number', default: 0.5, min: 0, doc: 'The same between plants of different species.' },
     nurse: { type: 'number', default: 0.55, min: 0, max: 1, doc: 'The chance that a nurse tree (palo verde, mesquite) shelters a young saguaro.' },
@@ -92,7 +93,7 @@ const desertscatter = {
       return { water: Wt ? S(Wt) * kW : 0, rock: Rk ? S(Rk) * kR : 0, wash: Ws ? S(Ws) * kB : 0, exclude: Ex ? S(Ex) * kE : 0, height: H ? S(H) : 0, slope };
     };
     const sp = Object.fromEntries(s.species.map(n => { if (!DESERT_SPECIES[n]) ctx.fail('setting_value', `desertscatter: unknown species '${n}'.`, { hint: `Species: ${Object.keys(DESERT_SPECIES).join(', ')}.` }); return [n, DESERT_SPECIES[n]]; }));
-    const r = desertScatter({ area, at: env, species: sp, seed: s.seed, density: s.density, competition: s.competition, between: s.between, nurse: s.nurse });
+    const r = desertScatter({ area, at: env, species: sp, seed: s.seed, density: s.density, densities: s.densities, competition: s.competition, between: s.between, nurse: s.nurse });
     const n = r.plants.length, P = new Float32Array(n * 3), A = k => new Float32Array(n);
     const spc = A(), size = A(), variant = A(), scale = A(), yaw = A(), nurse = A(), colony = A();
     r.plants.forEach((p, i) => {

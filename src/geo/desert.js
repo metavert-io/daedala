@@ -546,8 +546,10 @@ export function pricklypear(m, rnd, { height = 1.0, lod = 0 }) {
 // ten to thirty whip-like canes from one short crown, 2.5 to 6 m, grey-green and furrowed, a spine every few centimetres in a
 // spiral; after rain, clusters of small obovate leaves at the spines' feet (leafy); bare in drought
 export function ocotillo(m, rnd, { height = 4.5, lod = 0, leafy = true }) {
-  const n = rnd.i(12, 28), H = height, tone = rnd.u(0, 1);
+  const n = rnd.i(12, 28), H = height, share = leafy === true ? 1 : leafy === false ? 0 : clamp(+leafy, 0, 1);
   for (let c = 0; c < n; c++) {
+    // each cane its own tone (greener or greyer bark) and, when only some are in leaf, its own state
+    const tone = rnd.u(0, 1), inLeaf = rnd.random() < share, leafFrom = rnd.u(0.15, 0.9);
     const az = rnd.u(0, TAU), rb = rnd.u(0.02, 0.12), tilt = rnd.u(0.05, 0.42) * (0.6 + 0.4 * rb / 0.12), Lc = H * rnd.u(0.6, 1.05) / Math.cos(tilt);
     const base = [Math.cos(az) * rb, -0.05, Math.sin(az) * rb], out = [Math.cos(az), 0, Math.sin(az)];
     const bow = rnd.u(-0.05, 0.12), C = [];
@@ -571,7 +573,7 @@ export function ocotillo(m, rnd, { height = 4.5, lod = 0, leafy = true }) {
       for (let i = 2; i < fr.length - 2; i++) {
         const f = fr[i], th = i * 2.4, d = add(mul(f.n1, Math.cos(th)), mul(f.n2, Math.sin(th))), b = madd(f.p, d, radius(f.s)), sw = Math.pow(f.s / Lc, 1.6);
         if (lod === 0) needle(m, b, unit(add(d, mul(f.t, -0.25))), lr.u(0.012, 0.022), 0.0016, { part: PART.spine, mat: MAT.spine, kind: 1, tone: lr.random(), along: f.s, sway: sw });
-        if (leafy && f.s > 0.2) {
+        if (inLeaf && f.s > leafFrom) {
           if (lod === 0) {
             // three to six leaves in a cluster, each a small obovate blade
             for (let q = 0, nl = lr.i(3, 6); q < nl; q++) {
@@ -587,7 +589,7 @@ export function ocotillo(m, rnd, { height = 4.5, lod = 0, leafy = true }) {
       }
     }
   }
-  return { height: H, canes: n, leafy };
+  return { height: H, canes: n, leafy: share };
 }
 // a small flat obovate leaf (6 points) from base along d
 function leafBlade(m, base, d, L, wr, at) {
@@ -792,7 +794,7 @@ export function creosote(m, rnd, { height = 1.6, lod = 0 }) {
   }
   const from = m.n, w = woody(m, rnd, sp, stems);
   standTo(m, w, H - 0.08, from);
-  crownCards(m, fork(rnd), w.axes, { cell: r => 4 * 0 + r.i(0, 3), density: [14, 7, 3][lod], size: [0.16, 0.2, 0.32][lod], from: 0.5, minOrder: 0, center, sway: () => 0.7, tilt: 0.35, maxR: 0.02 });
+  crownCards(m, fork(rnd), w.axes, { cell: r => 4 * 0 + r.i(0, 3), density: [9, 4.5, 2][lod], size: [0.15, 0.19, 0.3][lod], from: 0.58, minOrder: 0, center, sway: () => 0.7, tilt: 0.35, maxR: 0.02 });
   return { height: H, stems: n };
 }
 

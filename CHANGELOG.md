@@ -259,6 +259,13 @@ may change the stable interface described in the README, and a patch version (0.
   load outside every load, so a scene that loads another project's scene lends that project's plugins nothing of its own.
   `loadGraph` no longer changes the plugins of graphs built in code: those are the working folder's project's, or the ones
   `usePlugins()` chose, as documented (and such a graph cooks against the plugins it was built against).
+- `loadGraph` takes the scene at its real path: one reached through a link is trusted, built and named (`graph.file`) as
+  the file it is, with its own project's plugins, edition and params, not those of the folder holding the link. A scene is
+  built again in a long-lived process when its project's plugins change (one added, removed or namespaced, or its code
+  hash or integrity), not only its file, params or edition; `--set` values given in another order are the same load. A scene whose import failed is
+  imported afresh the next time it is loaded the same way, even after a load of it another way in between (it was given
+  back the old failure). `loadGraph` is now in `src/project/load-graph.js` (`daedala` still exports it), which the
+  engine's code hash skips, so a change to how scenes are loaded no longer changes every cache key.
   For existing projects: a scene loaded on its own is built and cooked as before.
 
 ### Security

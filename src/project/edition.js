@@ -63,7 +63,7 @@ export function editionDefault(spec, edition) {
   return spec?.default;
 }
 
-// The edition the load this code runs in builds its graph at (index.js loadGraph: the one it was asked for, else its scene's
+// The edition the load this code runs in builds its graph at (load-graph.js: the one it was asked for, else its scene's
 // project's), held with the rest of that load in an async-local store (loading.js) for its own work only: two loads at
 // once, or a load never awaited, cannot change another's edition, nor that of a graph built in code. null outside a load.
 export function withEdition(edition, fn) {

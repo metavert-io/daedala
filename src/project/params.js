@@ -13,11 +13,12 @@ import { confine, fileIn, inRealFolder, isInside, isStrictlyInside, readPlainFil
 import { writeFileExclusive } from '../cache/writer.js';
 import { runBox } from './context.js';
 import { loadingNow } from './loading.js';
+import { canonicalJSON } from '../hash.js';
 
 let overrides = {};
 
 // --set values for this process (the CLI sets them per command and clears them after). A load reads them once, when it
-// starts (index.js loadGraph): its scene's params take those, whatever the process's are by the time it builds.
+// starts (load-graph.js): its scene's params take those, whatever the process's are by the time it builds.
 export function setParamOverrides(o) { overrides = { ...(o ?? {}) }; }
 export const paramOverrides = () => loadingNow()?.overrides ?? overrides;
 // the scene file the load this code runs in is loading (project/loading.js), so g.param finds its project; null when a
@@ -76,11 +77,12 @@ export function readParamsFile(file) {
 }
 
 // A stamp of everything params depend on for a scene file now (the file's params and the --set values its load reads), so
-// loadGraph can tell when a scene must be built again in a long-lived process (MCP server, console).
+// loadGraph can tell when a scene must be built again in a long-lived process (MCP server, console). The --set values as
+// canonical JSON (keys sorted): the same values given in another order are the same stamp.
 export function paramsStamp(sceneFile, set = paramOverrides()) {
   const f = paramsFileFor(dirname(sceneFile));
   let m = 0; try { m = f ? statSync(f).mtimeMs : 0; } catch { /* none */ }
-  return createHash('sha256').update(`${f}\0${m}\0${JSON.stringify(set)}`).digest('hex').slice(0, 12);
+  return createHash('sha256').update(`${f}\0${m}\0${canonicalJSON(set ?? {})}`).digest('hex').slice(0, 12);
 }
 
 // 'name=value' -> [name, value]: the value read as JSON when it is (numbers, true, [1, 2], "text"), else as text.

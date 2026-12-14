@@ -1,6 +1,6 @@
 // What one load is loading, for that load's own work only: the scene file, the edition its graph is built at, its
 // project's plugin set and the --set values its stamp was made with. Held in an async-local store, never in a variable of
-// a module. index.js loadGraph runs a scene's import in it: the scene's module, the modules it imports, the loader's hooks
+// a module. load-graph.js runs a scene's import in it: the scene's module, the modules it imports, the loader's hooks
 // resolving those imports (plugins/load.js) and whatever they start (timers, promises) see their own load and no other.
 // graph/cook.js runs a cook in its graph's (the file, edition, plugins and --set values the graph was built with): an op
 // that imports a daedala:<plugin>/... module, resolves one or builds a graph while it cooks gets its graph's, whoever

@@ -5,15 +5,16 @@
 // again when daedala.json moves to another, and never set for the whole process.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdirSync, writeFileSync, readFileSync } from 'node:fs';
+import { mkdirSync, writeFileSync, readFileSync, rmSync, symlinkSync } from 'node:fs';
 import { join } from 'node:path';
 import * as daedala from '../../src/index.js';
 import { graph, cook, clearMemo, loadGraph, getGpu, activeSet, setParamOverrides, usePlugins } from '../../src/index.js';
 import { setActiveSet } from '../../src/plugins/set.js';
+import { paramsStamp } from '../../src/project/params.js';
 import { editionAt, withEdition } from '../../src/project/edition.js';
 import { checkOp } from '../../src/plugins/define.js';
 import { capture } from '../../src/cli/main.js';
-import { tempDir, trusted } from './helpers.js';
+import { tempDir, trusted, rejectsWith } from './helpers.js';
 
 const hasGpu = await (async () => { if (process.env.DAEDALA_NO_GPU) return false; try { await getGpu(); return true; } catch { return false; } })();
 const bench = { name: 'bench', kind: 'fixed', at: [0, -0.05, 0], shapes: [{ box: [0.5, 0.05, 0.3] }] };
@@ -326,4 +327,84 @@ export default definePlugin({ name: 'probe', version: '1.0.0', description: 'a t
   assert.equal(globalThis.__probe.set, activeSet(), "B's plugin loaded with the process's plugins, never A's");
   assert.ok(inner.plugins.plugin('probe') && !inner.plugins.plugin('marks'), "B's scene: B's plugins");
   assert.ok(outer.plugins.plugin('marks') && !outer.plugins.plugin('probe'), "A's scene: A's plugins");
+});
+
+// ---------------------------------------------------------------- the file a load loads
+const SCENE_BOX = "import { graph } from 'daedala';\nexport default graph('b', g => { g.box('b', { size: [1, 1, 1] }); });\n";
+test('a scene reached through a link is loaded as the file it is: its own project trusts it and gives its plugins, edition and params', async () => {
+  const real = editionProject(1, 3);
+  // an untrusted project at edition 2, with params of its own and a plugin, holding a link to the trusted project's scene
+  const other = tempDir();
+  mkdirSync(join(other, 'scenes')); mkdirSync(join(other, 'plugins', 'stray'), { recursive: true });
+  writeFileSync(join(other, 'daedala.json'), JSON.stringify({ name: 'other', edition: 2, scenes: ['scenes/*.ts'] }));
+  writeFileSync(join(other, 'daedala.params.json'), JSON.stringify({ size: 7 }));
+  writeFileSync(join(other, 'plugins', 'stray', 'index.js'), "globalThis.__strayRan = true;\nexport default { name: 'stray', version: '1.0.0', ops: [] };\n");
+  symlinkSync(scene(real), join(other, 'scenes', 'link.ts'));
+  const viaLink = await loadGraph(join(other, 'scenes', 'link.ts'));
+  assert.deepEqual(builtWith(viaLink), own(1, 3));
+  assert.equal(viaLink.file, scene(real));
+  assert.equal(viaLink.plugins.plugin('stray'), null);
+  assert.equal(globalThis.__strayRan, undefined, "the untrusted project's plugin never ran");
+  assert.equal(await loadGraph(scene(real)), viaLink, 'one scene, one module, however its path is spelled');
+  // the untrusted project's own scene is refused, as before
+  writeFileSync(join(other, 'scenes', 'own.ts'), SCENE_BOX);
+  await rejectsWith('project_untrusted', () => loadGraph(join(other, 'scenes', 'own.ts')));
+});
+
+// ---------------------------------------------------------------- a load's stamp
+test("a scene is built again when its project's plugins change in one process: added, then removed", async () => {
+  const dir = editionProject(1, 3);
+  const first = await loadGraph(scene(dir));
+  assert.equal(first.plugins.plugin('marks'), null);
+  for (const [f, t] of Object.entries(cookPlugin(0.5))) { mkdirSync(join(dir, f, '..'), { recursive: true }); writeFileSync(join(dir, f), t); }
+  trusted(dir);
+  const second = await loadGraph(scene(dir));
+  assert.notEqual(second, first, 'built again');
+  assert.ok(second.plugins.plugin('marks'), 'against the plugin added');
+  rmSync(join(dir, 'plugins'), { recursive: true });
+  trusted(dir);
+  assert.equal((await loadGraph(scene(dir))).plugins.plugin('marks'), null, 'and without it once it is removed');
+});
+
+test('--set values given in another order are the same stamp, and the same graph', async () => {
+  const dir = editionProject(1, 3);
+  assert.equal(paramsStamp(scene(dir), { size: 4, other: 1 }), paramsStamp(scene(dir), { other: 1, size: 4 }));
+  const load = async o => { setParamOverrides(o); try { return await loadGraph(scene(dir)); } finally { setParamOverrides({}); } };
+  const g = await load({ size: 4, other: 1 });
+  assert.equal(await load({ other: 1, size: 4 }), g);
+  assert.equal(g.params.get('size').value, 4);
+});
+
+test('a scene whose import failed at one stamp is imported afresh at that stamp, whatever was loaded in between', async () => {
+  // a scene that fails while the test asks it to, at the editions it names
+  const failing = () => editionProject(1, 3, { files: { 'scenes/f.ts': `import { graph } from 'daedala';
+const G = graph('f', g => { const size = g.param('size', { type: 'number', default: 1, min: 1 }); ${machineBody} });
+if ((globalThis.__failAt ?? []).includes(G.edition)) throw new Error('asked to fail at edition ' + G.edition);
+export default G;\n` } });
+  const at = (dir, edition) => loadGraph(scene(dir, 'f'), edition ? { edition } : {});
+  try {
+    // fail at stamp 1, succeed at stamp 2, back to stamp 1
+    const one = failing();
+    globalThis.__failAt = [1];
+    await rejectsWith('graph_load_failed', () => at(one));
+    globalThis.__failAt = [];
+    assert.deepEqual(builtWith(await at(one, 2)), own(2, 3));
+    assert.deepEqual(builtWith(await at(one)), own(1, 3), 'stamp 1 again: imported afresh');
+    // fail at stamp 1, succeed at stamp 1, then stamp 2, then stamp 1: the graph that succeeded
+    const two = failing();
+    globalThis.__failAt = [1];
+    await rejectsWith('graph_load_failed', () => at(two));
+    globalThis.__failAt = [];
+    const ok = await at(two);
+    await at(two, 2);
+    assert.equal(await at(two), ok);
+    // at once: one stamp fails while another succeeds; neither changes what the other's next load imports
+    const three = failing();
+    globalThis.__failAt = [1];
+    const [bad, good] = await Promise.allSettled([at(three), at(three, 2)]);
+    globalThis.__failAt = [];
+    assert.equal(bad.status, 'rejected');
+    assert.equal(await at(three, 2), good.value, 'the stamp that succeeded: the same graph');
+    assert.deepEqual(builtWith(await at(three)), own(1, 3), 'the stamp that failed: imported afresh');
+  } finally { delete globalThis.__failAt; }
 });

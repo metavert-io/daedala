@@ -8,6 +8,10 @@ may change the stable interface described in the README, and a patch version (0.
 
 ### Added
 
+- `vat`: `normals: 'oct16'` stores a soft animation's normals at 16 + 16 bits (octahedral) in a second texel per point,
+  within a hundredth of a degree of the source's, where the 8 + 8 bits in the offset's texel miss by tenths and band on
+  smooth cloth; `daedala/nodes/vat` and `decodeRaw` read either. `detail.vat.normalError` reports the normals' error in
+  degrees, and `stride` the texels a point.
 - `machine`: a chain-reaction machine run from start to end on Rapier. Bodies of simple shapes and named materials;
   hinges, sliders, ball joints, welds and springs with limits, motors and Coulomb friction; ropes over pulleys and onto
   drums; gears and racks; fuses a flame or a focused beam heats until they light and burn through; bellows that blow a jet;

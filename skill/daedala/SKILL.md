@@ -791,7 +791,9 @@ The solvers are browser-safe subpaths: `daedala/solvers/swe` (shallow water), `d
 
 - **Baked animation (VAT) instead of a live simulation:** the `vat` op takes any result with frames of a fixed mesh (cloth or
   rigid with `bakeFps`, code that returns frames) and bakes a vertex animation texture: `kind` 'soft' (each point's offset
-  from rest and its normal per frame; `format` 'u16' over their box, 'half', 'u8' for small sway) or 'rigid' (each piece's
+  from rest and its normal per frame; `format` 'u16' over their box, 'half', 'u8' for small sway; `normals: 'oct16'` keeps
+  the normals at 16 + 16 bits in a second texel: use it for cloth that moves a little under a light, where 8-bit normals band
+  and a page would fall back to the rest pose's) or 'rigid' (each piece's
   pivot and rotation per frame, fitted to its points: debris, fractured pieces, falling limbs; 'auto' picks). `loop`:
   'loop' (bake whole cycles), 'clamp' (a crash), 'pingpong'. `detail.vat.error.max` is the playback's distance from the
   source: assert on it. `writeVat(result, 'web/public/vat/x')`; the page: `const vat = await loadVat('vat/x.json')`, then

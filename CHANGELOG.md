@@ -26,8 +26,9 @@ may change the stable interface described in the README, and a patch version (0.
   page builds the same plants in workers.
 - `desertscatter` and `daedala/solvers/desertscatter`: desert plants placed the way they grow: dart throwing with
   variable radii, species by species, kept by habitat (water, rock, a wash's bed, slope) and by competition between their
-  roots (creosote bush's regular spacing), young saguaros under nurse trees, teddy-bear cholla in patches;
-  `nearestNeighbour` gives Clark and Evans' ratio.
+  roots (creosote bush's regular spacing), young saguaros under nurse trees, teddy-bear cholla in patches. Each species
+  gets its number (its density, plants per square metre where its habitat is perfect, times the area times its mean
+  habitat there; `densities` scales species one by one); `nearestNeighbour` gives Clark and Evans' ratio.
 - `twig` presets `creosote`, `paloverde`, `mesquite`, `brittlebush`, `ocotillo`: the desert sprays, one 20 cm cell each,
   drawn at the scale their cards show them (the desertplant op's atlas).
 

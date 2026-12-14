@@ -10,7 +10,7 @@
 // factor is `between`). Nurse plants and colonies are placed by their own rules before the rest.
 //
 //   desertScatter({ area: [x0, z0, x1, z1], at(x, z) -> { water, rock, wash, slope, exclude, height }, species, seed,
-//     density, competition, between }) -> { plants: [{ species, x, z, y, size, scale, yaw, nurse, colony }], counts, stats }
+//     density, densities: { species: multiplier }, competition, between }) -> { plants: [{ species, x, z, y, size, scale, yaw, nurse, colony }], counts, stats }
 //   nearestNeighbour(plants, species?, area) -> { mean, expected, R (Clark-Evans), n }
 import { rng, hash01 } from '../rand.js';
 
@@ -19,20 +19,20 @@ const smooth = (a, b, x) => { const t = Math.min(1, Math.max(0, (x - a) / (b - a
 // The species, biggest first. root: competition radius (m) at size 1; density: plants per square metre where the habitat
 // is perfect; habitat(env) -> 0..1. size: [min, max] of the plant's relative size drawn for it (1 the biggest variant).
 export const DESERT_SPECIES = {
-  mesquite: { root: 3.6, density: 1 / 110, size: [0.4, 1], habitat: e => smooth(0.4, 0.8, e.water) * (1 - e.wash) },
-  paloverde: { root: 2.8, density: 1 / 240, size: [0.35, 1], habitat: e => Math.max(smooth(0.3, 0.7, e.water) * (1 - e.wash), 0.22 * smooth(0.2, 0.6, e.rock + e.slope)) * (1 - 0.7 * e.wash) },
-  saguaro: { root: 1.6, density: 1 / 650, size: [0.05, 1], habitat: e => (0.35 + 0.65 * smooth(0.05, 0.4, e.slope + 0.5 * e.rock)) * (1 - e.wash) * (1 - smooth(0.65, 0.95, e.water)) },
-  ocotillo: { root: 1.3, density: 1 / 450, size: [0.3, 1], habitat: e => smooth(0.25, 0.75, e.rock + e.slope) * (1 - e.wash) * (1 - smooth(0.5, 0.9, e.water)) },
-  chainfruit: { root: 1.1, density: 1 / 1100, size: [0.3, 1], habitat: e => (1 - 0.6 * e.rock) * (1 - e.wash) * (1 - 0.7 * smooth(0.5, 0.9, e.water)) },
-  creosote: { root: 1.7, density: 1 / 30, size: [0.35, 1], habitat: e => (1 - smooth(0.45, 0.85, e.rock + e.slope * 0.5)) * (1 - e.wash) * (1 - smooth(0.55, 0.85, e.water)) },
-  pricklypear: { root: 0.7, density: 1 / 650, size: [0.3, 1], habitat: e => (0.55 + 0.45 * e.rock) * (1 - e.wash) * (1 - 0.6 * smooth(0.6, 0.95, e.water)) },
-  barrel: { root: 0.45, density: 1 / 380, size: [0.2, 1], habitat: e => smooth(0.2, 0.65, e.rock + 0.5 * e.slope) * (1 - e.wash) },
-  brittlebush: { root: 0.7, density: 1 / 90, size: [0.3, 1], habitat: e => smooth(0.15, 0.6, e.rock + e.slope) * (1 - e.wash) * (1 - 0.5 * smooth(0.6, 0.9, e.water)) },
+  mesquite: { root: 3.6, density: 1 / 42, size: [0.4, 1], habitat: e => smooth(0.4, 0.8, e.water) * (1 - e.wash) },
+  paloverde: { root: 2.8, density: 1 / 60, size: [0.35, 1], habitat: e => Math.max(smooth(0.3, 0.7, e.water) * (1 - e.wash), 0.22 * smooth(0.2, 0.6, e.rock + e.slope)) * (1 - 0.7 * e.wash) },
+  saguaro: { root: 1.6, density: 1 / 160, size: [0.05, 1], habitat: e => (0.35 + 0.65 * smooth(0.05, 0.4, e.slope + 0.5 * e.rock)) * (1 - e.wash) * (1 - smooth(0.65, 0.95, e.water)) },
+  ocotillo: { root: 1.3, density: 1 / 90, size: [0.3, 1], habitat: e => smooth(0.25, 0.75, e.rock + e.slope) * (1 - e.wash) * (1 - smooth(0.5, 0.9, e.water)) },
+  chainfruit: { root: 1.1, density: 1 / 1300, size: [0.3, 1], habitat: e => (1 - 0.6 * e.rock) * (1 - e.wash) * (1 - 0.7 * smooth(0.5, 0.9, e.water)) },
+  creosote: { root: 2.6, density: 1 / 26, size: [0.35, 1], habitat: e => (1 - smooth(0.45, 0.85, e.rock + e.slope * 0.5)) * (1 - e.wash) * (1 - smooth(0.55, 0.85, e.water)) },
+  pricklypear: { root: 0.7, density: 1 / 600, size: [0.3, 1], habitat: e => (0.55 + 0.45 * e.rock) * (1 - e.wash) * (1 - 0.6 * smooth(0.6, 0.95, e.water)) },
+  barrel: { root: 0.45, density: 1 / 65, size: [0.2, 1], habitat: e => smooth(0.2, 0.65, e.rock + 0.5 * e.slope) * (1 - e.wash) },
+  brittlebush: { root: 0.7, density: 1 / 25, size: [0.3, 1], habitat: e => smooth(0.15, 0.6, e.rock + e.slope) * (1 - e.wash) * (1 - 0.5 * smooth(0.6, 0.9, e.water)) },
   teddybear: { root: 0.45, density: 0, size: [0.3, 1], colony: { every: 1 / 9000, radius: [2.5, 7], spacing: 1.1, habitat: e => smooth(0.25, 0.7, e.rock + e.slope) * (1 - e.wash) * (1 - e.water) } },
 };
 const NURSES = ['mesquite', 'paloverde'];
 
-export function desertScatter({ area, at, species = DESERT_SPECIES, seed = 1, density = 1, competition = 0.85, between = 0.5, nurse = 0.55, tries = 4 }) {
+export function desertScatter({ area, at, species = DESERT_SPECIES, seed = 1, density = 1, densities = {}, competition = 0.85, between = 0.5, nurse = 0.55, tries = 4 }) {
   const [x0, z0, x1, z1] = area, W = x1 - x0, D = z1 - z0, A = W * D;
   const names = Object.keys(species), idx = Object.fromEntries(names.map((n, i) => [n, i]));
   const plants = [], cell = 4, gx = Math.ceil(W / cell), gz = Math.ceil(D / cell), grid = new Map();
@@ -66,7 +66,7 @@ export function desertScatter({ area, at, species = DESERT_SPECIES, seed = 1, de
     const S = species[sp];
     // ---- colonies (teddy-bear cholla): patch centres on suitable ground, then plants packed in each patch
     if (S.colony) {
-      const C = S.colony, n = Math.round(A * C.every * density * tries);
+      const C = S.colony, n = Math.round(A * C.every * density * (densities[sp] ?? 1) * tries);
       let c = 0;
       for (let t = 0; t < n; t++) {
         const x = x0 + R() * W, z = z0 + R() * D, e = env(x, z);
@@ -86,15 +86,19 @@ export function desertScatter({ area, at, species = DESERT_SPECIES, seed = 1, de
       }
       continue;
     }
-    // ---- everyone else: darts, kept by habitat and competition
-    const expected = A * S.density * density, n = Math.round(expected * tries * 1.6);
-    for (let t = 0; t < n; t++) {
+    // ---- everyone else: darts, kept by habitat and competition, until the species has its number: density x the area x
+    // the mean habitat (measured on a sample of the area), so density is plants per square metre where the habitat is perfect
+    let hab = 0; const M = 3000;
+    for (let j = 0; j < M; j++) { const e = env(x0 + R() * W, z0 + R() * D); hab += e.exclude > 0.5 ? 0 : S.habitat(e); }
+    hab /= M;
+    const target = Math.round(A * S.density * density * (densities[sp] ?? 1) * hab), n = Math.round(target * tries / Math.max(hab, 0.02));
+    for (let t = 0, got = 0; t < n && got < target; t++) {
       const x = x0 + R() * W, z = z0 + R() * D, e = env(x, z);
       if (e.exclude > 0.5) continue;
       const h = S.habitat(e);
       if (R() > h) continue;
       const p = make(sp, x, z, e);
-      if (clear(x, z, radiusOf(p), p.species)) { put(p); counts[sp]++; }
+      if (clear(x, z, radiusOf(p), p.species)) { put(p); counts[sp]++; got++; }
     }
     // ---- nurse plants: after the trees, young saguaros in their shade (inside the canopy, off the trunk)
     if (sp === 'saguaro' && nurse > 0) {

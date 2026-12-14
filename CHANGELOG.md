@@ -218,6 +218,17 @@ may change the stable interface described in the README, and a patch version (0.
   taken off and back down to the handle once the fork is laid to rest; `frame.gripAlong(id)` says where along a held
   thing the hand is, and every change of hold (`regrip`, `settle`) carries its window (`u0`, `u1`) for a page to replay
   in turn.
+- `character/gait`: no planned step longer than four fifths of the leg (`STEP_MAX`); a slow walk over a long window takes
+  more steps instead (a short walker's long step at a slow cadence left the trailing leg short of its pushing-off foot).
+- `character/seat`: sitting down, the body turns round with the feet as they step back (a little with the first, the rest
+  with the second), staying over the foot it stands on.
+- `character/motion`, bundles and tosses: kneeling, a bundle in one hand is held lying forward with its loose ends out in
+  front; a stick taken from it for a toss is taken by the end that sticks out, away from the body; blowing on a fire from
+  one knee, the hand on the raised knee's side is braced inside it. `hazard.clear(piece, pose, t)`, when given, says
+  whether a piece let go there would be in what is already in the fire: a toss is then held pointing at the fire and
+  tipped up until it is clear, and a `'drop'` piece too hot to set down by hand is let go straight over its place, as
+  little above it as clears what is there. Resting and fidgeting hands sit on the thighs and knees, not in them (the lean
+  rests the elbows on the thighs' outer sides; rubbed hands touch, not overlap).
 - `character/motion`, keeping limbs out of the body: a turn of the elbow or knee costs what it travels in the frame and
   an overlap under 3 mm is let be (a millimetre bought a 0.2 rad flick of the elbow, chasing a pinned hand's contact
   with the head from frame to frame); a precise hand's elbow turn goes on from the last frame's, a change paying for the

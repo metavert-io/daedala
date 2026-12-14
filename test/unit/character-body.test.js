@@ -126,7 +126,7 @@ test('seat: into a chair and out of it, the weight over the feet while the seat 
   assert.deepEqual(phases.filter(p => ['step back', 'lowering', 'settling back', 'seated', 'flexion', 'momentum transfer', 'extension', 'stabilisation'].includes(p)),
     ['step back', 'lowering', 'settling back', 'seated', 'flexion', 'momentum transfer', 'extension', 'stabilisation']);
   assert.ok(Math.abs(seatOff - SEAT_OFF) < 0.05 && Math.abs(contact - SEAT_ON) < 0.05, `seat off at ${seatOff}, taken at ${contact}`);
-  assert.ok(worst > -0.04, `the centre of mass ${(-worst * 100).toFixed(1)} cm outside the support`);
+  assert.ok(worst > -0.03, `the centre of mass ${(-worst * 100).toFixed(1)} cm outside the support`);
   assert.ok(lean < 50, `standing up, the trunk leaned ${lean.toFixed(0)} degrees from upright (folded over)`);
 });
 

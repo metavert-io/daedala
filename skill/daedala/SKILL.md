@@ -412,7 +412,9 @@ with `daedala guide 5`). This skill is the short version; where they differ, the
   (`safeRelease`) before tPlace and tossed the rest of the way (draw the toss yourself from the release pose: the
   hand's offset at release; one from further than 0.45 m is let go pointing at the fire, so turn it to its final pose
   over the flight), the hand snatched back; resting hands and bundles kept back from it. Standing, the toss is let go
-  from a standing reach at about hip height; `mode(piece)` `'drop'` sets a piece down by hand where the heat allows. Check exposure with
+  from a standing reach at about hip height; `mode(piece)` `'drop'` sets a piece down by hand where the heat allows;
+  give `clear(piece, pose, t)` (is the piece clear of what is already in the fire there?) and tosses and drops are let go
+  clear of it. Check exposure with
   `exposure(samples, { peak, peakFor, sustained, window })` (peak, longest over the peak, the windowed average, the
   thermal dose). Keep where a person kneels sensible yourself: close only while a fire is small.
 - **Faces and clothes close up (0.5 to 1 m):** `skinMaterial({ map, face, age, male })` with `face` from

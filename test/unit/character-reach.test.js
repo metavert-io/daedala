@@ -105,3 +105,58 @@ test('motion: standing back from a fire, a stick is lobbed from a standing reach
   assert.ok(rel?.pose, 'a toss was planned');
   assert.ok(miss != null && miss < 0.02, `let go ${miss == null ? 'never' : (miss * 100).toFixed(1) + ' cm'} from where the toss was planned`);
 });
+
+test('motion: kneeling with a bundle of sticks in one hand, it is held lying forward, its loose ends out in front for the other hand', () => {
+  // (the sticks lying across the way the gatherer faces: taken into the bundle across the hand)
+  const across = Object.fromEntries(Object.entries(objects).map(([k, o]) => [k, { ...o, pose: { pos: o.pose.pos, quat: qframe([1, 0, 0.1], [0, 1, 0]) } }]));
+  const P = createPerformer(rig, { actions: actions.slice(0, 6).concat([{ t0: 9, t1: 11, kind: 'wait', target: {} }]), objects: across, start: { pos: [1.3, -0.6], facing: [0, 1] }, seed: 5, capsules: C, idle: false });
+  let worst = 1;
+  P.run({ t0: 0, t1: 11, fps: 30, onFrame: (t, pose, info) => {
+    if (t < 9.5) return;
+    const yaw = info.state.yaw, fwd = [Math.sin(yaw), 0, Math.cos(yaw)], hand = { pos: info.world.pos[S.L.hand], rot: info.world.rot[S.L.hand] };
+    for (const h of info.holds.filter(x => x.hand === 'L')) {
+      const ax = normalize(sub(pmul(hand, h.offset).pos, pmul(hand, { pos: [h.offset.pos[0], h.offset.pos[1], h.offset.pos[2]], rot: h.offset.rot }).pos));
+      const p = pmul(hand, h.offset), tip = pmul(p, { pos: [0, 0.1, 0], rot: [0, 0, 0, 1] }).pos, d = normalize(sub(tip, p.pos));
+      worst = Math.min(worst, Math.abs(d[0] * fwd[0] + d[2] * fwd[2]));
+      void ax;
+    }
+  } });
+  assert.ok(worst > 0.75, `a stick in the bundle lay ${(Math.acos(Math.min(1, worst)) * 57.3).toFixed(0)} degrees off the forward line`);
+});
+
+test('motion: a stick tossed into a fire is let go clear of the pieces already there (hazard.clear)', () => {
+  const heat = p => 4 / Math.max(0.01, p[0] * p[0] + (p[1] - 0.15) ** 2 + p[2] * p[2]);
+  const ax = normalize([0.6, 0.5, 0.1]), place = { pos: [0.12, 0.13, 0.02], quat: qframe(ax, [0, 1, 0]) };
+  const objects2 = { s: { pose: { pos: [1.35, 0.03, -0.45], quat: qframe([0, 0, 1], [0, 1, 0]) }, length: 0.5, diameter: 0.04, type: 'stick' } };
+  // (here, whatever is there leaves room only for a stick held nearly level)
+  const clear = (id, pose) => Math.abs(qrot2(pose.quat, 1)[1]) < 0.2;
+  const qrot2 = (q, h) => { const [x, y, z, w] = q, v = [0, h, 0], ix = w * v[0] + y * v[2] - z * v[1], iy = w * v[1] + z * v[0] - x * v[2], iz = w * v[2] + x * v[1] - y * v[0], iw = -x * v[0] - y * v[1] - z * v[2]; return [ix * w + iw * -x + iy * -z - iz * -y, iy * w + iw * -y + iz * -x - ix * -z, iz * w + iw * -z + ix * -y - iy * -x]; };
+  const acts = [
+    { t0: 0, t1: 0.9, kind: 'crouch', target: { at: [1.35, -0.85], facing: [0, 1] } },
+    { t0: 0.9, t1: 2.2, kind: 'pick', target: { pieces: ['s'], hand: 'R', hold: 'one-hand' } },
+    { t0: 2.2, t1: 3.1, kind: 'stand', target: {} },
+    { t0: 3.1, t1: 4.0, kind: 'turn', target: { facing: [-1, 0.6] } },
+    { t0: 4.0, t1: 6.0, kind: 'place', target: { piece: 's', hand: 'R', pose: place } },
+  ];
+  let rel = null;
+  const P = createPerformer(rig, { actions: acts, objects: objects2, start: { pos: [1.35, -1.0], facing: [0, 1] }, seed: 9, capsules: C,
+    hazard: { at: heat, hot: 3, limit: 5, rest: 3, centre: [0, 0, 0], reach: 0.5, mode: () => 'toss', clear } });
+  P.run({ t0: 0, t1: 6, fps: 30, onFrame: (t, pose, info) => { if (info.seg.rel) rel = info.seg.rel; } });
+  assert.ok(rel?.pose && clear('s', rel.pose), 'let go where the stick would be in what is there');
+});
+
+test('motion: kneeling on one knee to blow on a fire, both hands braced on the ground, no arm along the raised thigh', async () => {
+  const { penetrations } = await import('../../src/character/collide.js');
+  const P = createPerformer(rig, { actions: [
+    { t0: 0, t1: 1.2, kind: 'kneel', target: { at: [0, -0.8], facing: [0, 1], knee: 'R' } },
+    { t0: 1.2, t1: 3.8, kind: 'blow', target: { point: [0, 0.02, 0] } },
+    { t0: 3.8, t1: 6.4, kind: 'blow', target: { point: [0, 0.02, 0] } },
+  ], objects: {}, start: { pos: [0, -0.8], facing: [0, 1] }, seed: 2, capsules: C });
+  const limbs = new Set(['upperarmL', 'forearmL', 'upperarmR', 'forearmR']), legs = new Set(['thighL', 'thighR', 'shinL', 'shinR']);
+  let worst = 0;
+  P.run({ t0: 0, t1: 6.4, fps: 30, onFrame: (t, pose, info) => {
+    if (t < 2) return;
+    for (const p of penetrations(C, info.world)) if ((limbs.has(p.a) && legs.has(p.b)) || (limbs.has(p.b) && legs.has(p.a))) worst = Math.max(worst, p.depth);
+  } });
+  assert.ok(worst < 0.005, `an arm ${(worst * 100).toFixed(1)} cm into a leg while blowing`);
+});

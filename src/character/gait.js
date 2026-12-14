@@ -67,6 +67,8 @@ const lerpAng = (a, b, t) => a + angDiff(b, a) * t;
 
 // a person's walk ratio (step length over cadence, m per step/min): about 0.0068 for a man with a 0.92 m leg, nearly
 // the same at every speed (Sekiya and Nagasaki 1998); step length and cadence at a speed follow from it
+// the longest step a walk plans, as a fraction of the leg (hip to ankle)
+export const STEP_MAX = 0.82;
 export function walkRatio(dims) { return 0.0068 * dims.leg / 0.92; }
 export function stepAt(dims, speed) { const C = Math.sqrt(Math.max(0.05, speed) * 60 / walkRatio(dims)); return { cadence: C, step: walkRatio(dims) * C, time: 60 / C }; }
 
@@ -104,7 +106,9 @@ export function planGait(path0, from, t0, t1, dims, { seed = 1, ground = () => 0
   let best = null;
   for (let n = 1; n <= 40; n++) {
     const m = prof(n), sum = m.reduce((a, b) => a + b, 0), l = L / sum;
-    if (l > dims.leg * 0.95) continue;
+    // (no step longer than about four fifths of the leg: a longer one at a slow cadence leaves the trailing leg short of
+    // its foot as it pushes off)
+    if (l > dims.leg * STEP_MAX) continue;
     const tau = clamp(60 * WR / Math.max(0.05, l), 0.42, 1.05), beta = 0.62, ds = (2 * beta - 1) * tau, sw = 2 * (1 - beta) * tau;
     const pred = tAPA + sw * m[0] ** 0.3 + tau * Math.max(0, n - 1) + ds + sw * 0.8 + settle;
     const cost = Math.abs(Math.log(pred / D)) + (l < 0.22 * dims.leg ? 2 : 0);

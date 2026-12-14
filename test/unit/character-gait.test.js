@@ -99,3 +99,16 @@ test('gait: planted contacts stay put, toes clear the ground, the pelvis bobs, t
   let sab = 0, saa = 0, sbb = 0; for (const [x, y] of a) { sab += (x - ma) * (y - mb); saa += (x - ma) ** 2; sbb += (y - mb) ** 2; }
   assert.ok(sab / Math.sqrt(saa * sbb) < -0.5, `arm and leg correlation ${(sab / Math.sqrt(saa * sbb)).toFixed(2)}`);
 });
+
+test('gait: a slow walk over a long window plans more steps, not over-long ones (no step past four fifths of the leg)', async () => {
+  const { planGait, STEP_MAX } = await import('../../src/character/gait.js');
+  const { measure, posture } = await import('../../src/character/motion.js');
+  const { createRig: cr, ROLES_MAKEHUMAN: roles, humanoidSkeleton: hs } = await import('../../src/character/rig.js');
+  const r = cr(hs({ height: 1.62 }), { roles }), dims = measure(r);
+  const from = posture('stand', { base: [0, 0, 0], yaw: 0, dims });
+  // (2.4 m in 2.65 s, carrying: a stroll a short walker takes in many steps)
+  const plan = planGait([[0, 0, 0], [0, 0, 2.45]], from, 0, 2.65, dims, { seed: 3 });
+  let longest = 0; const F = plan.falls.filter(f => !f.closing);
+  for (let i = 1; i < F.length; i++) longest = Math.max(longest, Math.hypot(F[i].pos[0] - F[i - 1].pos[0], F[i].pos[2] - F[i - 1].pos[2]));
+  assert.ok(longest <= dims.leg * 0.82 + 0.02, `a step of ${(longest / dims.leg).toFixed(2)} legs`);
+});

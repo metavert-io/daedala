@@ -122,8 +122,10 @@ export function sitState(from, to, u, dims, prepared) {
     // (most of the way over the standing foot: backing in and turning as it steps, there is little margin)
     if (w > 0) shiftOver(s, from.feet[k], k === 'L' ? from.feet[o] : prepared.feet[o], w, 0.5);
   }
-  // (the body turns round with the feet as they step, done as the second lands)
-  s.base = lerp(from.base, to.base, hx); s.yaw = lerpAng(from.yaw, to.yaw, smooth(u / STEP.R[1]));
+  // (the body turns round with the feet as they step, a little with the first and the rest with the second: on one
+  // foot it stays over that foot, turned as it is)
+  const stepW = h => smooth((u - STEP[h][0]) / (STEP[h][1] - STEP[h][0]));
+  s.base = lerp(from.base, to.base, hx); s.yaw = lerpAng(from.yaw, to.yaw, 0.3 * stepW('L') + 0.7 * stepW('R'));
   s.kind = u < SEAT_ON ? 'stand' : 'sit';
   s.phase = u < 0.12 ? 'step back' : u < SEAT_ON ? 'lowering' : u < 0.9 ? 'settling back' : 'seated';
   s.seated = u >= SEAT_ON;

@@ -75,7 +75,9 @@ export class SkinNodeMaterial extends MeshPhysicalNodeMaterial {
 }
 
 // value noise in 3D (cheap; for pores, weave irregularity)
-const hash3 = p => fract(sin(dot(p, vec3(127.1, 311.7, 74.7))).mul(43758.5453));
+// (a hash without sine (after Hoskins): its input folded by fract first, so large coordinates (a pore's cell number, a
+// fine weave's) stay well mixed in 32-bit floats, where sin of a large number repeats in bands)
+const hash3 = p => { const q = fract(p.mul(vec3(0.1031, 0.103, 0.0973))), r = q.add(dot(q, q.yxz.add(33.33))); return fract(r.x.add(r.y).mul(r.z)); };
 const hash3v = c => vec3(hash3(c), hash3(c.add(17.13)), hash3(c.add(31.71)));
 const vnoise = Fn(([p]) => {
   const i = floor(p), f = fract(p), u = f.mul(f).mul(float(3).sub(f.mul(2)));

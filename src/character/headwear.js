@@ -133,9 +133,9 @@ export function capMesh(band, {
     const a = wrap(th - Math.PI) * R(th), ed = h;
     const part = Math.abs(a) < O.width / 2 + 0.012 && h < O.strap ? 4 : 0;
     if (ri === rings) tops.push(p);
-    // (each panel's cloth its own: across it from its middle, up it along the meridian, so its weave runs straight in
-    // the panel and meets the next panel's at the seam, as cut cloth does)
-    const pc = (Math.floor(th / seamAng) + 0.5) * seamAng, across = wrap(th - pc) * rr;
+    // (each panel's cloth its own: across it from its middle (mirrored either side, so it is continuous at the seams),
+    // up it along the meridian, so its weave runs straight in the panel)
+    const pc = (Math.floor(th / seamAng) + 0.5) * seamAng, across = Math.abs(wrap(th - pc)) * rr;
     return b.v(p, [across, s * (H + R(th)) * 0.8], part, [Math.abs(sd) < 0.03 ? sd : 0.05, s * (H + 0.06), ed, -1], h - 0.03);
   }, { wrapCols: false, skip: (r, c) => { const th = (c + 0.5) / segs * TAU, s = (r + 0.5) / rings * 0.985, { h } = prof(th, s); return inArch(wrap(th - Math.PI) * R(th), h); } });
   // (the arch's edge made smooth: each vertex on it moved onto the arch's curve)

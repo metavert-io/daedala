@@ -533,7 +533,8 @@ export function createPerformer(rig, { actor = 'actor', actions, ground = () => 
     // without reaching across the body)
     if (hold === 'one-hand' && (frame.state.kind === 'kneel' || frame.state.kind === 'crouch')) {
       const kL = frame.world.pos[R.sides.L.shin], kR = frame.world.pos[R.sides.R.shin], c = scale(add(kL, kR), 0.5);
-      let p = add(add([c[0], Math.max(kL[1], kR[1]) + 0.16, c[2]], scale(fwd, 0.24)), scale(right, s * 0.05));
+      // (a little toward the other hand, which takes from it)
+      let p = add(add([c[0], Math.max(kL[1], kR[1]) + 0.16, c[2]], scale(fwd, 0.24)), scale(right, -s * 0.04));
       // (by a burning fire the bundle is kept back, over the thighs, out of the heat)
       if (hazard?.at && hazard.at(p, frame.t ?? 0) > (hazard.rest ?? 3)) p = add(add(frame.state.pelvis, scale(fwd, 0.3)), add(scale(right, s * 0.16), [0, 0.18, 0]));
       return { pos: p, rot: handRot(h, normalize(add(fwd, [0, -0.2, 0])), scale(right, -s), frame) };
@@ -1167,6 +1168,8 @@ function transitionState(a, b, u, dims) {
     s.feet[f] = { pos: lerp(A.pos, B.pos, w), yaw: lerpAng(A.yaw ?? a.yaw, B.yaw ?? b.yaw, w), heel: (A.heel ?? 0) + ((B.heel ?? 0) - (A.heel ?? 0)) * w, lift: Math.sin(Math.PI * clamp((u - u0) / (u1 - u0), 0, 1)) * 0.05, planted: w <= 0 || w >= 1, toesDown: toes };
   }
   s.kneeDown = e > 0.5 ? b.kneeDown : a.kneeDown;
+  // (the posture the hands and the rest of the body follow: the one it is leaving until half way)
+  s.kind = e < 0.5 ? a.kind : b.kind;
   // (a foot moving only once the weight is off it: balanced over the other, unless a knee is going down or coming up)
   s.balanceW = a.kneeDown || b.kneeDown ? 0 : 1;
   return s;

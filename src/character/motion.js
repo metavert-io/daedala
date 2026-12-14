@@ -18,7 +18,7 @@
 //   holds an item at that moment.
 // info per frame: { holds: [{ item, hand, offset: { pos, rot } }] (an item's pose = the hand bone's world pose x offset),
 //   feet: { L, R: { planted, pos } }, hands: { L, R: { target, error } } }
-import { add, sub, scale, dot, cross, normalize, length, dist, lerp, clamp, smooth, smoother, qid, qmul, qconj, qnorm, qrot, qaxis, qslerp, qbetween, qbasis, yawQ, reject, pmul, pinv } from './math.js';
+import { add, sub, scale, dot, cross, normalize, length, dist, lerp, clamp, smooth, smoother, qid, qmul, qconj, qnorm, qrot, qaxis, qslerp, qbetween, qbasis, yawQ, reject, pmul, pinv, qangle } from './math.js';
 import { fk, restPose, fromAngles, limitJoint, tailOf } from './rig.js';
 import { solveLimb, setChain, lookAt, solveDLS } from './ik.js';
 import { gripOffset, gripPose, applyGrip, handFrame } from './hand.js';
@@ -950,6 +950,7 @@ export function createPerformer(rig, { actor = 'actor', actions, ground = () => 
 
   // ---------------------------------------------------------------------------------------------- solving a frame
   let prevSpineAdj = [0, 0, 0, 0, 0, 0];
+  const restTrack = { L: null, R: null };
   const handNow = { L: null, R: null };
   function solveFrame(t, seg, extra = {}) {
     const idleNow = seg.idle ? idleAt(seg.idle, t) : null;
@@ -991,18 +992,17 @@ export function createPerformer(rig, { actor = 'actor', actions, ground = () => 
       state: s, world, roles: R, t, chest: scale(add(world.pos[S.L.upperarm], world.pos[S.R.upperarm]), 0.5),
       shoulder: { L: world.pos[S.L.upperarm], R: world.pos[S.R.upperarm] }, restHand: {}, handNow, pose, forkPose: null, foodPose: null, mouth: extra.mouthAt?.(world, rig) ?? null, meet: extra.meet,
     };
-    for (const h of ['L', 'R']) {
+    const restOf = (h, s) => {
       const sgn = h === 'L' ? -1 : 1, right = rightOf(s.yaw), fwd = fwdOf(s.yaw);
       // a relaxed hand hangs a little forward of the thigh, palm in; walking swings it with the other leg (the gait's
       // shoulder and elbow angles, in the thorax's frame)
       const swing = 0;
       let p = add(add(frame.shoulder[h], [0, -dims.arm * 0.93, 0]), add(scale(fwd, 0.045 + swing), scale(right, sgn * 0.035)));
-      if (s.arms) { const A = armFK(frame.shoulder[h], s.arms[h], s.yaw + (s.pelvisYaw ?? 0) + (s.spine.twist ?? 0), h); frame.restHand[h] = { pos: A.wrist, rot: handRot(h, A.along, A.palm, frame) }; continue; }
+      if (s.arms) { const A = armFK(frame.shoulder[h], s.arms[h], s.yaw + (s.pelvisYaw ?? 0) + (s.spine.twist ?? 0), h); return { pos: A.wrist, rot: handRot(h, A.along, A.palm, frame) }; }
       if (s.kind === 'sit' && s.chair?.grips) {
         // (in a chair with arms, the forearms lie along them, the hands over their front ends)
         p = add(add(s.chair.grips[h], scale(s.chair.fwd, 0.05)), [0, 0.03, 0]);
-        frame.restHand[h] = { pos: p, rot: handRot(h, normalize(add(s.chair.fwd, [0, -0.35, 0])), [0, -1, 0], frame) };
-        continue;
+        return { pos: p, rot: handRot(h, normalize(add(s.chair.fwd, [0, -0.35, 0])), [0, -1, 0], frame) };
       }
       // (sitting, the hand lies on top of the thigh: the wrist a thigh's half-thickness and a palm above the hip's line)
       if (s.kind === 'sit') {
@@ -1023,8 +1023,12 @@ export function createPerformer(rig, { actor = 'actor', actions, ground = () => 
         p = add(lerp(hip, kn, 0.45), add(scale(right, sgn * 0.13), scale(fwd, 0.04)));
       }
       const rot = s.kind === 'sit' ? handRot(h, normalize(add(fwd, [0, -0.3, 0])), [0, -1, 0], frame) : s.kind === 'kneel' && s.kneeDown?.side === h ? handRot(h, normalize(add([0, -1, 0], scale(fwd, 0.15))), scale(right, -sgn), frame) : s.kind === 'kneel' || s.kind === 'crouch' ? handRot(h, normalize(add(fwd, [0, -0.6, 0])), [0, -1, 0], frame) : handRot(h, normalize(add([0, -1, 0], scale(fwd, 0.15 + swing))), scale(right, -sgn), frame);
-      frame.restHand[h] = { pos: p, rot };
-    }
+      return { pos: p, rot };
+    };
+    // (changing posture (squatting, kneeling, standing), the hands' rest goes from the one posture's to the other's with
+    // the body, not in a jump half way)
+    const pb = s.postureBlend;
+    for (const h of ['L', 'R']) frame.restHand[h] = pb ? lerpPose(restOf(h, { ...s, kind: pb.from }), restOf(h, { ...s, kind: pb.to }), pb.w) : restOf(h, s);
     // (a fork's or a hot dog's pose may depend on the body: given as functions of the frame)
     frame.forkPose = typeof extra.forkPose === 'function' ? extra.forkPose(frame) : extra.forkPose ?? null;
     frame.foodPose = typeof extra.foodPose === 'function' ? extra.foodPose(frame) : extra.foodPose ?? null;
@@ -1038,7 +1042,9 @@ export function createPerformer(rig, { actor = 'actor', actions, ground = () => 
       else if (idleHand) targets[h] = idleHand;
       else if (heldHere.length) {
         const hold = heldHere[0][1];
-        targets[h] = { ...carryPose(h, hold.kind, frame, objects[heldHere[0][0]] ?? {}), w: 1, grip: hold.grip, gripW: 1 };
+        const o = objects[heldHere[0][0]] ?? {}, pbc = s.postureBlend;
+        const carry = pbc ? lerpPose(carryPose(h, hold.kind, { ...frame, state: { ...frame.state, kind: pbc.from } }, o), carryPose(h, hold.kind, { ...frame, state: { ...frame.state, kind: pbc.to } }, o), pbc.w) : carryPose(h, hold.kind, frame, o);
+        targets[h] = { ...carry, w: 1, grip: hold.grip, gripW: 1 };
       } else targets[h] = { ...frame.restHand[h], w: 1, grip: gripPose(rig, h, { kind: 'relaxed' }), gripW: 1, relaxed: true };
       // blend toward relaxed by w
       if (targets[h].w < 1) { const rh = frame.restHand[h]; targets[h] = { ...targets[h], pos: lerp(rh.pos, targets[h].pos, targets[h].w), rot: qslerp(rh.rot, targets[h].rot, targets[h].w) }; }
@@ -1051,6 +1057,19 @@ export function createPerformer(rig, { actor = 'actor', actions, ground = () => 
         const k = seg.jump[h] ? smooth(clamp((t - seg.startedAt) / 0.33, 0, 1)) : 1;
         if (k < 1) targets[h] = { ...targets[h], pos: lerp(hs.pos, targets[h].pos, k), rot: qslerp(hs.rot, targets[h].rot, k) };
       }
+      // (a hand at rest, carrying or fidgeting whose place jumps (the arms' swing taking over as a walk sets off, a bundle's
+      // place as the body rises) follows it no faster than a hand moves, 1.5 m/s and 6 rad/s, in the body's own frame;
+      // what an action does with a hand is its own)
+      const dt = 1 / (extra.fps ?? 30), yawQq = yawQ(s.yaw), inv = qconj(yawQq), P0 = frame.chest;
+      const local = { pos: qrot(inv, sub(targets[h].pos, P0)), rot: qmul(inv, targets[h].rot) }, last = restTrack[h];
+      if (!work[h] && last && t - last.t > 0 && t - last.t < 0.1) {
+        const d = dist(local.pos, last.pos), a = qangle(local.rot, last.rot), f = Math.min(1, (1.5 * dt) / Math.max(d, 1e-9), (6 * dt) / Math.max(a, 1e-9));
+        if (f < 1) {
+          local.pos = lerp(last.pos, local.pos, f); local.rot = qslerp(last.rot, local.rot, f);
+          targets[h] = { ...targets[h], pos: add(P0, qrot(yawQq, local.pos)), rot: qmul(yawQq, local.rot) };
+        }
+      }
+      restTrack[h] = { ...local, t };
     }
     // the reach: bend and turn the spine so each target is within the arm's reach (damped least squares, warm-started
     // from the last frame, pulled back toward the state's own bend)
@@ -1322,8 +1341,10 @@ function transitionState(a, b, u, dims) {
     s.feet[f] = { pos: lerp(A.pos, B.pos, w), yaw: lerpAng(A.yaw ?? a.yaw, B.yaw ?? b.yaw, w), heel: (A.heel ?? 0) + ((B.heel ?? 0) - (A.heel ?? 0)) * w, lift: Math.sin(Math.PI * clamp((u - u0) / (u1 - u0), 0, 1)) * 0.05, planted: w <= 0 || w >= 1, toesDown: toes };
   }
   s.kneeDown = e > 0.5 ? b.kneeDown : a.kneeDown;
-  // (the posture the hands and the rest of the body follow: the one it is leaving until half way)
+  // (the posture the hands and the rest of the body follow: the one it is leaving until half way; the hands' rest and
+  // what they carry blend from the one to the other (postureBlend), except into or out of a chair, which has its own)
   s.kind = e < 0.5 ? a.kind : b.kind;
+  if (a.kind !== b.kind && a.kind !== 'sit' && b.kind !== 'sit') s.postureBlend = { from: a.kind, to: b.kind, w: e };
   // (a foot moving only once the weight is off it: balanced over the other, unless a knee is going down or coming up)
   s.balanceW = a.kneeDown || b.kneeDown ? 0 : 1;
   return s;

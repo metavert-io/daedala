@@ -188,6 +188,60 @@ may change the stable interface described in the README, and a patch version (0.
 
 ### Security
 
+- **A setting could make a cook run for hours or days (affects 0.1.1).** Loops bounded only by their settings' ranges
+  (snowcover and drift steps, the streets walk, colonize, rope, cables, crag's flows, shallow, smoke and its probes,
+  strands, liquid) now count their work from the settings and input before they start and are held to a budget per op
+  (`WORK_LIMITS` in `src/geo/limits.js`: steps x cells, walkers x steps, nodes x frames x substeps x iterations...), each
+  at least ten times the largest real scene, failing at once with `over_limit` and the product's numbers. The counts are
+  the op's own, never a clock, so cache keys are unchanged. The one raise is a script's `cook(g, { limits: { work: N }
+  })`, at most 64 (`WORK_CEILING`); no setting and no MCP `set` reaches it. `colonize` builds its child lists in one pass
+  (its setup was quadratic) and stops at the first iteration that changes nothing; its geometry is unchanged and
+  `detail.colonize.iterations` says how many ran (`asked`: how many were asked for).
+- **Ops allocated what their settings asked before checking it (affects 0.1.1).** Every op now has a memory account for
+  its node: `ctx.alloc(Type, n, what)` makes a typed array once it fits and `ctx.reserve(n, what)` counts what a solver or
+  the GPU is about to allocate (no one array past the node's output limit, all of them at most four times it), refused
+  before anything is made. caustics (at most 64 depths), liquid, remesh (its triangle count estimated first, and the
+  isotropic split stops at the limits), sdf (its volume worked out before it triangulates), smoke's and strands' records,
+  wind (its box as well as its volume), combustion, boids, ocean, vat, pattern, lightning, succession, mpm, cloth, rigid
+  (checks before the solver is made, with or without frames), erode, streampower, climate, hydrology, uplift, firespread
+  and glacier count first. A test holds every raw allocation in `src/ops` and `src/solvers` to an inventory with why; the
+  ops not yet counting what they hold while they cook are listed there by name, their outputs still held to the limits.
+- **liquid counted part of a run only after making it (affects 0.1.1).** Whitewater's pool was left out of what a run and
+  one GPU buffer hold (a pool past 8.4 million allocated some 370 MB, then the GPU refused it); a mesh was filled on its
+  whole bounds' lattice with rays that stopped at a kilometre; its obstacles were made before its grid was checked. The
+  pool is counted and held to one buffer (`too_big`), the grid is checked first, only the lattice inside the box is
+  filled (each site with the jitter it always had), rays pass the mesh's top, and a fill stops at what the node and the
+  GPU hold.
+- **fracture matched given seeds part by part, undercharged its rays and lost digits far from the origin (affects
+  0.1.1).** The seeds are sorted into cells once, every ray is counted against its budget (which follows the cook's
+  `limits.work`), and volumes and centres are worked out about a point near each piece (100 km out a centre was hundreds
+  of metres off). The destruction example's cut is identical, point for point.
+- **The console trusted a project it added without asking (affects 0.1.1).** Its API wanted `confirm: true` only for
+  `project trust`, `plugin trust` and `plugin add`/`install --trust`, but `project add` and `init --manifest` trust what
+  they name. One rule now says which command lines trust (`trusts` in `src/cli/argv.js`, also `init` and `plugin new`);
+  the console asks for every one, and the MCP refusal refuses them. A test finds every caller of `trustProject` and
+  `trustPlugin` and checks the command lines that reach it ask first.
+- **`daedala demo` could write where a link on the way to its folder led, and `plugin new` outside its project (affects
+  0.1.1).** With `out -> ~/somewhere`, `daedala demo out/daedala-demo` wrote there, and a trailing slash was followed
+  through a link at the name; a `plugins/` that was a link out was written into and called the project's. No step below
+  the working folder of a folder demo fills may now be a link, each folder is made one at a time in a folder still the
+  one checked (`mkdirIn`), a file's folders must be plain names (no `\` or NUL), and `plugin new` keeps `plugins/` inside
+  the project.
+- **Daedala's home files were written through a fixed temporary name (affects 0.1.1).** The trust stores, registry,
+  console config and sign-ins were written via `<file>.<pid>.tmp` without an exclusive open (a link left there was
+  written through), and the console's runtime file straight through a link at its name. Each is now written by
+  `writeFileExclusive`, 0600 from the start.
+- A process an MCP call started keeps its root in one frozen holder every copy of Daedala in it reads (a script that
+  removed `DAEDALA_BOX` and imported the project's own `node_modules/daedala` was no longer held); page builds and shots
+  start with the run context preloaded, as bakes do; a run is held to the narrowest of its call's root and its process's.
+  Inside a root, `project discover` searches the root and refuses a folder outside it, and `project show` and thumbnails
+  look at nothing outside it.
+- `writeFileExclusive` looks again just before the rename and, on POSIX, after it through its descriptor, emptying a file
+  that ended up with another name or elsewhere; a temporary file that held data is never removed through a link. A graph's
+  versions folder is made only in the graphs folder as checked.
+- The scans of `src/` count folders made, mode changes, links and writes through a descriptor, and see `node:fs` reached
+  by `process.getBuiltinModule`, a template import, destructuring, brackets, an inline require or a re-export; they read
+  `.mjs` and accept a file named by `fileIn` only in the same function.
 - **Through MCP, `plugin run` could hand a plugin's command a path outside the root (affects 0.1.1).** The server's check
   and the command read the command line two ways: the check passed over a value that started with `--`, and the command
   line the call ran had its `--json` taken out after the check, so `--out --json /elsewhere` was checked as `--out

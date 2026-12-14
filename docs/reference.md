@@ -187,6 +187,34 @@ their type (object and array settings to their shapes, `src/ops/shapes.js`). Fil
 settings from elsewhere have limits of their own: `PNG_LIMITS`, `MAKEHUMAN_LIMITS`, `CLIP_LIMITS`, `CAMPFIRE_LIMITS`,
 `DESERT_LIMITS` and `DESERT_SCATTER_LIMITS`.
 
+While it cooks, an op holds its typed arrays and what its solver and the GPU allocate through one account per node
+(`ctx.alloc(Type, n, what)` and `ctx.reserve(n, what)`, `nodeMemory`): no one array larger than the node's output may be
+(`limits.values`), and all of them together at most four times that, refused before anything is made. Plugin ops can use
+the same two calls.
+
+The work a node's loops do is counted the same way, from its settings and input before the loop starts, and held to its
+budget in `WORK_LIMITS` (`src/geo/limits.js`), each in its op's own units:
+
+| Budget | What is counted | Most |
+|---|---|---|
+| `snowSteps` | snowcover and drift: steps x max(cells, 65,536) | 2^36 |
+| `snowMesh` | snowcover on a mesh: points x ten-minute settling steps | 2^32 |
+| `walkers`, `walkGrid`, `routes` | streets' walk: walkers x steps; cells x steps; worn paths: routes x cells | 2^28, 2^36, 2^28 |
+| `colonize` | live attraction points + nodes, summed over its iterations (counted as it grows) | 2^25 |
+| `rope` | nodes x frames x (32 + substeps x (iterations + 3)) | 2^31 |
+| `cables` | nodes x steps x substeps x (iterations + 3) | 2^32 |
+| `crag` | flows: count x steps along each (maxLength / step) | 2^20 |
+| `shallow` | max(cells, 16,384) x frames x substeps | 10^11 |
+| `smoke`, `smokeProbes` | max(cells, 65,536) x frames x substeps x (iterations + 32); the probes' search | 7 x 10^11, 2^32 |
+| `strands`, `strandsRecord` | max(roots x nodes, 65,536) x (frames x substeps + 2); the record's search | 2^37, 2^32 |
+| `liquid` | cell passes: cells x iterations and particles per substep a frame may take, read-backs, whitewater, the rays of a mesh fill | 8 x 10^11 |
+
+Each is sized so the most it allows takes minutes, at least ten times what the largest real scenes ask. A setting that
+asks for more fails at once with `over_limit`, naming the product and its numbers. The counts are the op's own, never a
+clock, so whether a node fits never depends on the machine or its load, and its cache key is what it was. The one raise
+is a script's: `cook(graph, { limits: { work: N } })` multiplies every budget by N, at most `WORK_CEILING` (64); no
+setting, param or MCP `set` reaches it.
+
 ## Plugins
 
 Everything Daedala can do comes in through a plugin. Its own ops, solvers and nodes are the core plugin; a project adds more

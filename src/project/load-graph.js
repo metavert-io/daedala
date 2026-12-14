@@ -23,10 +23,15 @@ import { loadPluginSet } from '../plugins/load.js';
 // --set values as they are when loadGraph is called), held for that load only (loading.js), never the process's: loads at
 // once (Promise.all, a load never awaited) cannot lend one scene another's, nor a graph built in code theirs. The graph
 // keeps them, and cooks in them (graph/cook.js).
+// A load started inside another load or a cook (a scene that loads another scene, an op that loads one as it cooks)
+// belongs to the same run: it takes that load's --set values (those its graph was loaded with), not the process's as
+// they are by then, though its file, edition, plugins and params file are its own scene's. One started as a project's
+// plugins load (their sealed load, loading.js) takes none.
 // The scene is imported under a URL of its own, stamped with its file's time, its params, its edition and its project's
 // plugins: never the module another scene imported (and built in that load) as one of its own modules. In a long-lived
 // process (the MCP server, the console) a later load of a file that has changed since, or whose params, edition or
-// plugins have (its project's params file, --set, daedala.json, a plugin added, removed, updated or namespaced), imports
+// plugins have (its project's params file, --set, daedala.json, a plugin added, removed or namespaced, a plugin's code
+// hash or integrity), imports
 // it again under a new URL, so the graph is built again; modules the scene imports are not reloaded. A load asked for
 // another edition (loadGraph(file, { edition })) builds the graph at that edition of Daedala's defaults, for that load
 // only (edition.js).
@@ -35,7 +40,8 @@ import { loadPluginSet } from '../plugins/load.js';
 // loaded in between.
 const failures = new Map();   // real path + '\0' + stamp -> how many loads at that stamp failed
 export async function loadGraph(file, { edition } = {}) {
-  const overrides = paramOverrides();   // (the --set values as they are when it is called, before anything is awaited)
+  // (the --set values as they are when it is called, before anything is awaited: the enclosing load's, else the process's)
+  const overrides = paramOverrides();
   // the loader's hooks (host/loader-hooks.js): 'daedala' resolves to this copy when nothing else provides it, and
   // TypeScript under node_modules (Daedala's own scenes once it is installed, an npm plugin's) loads with its types stripped
   registerLoader();

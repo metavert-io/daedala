@@ -257,10 +257,11 @@ may change the stable interface described in the README, and a patch version (0.
   in them, as do its keys (an op's `keyExtra`, wherever `daedala graph`, the console or another graph's cook asks for
   them): an op that imports or resolves a `daedala:<plugin>/...` module, or builds a graph, as it cooks gets its own
   graph's project, edition, params and `--set` values, whatever plugins the script chose meanwhile, and a graph a scene
-  cooks before exporting it, or an op builds and cooks, reads its scene's params file, not the working folder's. A
-  project's plugins load in a sealed load of the core alone: their entry modules see the core's plugins and page modules,
-  the newest edition and no params file or `--set` values, never those of the scene that asked for them, of the plugins
-  the script chose or of the project the working folder is in.
+  cooks before exporting it, or an op builds and cooks, reads its scene's params file, not the working folder's. A load
+  started inside another load or a cook (a scene that loads a scene, an op that loads one) belongs to the same run and
+  takes that load's `--set` values. A project's plugins load in a sealed load of the core alone: their entry modules see
+  the core's plugins and page modules, the newest edition and no params file or `--set` values, never those of the scene
+  that asked for them, of the plugins the script chose or of the project the working folder is in.
   `loadGraph` no longer changes the plugins of graphs built in code: those are the working folder's project's, or the ones
   `usePlugins()` chose, as documented (and such a graph cooks against the plugins it was built against).
 - `loadGraph` takes the scene at its real path: one reached through a link is trusted, built and named (`graph.file`) as

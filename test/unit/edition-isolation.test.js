@@ -250,7 +250,7 @@ export default definePlugin({ name: 'marks', version: '1.0.0', description: 'a t
 // script chose meanwhile.
 // a plugin 'marks' with a page module (tint) and two ops: one reads the page module as it cooks, the other builds a graph
 const cookPlugin = tint => ({
-  'plugins/marks/index.js': `import { definePlugin, Geometry, graph, cook as cookGraph, resolvePluginModule, activeSet } from 'daedala';
+  'plugins/marks/index.js': `import { definePlugin, Geometry, graph, cook as cookGraph, loadGraph, resolvePluginModule, activeSet } from 'daedala';
 const point = () => Geometry.fromPositions(new Float32Array([0, 0, 0]));
 export default definePlugin({ name: 'marks', version: '1.0.0', description: 'a test plugin', nodes: { tint: './tint.js' }, ops: [
   { name: 'late', version: 1, category: 'make', summary: 'A point; reads its page module as it cooks (a test op).', settings: {}, example: "g.late('l', {})",
@@ -264,6 +264,8 @@ export default definePlugin({ name: 'marks', version: '1.0.0', description: 'a t
     cook(ctx) { globalThis.__keyed = ctx.key; return point(); } },
   { name: 'peek', version: 1, category: 'make', summary: 'A point; asks another graph for its keys as it cooks (a test op).', settings: {}, example: "g.peek('p', {})",
     cook() { globalThis.__peeked = globalThis.__peekAt.keys().get('k'); return point(); } },
+  { name: 'reload', version: 1, category: 'make', summary: 'A point; loads a scene as it cooks (a test op).', settings: { file: { type: 'string', default: '' } }, example: "g.reload('r', { file: 'scenes/s.ts' })",
+    async cook(ctx, _, s) { globalThis.__reloaded = await loadGraph(s.file); return point(); } },
 ] });\n`,
   'plugins/marks/tint.js': `export const tint = ${tint};\n`,
 });
@@ -494,4 +496,19 @@ test("a graph's keys are made in its own load: the same before its cook, during 
     assert.deepEqual({ before, inAnotherCook: globalThis.__peeked }, { before: during, inAnotherCook: during });
     assert.equal(g.toJSON().nodes.find(n => n.name === 'k').key, during.slice(0, 16), 'toJSON too');
   });
+});
+
+// ---------------------------------------------------------------- one run
+test('a load started inside another load or a cook takes that load\'s --set values: it belongs to the same run', async () => {
+  const inner = editionProject(1, 2);
+  const outer = editionProject(2, 5, { files: { ...cookPlugin(0.5), 'scenes/outer.ts': `import { graph, loadGraph } from 'daedala';
+globalThis.__atLoad = await loadGraph(${JSON.stringify(scene(inner))});
+export default graph('outer', g => { g.reload('r', { file: ${JSON.stringify(scene(inner))} }); });\n` } });
+  setParamOverrides({ size: 9 });
+  let g;
+  try { g = await loadGraph(scene(outer, 'outer')); } finally { setParamOverrides({}); }
+  await cook(g, { force: true });   // (the process's --set values are cleared by now)
+  assert.deepEqual({ atLoad: builtWith(globalThis.__atLoad), atCook: builtWith(globalThis.__reloaded), onItsOwn: builtWith(await loadGraph(scene(inner))) },
+    { atLoad: own(1, 9), atCook: own(1, 9), onItsOwn: own(1, 2) });
+  assert.equal(globalThis.__reloaded, globalThis.__atLoad, 'the same load: the same graph');
 });

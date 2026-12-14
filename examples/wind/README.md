@@ -87,7 +87,10 @@ Controls:
 - The sculpture's shape is `FORM` in `scenes/sculpture.ts`: the loops' sizes, the weave at the crossing, the twist, the
   turn from the wind and the lean. The plinth is `PLINTH`.
 - The loop, its grid and where the wake is measured are `LOOP`, `GRID`, `WAKE` and `WAKE_PROBES` in `scenes/tunnel.ts`
-  (`LOOP.measure`: the metres of air the probes record after the spin-up).
+  (`LOOP.measure`: the metres of air the probes record after the spin-up). The op bounds what one run may ask for when the
+  graph is built (`WIND_LIMITS` in `plugins/windtunnel.js`: 100,000 steps in all, 256 probes, 16 million cells in the
+  tunnel and in the grid); a record too short for a spectrum (fewer than 24 steps after the spin-up) gives a shedding of
+  null.
   `GRID.dx` is the slices' cell size: 8 cm keeps a little more of the finest eddies and makes `velocity.bin` 14 MB; 12 cm
   makes it 4 MB and the wake starts to look thin.
 

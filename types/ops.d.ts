@@ -335,6 +335,8 @@ export interface ClothSettings {
   density?: number;
   /** Compliance along the edges (m/N); 0: as stiff as the steps allow. Default: 0. */
   stretch?: number;
+  /** Pre-tension: the cloth's rest lengths shortened by this share, so a sheet pinned where it was laid out pulls taut between its holds (a tent's fly over its poles, a sail, a drum skin): flat panels, crisp creases from the pins, a little sag only where it is free. 0.01 to 0.04 for a pitched fly. Default: 0. */
+  tension?: number;
   /** Compliance against bending: larger folds more easily. Default: 0.01. */
   bend?: number;
   /** Per second. Default: 0.5. */

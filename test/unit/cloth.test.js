@@ -102,3 +102,26 @@ test('a pinned point moved with setPin takes the sheet with it, unstretched', ()
   assert.ok(Math.abs(c.P[corner] - before - 0.5) < 0.01, `the bottom followed to ${c.P[corner]}`);
   assert.ok(c.stretch() < 0.02, `stretch ${c.stretch()}`);
 });
+
+// a strip 2 m across, pinned at both ends, 5 % longer than its span: it hangs in a catenary (y = a cosh(x / a), its arc
+// 2 a sinh(L / 2a) = 2.1 m), and pre-tension of 6 % pulls it taut
+test('a slack strip hangs to the catenary\'s sag; pre-tension pulls it straight', async () => {
+  const strip = (g, name) => g.generate(name, { code: () => {
+    const N = 41, P = [], pin = [], polys = [], L = 2, len = 2.1;
+    // (laid out as a parabola of the right length, sag d: len ~ L + 8 d^2 / (3 L))
+    const d = Math.sqrt(3 * L * (len - L) / 8);
+    for (const zz of [0, 0.08]) for (let i = 0; i < N; i++) { const x = -L / 2 + L * i / (N - 1); P.push(x, 3 - d * (1 - (2 * x / L) ** 2), zz); pin.push(i === 0 || i === N - 1 ? 1 : 0); }
+    for (let i = 0; i + 1 < N; i++) polys.push([i, i + 1, N + i + 1, N + i]);
+    return { P, polys, attribs: { pin } };
+  } });
+  const { values } = await run(g => { const s = strip(g, 'strip'); g.cloth('slack', s, { seconds: 5, damping: 3, substeps: 30 }); g.cloth('taut', s, { seconds: 5, damping: 3, substeps: 30, tension: 0.06 }); });
+  const sag = r => { let lo = Infinity; for (let i = 0; i < r.pointCount; i++) lo = Math.min(lo, r.P[i * 3 + 1]); return 3 - lo; };
+  // the catenary through the pins with that arc length: solve 2 a sinh(1 / a) = 2.1 for a, its sag a (cosh(1 / a) - 1)
+  let lo = 0.1, hi = 100; for (let k = 0; k < 200; k++) { const a = (lo + hi) / 2; if (2 * a * Math.sinh(1 / a) > 2.1) lo = a; else hi = a; }
+  const a = (lo + hi) / 2, want = a * (Math.cosh(1 / a) - 1);
+  const s0 = sag(values.get('slack')), s1 = sag(values.get('taut'));
+  assert.ok(Math.abs(s0 - want) < want * 0.06, `slack: sags ${s0} m, the catenary ${want} m`);
+  // (XPBD's edges are as stiff as its steps allow, not rigid: pulled 1.3 % past their rest, the strip sags a few centimetres)
+  assert.ok(s1 < want * 0.2, `taut: sags ${s1} m, against ${s0} m slack`);
+  assert.ok(values.get('taut').detail.cloth.stretch > 0.03, 'taut: its edges held stretched past their shortened rest');
+});

@@ -8,6 +8,9 @@ may change the stable interface described in the README, and a patch version (0.
 
 ### Added
 
+- `cloth`: `tension`, pre-tension: the rest lengths shortened by a share, so a sheet pinned where it was laid out pulls
+  taut between its holds (a tent's fly over its poles, a sail) instead of only sagging. Checked against a catenary: a strip
+  5 % longer than its span hangs to the catenary's sag, and 6 % of tension pulls it nearly straight.
 - `vat`: `normals: 'oct16'` stores a soft animation's normals at 16 + 16 bits (octahedral) in a second texel per point,
   within a hundredth of a degree of the source's, where the 8 + 8 bits in the offset's texel miss by tenths and band on
   smooth cloth; `daedala/nodes/vat` and `decodeRaw` read either. `detail.vat.normalError` reports the normals' error in

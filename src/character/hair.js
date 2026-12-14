@@ -19,6 +19,11 @@
 //     index } (an elastic round the gathered root). path: points from the tie down the tail (it is followed, resampled).
 //   mesh: { positions, normals, tangents (x 4), uvs, index, along (0 root .. 1 tip), root (each vertex's card root,
 //     x 3), cards }
+//   turnCards(rest, along, out, { pivot, axis, angle, ramp, sway, stride }) -> out: cards turned about a pivot (a
+//     ponytail about its tie) by angle round a unit axis, the turn growing from 0 at along ramp[0] to all of it at
+//     ramp[1] (the tie holds the root), and moved by sway x along^1.5; for positions (stride 3), or directions (normals,
+//     tangents: pivot null, no sway; stride 4 keeps each fourth value). A page calls it each frame on the rest positions,
+//     in the bind space, before skinning carries the cards with their bone
 const add = (a, b, k = 1) => [a[0] + b[0] * k, a[1] + b[1] * k, a[2] + b[2] * k];
 const sub = (a, b) => [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
 const dot = (a, b) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
@@ -147,4 +152,19 @@ export function ponytail({ path, radius = (t) => 0.012 + 0.016 * Math.sin(Math.P
   const tieN = new Float32Array(tie.P.length);
   for (let i = 0; i <= ring; i++) for (let j = 0; j <= tube; j++) { const k = i * (tube + 1) + j, a = i / ring * Math.PI * 2, b = j / tube * Math.PI * 2, dir = add(u0.map(x => x * Math.cos(a)), v0, Math.sin(a)), nv = nrm(add(dir.map(x => x * Math.cos(b)), T0, Math.sin(b))); tieN.set(nv, k * 3); }
   return o.done({ cards, tie: { positions: Float32Array.from(tie.P), normals: tieN, index: Uint32Array.from(tie.I) }, centre: C });
+}
+
+export function turnCards(rest, along, out, { pivot = null, axis = [1, 0, 0], angle = 0, ramp = [0, 0.35], sway = null, stride = 3 } = {}) {
+  const n = along.length, k = axis, [r0, r1] = ramp;
+  for (let v = 0; v < n; v++) {
+    const o = v * stride, a = along[v], u = Math.max(0, Math.min(1, (a - r0) / Math.max(1e-6, r1 - r0))), t = angle * u * u * (3 - 2 * u);
+    let x = rest[o], y = rest[o + 1], z = rest[o + 2];
+    if (pivot) { x -= pivot[0]; y -= pivot[1]; z -= pivot[2]; }
+    const c = Math.cos(t), s = Math.sin(t), d = k[0] * x + k[1] * y + k[2] * z;
+    let X = x * c + (k[1] * z - k[2] * y) * s + k[0] * d * (1 - c), Y = y * c + (k[2] * x - k[0] * z) * s + k[1] * d * (1 - c), Z = z * c + (k[0] * y - k[1] * x) * s + k[2] * d * (1 - c);
+    if (pivot) { X += pivot[0]; Y += pivot[1]; Z += pivot[2]; if (sway) { const w = Math.pow(Math.max(0, a), 1.5); X += sway[0] * w; Y += sway[1] * w; Z += sway[2] * w; } }
+    out[o] = X; out[o + 1] = Y; out[o + 2] = Z;
+    if (stride === 4) out[o + 3] = rest[o + 3];
+  }
+  return out;
 }

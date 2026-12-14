@@ -755,20 +755,10 @@ export class HairNodeMaterial extends MeshPhysicalNodeMaterial {
 // hair is lit along its strands (HairNodeMaterial), darker at the roots (`along`: a node 0 root .. 1 tip, else the
 // atlas's green), each hair its own shade and its highlights a little shifted from its neighbours'; soft: the blended
 // pass for the cards' soft edges (drawn after a cut-out pass of the same cards: no sorting needed, the fringe smooth).
-// hang: { carry, tie, axis, angle, sway } (uniforms, in the mesh's space after skinning): a ponytail on one bone, carried
-// by `carry` (a mat4: that bone's world matrix times its inverse bind; three.js puts positionNode in place of the skinned
-// position, so the part's own skinning is done here), turned about its tie by angle round axis, the turn growing over
-// the first third from the tie (the tie holds the root), and swayed by sway (m) toward its tip: set each frame from where
-// gravity and the head's motion take it (the page's own spring)
-export function hairMaterial({ map, tint = [0.3, 0.22, 0.15], alphaTest = 0.45, strands = true, tangents = false, along = null, soft = false, highlight = 1, hang = null } = {}) {
+// (A ponytail that hangs: turn its cards on the CPU with character/hair's turnCards each frame, before skinning.)
+export function hairMaterial({ map, tint = [0.3, 0.22, 0.15], alphaTest = 0.45, strands = true, tangents = false, along = null, soft = false, highlight = 1 } = {}) {
   if (tangents) {
     const m = new HairNodeMaterial({ side: DoubleSide });
-    if (hang && along) {
-      const carried = hang.carry ? hang.carry.mul(vec4(positionLocal, 1)).xyz : positionLocal;
-      const ramp = smoothstep(0, 0.35, along), p0 = carried.sub(hang.tie), k = hang.axis, a = hang.angle.mul(ramp), c = cos(a), sn = sin(a);
-      const rot = p0.mul(c).add(k.cross(p0).mul(sn)).add(k.mul(k.dot(p0)).mul(float(1).sub(c)));
-      m.positionNode = hang.tie.add(rot).add(hang.sway.mul(pow(along, 1.5)));
-    }
     const uvn = uv(), t = texture(map, uvn), root = along ?? t.g;
     const c = vec3(...tint).mul(float(0.42).add(t.r.sub(0.5).mul(0.4))).mul(mix(float(0.5), float(1), smoothstep(0, 0.45, root)));
     // (the cut-out pass keeps only where the hairs are dense; the blended pass draws the rest, so thin hairs averaged by

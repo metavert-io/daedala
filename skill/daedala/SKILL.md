@@ -432,8 +432,9 @@ with `daedala guide 5`). This skill is the short version; where they differ, the
   `character/hair` (`strandAtlas()` for their texture, `hairCards(scalp, { where, flow, length, width })`, `ponytail({ path
   })` with its tie), give the mesh their `tangents` (as the 'tangent' attribute) and `along`, and draw them twice:
   `hairMaterial({ map, tangents: true, along, alphaTest: 0.72 })` then the same with `soft: true` (blended edges, no
-  sorting); a ponytail on one bone hangs with `hang: { carry, tie, axis, angle, sway }` uniforms you set each frame (see
-  the reference). Headwear: `character/headwear` `headBand(positions, { eyeL, eyeR, front, back })` then `capMesh(band)`
+  sorting); a ponytail hangs by turning its cards each frame on the CPU with `turnCards(rest, along, out, { pivot: tie,
+  axis, angle, sway })` in the bind space (positions, then normals and tangents with no pivot), before skinning carries
+  them with their bone; keep its spring seek-safe (reset on a jump in time). Headwear: `character/headwear` `headBand(positions, { eyeL, eyeR, front, back })` then `capMesh(band)`
   (six puffed panels, eyelets as `details`, a button, a stitched bill, the opening over its strap) or `hatMesh(band, {
   crease, dents, pinch, brim })` (felt crown, band, bound brim, sweatband, a `stain` line), all on the head bone; push hair
   under it with `mesh.inside(p)`. Seams: `character/tailor` lines (`lineAlong` a limb's side, `lineAround` the trunk,

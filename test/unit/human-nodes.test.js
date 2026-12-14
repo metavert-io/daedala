@@ -64,9 +64,9 @@ test('close up: scattered skin with hands, beard and marks; strand-lit hair with
   assert.ok(plain.wrapNode && !plain.profileNode && !plain.normalNode && plain.specularIntensity === 0.5);
   for (const debug of ['beard', 'hands', 'pores', 'regions']) assert.ok(skinMaterial({ map: tex, face, subsurface: true, beard: { amount: 1 }, hands: attribute('hand', 'vec4'), debug }).colorNode);
   // hair lit along its strands, twice (cut out, then blended), a ponytail carried and turned to hang
-  const hang = { carry: uniform(new Matrix4()), tie: uniform(new Vector3()), axis: uniform(new Vector3(1, 0, 0)), angle: uniform(0.3), sway: uniform(new Vector3()) };
-  const cut = hairMaterial({ map: tex, tangents: true, along: attribute('along', 'float'), alphaTest: 0.72, hang }), soft = hairMaterial({ map: tex, tangents: true, soft: true });
-  assert.ok(cut instanceof HairNodeMaterial && cut.setupLightingModel().constructor.name === 'HairLightingModel' && cut.positionNode && cut.alphaTest === 0.72);
+  void uniform; void Matrix4; void Vector3;
+  const cut = hairMaterial({ map: tex, tangents: true, along: attribute('along', 'float'), alphaTest: 0.72 }), soft = hairMaterial({ map: tex, tangents: true, soft: true });
+  assert.ok(cut instanceof HairNodeMaterial && cut.setupLightingModel().constructor.name === 'HairLightingModel' && !cut.positionNode && cut.alphaTest === 0.72);
   assert.ok(soft.transparent && soft.depthWrite === false && !soft.positionNode);
   assert.ok(!(hairMaterial({ map: tex }) instanceof HairNodeMaterial));
   assert.ok(eyeMaterial({ map: tex, irises: [{ c: [0.7, 0.3], r: 0.07 }, { c: [0.3, 0.7], r: 0.07 }], sclera: true }).colorNode);

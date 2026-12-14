@@ -6,7 +6,7 @@ import assert from 'node:assert/strict';
 import { handCoords, HAND_OFF } from '../../src/character/skinmap.js';
 import { lineAlong, lineAround, lineThrough, seamField, smoothLine } from '../../src/character/tailor.js';
 import { headBand, capMesh, hatMesh } from '../../src/character/headwear.js';
-import { strandAtlas, hairCards, ponytail, mulberry } from '../../src/character/hair.js';
+import { strandAtlas, hairCards, ponytail, mulberry, turnCards } from '../../src/character/hair.js';
 
 // a left hand: the wrist at the origin, the fingers along +z, the knuckles along +x (index at x 0.0 .. little finger at
 // 0.06), the back up (+y); the thumb on the -x side, its tip below the knuckles' plane (the palm's side)
@@ -191,4 +191,20 @@ test('strand cards: an atlas of single hairs, cards lying along the flow, a pony
   const spread = (lo, hi) => { let r = 0; for (let v = 0; v < pt.along.length; v++) if (pt.along[v] >= lo && pt.along[v] <= hi) r = Math.max(r, Math.hypot(pt.positions[v * 3], pt.positions[v * 3 + 2] - pt.centre[0][2])); return r; };
   assert.ok(spread(0, 0) < spread(0.2, 0.5));
   const r1 = mulberry(5), r2 = mulberry(5); assert.equal(r1(), r2());
+});
+
+test('turning a ponytail\'s cards about its tie: the root held, the tip turned by the angle, directions turned too', () => {
+  // a tail straight down from a tie at (0, 1, 0), 0.3 m long, its points at along 0, 0.5 and 1
+  const rest = Float32Array.from([0, 1, 0, 0, 0.85, 0, 0, 0.7, 0]), along = Float32Array.from([0, 0.5, 1]), out = new Float32Array(9);
+  turnCards(rest, along, out, { pivot: [0, 1, 0], axis: [0, 0, 1], angle: Math.PI / 2, ramp: [0, 0.35] });
+  // (the root where it was; the tip a quarter turn round z: from straight down to +x)
+  assert.deepEqual(Array.from(out.slice(0, 3)), [0, 1, 0]);
+  assert.ok(Math.abs(out[6] - 0.3) < 1e-6 && Math.abs(out[7] - 1) < 1e-6, `tip ${out.slice(6)}`);
+  // (sway grows toward the tip)
+  turnCards(rest, along, out, { pivot: [0, 1, 0], axis: [0, 0, 1], angle: 0, sway: [0.01, 0, 0] });
+  assert.ok(out[0] === 0 && Math.abs(out[6] - 0.01) < 1e-9 && out[3] > 0 && out[3] < 0.01);
+  // (directions: no pivot, stride 4 keeps the fourth)
+  const T = Float32Array.from([0, -1, 0, 1]), To = new Float32Array(4);
+  turnCards(T, Float32Array.from([1]), To, { axis: [0, 0, 1], angle: Math.PI / 2, stride: 4 });
+  assert.ok(Math.abs(To[0] - 1) < 1e-6 && Math.abs(To[1]) < 1e-6 && To[3] === 1);
 });

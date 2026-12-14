@@ -19,10 +19,11 @@ may change the stable interface described in the README, and a patch version (0.
   (`hatMesh`: crown creased, dented and pinched, a band, a bound brim curled at the sides, a sweatband, the stain line),
   each with its parts, seams and a function to push hair under the crown.
 - `character/hair`: strand-edged hair cards (`strandAtlas`, `hairCards` grown from a scalp along a flow, `ponytail` with
-  its tie), with tangents along the strands and how far along each point is.
+  its tie), with tangents along the strands and how far along each point is; `turnCards` turns a ponytail's cards about
+  its tie (positions, normals, tangents) for it to hang.
 - `nodes/human`: `skinMaterial` options `subsurface` (light scattered by colour, transmission by thickness, an oily second
-  lobe), `freckles`, `marks`, `beard`, `hands`, `debug`; `hairMaterial` options `tangents`, `along`, `soft`, `hang` (lit
-  along the strands with two shifted highlights, a blended edge pass, a ponytail turned to hang); `HairNodeMaterial`;
+  lobe), `freckles`, `marks`, `beard`, `hands`, `debug`; `hairMaterial` options `tangents`, `along`, `soft` (lit along
+  the strands with two shifted highlights, a blended edge pass); `HairNodeMaterial`;
   `eyeMaterial` option `sclera`; `clothMaterial` options `seamStyle: 'designed'` (stitches at designed seams only, per
   look `thread`, `threadWidth`, `stitch`, `rowGap`, `hem`, `edgeRows`), `stain`, `ao`, a `felt` look's `matted`, denim's
   whiskers and honeycombs from `body.hipX`/`crotchY`, and `details` on any surface (`normal`) including `eyelet`s.

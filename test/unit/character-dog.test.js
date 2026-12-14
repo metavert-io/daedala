@@ -133,3 +133,14 @@ test('motion spec: sizes scale with the dog', () => {
   assert.ok(Math.abs(sb.postures.stand.height / ss.postures.stand.height - 1.3) < 1e-6);
   assert.ok(sb.gaits.trot.freq(1.5) < ss.gaits.trot.freq(1.5), 'a bigger dog strides slower');
 });
+
+test('the lids shut: the upper turned down and the lower up overlap all the way across, the opening an almond', async () => {
+  const { LID_OPEN, LID_TRAVEL, LID_CORNER } = await import('../../src/character/dog.js');
+  for (let a = -LID_CORNER; a <= LID_CORNER; a += 0.05) {
+    const f = Math.max(0, 1 - (a / LID_CORNER) ** 2), upper = LID_OPEN.upper * f - LID_TRAVEL.upper, lower = LID_OPEN.lower * f + LID_TRAVEL.lower;
+    assert.ok(upper < lower, `a gap at ${a.toFixed(2)}: ${upper} > ${lower}`);
+  }
+  // open, the opening is widest in the middle and closes at the corners
+  assert.ok(LID_OPEN.upper - LID_OPEN.lower > 0.8);
+  assert.equal(Math.max(0, 1 - (LID_CORNER / LID_CORNER) ** 2), 0);
+});

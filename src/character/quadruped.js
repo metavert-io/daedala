@@ -808,7 +808,7 @@ export function createQuadruped(rig, spec) {
     const base = H.ears?.[mood] ?? { fwd: 0, out: 0.1 };
     const ears = {};
     for (const s of ['L', 'R']) {
-      let fwd = asleep ? (H.earsAsleep?.fwd ?? -0.35) : base.fwd, out = asleep ? (H.earsAsleep?.out ?? 0.35) : base.out, swivel = 0, tip = 0;
+      let fwd = asleep ? (H.earsAsleep?.fwd ?? -0.35) : base.fwd, out = asleep ? (H.earsAsleep?.out ?? 0.35) : base.out, swivel = 0, tip = asleep ? (H.earsAsleep?.tip ?? 0) : 0;
       const { prev } = around(plan.sched.ear, t);
       if (prev && !asleep) {
         const x = t - prev.t, d = 1.2 + prev.r * 2;

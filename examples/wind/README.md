@@ -119,13 +119,15 @@ Controls:
   - A second, small scene: a von Karman vortex street behind a cylinder in a two-cell-deep tunnel (the core `smoke` op
     with `inflow` and `probes`). It checks that the cylinder sheds, at a Strouhal number near a cylinder's 0.2.
 
-With the bake's cache, the checks take seconds. From a cold cache they take about a minute, most of it the tunnel (they
-cook the same nodes as the bake, so either one fills the cache for the other).
+With the bake's cache, the checks take seconds. From a cold cache they take two to three minutes, most of it the tunnel
+(they cook the same nodes as the bake, so either one fills the cache for the other).
 
 ## Bake time and data
 
-On this machine (an M-series Mac), a full bake from a cold cache takes one to two minutes. The sculpture takes about 20 s.
-The tunnel's solve took 34 s with the GPU to itself and up to 100 s while other work shared it. A bake whose scenes have
+On this machine (an M-series Mac), a full bake from a cold cache takes two to three minutes. The sculpture takes about 20
+s. The tunnel runs 1,200 steps (40 s of air: the probes record 30 s after the spin-up to measure the shedding; it ran 445
+steps before), about 90 s with the GPU to itself (2.7 times the 34 s the 445 steps took) and 3 to 6 minutes while other
+work shared it. A bake whose scenes have
 not changed takes 2 s (the cache is `.daedala/cache`, 100 to 200 MB). The page loads 8.5 MB (the demo it started from
 loaded 55 MB):
 

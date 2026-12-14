@@ -7,3 +7,4 @@ export * from './scape.js';
 export * from './clock.js';
 export { createSoundEvents } from './events.js';
 export * from './alarm.js';
+export * from './impact.js';

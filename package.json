@@ -122,7 +122,8 @@
     "./solvers/mpm-bodies": "./src/solvers/mpm-bodies.js",
     "./tracks": "./src/tracks/player.js",
     "./tracks/format": "./src/tracks/format.js",
-    "./tracks/writer": "./src/tracks/writer.js"
+    "./tracks/writer": "./src/tracks/writer.js",
+    "./director": "./src/director/index.js"
   },
   "files": [
     "bin",

@@ -2,6 +2,7 @@
 import { Geometry } from '../geo/geometry.js';
 import { makeGround, planRoute, climbKeys, packRoute, DEFAULTS, SECTIONS, ANCHOR_KINDS } from '../solvers/route.js';
 import { ROPE_MODELS } from '../solvers/rope.js';
+import * as SH from './shapes.js';
 
 const ROLES = ['belay', 'protection', 'fixed', 'handline', 'marker'];
 const LAYERS = ['surface', 'glacier', 'icefall', 'crevasse', 'bridge', 'schrund', 'serac', 'cornice', 'blocked', 'snowDepth', 'ledge', 'weakness'];
@@ -18,7 +19,7 @@ const route = {
     via: { type: 'array', default: [], doc: 'Waypoints between, in order: [[x, z], ...] (the guidebook\'s line: the glacier\'s entry, the icefall\'s corridor, the bergschrund\'s plug, the foot of the headwall...).', check: v => { if (!v.every(p => Array.isArray(p) && p.length === 2 && p.every(Number.isFinite))) throw Object.assign(new Error('via must be [[x, z], ...]'), { code: 'setting_type' }); return v.map(p => p.slice()); } },
     output: { type: 'enum', values: ['route', 'anchors', 'lines'], default: 'route', doc: "route: one polyline per section; anchors: one point per anchor; lines: the fixed lines and handlines (polylines with pin at their anchors and a prim model for the rope op)." },
     layer: { type: 'string', default: 'height' },
-    layers: { type: 'object', default: {}, doc: `Layer names when they differ: { surface: 'ground', crevasse: 'crev', ... } (roles: ${LAYERS.join(', ')}).` },
+    layers: { type: 'object', check: SH.shaped(SH.record(SH.str(128), 64)), default: {}, doc: `Layer names when they differ: { surface: 'ground', crevasse: 'crev', ... } (roles: ${LAYERS.join(', ')}).` },
     maxPitch: num('Most rope between belays (m).', 10), minPitch: num('Least, except at the top (m).', 5),
     pitchAngle: num('Snow and firn this steep (deg) are climbed in pitches.'), rockPitchAngle: num('Rock and ice this steep (deg) are pitches.'), snowAngle: num('Snow this steep (deg) is a snow slope.'),
     wandEvery: num('Metres between wands on the glacier.', 2), cairnEvery: num('Metres between cairns on the moraine path.', 2),
@@ -27,7 +28,7 @@ const route = {
     descentCost: num('Extra cost on climbing down steep ground: a move down ground steeper than 45 deg costs up to 1 + descentCost times as much (at 70 deg): the line traverses below a hump rather than over it and down its far side. 0: off.'),
     margin: num('How far the line may stray from the box round its waypoints (m).', 1), smooth: { type: 'int', default: DEFAULTS.smooth, min: 0, max: 100 }, step: num('Metres between samples.', 0.1),
     eyeHeight: num('Eye height for the guided climb (m).'), climbSeconds: { type: 'number', default: 240, min: 10, doc: 'Length of the guided climb (s), its holds included.' },
-    climb: { type: 'object', default: {}, doc: "Moments in the guided climb to take in (see climbKeys): { bridge: { at: [x, z], pace, look, down, card } (a snowbridge crossed slowly, a pause in its middle to look along the crevasse and down into it both ways), views: [{ look: [x, y, z], along: [x, z], away: [x, z], dist: [near, far], hold, title, caption, rows, note }] (a hold on the approach framed on a feature, with a card), panorama: { seconds, down, out, at: [x, z] (where to stand for it), floor (the height stood on there), toward: [x, z], radius, marks: [{ at: [x, y, z], title, text }], card } (a slow full turn at the top, a caption at each mark) }." },
+    climb: { type: 'object', check: SH.shaped(SH.obj({ bridge: SH.plain({ max: 4096 }), views: SH.listOf(SH.plain({ max: 4096 }), 256), panorama: SH.plain({ max: 4096 }) })), default: {}, doc: "Moments in the guided climb to take in (see climbKeys): { bridge: { at: [x, z], pace, look, down, card } (a snowbridge crossed slowly, a pause in its middle to look along the crevasse and down into it both ways), views: [{ look: [x, y, z], along: [x, z], away: [x, z], dist: [near, far], hold, title, caption, rows, note }] (a hold on the approach framed on a feature, with a card), panorama: { seconds, down, out, at: [x, z] (where to stand for it), floor (the height stood on there), toward: [x, z], radius, marks: [{ at: [x, y, z], title, text }], card } (a slow full turn at the top, a caption at each mark) }." },
   }),
   reads: ['the height field\'s layers'], writes: ['route: P, s, N, slope, exposure, surface; prim section, grade, ground', 'anchors: P, N, kind, role, s, pitch, station, fixed', 'lines: P, pin; prim kind, model, length', 'detail.route'],
   example: "g.route('line', mountain, { start: [0, -600], via: [[40, -200], [60, 120]], summit: [10, 480], output: 'route' })",

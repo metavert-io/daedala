@@ -12,6 +12,7 @@ import { MANIFEST, readManifest, writeManifest } from './manifest.js';
 import { imageInfo, THUMB_EXT, THUMB_SIZE, thumbnailSpec } from './thumbnail.js';
 import { assertRunnable, requireTrusted } from './trust.js';
 import { realish } from './confine.js';
+import { boxEnv } from './context.js';
 
 export function findChrome(env = process.env) {
   const c = [env.CHROME_PATH,
@@ -24,7 +25,8 @@ export function findChrome(env = process.env) {
 }
 
 const run = (cmd, args, { cwd, shell = false, env = process.env, timeoutMs = 120000 }) => new Promise(res => {
-  const child = spawn(cmd, args, { cwd, shell, env, stdio: ['ignore', 'pipe', 'pipe'] });
+  // (through MCP, the server's root goes with it: context.js boxEnv)
+  const child = spawn(cmd, args, { cwd, shell, env: { ...env, ...boxEnv() }, stdio: ['ignore', 'pipe', 'pipe'] });
   let err = '';
   child.stderr.on('data', d => { err = (err + d).slice(-4000); });
   child.stdout.on('data', () => {});

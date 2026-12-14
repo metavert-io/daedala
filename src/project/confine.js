@@ -12,9 +12,15 @@
 // The functions return the real path, which is what the caller then opens where it can (a file that is not there yet is
 // made in the checked folder). A path is resolved once and the result checked: a caller never hands a path these return
 // back to them as if it were one a project named (statePath finds the project from the .daedala in the path it is given,
-// so a resolved path, which may have lost it, has no boundary at all and is refused). What they check is the file system
-// as it is at that moment: a link someone swaps in between the check and the open is not guarded against beyond O_NOFOLLOW
-// on the last step (the threat here is what a project brings with it).
+// so a resolved path, which may have lost it, has no boundary at all and is refused). The real path is in one canonical form
+// (realish: each name as the file system holds it), so paths compared by their text compare the folders themselves.
+//
+// What they check is the file system as it is at that moment. The readers then open exactly that path (O_NOFOLLOW at its
+// last step) and, given real: true, make sure once it is open that no link came onto it since (openPlainFile); the
+// writers make the same sure of the temporary file they write (cache/writer.js writeFileExclusive). What is left to a
+// process changing the project's folders while Daedala works in them (Node has no openat): an empty temporary file made,
+// and removed again, where a swapped-in link led; and a rename that fails. The threat here is what a project brings with
+// it, and what a caller names.
 //
 // The readers here are the only way Daedala reads a file a project (or a caller) chose: readPlainFile and openPlainFile
 // open exactly the path they are given, refuse a link at its last step, never wait on a pipe or a device, and read at most
@@ -22,8 +28,8 @@
 // package.json). appendPlainFile is how a state file is added to (the run log): it creates or opens exactly the path it is
 // given, never through a link at its last step and never a pipe or a device. test/unit/security-fs-inventory.test.js fails
 // when a raw read or write appears anywhere else in src/ without a reason.
-import { closeSync, constants, fstatSync, lstatSync, openSync, readFileSync, readlinkSync, readSync, writeSync } from 'node:fs';
-import { dirname, isAbsolute, join, parse as parsePath, relative, resolve, sep } from 'node:path';
+import { closeSync, constants, fstatSync, lstatSync, openSync, readFileSync, readlinkSync, readSync, realpathSync, writeSync } from 'node:fs';
+import { basename, dirname, isAbsolute, join, parse as parsePath, relative, resolve, sep } from 'node:path';
 import { DaedalaError } from '../errors.js';
 import { runBox } from './context.js';
 import { daedalaHome } from './home.js';
@@ -37,9 +43,43 @@ import { projectTrust, trustRootOf } from './trust.js';
 // link) is followed to where it leads, since that is where a file written through it would land. At most LINK_HOPS links
 // are followed; more (a loop) is a DaedalaError 'bad_link'. A relative path is from the working folder, its `..` kept for
 // the walk.
+//
+// The answer is in one canonical form: the part of it that is there named as the file system names it (realPath), the
+// rest as given. On a volume that ignores case or Unicode form (macOS's APFS and HFS+, Windows' NTFS: the defaults) a
+// path can name a folder in many spellings (NODE_MODULES for node_modules, OUT for out); every check that compares paths
+// or their names (inside a root, a package's node_modules, a plugin's unhashed folders, the folders a page never serves)
+// sees the folder's own name, never the caller's spelling of it.
 const LINK_HOPS = 40;
 const SPLIT = process.platform === 'win32' ? /[\\/]+/ : /\/+/;
 const rootOf = p => parsePath(p).root || sep;
+// Where a path that is there really is, links followed and every name as the file system holds it (the native realpath:
+// on macOS and Windows it returns a folder's own case and Unicode form, where Node's JavaScript one keeps the caller's).
+// The one function Daedala resolves a path with (test/unit/security-r9.test.js holds src/ to it); throws as realpath does.
+export const realPath = p => realpathSync.native(p);
+// p (a path realish walked: no link in the part that is there) with that part named as the file system names it
+function canonical(p) {
+  const tail = [];
+  for (let head = p; ;) {
+    try { const r = realPath(head); return tail.length ? join(r, ...tail.reverse()) : r; } catch { /* not there (yet) */ }
+    const up = dirname(head);
+    if (up === head) return p;
+    tail.push(basename(head)); head = up;
+  }
+}
+// A folder's name compared with one of the names Daedala refuses (node_modules, out, .git...): as the file system would
+// match it. Where volumes usually ignore case (macOS, Windows) a name in any case is that folder, so a refusal holds
+// whatever spelling reached it; elsewhere names match exactly. Only for refusing: what a check allows matches exactly.
+export const FOLDS_CASE = process.platform === 'darwin' || process.platform === 'win32';
+export const nameKey = FOLDS_CASE ? s => String(s).normalize('NFC').toLowerCase() : s => String(s);
+// is this name one of `set`'s (a Set of names), as the file system would match it
+const folded = new WeakMap();
+export const namedIn = (set, s) => {
+  if (set.has(s)) return true;
+  if (!FOLDS_CASE) return false;
+  let f = folded.get(set);
+  if (!f) folded.set(set, f = new Set([...set].map(nameKey)));
+  return f.has(nameKey(s));
+};
 export function realish(p) {
   const raw = String(p), abs = isAbsolute(raw) ? raw : `${process.cwd()}${sep}${raw}`;
   let cur = rootOf(abs), hops = 0;
@@ -60,9 +100,32 @@ export function realish(p) {
     }
     cur = next;
   }
-  return cur;
+  return canonical(cur);
+}
+// A path with its folders where they really are (realish) and its last step as named: for a reader of a file no check
+// confined (a git pointer file, a scene found by a walk), so openPlainFile's real check holds the folders and O_NOFOLLOW
+// still refuses a link at the name itself. The folders are walked as the path is written, the kernel's way (a `..` after
+// a link is taken from where the link leads, never cut out of the text first); the last step must be a name, not `.` or
+// `..` (a DaedalaError 'bad_path').
+export function inRealFolder(p) {
+  const raw = String(p), abs = isAbsolute(raw) ? raw : `${process.cwd()}${sep}${raw}`, parts = abs.split(SPLIT), name = parts.pop();
+  if (!name || name === '.' || name === '..') throw new DaedalaError('bad_path', `${abs} does not end in a file's name, so it names no file.`);
+  return join(realish(abs.slice(0, abs.length - name.length) || rootOf(abs)), name);
+}
+// A file named directly in a folder, to be written (a project's daedala.json, its plugin lockfile): the folder where it
+// really is (and, through MCP, inside the server's root), the name as named and never followed, so the rename that writes
+// it replaces a link there rather than writing through it (cache/writer.js writeFileExclusive real). name: one plain name.
+export function fileIn(dir, name, { what = 'This file', code = 'bad_file', box = runBox() } = {}) {
+  const n = String(name);
+  if (!n || n === '.' || n === '..' || /[\\/\0]/.test(n)) throw new DaedalaError(code, `${what}: '${n}' is not one plain file name.`);
+  const real = realish(dir);
+  if (box) { const b = realish(box); if (!isInside(b, real)) throw new DaedalaError('outside_root', `${what} (in ${real}) is outside this MCP server's root (${b}), so it is not written.`, { hint: 'Through MCP, every file Daedala touches stays inside the root the user started `daedala mcp --root <dir>` with.' }); }
+  return join(real, n);
 }
 export const isInside = (root, p) => { const r = relative(root, p); return r === '' || (r !== '..' && !r.startsWith(`..${sep}`) && !isAbsolute(r)); };
+// Strictly inside: in root and not root itself. A file Daedala writes is never the folder it must stay in (writing one
+// renames a temporary file beside it over it, and beside the root is outside it).
+export const isStrictlyInside = (root, p) => { const r = relative(root, p); return r !== '' && r !== '..' && !r.startsWith(`..${sep}`) && !isAbsolute(r); };
 
 // May a link out of this project be followed for its state? Only a project trusted here (asked again at most every few
 // seconds per folder, since a long-lived process logs many times a second).
@@ -82,13 +145,18 @@ export const forgetLinkedState = () => linkedCache.clear();
 //   box:    the MCP server's root (default: the run context's), which nothing may leave
 //   linked: a link out of the project is followed when the project is trusted and the call is not boxed outside it (state)
 //   code:   the error code for leaving the project (default 'outside_project')
-export function confine(root, path, { what = 'This file', box = runBox(), linked = false, code = 'outside_project', hint } = {}) {
+//   strict: a file, which is never the folder it must stay in (nor the MCP root) itself: a file is written by a temporary
+//           file beside it renamed over it, and beside the root is outside it
+export function confine(root, path, { what = 'This file', box = runBox(), linked = false, code = 'outside_project', hint, strict = false } = {}) {
   // (the path as named, its `..` left for realish to take where the walk really is: never cut out of the text first)
   const realRoot = realish(root), abs = isAbsolute(String(path)) ? String(path) : `${resolve(root)}${sep}${path}`, at = realish(abs);
+  const itself = (dir, c, where) => new DaedalaError(c, `${what} (${abs}) ${at !== abs ? `leads to ${at}, which is` : 'is'} ${where} (${dir}) itself, not a file in it, so it is not read or written.`, { details: { why: 'the folder itself' }, hint: 'Name a file inside the folder (e.g. out/picture.png).' });
   if (box) {
     const b = realish(box);
     if (!isInside(b, at)) throw new DaedalaError('outside_root', `${what} (${abs}) ${at !== abs ? `leads to ${at}, ` : 'is '}outside this MCP server's root (${b}), so it is not read or written.`, { hint: 'Through MCP, every file Daedala touches stays inside the root the user started `daedala mcp --root <dir>` with, links followed. Keep the project\'s files (and its .daedala folder) inside it, or use the command line.' });
+    if (strict && at === b) throw itself(b, 'outside_root', "this MCP server's root");
   }
+  if (strict && at === realRoot) throw itself(realRoot, code, 'the project folder');
   if (isInside(realRoot, at)) return at;
   if (linked && linkedStateAllowed(realRoot)) return at;
   throw new DaedalaError(code, `${what} (${abs}) leads out of the project ${realRoot}${at !== abs ? ` (to ${at})` : ''}, so it is not read or written.`, { details: { why: 'outside' }, hint: hint ?? (linked ? 'A project\'s .daedala folder (and what is in it) stays in the project, unless the project is trusted here (`daedala project trust <dir>`) and you linked it elsewhere yourself. Make it a plain folder (delete the link), or trust the project.' : 'Replace the link with the file itself, or name a file inside the project.') });
@@ -118,8 +186,13 @@ export const statePathOrNull = (p, what, opts) => { try { return statePath(p, wh
 // Open a file that must be a plain file (not a link at its last step, not a folder, a pipe or a device) for reading,
 // without ever waiting on it: { fd, size, mtimeMs }. The caller has checked where it is (confine) and closes fd.
 // code: the error's code.
+// real: `file` is the real path confine (or realish) returned, so no link is on it. Once the file is open, that is made
+// sure of again: the path still has no link on it (realish gives it back unchanged) and still names the file that was
+// opened (the same device and inode). A folder on the path swapped for a link to somewhere else between the check and the
+// open (O_NOFOLLOW guards only the last step) is then refused, why 'moved', before a byte is read. Every reader of a file a
+// project or a caller chose passes it (readFileIn, the model and cache readers, outputs' hashes).
 const NOFOLLOW = constants.O_NOFOLLOW ?? 0, NONBLOCK = constants.O_NONBLOCK ?? 0;
-export function openPlainFile(file, { code = 'bad_file', what = 'This file' } = {}) {
+export function openPlainFile(file, { code = 'bad_file', what = 'This file', real = false } = {}) {
   let fd;
   try { fd = openSync(file, constants.O_RDONLY | NOFOLLOW | NONBLOCK); } catch (e) {
     if (e?.code === 'ELOOP' || e?.code === 'EMLINK') throw new DaedalaError(code, `${what} (${file}) is a symbolic link, so it is not read.`, { hint: 'Replace the link with the file itself.', details: { why: 'link' } });
@@ -128,20 +201,29 @@ export function openPlainFile(file, { code = 'bad_file', what = 'This file' } = 
   let st;
   try { st = fstatSync(fd); } catch (e) { closeSync(fd); throw e; }
   if (!st.isFile()) { closeSync(fd); throw new DaedalaError(code, `${what} (${file}) is not a plain file, so it is not read.`, { details: { why: 'not a plain file' } }); }
+  if (real && !stillAt(file, st)) { closeSync(fd); throw new DaedalaError(code, `${what} (${file}) changed while it was opened (a link came onto its path), so it is not read.`, { hint: 'Something is changing the project\'s folders as Daedala reads them: try again once it has stopped.', details: { why: 'moved' } }); }
   return { fd, size: st.size, mtimeMs: st.mtimeMs };
+}
+// is the real path `file` still that (no link on it) and the file `st` describes?
+function stillAt(file, st) {
+  try { const l = lstatSync(file); return l.ino === st.ino && l.dev === st.dev && realish(file) === file; } catch { return false; }
 }
 
 // Add text to a state file (the run log) at the path confine or statePath returned: created if it is not there (mode
 // 0644, as a write would make it), never through a link at its last step (O_NOFOLLOW) and never a pipe or a device (the
-// open does not wait, and what it opened must be a plain file). code: the error's code.
-export function appendPlainFile(file, text, { code = 'bad_file', what = 'This file' } = {}) {
+// open does not wait, and what it opened must be a plain file). code: the error's code. real: `file` is the real path
+// the check returned; once open, it must still be that and name the file opened (as openPlainFile's real), before a byte
+// is written.
+export function appendPlainFile(file, text, { code = 'bad_file', what = 'This file', real = false } = {}) {
   let fd;
   try { fd = openSync(file, constants.O_WRONLY | constants.O_CREAT | constants.O_APPEND | NOFOLLOW | NONBLOCK, 0o644); } catch (e) {
     if (e?.code === 'ELOOP' || e?.code === 'EMLINK') throw new DaedalaError(code, `${what} (${file}) is a symbolic link, so it is not written.`, { hint: 'Replace the link with the file itself.', details: { why: 'link' } });
     throw e;
   }
   try {
-    if (!fstatSync(fd).isFile()) throw new DaedalaError(code, `${what} (${file}) is not a plain file, so it is not written.`, { details: { why: 'not a plain file' } });
+    const st = fstatSync(fd);
+    if (!st.isFile()) throw new DaedalaError(code, `${what} (${file}) is not a plain file, so it is not written.`, { details: { why: 'not a plain file' } });
+    if (real && !stillAt(file, st)) throw new DaedalaError(code, `${what} (${file}) changed while it was opened (a link came onto its path), so it is not written.`, { hint: 'Something is changing the project\'s folders as Daedala writes: try again once it has stopped.', details: { why: 'moved' } });
     const buf = Buffer.from(String(text), 'utf8');
     let at = 0;
     while (at < buf.length) at += writeSync(fd, buf, at, buf.length - at);
@@ -150,8 +232,8 @@ export function appendPlainFile(file, text, { code = 'bad_file', what = 'This fi
 
 // Read a file that must be a plain file (openPlainFile), at most `max` bytes. The caller has checked where it is
 // (confine); this opens exactly that. encoding: null for a Buffer.
-export function readPlainFile(file, { max = 64 * 1024 * 1024, code = 'bad_file', what = 'This file', encoding = 'utf8' } = {}) {
-  const { fd, size } = openPlainFile(file, { code, what });
+export function readPlainFile(file, { max = 64 * 1024 * 1024, code = 'bad_file', what = 'This file', encoding = 'utf8', real = false } = {}) {
+  const { fd, size } = openPlainFile(file, { code, what, real });
   try {
     if (size > max) throw new DaedalaError(code, `${what} (${file}) is ${size} bytes, more than the ${max} this file may be.`, { details: { why: 'too large' } });
     return readFileSync(fd, encoding ? { encoding } : undefined);
@@ -161,8 +243,8 @@ export function readPlainFile(file, { max = 64 * 1024 * 1024, code = 'bad_file',
 // Up to `bytes` bytes of a plain file (openPlainFile) from `start` (default: the end's last `bytes`, when start is
 // 'tail'): what a reader needs of a file it only looks into (a scene's text, a picture's size, the end of a log).
 // Returns { buf, size, start }.
-export function readPlainRange(file, { bytes, start = 0, code = 'bad_file', what = 'This file' } = {}) {
-  const { fd, size } = openPlainFile(file, { code, what });
+export function readPlainRange(file, { bytes, start = 0, code = 'bad_file', what = 'This file', real = false } = {}) {
+  const { fd, size } = openPlainFile(file, { code, what, real });
   try {
     const from = start === 'tail' ? Math.max(0, size - bytes) : Math.min(start, size), n = Math.max(0, Math.min(bytes, size - from));
     const buf = Buffer.alloc(n);
@@ -180,7 +262,7 @@ export function readFileIn(dir, rel, { what = 'This file', code = 'bad_file', ma
   const abs = resolve(dir, String(rel));
   try { lstatSync(abs); } catch (e) { if (e?.code === 'ENOENT' || e?.code === 'ENOTDIR') return null; throw e; }
   const at = confine(dir, abs, { what, code, hint, ...(box !== undefined ? { box } : {}) });
-  return readPlainFile(at, { max, code, what, encoding });
+  return readPlainFile(at, { max, code, what, encoding, real: true });
 }
 
 // The same, parsed as JSON: the value, or null when there is no such file. Not JSON: a DaedalaError (code) whose message

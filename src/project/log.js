@@ -21,7 +21,7 @@
 import { existsSync, mkdirSync, renameSync, rmSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 import { runBox, runContext } from './context.js';
-import { appendPlainFile, readPlainFile, readPlainRange, statePath, statePathOrNull, stateRootOf } from './confine.js';
+import { appendPlainFile, fileIn, readPlainFile, readPlainRange, realish, statePath, statePathOrNull, stateRootOf } from './confine.js';
 
 export const LOG = 'log.jsonl';
 const KEEP = 3;
@@ -50,17 +50,17 @@ class Writer {
     // are dropped (the log is a record, never part of a cook)
     let dir, file;
     const opts = { box: this.box, root: this.root };
-    try { dir = statePath(this.dir, 'The run log\'s folder', opts); mkdirSync(dir, { recursive: true }); file = statePath(this.file, LOGFILE, opts); } catch (e) {
+    try { dir = statePath(this.dir, 'The run log\'s folder', opts); mkdirSync(dir, { recursive: true }); file = fileIn(dir, LOG, { what: LOGFILE, ...(this.box !== undefined ? { box: this.box } : {}) }); } catch (e) {
       if (process.env.DAEDALA_LOG_DEBUG) process.stderr.write(`daedala: run log not written for ${this.dir}: ${e.message}\n`);
       return;
     }
     try {
       let size = 0;
       try { size = statSync(file).size; } catch { /* new */ }
-      if (size && size + text.length > maxBytes()) { rotate(dir); file = statePath(this.file, LOGFILE, opts); }
-      // where statePath put it (a link there, dangling or not, was followed and checked), and never through a link or into a
-      // pipe swapped in since: appendPlainFile
-      appendPlainFile(file, text, { code: 'bad_log', what: LOGFILE });
+      if (size && size + text.length > maxBytes()) { rotate(dir); file = fileIn(dir, LOG, { what: LOGFILE, ...(this.box !== undefined ? { box: this.box } : {}) }); }
+      // in the folder statePath put it in, at its own name (fileIn: a link there is never followed, O_NOFOLLOW refuses it),
+      // never into a pipe, nor once a link came onto its folders: appendPlainFile real
+      appendPlainFile(file, text, { code: 'bad_log', what: LOGFILE, real: true });
     } catch (e) {
       this.broken = true;
       if (process.env.DAEDALA_LOG_DEBUG) process.stderr.write(`daedala: run log off for ${this.dir}: ${e.message}\n`);
@@ -68,10 +68,13 @@ class Writer {
   }
 }
 
+// (dir: the real folder statePath returned, checked again before each file is removed or renamed: a folder on its path
+// swapped for a link since leaves every file where it is, here and wherever the link leads)
 function rotate(dir) {
-  const f = k => join(dir, k ? `log.${k}.jsonl` : LOG);
+  const f = k => join(dir, k ? `log.${k}.jsonl` : LOG), still = () => { try { return realish(dir) === dir; } catch { return false; } };
+  if (!still()) return;
   rmSync(f(KEEP), { force: true });
-  for (let k = KEEP - 1; k >= 0; k--) if (existsSync(f(k))) renameSync(f(k), f(k + 1));
+  for (let k = KEEP - 1; k >= 0; k--) { if (!still()) return; if (existsSync(f(k))) renameSync(f(k), f(k + 1)); }
 }
 
 const writers = new Map();   // dir + box -> Writer
@@ -126,7 +129,7 @@ export function readLog(dir, { since = null, run, source, type, graph, limit } =
     if (!existsSync(f0)) continue;
     const f = statePath(f0, LOGFILE, { root });
     if (since !== null) { try { if (statSync(f).mtimeMs < since) continue; } catch { continue; } }
-    events.push(...parseLines(readPlainFile(f, { max: readMax(), code: 'bad_log', what: LOGFILE })));
+    events.push(...parseLines(readPlainFile(f, { max: readMax(), code: 'bad_log', what: LOGFILE, real: true })));
   }
   events = events.filter(e => (since === null || Date.parse(e.ts) >= since) && (!run || e.run === run) && (!source || e.source === source)
     && (!type || e.type === type || e.type?.startsWith(type + '.')) && (!graph || e.graph === graph));
@@ -138,7 +141,7 @@ export function tailLog(dir, { bytes = 262144 } = {}) {
   const file = statePathOrNull(join(dir, LOG), LOGFILE, { root: stateRootOf(dir) });
   if (!file) return [];
   try {
-    const { buf, start } = readPlainRange(file, { bytes, start: 'tail', code: 'bad_log', what: LOGFILE }), text = buf.toString('utf8');
+    const { buf, start } = readPlainRange(file, { bytes, start: 'tail', code: 'bad_log', what: LOGFILE, real: true }), text = buf.toString('utf8');
     return parseLines(start ? text.slice(text.indexOf('\n') + 1) : text);
   } catch { return []; }
 }
@@ -159,7 +162,7 @@ export function followLog(dir, onEvent, { every = 250, filter = () => true } = {
     // the file may be rotated between the stat and the open: try again next tick (a follower never throws); a plain file
     // only, and at most what a log file may be in one step
     let buf;
-    try { ({ buf } = readPlainRange(at, { bytes: Math.min(size - pos, readMax()), start: pos, code: 'bad_log', what: LOGFILE })); } catch { return; }
+    try { ({ buf } = readPlainRange(at, { bytes: Math.min(size - pos, readMax()), start: pos, code: 'bad_log', what: LOGFILE, real: true })); } catch { return; }
     pos += buf.length;
     const text = rest + buf.toString('utf8'), cut = text.lastIndexOf('\n');
     rest = text.slice(cut + 1);

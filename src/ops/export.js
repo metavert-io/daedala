@@ -8,10 +8,18 @@
 // attribute, empties from named loose points, skins (a skeleton of named bones, joints and weights per point, inverse bind
 // matrices from the bones' rest placement) and morph targets (point attributes holding offsets). What a graph knows best
 // can travel in the detail instead of the settings: detail.gltf = { nodes, skeleton, materials } (several inputs are merged).
-import { writeFileSync, mkdirSync } from 'node:fs';
-import { dirname, resolve, isAbsolute } from 'node:path';
+//
+// The file is kept inside the scene's project (and, through MCP, inside the server's root), links followed at every step
+// of its path (project/outdir.js opFile), and written by an exclusive temporary file and a rename at the real path that
+// check returned (cache/writer.js writeFileExclusive): never through a link, a pipe or a device standing at its name.
+import { mkdirSync } from 'node:fs';
+import { basename, dirname } from 'node:path';
 import { mergeAll } from './modify.js';
 import { fail } from '../errors.js';
+import { writeFileExclusive } from '../cache/writer.js';
+import { opWriteFile } from '../project/outdir.js';
+import { fileIn } from '../project/confine.js';
+import * as SH from './shapes.js';
 
 const pad4 = (b, fill = 0) => Buffer.concat([b, Buffer.alloc((4 - (b.length % 4)) % 4, fill)]);
 const TYPE = { 1: 'SCALAR', 2: 'VEC2', 3: 'VEC3', 4: 'VEC4', 16: 'MAT4' };
@@ -139,7 +147,8 @@ export class GltfWriter {
     c0.writeUInt32LE(js.length, 0); c0.writeUInt32LE(0x4e4f534a, 4); c1.writeUInt32LE(bin.length, 0); c1.writeUInt32LE(0x004e4942, 4);
     return Buffer.concat([head, c0, js, c1, bin]);
   }
-  write(file) { mkdirSync(dirname(file), { recursive: true }); const out = this.bytes(); writeFileSync(file, out); return out.length; }
+  // (file: a path its caller has confined: the real path opFile returned, checked again as it is written: real)
+  write(file) { mkdirSync(dirname(file), { recursive: true }); const out = this.bytes(); writeFileExclusive(fileIn(dirname(file), basename(file), { what: 'The export file' }), out, { real: true }); return out.length; }
 }
 
 // one glTF file from a list of primitives, one node each: { mode (0 points, 1 lines, 4 triangles), attributes: { NAME: { data: Float32Array, size } }, indices?: Uint32Array, name }
@@ -484,15 +493,15 @@ const exportOp = {
   summary: 'Write the input to a binary glTF file (.glb) for three.js, Blender and game engines: polygons as triangles (with normals, uvs, Cd colours; per-corner ones, such as a bevel\'s normals, split the points where the corners differ), curves as lines, loose points as points, height fields as terrain meshes; other attributes as glTF custom attributes. With parts: a scene of named nodes in a hierarchy (pivots, rest rotations, extras), materials by name, empties from named points, skins and morph targets. Passes the input through.',
   inputs: { min: 1, max: Infinity, doc: 'One geometry, or several written into the same file (merged: their parts, empties and detail.gltf together; the merged geometry passes through).' },
   settings: {
-    file: { type: 'string', required: true, doc: "Where to write, relative to the scene file's folder; must end in .glb." },
+    file: { type: 'string', required: true, doc: "Where to write, relative to the scene file's folder, inside its project (links followed; through MCP, inside the server's root); must end in .glb." },
     attributes: { type: 'strings', default: [], doc: 'Extra point attributes to include besides P, N, uv and Cd (as _NAME). Empty: all float attributes.' },
     parts: { type: 'string', default: '', doc: "A prim attribute (str) naming each polygon's part: a mesh node per part, named so. Empty: one node per kind of primitive, as before. In parts mode a custom attribute that is zero over a whole part is left out of it." },
     material: { type: 'string', default: '', doc: 'A prim attribute (str) naming each polygon\'s material: a glTF material per name (no textures); a part with several becomes one mesh with a primitive per material.' },
-    materials: { type: 'object', default: {}, doc: 'Factors per material name: { granite: { color: [r, g, b] (linear), roughness, metalness, opacity, emissive: [r, g, b], doubleSided } }. Also read from detail.gltf.materials.' },
-    nodes: { type: 'object', default: {}, doc: "Per node name (a part, an empty, or a node of its own with no mesh): { parent, translation: [x, y, z], rotation: quaternion [x, y, z, w] or Euler [x, y, z] radians (x then y then z), scale, extras: {...} }. Geometry is given where it stands in the file's own frame; a part's points are written in its node's frame, so a translation is a pivot and a rotation a rest pose. Also read from detail.gltf.nodes." },
+    materials: { type: 'object', check: SH.shaped(SH.record(SH.obj({ color: SH.vec(3), roughness: SH.num(), metalness: SH.num(), opacity: SH.num(), emissive: SH.vec(3), doubleSided: SH.bool }), 4096)), default: {}, doc: 'Factors per material name: { granite: { color: [r, g, b] (linear), roughness, metalness, opacity, emissive: [r, g, b], doubleSided } }. Also read from detail.gltf.materials.' },
+    nodes: { type: 'object', check: SH.shaped(SH.record(SH.obj({ parent: SH.str(256), translation: SH.vec(3), rotation: SH.either(SH.vec(4), SH.vec(3)), scale: SH.either(SH.num(), SH.vec(3)), matrix: SH.vec(16), extras: SH.plain({ max: 4096, lo: -1e300, hi: 1e300, word: 4096, depth: 8 }) }), 65536)), default: {}, doc: "Per node name (a part, an empty, or a node of its own with no mesh): { parent, translation: [x, y, z], rotation: quaternion [x, y, z, w] or Euler [x, y, z] radians (x then y then z), scale, extras: {...} }. Geometry is given where it stands in the file's own frame; a part's points are written in its node's frame, so a translation is a pivot and a rotation a rest pose. Also read from detail.gltf.nodes." },
     empties: { type: 'string', default: '', doc: 'A point attribute (str): loose points (in no polygon) with a name become empty nodes at their place. Their parent: nodes[name].parent, or the point\'s own str attribute named by parts.' },
-    skin: { type: 'object', default: { joints: 'joints', weights: 'weights' }, doc: "{ skeleton: [{ name, parent?, head: [x, y, z], rotation? }], joints: 'joints', weights: 'weights' }: bones as nodes (rest placement = head and rotation; the inverse bind matrices are its inverse), four bone numbers and weights per point (scaled to sum to 1). The skeleton may come from detail.gltf.skeleton instead." },
-    morphs: { type: 'object', default: {}, doc: "Morph targets: { targetName: 'pointAttribute' }, each attribute holding offsets (x, y, z). Written in this order (target 0 first), named in mesh.extras.targetNames." },
+    skin: { type: 'object', check: SH.shaped(SH.obj({ skeleton: SH.listOf(SH.obj({ name: SH.str(256), parent: SH.either(SH.str(256), SH.oneOf(null)), head: SH.vec(3), rotation: SH.either(SH.vec(4), SH.vec(3)) }), 1024), joints: SH.str(256), weights: SH.str(256) })), default: { joints: 'joints', weights: 'weights' }, doc: "{ skeleton: [{ name, parent?, head: [x, y, z], rotation? }], joints: 'joints', weights: 'weights' }: bones as nodes (rest placement = head and rotation; the inverse bind matrices are its inverse), four bone numbers and weights per point (scaled to sum to 1). The skeleton may come from detail.gltf.skeleton instead." },
+    morphs: { type: 'object', check: SH.shaped(SH.record(SH.str(256), 256)), default: {}, doc: "Morph targets: { targetName: 'pointAttribute' }, each attribute holding offsets (x, y, z). Written in this order (target 0 first), named in mesh.extras.targetNames." },
     interleave: { type: 'enum', values: ['auto', 'always', 'never'], default: 'auto', doc: "Custom float attributes in one interleaved buffer view (one vertex buffer): 'auto' when a primitive would otherwise need more than WebGPU's 8 vertex buffers (three.js binds every attribute in every pass, shadows too), 'always', or 'never'. detail.export.vertexBuffers is the most any primitive needs as written." },
     morphNormals: { type: 'bool', default: true, doc: 'With morphs: also write how the normals change (from the moved shape\'s own smooth normals, weighted by corner angle).' },
   },
@@ -514,7 +523,8 @@ const exportOp = {
   },
   cook(ctx, inputs, s) {
     if (!s.file.endsWith('.glb')) ctx.fail('setting_range', `export writes .glb files; got ${s.file}.`);
-    const file = isAbsolute(s.file) ? s.file : resolve(ctx.graph?.file ? dirname(ctx.graph.file) : process.cwd(), s.file);
+    // (inside the scene's project, links followed, and through MCP inside the server's root: the real path, written by rename)
+    const { file } = opWriteFile(ctx, s.file, 'The export file');
     let g = inputs[0];
     if (inputs.length > 1) {
       g = mergeAll(inputs, ctx);

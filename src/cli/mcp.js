@@ -23,7 +23,8 @@ import { resolveProjectDir } from '../project/registry.js';
 import { findRoot } from '../plugins/load.js';
 import { parseSource } from '../plugins/sources.js';
 import { DaedalaError } from '../errors.js';
-import { readPlainFile, realish } from '../project/confine.js';
+import { inRealFolder, isInside, isStrictlyInside, readPlainFile, realish } from '../project/confine.js';
+import { runBox } from '../project/context.js';
 
 export const ACTIONS = ['graph', 'cook', 'inspect', 'render', 'test', 'project', 'bake', 'log', 'cache', 'history', 'outputs', 'params', 'profile', 'plugin', 'catalog'];
 // of the actions with sub-commands, those an agent may use (the first is what no sub-command means)
@@ -72,10 +73,10 @@ export function mcpRoot(given, cwd = process.cwd()) {
     let st = null;
     try { st = statSync(abs); } catch { /* below */ }
     if (!st?.isDirectory()) throw Object.assign(new DaedalaError('usage', `--root ${abs} is not a folder.`, { hint: 'Give the folder the MCP server may work in: daedala mcp --root <dir>.' }), { exitCode: 2 });
-    return realpathSync(abs);
+    return realpathSync.native(abs);
   }
   const p = findProjectRoot(cwd) ?? cwd;
-  try { return realpathSync(p); } catch { return resolve(p); }
+  try { return realpathSync.native(p); } catch { return resolve(p); }
 }
 
 // a path with links followed as far as it exists, a dangling link to where it leads (confine.js realish, the one copy)
@@ -84,7 +85,7 @@ const inside = (root, p) => { const r = relative(root, p); return r === '' || (r
 const insideReal = (root, p) => { try { return inside(root, realish(p)); } catch { return false; } };
 
 const refuse = (code, message, hint) => ({ code: 2, result: { ok: false, error: { code, message, ...(hint ? { hint } : {}) } } });
-const outside = (what, p, root) => refuse('outside_root', `${what} ${p} is outside this MCP server's root (${root}).`, `Paths through MCP stay inside ${root}. To work elsewhere, the user starts \`daedala mcp --root <dir>\` there.`);
+const outside = (what, p, root) => refuse('outside_root', `${what} ${p} is ${p === root ? "this MCP server's root itself, not a file in it" : "outside this MCP server's root"} (${root}).`, `Paths through MCP stay inside ${root}. To work elsewhere, the user starts \`daedala mcp --root <dir>\` there.`);
 
 // What a daedala_run call may not do: { refused } (the refusal to send back), or { argv } when it may run: the command line
 // with every path it checked replaced by where that path really is (confine.js realish, the kernel's way: links followed
@@ -124,6 +125,8 @@ function checkPaths(a, argv, root, cwd, word, opt) {
   }
   // (the path as given, from the working folder, its `..` taken where the walk really is: never cut out of the text first)
   const here = p => { const s = String(p); return realish(isAbsolute(s) ? s : `${cwd}${sep}${s}`); };
+  // (a path that ends in no file's name, `.` or `..`, is followed all the way: it names a folder, never a file inside)
+  const hereFile = p => { const s = String(p); try { return inRealFolder(isAbsolute(s) ? s : `${cwd}${sep}${s}`); } catch { return here(p); } };
   const pos = (w, real) => { if (!word.has(w)) word.set(w, real); return real; };
   const val = (v, real) => { opt.set(v, real); return real; };
   // a project, by folder or registered name: where the command will work
@@ -138,8 +141,11 @@ function checkPaths(a, argv, root, cwd, word, opt) {
     for (const k of PATH_OPTS) {
       const v = c.opts?.[k];
       if (typeof v !== 'string') continue;
-      const p = val(v, k === 'project' ? projectAt(v) : here(v));
-      if (!inside(root, p)) return outside(k === 'project' ? 'The project' : `--${k}`, p, root);
+      // (render's --out names a file: its folders where they really are, its own name never followed, as render then
+      // writes it, replacing a link there; any other value is followed all the way, the way whatever uses it would)
+      const p = val(v, k === 'project' ? projectAt(v) : k === 'out' && c.cmd === 'render' ? hereFile(v) : here(v));
+      // (--out names a file: strictly inside, never the root itself, which the file written beside it would leave)
+      if (!(k === 'out' ? isStrictlyInside : inside)(root, p)) return outside(k === 'project' ? 'The project' : `--${k}`, p, root);
     }
     // a plugin command's own options with a path (plugin run passes them on untouched)
     if (c.cmd === 'plugin' && c.sub === 'run') {
@@ -147,7 +153,7 @@ function checkPaths(a, argv, root, cwd, word, opt) {
         const m = /^--(out|dir|daedala)(?:=(.*))?$/s.exec(argv[i]);
         if (!m) continue;
         const v = m[2] ?? argv[i + 1];
-        if (v !== undefined && !v.startsWith('--')) { const r = val(v, here(v)); if (!inside(root, r)) return outside(`--${m[1]}`, r, root); }
+        if (v !== undefined && !v.startsWith('--')) { const r = val(v, here(v)); if (!(m[1] === 'out' ? isStrictlyInside : inside)(root, r)) return outside(`--${m[1]}`, r, root); }
       }
     }
     // positional paths
@@ -214,6 +220,12 @@ export async function call(name, a = {}, who = { source: 'mcp' }, ctx = {}) {
 export async function serve({ root: given } = {}) {
   const pkg = JSON.parse(readFileSync(new URL('../../package.json', import.meta.url), 'utf8'));
   const root = mcpRoot(given);
+  // a server started inside another's root (by a process an MCP call started) works inside it: never with a root above it
+  const active = runBox();
+  if (active && !isInside(active, root)) throw new DaedalaError('outside_root', `--root ${root} is outside the MCP server's root this process runs in (${active}), so no server starts there.`, { hint: 'Give a --root inside it.' });
+  // every process a call starts carries the root (context.js boxEnv reads it back): a bake script, a page build and what
+  // they run in turn are held to it as the call itself is
+  process.env.DAEDALA_BOX = root;
   // a server started outside its root works from the root: what a call names by default (the working folder's project,
   // its plugins for find and describe) is the root's, never the folder outside it
   if (!insideReal(root, process.cwd())) process.chdir(root);
@@ -241,7 +253,7 @@ export async function serve({ root: given } = {}) {
         // the picture only from inside the root (the --out check keeps it there; this makes sure)
         if (params?.name === 'daedala_run' && params?.arguments?.action === 'render' && result.ok && typeof result.file === 'string' && existsSync(result.file) && insideReal(root, result.file)) {
           // the picture where it really is (checked inside the root just now), a plain file of at most 64 MB
-          try { content.push({ type: 'image', data: readPlainFile(realish(result.file), { max: 64 * 1024 * 1024, what: 'The picture', encoding: null }).toString('base64'), mimeType: 'image/png' }); } catch { /* not a picture to send */ }
+          try { content.push({ type: 'image', data: readPlainFile(realish(result.file), { max: 64 * 1024 * 1024, what: 'The picture', encoding: null, real: true }).toString('base64'), mimeType: 'image/png' }); } catch { /* not a picture to send */ }
         }
         send({ jsonrpc: '2.0', id, result: { content, isError: code !== 0 } });
       } else send({ jsonrpc: '2.0', id, error: { code: -32601, message: `Method not found: ${method}` } });

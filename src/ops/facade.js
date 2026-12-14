@@ -6,6 +6,7 @@
 import { Geometry } from '../geo/geometry.js';
 import { rng, hash01 } from '../rand.js';
 import { fail } from '../errors.js';
+import { GEO_LIMITS, overLimit } from '../geo/limits.js';
 
 export const MAT = { wall: 0, frame: 1, glass: 2, trim: 3, shopGlass: 4, shutter: 5, fascia: 6, roof: 7, parapet: 8, roofStuff: 9, door: 10, unit: 11, beacon: 12, grille: 13 };
 
@@ -28,10 +29,22 @@ function earClip(pts) {
   return tris;
 }
 
-// an object setting of numbers with known keys only (a misspelt key is an error, not silently ignored)
-const numbersObject = (keys, { min = 0, max = Infinity } = {}) => (v, key, op, node) => {
+// the object settings' numbers, each held to a range (shares of a bay or a storey, sizes in metres, counts of roof clutter):
+// the settings' own checks, and the same ranges for a building's prim attributes that stand in for them (window_width...)
+const OBJECT_RANGES = {
+  window: { width: [0, 1], height: [0, 1], sill: [0, 100], recess: [0, 10], frame: [0, 10] },
+  ledge: { every: [0, 1000], depth: [0, 10], height: [0, 10] },
+  shop: { shutter: [0, 1], door: [0, 1], recess: [0, 10], fascia: [0, 100], pillar: [0, 100] },
+  roof: { tanks: [0, 64], plant: [0, 64], hut: [0, 1], mast: [0, 1] },
+};
+// the tallest building (m): its storeys are walked one by one
+const FACADE_MAX_HEIGHT = 1000;
+// an object setting of numbers with known keys only (a misspelt key is an error, not silently ignored), each in its range
+const numbersObject = ranges => (v, key, op, node) => {
+  const keys = Object.keys(ranges);
   for (const [k, x] of Object.entries(v)) {
     if (!keys.includes(k)) fail('setting_type', `${op.name} setting '${key}' has no '${k}' (node '${node}'); it takes ${keys.join(', ')}.`, { node, op: op.name });
+    const [min, max] = ranges[k];
     if (typeof x !== 'number' || !Number.isFinite(x) || x < min || x > max) fail('setting_type', `${op.name} setting '${key}.${k}' must be a number from ${min} to ${max} (node '${node}'), got ${JSON.stringify(x)}.`, { node, op: op.name });
   }
   return structuredClone(v);
@@ -42,25 +55,25 @@ const facade = {
   summary: 'Buildings from footprints: walls cut into storeys and bays with recessed windows (reveals, frames, glass, sills) or bay windows or ribbon windows, security grilles, balconies (open or caged), fins, ledges and a cornice, shopfronts on front walls (glass, roller shutters, doors, a fascia), units hung under windows, a parapet and roof clutter (tanks, plant, stair huts, masts). Any setting can differ per building (prim attributes). Writes uv in metres, a material id and per-window coordinates for interior mapping.',
   inputs: { min: 1, max: 1, doc: 'Closed polygons (footprints) at ground height. Prim attributes used if present: height, floor (storey height), seed, front (a direction: walls facing it get shopfronts), lod (0 full detail, 1 flat). All number prim attributes are carried to the points.' },
   settings: {
-    height: { type: 'number', default: 20, min: 1, doc: 'Height (m) where a footprint has no height attribute.' },
+    height: { type: 'number', default: 20, min: 1, max: FACADE_MAX_HEIGHT, doc: `Height (m) where a footprint has no height attribute, at most ${FACADE_MAX_HEIGHT} (a height attribute too).` },
     floor: { type: 'number', default: 3.2, min: 2, doc: 'Storey height (m) where a footprint has no floor attribute.' },
-    groundFloor: { type: 'number', default: 4.2, min: 2, doc: 'Height of the ground storey on walls with shopfronts (m).' },
+    groundFloor: { type: 'number', default: 4.2, min: 2, max: 100, doc: 'Height of the ground storey on walls with shopfronts (m).' },
     bay: { type: 'vec2', min: 0.5, default: [2.6, 3.8], doc: 'Range of bay widths (m); each wall is divided into whole bays within it.' },
-    window: { type: 'object', check: numbersObject(['width', 'height', 'sill', 'recess', 'frame']), default: { width: 0.58, height: 0.56, sill: 0.85, recess: 0.16, frame: 0.05 }, doc: 'Window: width as a share of the bay, height as a share of the storey, sill height above the floor (m), recess depth (m), frame width (m).' },
+    window: { type: 'object', check: numbersObject(OBJECT_RANGES.window), default: { width: 0.58, height: 0.56, sill: 0.85, recess: 0.16, frame: 0.05 }, doc: 'Window: width as a share of the bay, height as a share of the storey (each 0 to 1), sill height above the floor (m, at most 100), recess depth and frame width (m, at most 10).' },
     sill: { type: 'vec2', min: 0, default: [0.07, 0.06], doc: 'Sill depth out from the wall and thickness (m); 0 depth: none.' },
-    ledge: { type: 'object', check: numbersObject(['every', 'depth', 'height']), default: { every: 1, depth: 0.12, height: 0.16 }, doc: 'A band at every Nth storey line (0: none), its depth and height (m).' },
+    ledge: { type: 'object', check: numbersObject(OBJECT_RANGES.ledge), default: { every: 1, depth: 0.12, height: 0.16 }, doc: 'A band at every Nth storey line (0: none, at most 1000), its depth and height (m, at most 10).' },
     shopfronts: { type: 'enum', values: ['front', 'all', 'none'], default: 'front', doc: "Which walls get shopfronts: those facing the footprint's front attribute, all of them, or none." },
-    shop: { type: 'object', check: numbersObject(['shutter', 'door', 'recess', 'fascia', 'pillar']), default: { shutter: 0.35, door: 0.15, recess: 0.35, fascia: 0.75, pillar: 0.3 }, doc: 'Shopfronts: share of bays with a roller shutter down, share that are doors, recess depth, fascia height and the pillar between bays (m).' },
+    shop: { type: 'object', check: numbersObject(OBJECT_RANGES.shop), default: { shutter: 0.35, door: 0.15, recess: 0.35, fascia: 0.75, pillar: 0.3 }, doc: 'Shopfronts: share of bays with a roller shutter down, share that are doors (each 0 to 1), recess depth (m, at most 10), fascia height and the pillar between bays (m, at most 100).' },
     units: { type: 'number', default: 0.2, min: 0, max: 1, doc: 'Share of windows with a unit (an air conditioner) hung under them.' },
     parapet: { type: 'vec2', min: 0, default: [0.9, 0.22], doc: 'Parapet height and thickness (m); 0 height: none.' },
-    roof: { type: 'object', check: numbersObject(['tanks', 'plant', 'hut', 'mast']), default: { tanks: 2, plant: 4, hut: 0.6, mast: 0.5 }, doc: 'Roof clutter: up to this many water tanks and plant boxes, the chance of a stair hut and of a mast (with a beacon).' },
+    roof: { type: 'object', check: numbersObject(OBJECT_RANGES.roof), default: { tanks: 2, plant: 4, hut: 0.6, mast: 0.5 }, doc: 'Roof clutter: up to this many water tanks and plant boxes (at most 64), the chance of a stair hut and of a mast (with a beacon).' },
     balconies: { type: 'number', default: 0, min: 0, max: 1, doc: 'Share of upper-storey bays with a balcony: a slab out from the wall with a low wall along its edge.' },
     balconyStyle: { type: 'number', default: 0, min: 0, max: 1, doc: '0: open balconies; 1: caged (barred up to the storey above and roofed, as in old Hong Kong blocks).' },
     bayWindows: { type: 'number', default: 0, min: 0, max: 1, doc: 'Share of windows built out from the wall as bay windows (glass on three sides).' },
     grilles: { type: 'number', default: 0, min: 0, max: 1, doc: 'Share of windows with a security grille of bars in front.' },
-    fins: { type: 'number', default: 0, min: 0, doc: 'Depth (m) of vertical fins between the bays above the ground storey; 0: none.' },
+    fins: { type: 'number', default: 0, min: 0, max: 10, doc: 'Depth (m) of vertical fins between the bays above the ground storey; 0: none.' },
     ribbon: { type: 'number', default: 0, min: 0, max: 1, doc: '1: ribbon windows, each running the whole bay but for a narrow mullion (offices).' },
-    cornice: { type: 'number', default: 0, min: 0, doc: 'Height (m) of a cornice band round the top of the walls; 0: none.' },
+    cornice: { type: 'number', default: 0, min: 0, max: 100, doc: 'Height (m) of a cornice band round the top of the walls; 0: none.' },
     seed: { type: 'number', default: 0 },
   },
   reads: ['P', 'prims: height?, floor?, seed?, front?, lod?, and any setting by name (window_width, ledge_every, bay_min, bay_max, sill_depth, parapet_height, balconies, grilles, ...)'],
@@ -75,15 +88,20 @@ const facade = {
   cook(ctx, [src], S0) {
     // the settings, then each building's own (prim attributes named like them override them): s, W, LG, SH and RF are reset
     // for every building, and the helpers below read whichever building is being built
-    const objectKeys = { window: ['width', 'height', 'sill', 'recess', 'frame'], ledge: ['every', 'depth', 'height'], shop: ['shutter', 'door', 'recess', 'fascia', 'pillar'], roof: ['tanks', 'plant', 'hut', 'mast'] };
     const pairKeys = { bay: ['min', 'max'], sill: ['depth', 'height'], parapet: ['height', 'thickness'] };
     const scalarKeys = ['groundFloor', 'units', 'balconies', 'balconyStyle', 'bayWindows', 'grilles', 'fins', 'ribbon', 'cornice'];
+    // (a building's own value is held to the range of the setting it stands for: an attribute is no way round a bound)
+    const rangeOf = k => [facade.settings[k].min ?? -Infinity, facade.settings[k].max ?? Infinity];
+    const own = (p, name, v, [lo, hi]) => {
+      if (!(Number.isFinite(v) && v >= lo && v <= hi)) ctx.fail('setting_range', `Footprint ${p}'s prim attribute '${name}' is ${v}; like the setting it stands for, it must be ${hi === Infinity ? `at least ${lo}` : `from ${lo} to ${hi}`}.`, { hint: 'Fix the attribute upstream, or delete it to use the setting.' });
+      return v;
+    };
     const settingsFor = p => {
       const o = { ...S0, window: { ...S0.window }, ledge: { ...S0.ledge }, shop: { ...S0.shop }, roof: { ...S0.roof }, bay: S0.bay.slice(), sill: S0.sill.slice(), parapet: S0.parapet.slice() };
-      const at = name => (src.prims.has(name) && src.prims.get(name).size === 1 ? src.prims.data(name)[p] : undefined);
-      for (const k of scalarKeys) { const v = at(k); if (v !== undefined) o[k] = v; }
-      for (const [k, subs] of Object.entries(objectKeys)) for (const sub of subs) { const v = at(`${k}_${sub}`); if (v !== undefined) o[k][sub] = v; }
-      for (const [k, subs] of Object.entries(pairKeys)) subs.forEach((sub, i) => { const v = at(`${k}_${sub}`); if (v !== undefined) o[k][i] = v; });
+      const at = (name, range) => (src.prims.has(name) && src.prims.get(name).size === 1 ? own(p, name, src.prims.data(name)[p], range) : undefined);
+      for (const k of scalarKeys) { const v = at(k, rangeOf(k)); if (v !== undefined) o[k] = v; }
+      for (const [k, subs] of Object.entries(OBJECT_RANGES)) for (const [sub, range] of Object.entries(subs)) { const v = at(`${k}_${sub}`, range); if (v !== undefined) o[k][sub] = v; }
+      for (const [k, subs] of Object.entries(pairKeys)) subs.forEach((sub, i) => { const v = at(`${k}_${sub}`, rangeOf(k)); if (v !== undefined) o[k][i] = v; });
       return o;
     };
     let s = S0, W, LG, SH, RF;
@@ -94,7 +112,7 @@ const facade = {
     const carry = src.prims.names().filter(n => src.prims.get(n).type !== 'str' && !['N', 'uv', 'mat', 'wall', 'bld', 'level', 'wuv', 'wsize', 'wid'].includes(n)).map(n => src.prims.get(n));
     const out = { P: [], N: [], uv: [], mat: [], wall: [], bld: [], level: [], wuv: [], wsize: [], wid: [], carried: carry.map(() => []) };
     const polys = [];
-    let cur = { bld: 0, wall: -1, level: 0, carry: [] }, nWin = 0, nShop = 0, nBld = 0, wallId = 0;
+    let cur = { bld: 0, wall: -1, level: 0, carry: [] }, nWin = 0, nShop = 0, nBld = 0, wallId = 0, nBays = 0;
     const wallFrames = [];   // per wall: its frame (origin at the bottom of its u = 0 end, T along, N out), length, height
     // where things were hung, for putting real models in their place: units (centre x, y, z, the wall's outward nx, nz, width),
     // roof plant (base centre x, y, z, width, height, depth), and window sills (the middle of the ledge a pot can stand on,
@@ -103,6 +121,8 @@ const facade = {
     const anchors = { units: [], plant: [], sills: [], sillKind: [] };
     const at3 = (F, u, v, w) => [F.o[0] + F.T[0] * u + F.N[0] * w, F.o[1] + v, F.o[2] + F.T[2] * u + F.N[2] * w];
     const win0 = [0, 0, 0, 0, 0];   // wuv, wsize, wid when not a window
+    // (checked as it grows: the buildings never hold more points than the node may have, however tall or cluttered)
+    const most = ctx.limits?.points ?? GEO_LIMITS.points, tooMany = () => overLimit(`facade: more than ${most} points (GEO_LIMITS.points)`, 'Fewer or lower buildings, larger bays, or less roof clutter.');
 
     // one quad, its corners ordered so its normal is `want` (world vectors); uv per corner; optional window data per corner
     const sub = (a, b) => [a[0] - b[0], a[1] - b[1], a[2] - b[2]], crs = (a, b) => [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]];
@@ -111,6 +131,7 @@ const facade = {
       const n = crs(sub(c[1], c[0]), sub(c[2], c[0]));
       if (n[0] * want[0] + n[1] * want[1] + n[2] * want[2] < 0) { c = [c[0], c[3], c[2], c[1]]; u = [u[0], u[3], u[2], u[1]]; if (w) w = [w[0], w[3], w[2], w[1]]; }
       const l = Math.hypot(...want) || 1, nn = want.map(x => x / l), b = out.P.length / 3;
+      if (b + 4 > most) tooMany();
       c.forEach((p, k) => {
         out.P.push(p[0], p[1], p[2]); out.N.push(...nn); out.uv.push(u[k][0], u[k][1]); out.mat.push(mat); out.wall.push(cur.wall); out.bld.push(cur.bld); out.level.push(cur.level);
         const ww = w ? w[k] : win0; out.wuv.push(ww[0], ww[1]); out.wsize.push(ww[2], ww[3]); out.wid.push(ww[4]);
@@ -123,6 +144,7 @@ const facade = {
       const n = crs(sub(c[1], c[0]), sub(c[2], c[0]));
       if (n[0] * want[0] + n[1] * want[1] + n[2] * want[2] < 0) { c = [c[0], c[2], c[1]]; u = [u[0], u[2], u[1]]; }
       const b = out.P.length / 3;
+      if (b + 3 > most) tooMany();
       c.forEach((p, k) => {
         out.P.push(p[0], p[1], p[2]); out.N.push(...want); out.uv.push(u[k][0], u[k][1]); out.mat.push(mat); out.wall.push(cur.wall); out.bld.push(cur.bld); out.level.push(cur.level);
         out.wuv.push(0, 0); out.wsize.push(0, 0); out.wid.push(0); cur.carry.forEach((vals, i) => out.carried[i].push(...vals));
@@ -203,7 +225,7 @@ const facade = {
       if (ids.length < 3) continue;
       const pts = ids.map(i => [P[i * 3], P[i * 3 + 1], P[i * 3 + 2]]);
       useSettings(settingsFor(p));
-      const y0 = Math.min(...pts.map(q => q[1])), H = hA ? hA.data[p] : s.height, FH = fA ? fA.data[p] : s.floor;
+      const y0 = Math.min(...pts.map(q => q[1])), H = hA ? own(p, 'height', hA.data[p], rangeOf('height')) : s.height, FH = fA ? own(p, 'floor', fA.data[p], rangeOf('floor')) : s.floor;
       const bseed = sA ? sA.data[p] : p, r = rng(Math.floor(hash01(s.seed, bseed, 7) * 2 ** 31)), lod = lA ? lA.data[p] : 0;
       const front = frA ? [frA.data[p * 3], frA.data[p * 3 + 1], frA.data[p * 3 + 2]] : null;
       cur = { bld: nBld++, wall: -1, level: 0, carry: carry.map(a => Array.from(a.data.subarray(p * a.size, (p + 1) * a.size))) };
@@ -226,6 +248,8 @@ const facade = {
         wallFrames.push({ o: F.o, T: F.T, N: F.N, L, H: H + (s.parapet[0] > 0 ? s.parapet[0] : 0), bld: cur.bld, lod, front: isFront });
         const storeys = Math.max(1, Math.floor((H - G) / FH) + 1);
         const bays = Math.max(1, Math.round(L / ((s.bay[0] + s.bay[1]) / 2 * (0.9 + 0.2 * r()))));
+        // (bays are walked whether or not a window fits in them: no more of them in all than the node may have points)
+        if ((nBays += bays) > most) overLimit(`facade: more than ${most} bays along the walls (GEO_LIMITS.points)`, 'Shorter walls, or wider bays.');
         const BW = L / bays;
         const levelY = lv => lv === 0 ? 0 : G + (lv - 1) * FH, levelH = lv => lv === 0 ? G : FH;
         if (lod >= 1) {

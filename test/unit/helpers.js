@@ -19,6 +19,13 @@ export async function rejectsWith(code, fn) {
 // real paths (macOS's /var is /private/var): the registry stores folders as real paths
 export const tempDir = () => realpathSync(mkdtempSync(join(tmpdir(), 'daedala-test-')));
 
+// A graph built in code (no scene file) reads and writes files inside the working folder's project, or the working folder
+// (project/outdir.js: export's .glb, load's model, a cache): a test file that exports or loads files in its temporary
+// folders works from the folder that holds them all.
+export function workInTemp() { process.chdir(realpathSync(tmpdir())); }
+// The same for one call (sync or async): the working folder is the temporary folder while fn runs, then what it was.
+export async function inTemp(fn) { const prev = process.cwd(); process.chdir(realpathSync(tmpdir())); try { return await fn(); } finally { process.chdir(prev); } }
+
 // Tests never touch the user's own registry: anything a test registers goes to a throwaway home.
 if (!process.env.DAEDALA_HOME) process.env.DAEDALA_HOME = tempDir();
 // ...and Daedala's built-in examples are not registered in it unless a test asks (project-examples.test.js)

@@ -5,6 +5,7 @@
 import { Geometry } from '../geo/geometry.js';
 import { parse, compileElement } from '../expr.js';
 import { leastCostRoute, profile, bilinear } from '../city/route.js';
+import { plannedFits } from '../geo/limits.js';
 
 // a binary heap of (key, id)
 class Heap {
@@ -173,13 +174,22 @@ const subdivide = {
     let g = src;
     for (let level = 0; level < s.levels; level++) {
       const n = g.pointCount, floats = [...g.points.map.values()].filter(a => a.type === 'f32'), tris = [], from = [];
+      // (the level's triangles (fans of the closed polygons), four each: held to the node's limits, with their prim
+      // attributes, before any is made; then their points, once the edges are known)
+      let T = 0; for (let p = 0; p < g.primCount; p++) { const c = g.primStart[p + 1] - g.primStart[p]; if (c >= 3 && g.primClosed[p]) T += c - 2; }
+      let primValues = 0, chars = 0;
+      for (const at of g.prims.map.values()) { primValues += 4 * T * at.size; if (at.type === 'str') for (const x of at.data) chars += 4 * (typeof x === 'string' ? x.length : 0); }
+      plannedFits(ctx.limits, { prims: 4 * T, vertices: 12 * T, values: primValues, chars }, `subdivide (level ${level + 1}: ${4 * T} triangles)`);
       for (let p = 0; p < g.primCount; p++) { const a = g.primStart[p], b = g.primStart[p + 1]; if (b - a < 3 || !g.primClosed[p]) continue; for (let k = a + 1; k + 1 < b; k++) { tris.push([g.vertPoint[a], g.vertPoint[k], g.vertPoint[k + 1]]); from.push(p); } }
       if (!tris.length) ctx.fail('no_polygons', 'subdivide needs closed polygons.');
       const mid = new Map(), pairs = [];
       const midpoint = (u, v) => { const key = u < v ? u * n + v : v * n + u; let m = mid.get(key); if (m === undefined) { m = n + pairs.length; mid.set(key, m); pairs.push([u, v]); } return m; };
+      const corners = tris.map(([a, b, c]) => [a, b, c, midpoint(a, b), midpoint(b, c), midpoint(c, a)]);
+      const total = n + pairs.length;
+      plannedFits(ctx.limits, { points: total, prims: 4 * T, vertices: 12 * T, values: total * floats.reduce((t, a) => t + a.size, 0) + primValues, chars }, `subdivide (level ${level + 1}: ${total} points)`);
       const out = [];
-      for (const [a, b, c] of tris) { const ab = midpoint(a, b), bc = midpoint(b, c), ca = midpoint(c, a); out.push([a, ab, ca], [ab, b, bc], [ca, bc, c], [ab, bc, ca]); }
-      const total = n + pairs.length, next = Geometry.fromPositions(new Float32Array(total * 3));
+      for (const [a, b, c, ab, bc, ca] of corners) out.push([a, ab, ca], [ab, b, bc], [ca, bc, c], [ab, bc, ca]);
+      const next = Geometry.fromPositions(new Float32Array(total * 3));
       for (const at of floats) {
         const d = new Float32Array(total * at.size); d.set(at.data.subarray(0, n * at.size));
         pairs.forEach(([u, v], k) => { for (let c = 0; c < at.size; c++) d[(n + k) * at.size + c] = (at.data[u * at.size + c] + at.data[v * at.size + c]) / 2; });

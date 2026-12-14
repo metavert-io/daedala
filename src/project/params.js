@@ -4,12 +4,14 @@
 // default daedala.params.json: { "wind": 8 }), else the default. The value is checked against its type and range. It
 // reaches the cache keys through the settings it feeds; a value captured by a code op's function is not in its key, so
 // pass it through that op's params setting.
-import { lstatSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
-import { dirname, resolve, sep } from 'node:path';
-import { createHash, randomBytes } from 'node:crypto';
+import { lstatSync, statSync } from 'node:fs';
+import { basename, dirname, relative, resolve, sep } from 'node:path';
+import { createHash } from 'node:crypto';
 import { DaedalaError } from '../errors.js';
 import { DEFAULTS, findProjectRoot, readManifest } from './manifest.js';
-import { confine, readPlainFile } from './confine.js';
+import { confine, fileIn, inRealFolder, isInside, isStrictlyInside, readPlainFile, realish } from './confine.js';
+import { writeFileExclusive } from '../cache/writer.js';
+import { runBox } from './context.js';
 
 let overrides = {};
 let loadingFile = null;
@@ -40,9 +42,17 @@ export function paramsFileFor(start) {
 export function paramsFileIn(root, name = DEFAULTS.params) {
   const abs = resolve(root, String(name));
   const hint = 'daedala.json\'s "params" names a file inside the project (default daedala.params.json), not through a link that leads out of it.';
-  if (!abs.startsWith(resolve(root) + sep)) throw new DaedalaError('bad_params_file', `The params file ${name} is outside the project ${root}.`, { hint });
-  confine(root, abs, { what: 'The params file', code: 'bad_params_file', hint });
-  return abs;
+  // (no `..` at all: a name inside the project needs none, and one after a link would climb from where the link leads)
+  if (!abs.startsWith(resolve(root) + sep) || String(name).split(/[\\/]/).includes('..')) throw new DaedalaError('bad_params_file', `The params file ${name} is outside the project ${root}.`, { hint });
+  // where it leads must be a file inside the project (never the project folder itself); the path used from then on has its
+  // folders where they really are and its own name as named, so a link there is still refused when it is read (a plain
+  // file only) and the readers and writers can check it once open (confine.js inRealFolder; real). That path, its folders
+  // walked as written, must itself be inside the project and, through MCP, the server's root.
+  confine(root, String(name), { what: 'The params file', code: 'bad_params_file', hint, strict: true });
+  const realRoot = realish(root), at = inRealFolder(`${realRoot}${sep}${relative(resolve(root), abs)}`), box = runBox();
+  if (!isStrictlyInside(realRoot, at)) throw new DaedalaError('bad_params_file', `The params file ${name} is at ${at}, outside the project ${realRoot}.`, { hint });
+  if (box && !isInside(realish(box), at)) throw new DaedalaError('outside_root', `The params file (${at}) is outside this MCP server's root (${box}), so it is not read or written.`);
+  return at;
 }
 
 const fileCache = new Map();   // file -> { mtime, values }
@@ -55,7 +65,7 @@ export function readParamsFile(file) {
   const mtime = st.mtimeMs, c = fileCache.get(file);
   if (c && c.mtime === mtime) return c.values;
   let values;
-  try { values = JSON.parse(readPlainFile(file, { max: 16 * 1024 * 1024, code: 'bad_params_file', what: 'The params file' })); } catch (e) {
+  try { values = JSON.parse(readPlainFile(file, { max: 16 * 1024 * 1024, code: 'bad_params_file', what: 'The params file', real: true })); } catch (e) {
     if (e instanceof DaedalaError) throw e;
     throw new DaedalaError('bad_params_file', `${file} is not valid JSON: ${e.message}`, { hint: 'It holds { "name": value, ... }; `daedala params set name=value` writes it.' });
   }
@@ -81,14 +91,13 @@ export function parseAssignment(s) {
   return [name, value];
 }
 
-// Write the params file (named by paramsFileIn): the values as they are, changed; written beside it and renamed over it,
-// so a link at that name is replaced, never written through.
+// Write the params file (named by paramsFileIn: its real path): the values as they are, changed; written beside it, checked
+// once made, and renamed over it, so a link at that name is replaced, never written through (writeFileExclusive real).
 export function writeParams(file, changes, remove = []) {
   const cur = readParamsFile(file), next = { ...cur, ...changes };
   for (const k of remove) delete next[k];
-  const sorted = Object.fromEntries(Object.keys(next).sort().map(k => [k, next[k]])), tmp = `${file}.${process.pid}.${randomBytes(4).toString('hex')}.tmp`;
-  writeFileSync(tmp, JSON.stringify(sorted, null, 2) + '\n', { flag: 'wx' });
-  try { renameSync(tmp, file); } catch (e) { rmSync(tmp, { force: true }); throw e; }
+  const sorted = Object.fromEntries(Object.keys(next).sort().map(k => [k, next[k]]));
+  writeFileExclusive(fileIn(dirname(file), basename(file), { what: 'The params file' }), JSON.stringify(sorted, null, 2) + '\n', { real: true });
   fileCache.delete(file);
   return sorted;
 }

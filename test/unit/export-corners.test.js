@@ -12,7 +12,10 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { runOp, box, sphere, areaVolume } from './shapes.js';
-import { tempDir } from './helpers.js';
+import { tempDir, workInTemp } from './helpers.js';
+
+// (graphs built in code export and load files in temporary folders: from the folder holding them, project/outdir.js)
+workInTemp();
 
 // a .glb read back: every mesh primitive's attributes as typed arrays and its indices
 function readGlb(file) {

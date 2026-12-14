@@ -3,6 +3,7 @@ import { Geometry, AttribTable, TYPES } from '../geo/geometry.js';
 import { parse, compileElement } from '../expr.js';
 import { fbm3, hash01 } from '../rand.js';
 import { fail } from '../errors.js';
+import { plannedFits } from '../geo/limits.js';
 import { codeHelpers, inputsFor, HELPER_NAMES } from './code.js';
 
 // ------------------------------------------------------------------ transform
@@ -160,6 +161,16 @@ export function mergeAll(inputs, ctx) {
     return t;
   };
   const np = inputs.reduce((a, g) => a + g.pointCount, 0), nv = inputs.reduce((a, g) => a + g.vertCount, 0), nprim = inputs.reduce((a, g) => a + g.primCount, 0);
+  // (what the merge makes, held to the node's limits before anything is allocated: many references to one large input
+  // would otherwise make it all at once)
+  // (and every input's field layers, cloned into it; and the characters of the str attributes, an input's again each time
+  // it is merged)
+  let values = ['points', 'verts', 'prims'].reduce((a, cls) => { const n = cls === 'points' ? np : cls === 'verts' ? nv : nprim; let v = 0; for (const { size } of union(cls).values()) v += n * size; return a + v; }, 0), chars = 0;
+  for (const g of inputs) {
+    for (const f of g.fields.values()) for (const d of f.layers.values()) values += d.length;
+    for (const t of [g.points, g.verts, g.prims]) for (const a of t.map.values()) if (a.type === 'str') for (const x of a.data) chars += typeof x === 'string' ? x.length : 0;
+  }
+  plannedFits(ctx?.limits, { points: np, prims: nprim, vertices: nv, values, chars }, `${ctx?.node ? `${ctx.node} (${ctx.op})` : 'a merge'}`);
   const start = new Uint32Array(nprim + 1), vp = new Uint32Array(nv), cl = new Uint8Array(nprim);
   let po = 0, vo = 0, pro = 0;
   for (const g of inputs) {

@@ -2,12 +2,18 @@
 // the default scene, placed by their nodes' transforms; normals and the first uv set when the file has them; each mesh node
 // a part (prim attribute part, its name in detail.load.parts). The cache key includes a hash of the file's bytes (and of the
 // .gltf's external buffers), so an edited file is read again.
-import { closeSync, existsSync, readSync, realpathSync } from 'node:fs';
+//
+// The model is read only from inside the scene's project (and, through MCP, inside the server's root), links followed at
+// every step of its path, its last included (project/outdir.js opFile): a link inside the project to a file inside it is
+// read; one that leads out, an absolute path elsewhere or a .. that climbs out is refused, in the cache key and the cook
+// alike, before a byte of it is read.
+import { closeSync, readSync } from 'node:fs';
 import { createHash } from 'node:crypto';
-import { dirname, resolve, isAbsolute, sep } from 'node:path';
+import { dirname, isAbsolute, sep } from 'node:path';
 import { Geometry } from '../geo/geometry.js';
 import { DaedalaError } from '../errors.js';
-import { openPlainFile } from '../project/confine.js';
+import { confine, openPlainFile } from '../project/confine.js';
+import { opFile } from '../project/outdir.js';
 
 const COMPONENTS = { 5120: Int8Array, 5121: Uint8Array, 5122: Int16Array, 5123: Uint16Array, 5125: Uint32Array, 5126: Float32Array };
 const WIDTH = { SCALAR: 1, VEC2: 2, VEC3: 3, VEC4: 4, MAT4: 16 };
@@ -29,10 +35,17 @@ const spend = (budget, n, what, fail) => {
   if (n > budget.left) fail('bad_file', `${what} would take the model past the ${GLTF_LIMITS.bytes} bytes a model and its buffers may be in all.`, { hint: 'A model this large is not one to load whole: export the part you need.' });
   budget.left -= n;
 };
-// A model file or one of its buffer files: where it really is (a scene may name a link to it), a plain file, its size
-// counted against the model's budget before a byte of it is read. Streamed into a hash (h) and/or kept (keep).
+// A model file or one of its buffer files, at the real path its check returned (opFile, bufferFile: a scene may name a link
+// to it, followed there once): that path opened as it is, never resolved again (no link at its last step), a plain file,
+// still that file once open (real: no link swapped onto its path since the check), its size counted against the model's
+// budget before a byte of it is read. Streamed into a hash (h) and/or kept (keep). Not there: 'file_not_found'.
 function readModelFile(p, what, budget, fail, { h = null, keep = true } = {}) {
-  const { fd, size } = openPlainFile(realpathSync(p), { code: 'bad_file', what });
+  let opened;
+  try { opened = openPlainFile(p, { code: 'bad_file', what, real: true }); } catch (e) {
+    if (e?.code === 'ENOENT' || e?.code === 'ENOTDIR') fail('file_not_found', `No such file: ${p}`, { hint: 'Paths are relative to the scene file\'s folder.' });
+    throw e;
+  }
+  const { fd, size } = opened;
   try {
     spend(budget, size, `${what} (${size} bytes)`, fail);
     const kept = keep ? Buffer.allocUnsafe(size) : null, buf = kept ?? Buffer.allocUnsafe(Math.min(size, 1 << 20) || 1);
@@ -57,7 +70,8 @@ function bufferList(json, path, fail) {
 const dataUri = (uri, i, budget, fail) => { const b64 = uri.slice(uri.indexOf(',') + 1); spend(budget, Math.ceil(b64.length * 3 / 4), `Buffer ${i} (a data: URI)`, fail); return Buffer.from(b64, 'base64'); };
 const INDEX_TYPES = new Set([5121, 5123, 5125]);
 
-const resolvePath = (file, graph) => (isAbsolute(file) ? file : resolve(graph?.file ? dirname(graph.file) : process.cwd(), file));
+// the model's real path, checked: inside the scene's project and, through MCP, the server's root
+const modelPath = (file, graph) => opFile({ graph }, file, 'The model file').file;
 
 // An external buffer's file: a relative path that stays in the .gltf's folder once links are followed. A URI with a scheme
 // (other than data:, read where it is), an absolute path or .. is refused: a model from elsewhere must not read other files.
@@ -67,16 +81,17 @@ function bufferFile(path, uri, i, fail) {
   if (rel === null || /^[A-Za-z][A-Za-z0-9+.-]*:/.test(rel) || isAbsolute(rel) || rel.includes('\0') || rel.split(/[\\/]/).includes('..')) {
     fail('bad_file', `Buffer ${i} of ${path} is '${String(uri).slice(0, 120)}': only data: URIs and files in the model's own folder are read.`, { hint: 'Export a .glb, or keep the .bin beside the .gltf.' });
   }
-  const dir = realpathSync(dirname(path)), p = resolve(dir, rel);
-  if (!existsSync(p)) fail('file_not_found', `Buffer ${i} of ${path} is ${p}, which does not exist.`);
-  const real = realpathSync(p);
-  if (!real.startsWith(dir + sep)) fail('bad_file', `Buffer ${i} of ${path} leads outside its folder (${real}).`, { hint: 'Keep the .bin beside the .gltf, not behind a link.' });
-  return real;
+  // (where it really is, links followed: inside the model's folder, which is a real path already, and through MCP inside
+  // the server's root; strictly inside, since a folder is not a buffer. Read by readModelFile at exactly that path.)
+  const dir = dirname(path);
+  try { return confine(dir, `${dir}${sep}${rel}`, { what: `Buffer ${i} of ${path}`, code: 'bad_file', strict: true }); } catch (e) {
+    if (e?.code === 'outside_root') throw e;
+    fail('bad_file', `Buffer ${i} of ${path} leads outside its folder: ${e.message}`, { hint: 'Keep the .bin beside the .gltf, not behind a link.' });
+  }
 }
 
 // the file's JSON and binary buffers
 function readGltf(path, fail) {
-  if (!existsSync(path)) fail('file_not_found', `No such file: ${path}`, { hint: 'Paths are relative to the scene file\'s folder.' });
   const budget = modelBudget(), bytes = readModelFile(path, 'The model file', budget, fail);
   let json, bin = null;
   if (bytes.length >= 12 && bytes.readUInt32LE(0) === 0x46546c67) {   // 'glTF': binary
@@ -169,7 +184,7 @@ const load = {
   summary: 'A mesh from a glTF file (.glb or .gltf): every mesh in its scene, placed by the node transforms, with normals and uvs if it has them, and custom attributes (_FOAM in the file: foam). Each mesh node is a part (prim attribute part; names in detail.load.parts).',
   inputs: { min: 0, max: 0 },
   settings: {
-    file: { type: 'string', required: true, doc: "Path to the .glb or .gltf, relative to the scene file's folder." },
+    file: { type: 'string', required: true, doc: "Path to the .glb or .gltf, relative to the scene file's folder, inside its project (links followed; through MCP, inside the server's root)." },
     scale: { type: 'number', default: 1, doc: 'Uniform scale applied after the file\'s own transforms (glTF is in metres).' },
     parts: { type: 'string', default: '', doc: 'Only mesh nodes whose name contains this text (case ignored); empty: all.' },
     weld: { type: 'bool', default: false, doc: 'Merge points at the same position within each part (closes meshes the file splits at uv or normal seams; uvs and normals then come from one of the merged corners).' },
@@ -179,11 +194,13 @@ const load = {
   pitfalls: ['Compressed meshes (Draco, meshopt) are not read: export without compression.', 'Only triangles are read (points and lines in the file are skipped and counted in detail.load.skipped).'],
   // the bytes of the file (and its external buffers) are part of the cache key
   keyExtra(s, graph) {
-    const path = resolvePath(s.file, graph), h = createHash('sha256');
-    if (!existsSync(path)) return 'missing';
+    const h = createHash('sha256');
     // the bytes, streamed into the hash as plain files within the model's budget, each buffer file once (a file that is not
-    // one, or a model past its limits, is refused when cooked: the key just says so)
+    // one, a path that leads out of the project or the MCP root, or a model past its limits, is refused when cooked: the
+    // key just says so, and nothing of it is read)
     const budget = modelBudget(), fail = (code, m) => { throw new DaedalaError(code, m); };
+    let path;
+    try { path = modelPath(s.file, graph); } catch (e) { if (e instanceof DaedalaError) return `refused:${e.code}:${e.message}`; throw e; }
     try {
       const bytes = readModelFile(path, 'The model file', budget, fail, { h, keep: !path.endsWith('.glb') });
       if (bytes) {
@@ -196,11 +213,11 @@ const load = {
           if (!seen.has(p)) { seen.add(p); readModelFile(p, `Buffer ${i} of the model`, budget, fail, { h, keep: false }); }
         });
       }
-    } catch (e) { if (e instanceof DaedalaError) return `refused:${e.message}`; throw e; }
+    } catch (e) { if (e instanceof DaedalaError) return e.code === 'file_not_found' ? 'missing' : `refused:${e.message}`; throw e; }
     return h.digest('hex');
   },
   cook(ctx, _inputs, s) {
-    const path = resolvePath(s.file, ctx.graph), gl = readGltf(path, ctx.fail), J = gl.json;
+    const path = opFile(ctx, s.file, 'The model file').file, gl = readGltf(path, ctx.fail), J = gl.json;
     // what the file makes, in typed chunks (one per mesh primitive placed), joined at the end: positions, normals and uvs
     // (as doubles, as they are computed), triangles (point indices), each triangle's part, and custom attributes (_NAME
     // in the file: name -> { size, chunks: [{ at (first point), data }] })

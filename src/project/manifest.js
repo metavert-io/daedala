@@ -4,10 +4,11 @@
 // daedala.json (and package.json, for inferManifest) is read where it really is: inside the project's real folder, links
 // followed, and through MCP inside the server's root, a plain file of at most 4 MB (confine.js readFileIn). One that is a
 // link out of the project is 'bad_manifest', and nothing of the file it leads to is read.
-import { existsSync, rmSync, writeFileSync, renameSync, statSync } from 'node:fs';
+import { existsSync, statSync } from 'node:fs';
 import { dirname, join, resolve, parse as parsePath } from 'node:path';
 import { DaedalaError } from '../errors.js';
-import { readFileIn, readJsonInOrNull } from './confine.js';
+import { fileIn, readFileIn, readJsonInOrNull } from './confine.js';
+import { writeFileExclusive } from '../cache/writer.js';
 import { parseRange, satisfies } from './semver.js';
 import { expandGlobs, globProblem } from './glob.js';
 import { thumbnailShapeProblems } from './thumbnail.js';
@@ -146,12 +147,10 @@ export function versionCheck(manifest, have) {
 export function writeManifest(dir, m) {
   const problems = validateManifest(m);
   if (problems.length) throw new DaedalaError('bad_manifest', `The manifest is not valid: ${problems.map(p => p.message).join('; ')}`, { details: { problems } });
-  // a temporary file made afresh ('wx': never written through a link left at its name), renamed over the manifest (a link
-  // there is replaced, never written through)
-  const file = join(resolve(dir), MANIFEST), tmp = `${file}.${process.pid}.tmp`;
-  rmSync(tmp, { force: true });
-  writeFileSync(tmp, JSON.stringify(m, null, 2) + '\n', { flag: 'wx' });
-  renameSync(tmp, file);
+  // in the folder where it really is, the name never followed (confine.js fileIn), written by an exclusive temporary file
+  // checked once made and renamed over the manifest (a link there is replaced, never written through)
+  const file = fileIn(resolve(dir), MANIFEST, { what: "The project's daedala.json", code: 'bad_manifest' });
+  writeFileExclusive(file, JSON.stringify(m, null, 2) + '\n', { real: true });
   return file;
 }
 

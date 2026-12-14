@@ -3,6 +3,8 @@
 // like colonize's), so treeskeleton sizes it and sweeps it; then needles puts foliage on its thin shoots, and fuel says what
 // each piece would burn as.
 import { Geometry } from '../geo/geometry.js';
+import { GEO_LIMITS, loopGuard, overLimit, plannedFits } from '../geo/limits.js';
+import { fail } from '../errors.js';
 import { codeHelpers } from './code.js';
 
 // Species presets. Heights in metres, angles in degrees from straight up. profile: the crown's outline from its base (0) to
@@ -36,6 +38,24 @@ const PROFILES = {
   dome: t => Math.max(0, Math.sin(Math.PI * Math.min(1, 0.18 + t * 0.9)) ** 0.6 * (1 - 0.35 * t)),
 };
 
+// overrides: only a preset's own values, each of its kind and within reach of any tree (whorl is the spacing every year's
+// whorl is stepped down by: at least 5 cm, or the whorls never end)
+const PRESET_KEYS = new Set(Object.values(CONIFERS).flatMap(c => Object.keys(c)));
+const OVERRIDE_RANGE = { whorl: [0.05, 100], between: [0, 16], height: [0, 500], needle: [0, 10] };
+const FOLIAGE = ['spray', 'tuft', 'none'];
+function checkOverrides(v, key, op, node) {
+  const bad = m => fail('setting_value', `${op.name} setting '${key}' (node '${node}'): ${m}.`, { node, op: op.name, hint: `Preset values: ${[...PRESET_KEYS].join(', ')}.` });
+  for (const [k, x] of Object.entries(v)) {
+    if (!PRESET_KEYS.has(k)) bad(`'${k}' is not a preset value`);
+    if (k === 'profile') { if (typeof x !== 'string' || !Object.hasOwn(PROFILES, x)) bad(`profile must be one of ${Object.keys(PROFILES).join(', ')}`); continue; }
+    if (k === 'foliage') { if (!FOLIAGE.includes(x)) bad(`foliage must be one of ${FOLIAGE.join(', ')}`); continue; }
+    if (k === 'perWhorl') { if (!Array.isArray(x) || x.length !== 2 || !x.every(n => Number.isInteger(n) && n >= 0 && n <= 32)) bad('perWhorl must be [least, most], whole numbers from 0 to 32'); continue; }
+    const [lo, hi] = OVERRIDE_RANGE[k] ?? [-1000, 1000];
+    if (typeof x !== 'number' || !Number.isFinite(x) || x < lo || x > hi) bad(`'${k}' must be a number from ${lo} to ${hi}, got ${JSON.stringify(x)}`);
+  }
+  return { ...v };
+}
+
 const norm = v => { const l = Math.hypot(v[0], v[1], v[2]) || 1; return [v[0] / l, v[1] / l, v[2] / l]; };
 const cross = (a, b) => [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]];
 
@@ -48,7 +68,7 @@ const conifer = {
     height: { type: 'number', default: 0, min: 0, doc: 'Tree height (m); 0: the preset\'s.' },
     at: { type: 'vec3', default: [0, 0, 0], doc: 'Where the trunk starts (with no input).' },
     step: { type: 'number', default: 0, min: 0, doc: 'Segment length (m); 0: height / 120 (at least 0.08).' },
-    overrides: { type: 'object', default: {}, doc: 'Any preset value replaced, e.g. { crownBase: 0.2, droop: 0.8 }.' },
+    overrides: { type: 'object', default: {}, check: checkOverrides, doc: 'Any preset value replaced, e.g. { crownBase: 0.2, droop: 0.8 } (numbers within reach of a tree: whorl at least 0.05 m, between 0 to 16, perWhorl 0 to 32).' },
     lean: { type: 'vec2', default: [0, 0], doc: 'How far the top leans (x, z as a share of height).' },
     seed: { type: 'int', default: 0 },
   },
@@ -71,10 +91,14 @@ const conifer = {
     for (let t = 0; t < trees.length; t++) {
       const T = trees[t], H = T.height, { randf, noise, curl } = codeHelpers(T.seed), r = (k) => randf(k * 1.618 + 0.37);
       const step = s.step || Math.max(0.08, H / 120);
-      const add = (p, par, o, a, d, b, w) => { P.push(p); parent.push(par); order.push(o); age.push(a); dead.push(d); branch.push(b); tree.push(t); whorl.push(w); return P.length - 1; };
+      // (checked as it grows: the trees never hold more points than the node may have)
+      const most = ctx.limits?.points ?? GEO_LIMITS.points;
+      const add = (p, par, o, a, d, b, w) => { if (P.length >= most) overLimit(`conifer: more than ${most} points (GEO_LIMITS.points)`, 'A larger step, fewer or smaller trees, or fewer whorls.'); P.push(p); parent.push(par); order.push(o); age.push(a); dead.push(d); branch.push(b); tree.push(t); whorl.push(w); return P.length - 1; };
       // the trunk: straight-ish, wandering a little, leaning; broken off for a snag
       const top = sp.broken ? H * (sp.broken + (r(1) - 0.5) * 0.1) : H;
       const n0 = P.length, nt = Math.max(2, Math.round(top / step));
+      // (the trunk's points, before the first is made: a step far finer than the tree asks for more than a node holds)
+      plannedFits(ctx.limits, { points: n0 + nt + 1 }, `conifer (a trunk of ${nt} steps)`);
       let prev = -1;
       const trunkAt = y => {   // the trunk's centre at height y
         const f = y / H, w = sp.wander * H;
@@ -85,8 +109,9 @@ const conifer = {
       // whorls from the top down: one a year; below the live crown, dead limbs; below those the bole is clean
       const crownY = H * sp.crownBase, deadY = Math.max(0, crownY - H * sp.deadZone), R = sp.crownRadius * H;
       let golden = r(2) * Math.PI * 2;
-      const whorlYs = [];
-      for (let y = H - sp.whorl * (0.5 + r(3)), k = 0; y > deadY; y -= sp.whorl * (0.75 + 0.5 * r(k * 3 + 11)), k++) whorlYs.push(y);
+      const whorlYs = [], guard = loopGuard('conifer: whorls down the trunk', 1 << 16);
+      if (!(sp.whorl > 0) || !Number.isFinite(H)) ctx.fail('setting_range', `A tree ${H} m tall with whorls ${sp.whorl} m apart has no whorls to grow.`);
+      for (let y = H - sp.whorl * (0.5 + r(3)), k = 0; y > deadY; y -= sp.whorl * (0.75 + 0.5 * r(k * 3 + 11)), k++) { guard(); whorlYs.push(y); }
       whorlYs.forEach((wy, wi) => {
         if (wy > top - 0.05) return;
         const isDead = wy < crownY || !!sp.broken;
@@ -193,8 +218,8 @@ const needles = {
     every: { type: 'number', default: 0.22, min: 0.01, doc: 'Spacing of sprays along a shoot (m); tufts sit at tips and every this far back.' },
     layers: { type: 'int', default: 1, min: 1, max: 4, doc: 'Sprays: cards at each place along a shoot, fanned round it (the foliage has depth, as real sprays overlap); 1 lies flat.' },
     tuftCards: { type: 'int', default: 2, min: 2, max: 5, doc: 'Tufts: cards crossed at each tip (2 a cross, more a star: the dense brush of a pine).' },
-    budget: { type: 'int', default: 0, min: 0, doc: 'At most this many cards (each kept with the same chance); 0: no limit.' },
-    variants: { type: 'int', default: 4, min: 1 },
+    budget: { type: 'int', max: 1 << 24, default: 0, min: 0, doc: 'At most this many cards (each kept with the same chance); 0: no limit.' },
+    variants: { type: 'int', max: 10000, default: 4, min: 1 },
     seed: { type: 'int', default: 0 },
   },
   reads: ['P', 'pscale', 'parent', 'mainc?', 'dead?', 'order?', 'tree?'], writes: ['P', 'axis (f32x3)', 'N (f32x3)', 'size', 'variant', 'h', 'path', 'order', 'depth', 'Nc (f32x3)'],

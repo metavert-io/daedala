@@ -417,7 +417,9 @@ may change the stable interface described in the README, and a patch version (0.
   the thigh's own surface by its section; a hand's target, with its forearm's wrist half, is kept off the legs with the
   hand turned as it really was a frame ago (its knuckles dipped into the thigh while its wrist was clear); a hand back
   from a hand-over swings out round its own knee. Squatting to reach down in front, the knees open a little (at a
-  body's pace), so the chest goes down between the thighs.
+  body's pace), so the chest goes down between the thighs. Kneeling, the hand beside the thigh that is down rests off
+  its outer surface, and (away from a fire's heat) a bundle on the raised knee's side rests with the forearm along that
+  thigh. A toss's last candidate release is the piece already lying as it will lie (its flight sweeps nothing).
 - `character/motion`: a piece taken in both hands is taken from above with each wrist out on its own side, so the hands
   never cross as they lift it, however it lies (checked every 30 degrees round); a hand going up to the head for a
   fidget (the nape, the temple, the hat's brim) bows out round the side on its way, not past the face, the neck or a

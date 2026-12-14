@@ -76,6 +76,7 @@ const ALLOWED = {
   'src/ops/export.js': { why: TRUSTED_SCENE, writeFileSync: 1 },
   'src/cache/writer.js': { why: TRUSTED_SCENE, rmSync: 1, writeFileSync: 2 },
   'src/tracks/writer.js': { why: TRUSTED_SCENE, writeFileSync: 2 },
+  'src/ops/machine.js': { why: TRUSTED_SCENE, writeFileSync: 1 },
   'src/host/image.js': { why: TRUSTED_SCENE, writeFileSync: 1 },
   'src/host/impostor.js': { why: TRUSTED_SCENE, writeFileSync: 1 },
   'src/host/vat.js': { why: TRUSTED_SCENE, writeFileSync: 2 },

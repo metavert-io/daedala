@@ -23,6 +23,13 @@ test('dotted names and swizzles read the scope', () => {
   assert.equal(ev('point.v.mean.y', scope), -2.9);
 });
 
+test('ordered: times in order, none of them never (-1)', () => {
+  assert.equal(!!ev('ordered(1, 2, 2, 5)'), true);
+  assert.equal(!!ev('ordered(1, 3, 2)'), false);
+  assert.equal(!!ev('ordered(1, -1, 2)'), false);
+  assert.equal(!!ev('ordered(0)'), true);
+});
+
 test('approx and within', () => {
   assert.equal(!!ev('approx(103, 100, 0.05)'), true);
   assert.equal(!!ev('approx(106, 100, 0.05)'), false);

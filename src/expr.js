@@ -2,6 +2,7 @@
 //   numbers, strings, names with dots (bbox.size.y, point.v.mean.y, P.x), indexing (bbox.min[1])
 //   + - * / % ^, comparisons < <= > >= == !=, && || ! (also: and, or, not), parentheses
 //   functions: abs min max sqrt floor ceil round sin cos exp log atan2 clamp smoothstep len approx(a, b, relTol) within(a, b, absTol)
+//   ordered(a, b, ...) (none negative, each at least the one before: stage times in order)
 // It is parsed here, never handed to eval, and anything it does not understand is an error with a position.
 import { fail, suggest } from './errors.js';
 
@@ -13,6 +14,8 @@ const FUNCS = Object.assign(Object.create(null), {
   len: v => (Array.isArray(v) ? Math.hypot(...v) : Math.abs(v)),
   approx: (a, b, rel = 0.05) => Math.abs(a - b) <= rel * Math.max(Math.abs(a), Math.abs(b), 1e-12),
   within: (a, b, tol) => Math.abs(a - b) <= tol,
+  // a sequence: true when no argument is negative (a time of -1 is "never") and each is at least the one before
+  ordered: (...v) => v.every((x, i) => x >= 0 && (i === 0 || x >= v[i - 1])),
 });
 const SWIZZLE = Object.assign(Object.create(null), { x: 0, y: 1, z: 2, w: 3 });
 const own = (o, k) => o !== null && typeof o === 'object' && Object.hasOwn(o, k);

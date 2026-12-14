@@ -118,6 +118,7 @@
     "./cache": "./src/cache/player.js",
     "./cache/writer": "./src/cache/writer.js",
     "./cache/format": "./src/cache/format.js",
+    "./solvers/machine": "./src/solvers/machine.js",
     "./solvers/mpm-bodies": "./src/solvers/mpm-bodies.js",
     "./tracks": "./src/tracks/player.js",
     "./tracks/format": "./src/tracks/format.js",

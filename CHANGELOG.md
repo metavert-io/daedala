@@ -22,7 +22,8 @@ may change the stable interface described in the README, and a patch version (0.
   pose (`penetrations`) and over a baked clip (`clipPenetration`, `worldFromLocal`), the centre of mass from Winter's
   segment fractions (`massCentre`, `SEGMENT_MASS`) and support polygons (`supportHull`, `insideHull`); thighs tapered
   to the knee as fitted (`radiusAt`); what is worn and hair (`extra`: a hat's brim and crown, a cap's bill, a ponytail
-  hanging down and back from the face) on their bones, kept out of the arms.
+  hanging down and back from the face, or laid from its tie to a second bone with `b: { bone, at }`) on their bones,
+  kept out of the arms.
 - `character/hazard`: a hazard field from a baked grid (`hazardGrid`), the far-end grip (`farEndGrip`), a release outside
   a hot zone (`safeRelease`), exposure against peak and sustained limits with the thermal dose (`exposure`).
 - `character/motion`: the performer walks with `character/gait`, sits and stands with `character/seat` (preparing in the
@@ -34,7 +35,11 @@ may change the stable interface described in the README, and a patch version (0.
   `'none'`), moves a hand that a new action would start elsewhere over a third of a second instead of a jump, takes a
   leaning stick where its shaft is easiest to reach and slides the hand down to its handle, closes grips on an object's
   thickness where it is held (`profile`), and leads every look with the eyes (a gaze that the head follows, turning only
-  as far as the head and what it wears stay out of the arms). `ik.lookAt` takes an `eyePoint`.
+  as far as the head and what it wears stay clear of the hands, the arms as their own solve puts them and the legs; the
+  limbs are kept out of the body after the head has turned, so the two never pull against each other, and the trunk
+  straightens or turns off a hand or a working arm its bowed head would be on). Squatting, a bundle held in one hand
+  rests past that hand's knee; a round stick lying on the ground is taken from above, palm down. `ik.lookAt` takes an
+  `eyePoint`.
 - `character/face`: a face that lives, as seeded functions of time: blinks (about fifteen a minute, a fast close and a
   slower open, some double, some half), speech in syllables (open, wide, round and closed shapes at about four and a half
   a second, in phrases), smiles and brow raises while talking or listening, squints against light, smoke or heat, yawns,

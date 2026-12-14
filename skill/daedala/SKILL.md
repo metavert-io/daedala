@@ -395,9 +395,13 @@ with `daedala guide 5`). This skill is the short version; where they differ, the
   hands to the fire, rubbed, clasped, the hat, a scratch, ankles crossed; weight onto one leg standing), all functions of
   t; pass `idle: { warmthAt(t), fire }` to the performer. Self-collision: `bodyCapsules(rig, { fit: { positions,
   skinIndex, skinWeight } })` (a trunk of two side-by-side capsules for its oval section, limbs, head; fitted to the
-  clothed mesh) passed as `capsules` keeps hand targets out of the body and turns elbows and knees clear, smoothly frame
-  to frame; check a baked clip with `clipPenetration(rig, capsules, sampler.sample, { limit, allow })` (every frame and
-  half frame; `allow` for soft folds like the belly on the thighs). Heat (`character/hazard`): `hazardGrid` over a baked
+  clothed mesh; `extra` for what is worn and hair: a brim's ring, a crown, a ponytail hanging (`hang`) or laid to
+  another bone (`b: { bone, at }`)) passed as `capsules` keeps hand targets out of the body and turns elbows and knees
+  clear, smoothly frame to frame; the head turns first and gives way to the hands, the arms (as their own solve puts
+  them) and the legs, and the trunk straightens or turns off a hand or working arm its bowed head would be on, so the
+  head and the elbows never pull against each other. Check a baked clip with `clipPenetration(rig, capsules,
+  sampler.sample, { limit, allow })` (every frame and half frame; `allow` for soft folds like the belly on the thighs;
+  `overLimit` counts pairs, one per pair per sample). Heat (`character/hazard`): `hazardGrid` over a baked
   field (e.g. kW/m^2), passed as `hazard: { at, hot, limit, rest, centre, reach }`: pieces placed into the hot zone are
   held by the far end (`farEndGrip`), brought in low from outside, let go from where the hand is under the limit
   (`safeRelease`) before tPlace and tossed the rest of the way (draw the toss yourself from the release pose: the

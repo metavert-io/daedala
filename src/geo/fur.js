@@ -5,7 +5,7 @@ function seededRandom(seed) {
   return () => { a = (a + 0x6d2b79f5) >>> 0; let t = a; t = Math.imul(t ^ (t >>> 15), t | 1); t ^= t + Math.imul(t ^ (t >>> 7), t | 61); return ((t ^ (t >>> 14)) >>> 0) / 4294967296; };
 }
 const nrm3 = (x, y, z) => { const l = Math.hypot(x, y, z) || 1; return [x / l, y / l, z / l]; };
-export function furRoots(pieces, { count = 100000, seed = 1, groom = null, color = null, tip = null, extra = [], jitter = 0.32, vary = 0.22, guard = { share: 0.07, factor: 1.22 }, width = { min: 0.0003, max: 0.00066, perLength: 0.0065 } } = {}) {
+export function furRoots(pieces, { count = 100000, seed = 1, groom = null, color = null, tip = null, extra = [], jitter = 0.32, vary = 0.22, guard = { share: 0.07, factor: 1.22 }, width = { min: 0.0003, max: 0.00066, perLength: 0.0065 }, clump = { size: 0.009, pull: 0.7, shade: 0.22 } } = {}) {
   const rnd = seededRandom(seed), tris = [];
   let total = 0;
   const fieldAt = (pc, a, b, c, w0, u, v) => {
@@ -33,6 +33,10 @@ export function furRoots(pieces, { count = 100000, seed = 1, groom = null, color
   const N = count + extra.length;
   const root = new Float32Array(N * 4), normal = new Float32Array(N * 4), dir = new Float32Array(N * 4), shape = new Float32Array(N * 4);
   const colorRoot = new Float32Array(N * 4), colorTip = new Float32Array(N * 4), skinIndex = new Uint16Array(N * 4), skinWeight = new Float32Array(N * 4), breath = new Float32Array(N);
+  // clumps: hairs near each other gathered into locks (each strand's tip drawn toward its lock's centre, each lock a little
+  // lighter or darker than the next), which is most of what makes a coat read as hair
+  const clumpV = new Float32Array(N * 4);
+  const cellHash = (i, j, k, s) => { const x = Math.sin(i * 127.1 + j * 311.7 + k * 74.7 + s * 19.19) * 43758.5453; return x - Math.floor(x); };
   const find = r => { let lo = 0, hi = tris.length - 1; while (lo < hi) { const m = (lo + hi) >> 1; if (tris[m][4] < r) lo = m + 1; else hi = m; } return tris[lo]; };
   const tipOf = tip ?? (c => c.map(x => Math.min(1, x * 1.16 + 0.006)));
   let k = 0, tries = 0;
@@ -60,6 +64,23 @@ export function furRoots(pieces, { count = 100000, seed = 1, groom = null, color
     const near = w0 >= u && w0 >= v ? a : u >= v ? b : c;
     for (let q = 0; q < 4; q++) { skinIndex[k * 4 + q] = pc.skinIndex[near * 4 + q]; skinWeight[k * 4 + q] = pc.skinWeight[near * 4 + q]; }
     breath[k] = F.breath;
+    if (clump && clump.size > 0) {
+      // the lock: the nearest of jittered centres on a grid of the clump's size (a Voronoi cell)
+      const cs = clump.size, ci = Math.floor(F.p[0] / cs), cj = Math.floor(F.p[1] / cs), ck = Math.floor(F.p[2] / cs);
+      let best = Infinity, cc = null, cr = 0;
+      for (let di = -1; di <= 1; di++) for (let dj = -1; dj <= 1; dj++) for (let dk = -1; dk <= 1; dk++) {
+        const I = ci + di, Jj = cj + dj, K = ck + dk, q = [(I + cellHash(I, Jj, K, 1)) * cs, (Jj + cellHash(I, Jj, K, 2)) * cs, (K + cellHash(I, Jj, K, 3)) * cs];
+        const d2 = (q[0] - F.p[0]) ** 2 + (q[1] - F.p[1]) ** 2 + (q[2] - F.p[2]) ** 2;
+        if (d2 < best) { best = d2; cc = q; cr = cellHash(I, Jj, K, 4); }
+      }
+      // (the pull along the skin, at most a lock's width; scaled by the hair's length, so short hair hardly clumps)
+      let o = [cc[0] - F.p[0], cc[1] - F.p[1], cc[2] - F.p[2]]; const on = o[0] * n[0] + o[1] * n[1] + o[2] * n[2];
+      o = [o[0] - n[0] * on, o[1] - n[1] * on, o[2] - n[2] * on];
+      const pull = clump.pull * Math.min(1, L / 0.02);
+      clumpV.set([o[0] * pull, o[1] * pull, o[2] * pull, cr], k * 4);
+      const sh = 1 + (cr - 0.5) * 2 * clump.shade;
+      for (let q = 0; q < 3; q++) { colorRoot[k * 4 + q] *= sh; colorTip[k * 4 + q] *= sh; }
+    }
     k++;
   }
   const hair = k;
@@ -70,5 +91,5 @@ export function furRoots(pieces, { count = 100000, seed = 1, groom = null, color
     for (let q = 0; q < 4; q++) { skinIndex[k * 4 + q] = e.bones?.[q] ?? 0; skinWeight[k * 4 + q] = e.weights?.[q] ?? (q === 0 ? 1 : 0); }
     k++;
   }
-  return { count: k, hair, root, normal, dir, shape, colorRoot, colorTip, skinIndex, skinWeight, breath };
+  return { count: k, hair, root, normal, dir, shape, colorRoot, colorTip, skinIndex, skinWeight, breath, clump: clumpV };
 }

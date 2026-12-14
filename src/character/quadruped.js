@@ -251,7 +251,7 @@ export function createQuadruped(rig, spec) {
     for (const k of LEGS) {
       const ph = g.offsets[k], duty = g.duty(v), steps = [];
       // the first stance: where the foot is now; it lifts when its phase leaves the stance (at once if it is in its swing)
-      const x0 = ((0 - ph) % 1 + 1) % 1, cUp0 = x0 < duty ? duty - x0 : 0.001;
+      const x0 = ((0 - ph) % 1 + 1) % 1, cUp0 = x0 < duty ? Math.min(duty - x0, g.firstLift ?? 0.35) : 0.001;
       steps.push({ cDown: -1e9, cUp: cUp0, at: startFeet[k] });
       for (let m = Math.ceil(cUp0 - ph + 1e-9); m < 400; m++) {
         const cDown = m + ph;
@@ -274,7 +274,9 @@ export function createQuadruped(rig, spec) {
     // the time when every foot is down at its end place
     let tEnd = tMove;
     for (const k of LEGS) { const st = legs[k].steps; tEnd = Math.max(tEnd, tOfC(st[st.length - 1].cDown) + 0.05); }
-    return { kind: 'move', gait: gaitName, path, t0, t1: t0 + tEnd, tMove, sAt, cAt, tOfC, legs, bodyAt, speed: v, total, endFeet };
+    // (where the feet really end: the last place each was set down)
+    const finalFeet = Object.fromEntries(LEGS.map(k => [k, legs[k].steps[legs[k].steps.length - 1].at]));
+    return { kind: 'move', gait: gaitName, path, t0, t1: t0 + tEnd, tMove, sAt, cAt, tOfC, legs, bodyAt, speed: v, total, endFeet: finalFeet };
   }
   // a leg's foot during a move at cycle value c: planted (and where) or swinging (from, to, how far)
   function footInMove(M, k, c) {
@@ -515,7 +517,7 @@ export function createQuadruped(rig, spec) {
     const roll = g.roll * going * Math.sin(c * 2 * Math.PI);
     const turn = wrap(sg.path.headingAt(s + 0.15) - sg.path.headingAt(Math.max(0, s - 0.15)));
     const post = { ...P.stand, height: P.stand.height + bob - (g.crouch ?? 0) * going, pitch: P.stand.pitch.map((x, i) => x + (g.pitch ?? 0) * going), neck: P.stand.neck.map((x, i) => x + (g.neck ?? 0) * going) };
-    return { posture: post, postName: 'stand', place: b.place, yaw: b.yaw, feet, seg: sg, moving: going, vel, bend: clamp(turn * 0.8, -0.35, 0.35), roll, cycle: c };
+    return { posture: post, postName: 'stand', place: b.place, yaw: b.yaw, feet, seg: sg, moving: going, vel, bend: clamp(turn * 0.8, -0.28, 0.28) * going, roll, cycle: c };
   }
 
   // ---- the whole pose: the body, then the life in it (the head where it looks, the face, the ears, the tail, the breath)
@@ -630,7 +632,7 @@ export function createQuadruped(rig, spec) {
     if (isFore(k)) {
       // the shoulder blade swings with the leg (forward as the foot goes ahead of it)
       const sp = childPos(ch0, pos[parent], rot[parent]);
-      const reachF = dot(sub(foot, sp), fwd), swing = clamp(reachF * 0.9, -0.35, 0.35) + (mode.scap ?? 0);
+      const reachF = dot(sub(foot, sp), fwd), swing = clamp((reachF - (L.rest[2] - 0.08 * len[ch0] / 0.17)) * (spec.scapSwing ?? 1.5), -0.5, 0.5) + (mode.scap ?? 0);
       const qs = qmul(qaxis(left, -swing), rot[parent]);
       const sr = qmul(qs, B[ch0].restLocalRot);
       rot[ch0] = qnorm(sr); pos[ch0] = sp;
@@ -648,8 +650,14 @@ export function createQuadruped(rig, spec) {
     pos[iA] = top; rot[iA] = frameXY(left, sub(knee, top));
     pos[iB] = knee; rot[iB] = frameXY(left, sub(lowerEnd, knee));
     pos[iC] = lowerEnd; rot[iC] = frameXY(left, sub(footEnd, lowerEnd));
+    // toe-off: a planted paw the leg cannot quite reach (the end of a stride) rolls onto its toes, which stay where they were
+    let toeTip = add(footEnd, scale(toe, len[iD]));
+    if (f.planted && !f.lift && dist(footEnd, foot) > 0.002) {
+      const toeAt = add(foot, scale(toe, len[iD])), d = sub(toeAt, footEnd);
+      if (length(d) > 1e-6) { toe = normalize(d); toeTip = add(footEnd, scale(toe, len[iD])); }
+    }
     pos[iD] = footEnd; rot[iD] = frameXY(left, toe);
-    out.push({ leg: k, point: footEnd, target: foot, planted: !!f.planted && !f.lift, sliding: !!f.sliding, ground: ground(footEnd[0], footEnd[2]) });
+    out.push({ leg: k, point: footEnd, toe: toeTip, target: foot, planted: !!f.planted && !f.lift, sliding: !!f.sliding, ground: ground(footEnd[0], footEnd[2]), toeGround: ground(toeTip[0], toeTip[2]) });
   }
   // the tail: from the croup, by the posture (down when it stands, along the ground when it sits or lies), swinging by
   // mood (a sweep along the ground sitting), thumping once asleep now and then

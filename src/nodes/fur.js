@@ -21,7 +21,9 @@
 //       ends); extra: strands placed by hand (whiskers, a tuft): [{ p, n, d, length, lift, width, root, tip, bones,
 //       weights, kind (1 whisker: straight, stiff) }]
 //     jitter: how far a strand's direction wanders sideways (default 0.32); vary: its length's spread (0.22 either way);
-//     guard: { share, factor } longer guard hairs among the rest; width: { min, max, perLength } at the root (metres)
+//     guard: { share, factor } longer guard hairs among the rest; width: { min, max, perLength } at the root (metres);
+//     clump: { size (m), pull (0..1), shade } hairs gathered into locks: each tip drawn toward its lock's centre, each lock
+//     a shade lighter or darker (what makes a coat read as hair rather than a blur)
 //     data: { count, root, normal, dir, shape, colorRoot, colorTip, skinIndex, skinWeight, breath } (four floats per strand
 //       each but breath: root xyz + a random 0..1; the skin's normal; the way the hair lies (unit, along the skin) + its lift
 //       off the skin (radians); length (m), width at the root (m), curl (-0.3..0.3), kind (0 hair, 1 whisker); colours
@@ -34,7 +36,8 @@
 //     its weight. The first n strands are an even sample of all of them: setCount(n) is the level of detail (the strands
 //     are widened as they thin out, so the coat keeps its cover).
 //     U: { origin (vec3), breath (m: how far the skin rises with the breath, times each strand's share), pixel (m per
-//       pixel at a metre away: 2 tan(fov/2) / height in pixels), widen (>= 1), wind (vec3, m/s), time }
+//       pixel at a metre away: 2 tan(fov/2) / height in pixels), widen (>= 1), wind (vec3, m/s), time, clump (0..1: how
+//       far the tips gather into their locks) }
 //   furBaseMaterial({ occlusion }) -> a material for the skinned body under the fur: the coat's colour from the vertex
 //     colours, lit as hair lying along the geometry's tangent (the grooming, which skinning turns with the body), deep in
 //     the coat (occlusion: 0..1, default 0.45)
@@ -95,7 +98,7 @@ export class HairNodeMaterial extends THREE.MeshStandardNodeMaterial {
 // the skinned body under the fur: the coat's colour, lit as hair along the grooming (the geometry's tangent)
 export function furBaseMaterial({ occlusion = 0.45 } = {}) {
   const m = new HairNodeMaterial({ roughness: 1, metalness: 0 });
-  m.colorNode = vec4(vertexColor().rgb.mul(0.8), 1);
+  m.colorNode = vec4(vertexColor().rgb.mul(0.6), 1);
   m.hairTangent = normalize(tangentView);
   m.hairDepth = float(occlusion);
   return m;
@@ -112,19 +115,19 @@ export function furStrands({ data, skeleton, segments = 4, maxCount = data.count
   g.setAttribute('position', new THREE.BufferAttribute(pos, 3));
   g.setAttribute('normal', new THREE.BufferAttribute(new Float32Array(VPS * 3).fill(0).map((_, i) => (i % 3 === 1 ? 1 : 0)), 3));
   g.setIndex(idx);
-  // the strands' data in one interleaved buffer (eight vec4s each: a pipeline takes only a few vertex buffers)
-  const F = 32, buf = new Float32Array(n * F);
+  // the strands' data in one interleaved buffer (nine vec4s each: a pipeline takes only a few vertex buffers)
+  const F = 36, buf = new Float32Array(n * F);
   for (let i = 0; i < n; i++) {
     const o = i * F, put = (src, k, size = 4) => { for (let j = 0; j < size; j++) buf[o + k * 4 + j] = src[i * size + j]; };
     put(data.root, 0); put(data.normal, 1); buf[o + 7] = data.breath[i]; put(data.dir, 2); put(data.shape, 3);
-    put(data.colorRoot, 4); put(data.colorTip, 5); put(data.skinIndex, 6); put(data.skinWeight, 7);
+    put(data.colorRoot, 4); put(data.colorTip, 5); put(data.skinIndex, 6); put(data.skinWeight, 7); if (data.clump) put(data.clump, 8);
   }
   const ib = new THREE.InstancedInterleavedBuffer(buf, F);
-  ['fRoot', 'fNormal', 'fDir', 'fShape', 'fColRoot', 'fColTip', 'fSkinIndex', 'fSkinWeight'].forEach((name, k) => g.setAttribute(name, new THREE.InterleavedBufferAttribute(ib, 4, k * 4)));
+  ['fRoot', 'fNormal', 'fDir', 'fShape', 'fColRoot', 'fColTip', 'fSkinIndex', 'fSkinWeight', 'fClump'].forEach((name, k) => g.setAttribute(name, new THREE.InterleavedBufferAttribute(ib, 4, k * 4)));
   g.instanceCount = n;
   g.boundingSphere = new THREE.Sphere(new THREE.Vector3(), 1e4);
 
-  const U = { origin: uniform(new THREE.Vector3()), breath: uniform(0), pixel: uniform(0.0012), widen: uniform(1), wind: uniform(new THREE.Vector3()), time: uniform(0) };
+  const U = { origin: uniform(new THREE.Vector3()), breath: uniform(0), pixel: uniform(0.0012), widen: uniform(1), wind: uniform(new THREE.Vector3()), time: uniform(0), clump: uniform(1) };
   const bones = referenceBuffer('skeleton.boneMatrices', 'mat4', skeleton.bones.length);
   const m = new HairNodeMaterial({ roughness: 1, metalness: 0, transparent: true, depthWrite: false, side: THREE.DoubleSide });
   const aT = attribute('position', 'vec3'), side = aT.x, s = aT.y;
@@ -140,7 +143,7 @@ export function furStrands({ data, skeleton, segments = 4, maxCount = data.count
   const ang0 = lift, ang1 = lift.mul(float(1).sub(bend));
   // the point and the tangent at s along a quadratic Bezier from the root, its handle half way out at the leaving angle
   const h = d0.mul(cos(ang0)).add(n0.mul(sin(ang0))).mul(L.mul(0.5));
-  const e = d0.mul(cos(ang1)).add(n0.mul(sin(ang1))).mul(L).add(b0.mul(curl.mul(L).mul(0.35)));
+  const e = d0.mul(cos(ang1)).add(n0.mul(sin(ang1))).mul(L).add(b0.mul(curl.mul(L).mul(0.35))).add(attribute('fClump', 'vec4').xyz.mul(U.clump));
   const restAt = sv => h.mul(sv.mul(float(1).sub(sv)).mul(2)).add(e.mul(sv.mul(sv)));
   const restTan = sv => h.mul(float(1).sub(sv).mul(2)).add(e.sub(h).mul(sv.mul(2)));
   const p0 = root.xyz.add(n0.mul(br.mul(U.breath)));

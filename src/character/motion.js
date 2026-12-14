@@ -647,7 +647,8 @@ export function createPerformer(rig, { actor = 'actor', actions, ground = () => 
   // a radian a frame, easing back to none once the limb is clear; the turn is measured from where the elbow or knee
   // actually was a frame ago (in the trunk's frame), so a solve whose own elbow jumps does not take the arm with it)
   const swivel = {};
-  const headIds = CAPS ? ['head', 'neck'].map(n => CAPS.index.get(n)).filter(i => i != null) : [];
+  // (the head with what it wears: a hat's brim, a cap's bill, the hair)
+  const headIds = CAPS ? CAPS.caps.map((c, i) => (c.name === 'head' || c.name === 'neck' || c.group === 'worn' || c.group === 'hair' ? i : -1)).filter(i => i >= 0) : [];
   let headK = 1;
   const poleOf = (world, root, mid, end) => { const ax = normalize(sub(world.pos[end], world.pos[root])), el = sub(world.pos[mid], world.pos[root]); return normalize(sub(el, scale(ax, dot(el, ax)))); };
   function clearLimbs(pose, world, targets, s, tNow) {

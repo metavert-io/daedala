@@ -6,7 +6,9 @@
 // order, so a scene can prove its machine works. Plain JavaScript with no three.js: the machine op runs it in Node (with
 // the GPU couplings: liquid, sand and cloth) and a page can run one live (pass it the loaded Rapier module).
 //
-// createMachine(R, spec, { rate }) -> machine. spec (all optional but bodies):
+// createMachine(R, spec, { rate, work: { contacts, pieces } }) -> machine (work: counters, { add(n) }, that the contacts'
+// colliders tried and the broken pieces' pairs and corners are counted on as the run goes: machine-limits.js). spec (all
+// optional but bodies):
 //   gravity (9.81), rate (steps per second, 600), materials: { name: { friction, restitution, rolling, density } } (added to
 //   MACHINE_MATERIALS), bodies: [{ name, kind: 'dynamic' | 'fixed' | 'kinematic', at: [x, y, z], rotate: [x, y, z] degrees
 //   (applied x, then y, then z, about the world's axes) or quat: [x, y, z, w], material, density, mass (kg: overrides
@@ -166,6 +168,11 @@ export function createMachine(R, spec, opts = {}) {
     fail(`A shape has none of box, roundBox, sphere, cylinder, capsule, cone, hull or mesh: ${JSON.stringify(Object.keys(s))}.`);
   };
   const pointsOf = flat => { const o = []; for (let i = 0; i < flat.length; i += 3) o.push([flat[i], flat[i + 1], flat[i + 2]]); return o; };
+  // a collider's owner: its body, its shape, its reaches, and its shape's own distance function (shape-sdf.js), made the
+  // first time a contact or the audit asks for it (a run that never asks makes none: a hull's planes are a quickhull)
+  const ownerOf = (body, shape, sh, extra) => { let f; return { body, shape, r: shapeRadius(sh), rs: shapeRadius({ ...sh, at: undefined }), ...extra, get sdf() { return f === undefined ? (f = shapeSdf(sh)) : f; } }; };
+  // (the work contacts and broken pieces do as the run goes, each counted: opts.work = { contacts, pieces }, each { add(n) })
+  const workContacts = opts.work?.contacts ?? null, workPieces = opts.work?.pieces ?? null;
   // a shape's reach from its body's origin (a bound, for culling)
   const shapeRadius = s => {
     const at = vlen(s.at ?? [0, 0, 0]);
@@ -208,7 +215,7 @@ export function createMachine(R, spec, opts = {}) {
     if (!(b.shapes?.length)) fail(`Body '${b.name}' has no shapes.`);
     const entry = { name: b.name, index: bodies.length, kind, spec: b, rb, p0, q0, cols: [], pieces: null, mat: b.material ?? 'oak' };
     // (a shape's mass, kg, sets its density from its volume: a vessel's walls drawn thin but made thick for the water)
-    b.shapes.forEach((s, i) => { const c = makeCollider(b, s, rb); if (s.mass > 0 && c.volume() > 0) c.setDensity(s.mass / c.volume()); entry.cols.push(c); colOwner.set(c.handle, { body: entry, shape: i, r: shapeRadius(s), rs: shapeRadius({ ...s, at: undefined }), sdf: shapeSdf(s) }); });
+    b.shapes.forEach((s, i) => { const c = makeCollider(b, s, rb); if (s.mass > 0 && c.volume() > 0) c.setDensity(s.mass / c.volume()); entry.cols.push(c); colOwner.set(c.handle, ownerOf(entry, i, s)); });
     // (a drawn piece's mass shared among the colliders made from it, by volume: shapes with the same massGroup, and the
     // body's massGroups: { group: kg })
     if (b.massGroups) for (const [gname, kg] of Object.entries(b.massGroups)) {
@@ -252,6 +259,7 @@ export function createMachine(R, spec, opts = {}) {
     // (every collider whose reach meets the box: a plain loop, which works before the first step too, when Rapier's own
     // broad phase has not been built)
     const out = [];
+    workContacts?.add(colOwner.size);
     for (const [handle, own] of colOwner) {
       if (exclude && exclude.has(own.body.name)) continue;
       const col = world.getCollider(handle); if (!col || col.isSensor()) continue;
@@ -263,6 +271,7 @@ export function createMachine(R, spec, opts = {}) {
   };
   const probe = (p, radius, cands) => {
     const out = [];
+    workContacts?.add(cands.length);
     for (const k of cands) {
       if (Math.hypot(p[0] - k.c[0], p[1] - k.c[1], p[2] - k.c[2]) > k.r + radius) continue;
       // (measured by the shape's own distance function, in its frame (shape-sdf.js): Rapier's point projection goes wrong for
@@ -721,7 +730,7 @@ export function createMachine(R, spec, opts = {}) {
           pc.cols = pc.idx.map((si, j) => {
             const sh = e.spec.shapes[si], c = makeCollider(e.spec, sh, nb);
             colOwner.delete(pc.cols[j].handle); world.removeCollider(pc.cols[j], true);
-            colOwner.set(c.handle, { body: e, shape: si, r: shapeRadius(sh), rs: shapeRadius({ ...sh, at: undefined }), piece: pc, sdf: shapeSdf(sh) });
+            colOwner.set(c.handle, ownerOf(e, si, sh, { piece: pc }));
             return c;
           });
           pc.col = pc.cols[0]; pc.rb = nb; pc.free = true;
@@ -734,7 +743,7 @@ export function createMachine(R, spec, opts = {}) {
         const nb = world.createRigidBody(R.RigidBodyDesc.dynamic().setTranslation(...t).setRotation(RQ(q)).setLinvel(...v).setAngvel(RV(om)).setCcdEnabled(true));
         const c = makeCollider(e.spec, { ...sh, at: [0, 0, 0], rotate: undefined, quat: undefined }, nb, [0, 0, 0]);
         colOwner.delete(pc.col.handle); world.removeCollider(pc.col, true);
-        pc.col = c; pc.rb = nb; pc.free = true; colOwner.set(c.handle, { body: e, shape: e.pieces.indexOf(pc), r: shapeRadius(sh), rs: shapeRadius(sh), piece: pc, sdf: shapeSdf(sh) });
+        pc.col = c; pc.rb = nb; pc.free = true; colOwner.set(c.handle, ownerOf(e, e.pieces.indexOf(pc), sh, { rs: shapeRadius(sh), piece: pc }));
         log('break', { body: e.name, piece: pc.name, F: +F.toPrecision(4) });
       }
     }
@@ -758,6 +767,7 @@ export function createMachine(R, spec, opts = {}) {
   // the deepest point of `pts` (world) inside a part: { depth, n (the part's outward normal there, world) }
   const deepest = (pts, part, best) => {
     if (!part.sdf) return best;
+    workPieces?.add(pts.length);
     const lo = part.lo, hi = part.hi;
     for (const p of pts) {
       // (only points within the part's bounds can be inside it)
@@ -779,8 +789,10 @@ export function createMachine(R, spec, opts = {}) {
   };
   function pieceUnits() {
     const units = [];
+    workPieces?.add(bodies.length);
     for (const e of bodies) {
       if (!e.pieces || !e.pieces.some(pc => pc.free)) continue;
+      workPieces?.add(e.pieces.length);
       const byRb = new Map();
       for (const pc of e.pieces) { const rb = pc.free ? pc.rb : e.rb; let u = byRb.get(rb.handle); if (!u) byRb.set(rb.handle, u = { rb, e, parts: [] }); for (const c of pc.cols ?? [pc.col]) u.parts.push(partOf(c)); }
       for (const u of byRb.values()) { u.lo = [0, 1, 2].map(k => Math.min(...u.parts.map(p => p.lo[k]))); u.hi = [0, 1, 2].map(k => Math.max(...u.parts.map(p => p.hi[k]))); units.push(u); }
@@ -792,6 +804,7 @@ export function createMachine(R, spec, opts = {}) {
     const tol = 2e-4; let moved = false;
     for (let i = 0; i < units.length; i++) {
       const A = units[i];
+      workPieces?.add(units.length - i);
       // against the other bodies' pieces
       for (let j = i + 1; j < units.length; j++) {
         const B = units[j]; if (!meets(A, B, tol) || (A.rb.isSleeping() && B.rb.isSleeping())) continue;
@@ -806,7 +819,9 @@ export function createMachine(R, spec, opts = {}) {
       // against everything else near it (Rapier's broad phase: not its own body, nothing it is joined to)
       if (A.rb.isSleeping()) continue;
       const c0 = [0, 1, 2].map(k => (A.lo[k] + A.hi[k]) / 2), h0 = [0, 1, 2].map(k => (A.hi[k] - A.lo[k]) / 2 + tol), others = [], hits = [];
-      world.collidersWithAabbIntersectingAabb(RV(c0), RV(h0), col => { const own = colOwner.get(col.handle); if (own && own.body !== A.e && !own.body.pieces && own.sdf && !col.isSensor() && !joinedPairs.has(pairKey(A.e.name, own.body.name))) others.push({ col, own }); return true; });
+      let found = 0;
+      world.collidersWithAabbIntersectingAabb(RV(c0), RV(h0), col => { found++; const own = colOwner.get(col.handle); if (own && own.body !== A.e && !own.body.pieces && own.sdf && !col.isSensor() && !joinedPairs.has(pairKey(A.e.name, own.body.name))) others.push({ col, own }); return true; });
+      workPieces?.add(found);   // (counted once Rapier's query is done: never thrown from inside it)
       for (const { col, own } of others) {
         const other = own.body, sh = other.spec.shapes?.[own.shape], t = V(col.translation()), q = Q(col.rotation()), qi = qinv(q), r = own.rs ?? own.r;
         const part = { t, q, qi, sdf: own.sdf, lo: vsub(t, [r, r, r]), hi: vadd(t, [r, r, r]) };

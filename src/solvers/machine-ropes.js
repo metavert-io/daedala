@@ -9,7 +9,16 @@
 //   chains: [{ rope, n, P (Float64Array xyz) }], step(dt) (after the machine's frame), points(rope) -> Float32Array }
 // The chain's length: the machine's rope length less what its drums have wound, plus what wrapping the pulleys' wheels
 // takes beyond the straight lines through their points (measured as the chain first settles taut).
+// ropeBeads(M, { spacing }) -> each rope's bead count (3 to ROPE_BEADS), as createRopeChains makes them: what a caller
+// counts before anything is made (its recorded frames, its work). ROPE_SETTLE: the substeps a chain settles taut in first.
 const sub = (a, b) => [a[0] - b[0], a[1] - b[1], a[2] - b[2]], len = a => Math.hypot(a[0], a[1], a[2]);
+export const ROPE_BEADS = 400, ROPE_SETTLE = 120;
+const wound = r => { let w = 0; for (const e of r.ends) if (e.kind === 'drum') w += e.wrap * e.radius * e.turn.angle; return w; };
+const pathLength = pts => { let s = 0; for (let i = 1; i < pts.length; i++) s += len(sub(pts[i], pts[i - 1])); return s; };
+const pathOf = (M, r) => [M.endPoint(r.ends[0]), ...r.over, M.endPoint(r.ends[1])];
+const chainLength = (M, r) => Math.max(r.L0 - wound(r), pathLength(pathOf(M, r)));
+const beadsOf = (L, spacing) => Math.max(3, Math.min(ROPE_BEADS, Math.ceil(L / spacing) + 1));
+export const ropeBeads = (M, o = {}) => M.ropes.map(r => beadsOf(chainLength(M, r), o.spacing ?? 0.006));
 
 export function createRopeChains(M, o = {}) {
   const spacing = o.spacing ?? 0.006, substeps = o.substeps ?? 8, iters = o.iterations ?? 12, g = o.gravity ?? 9.81, damp = o.damping ?? 2, mu = o.friction ?? 0.3;
@@ -17,15 +26,13 @@ export function createRopeChains(M, o = {}) {
   for (const r of M.ropes) {
     const radius = r.spec.look?.radius ?? r.spec.radius ?? o.radius ?? 0.0012;
     // the path at the start: end, over points, end; beads evenly along it
-    const path = [M.endPoint(r.ends[0]), ...r.over, M.endPoint(r.ends[1])];
-    const L = Math.max(r.L0 - wound(r), pathLength(path)), n = Math.max(3, Math.min(400, Math.ceil(L / spacing) + 1));
+    const path = pathOf(M, r);
+    const L = chainLength(M, r), n = beadsOf(L, spacing);
     const P = new Float64Array(n * 3);
     for (let i = 0; i < n; i++) P.set(along(path, L * i / (n - 1)), i * 3);
     const exclude = new Set(r.ends.filter(e => e.body).map(e => e.body.name));
     chains.push({ rope: r, name: r.name, n, P, prev: Float64Array.from(P), radius, exclude, extra: 0, rest: L / (n - 1), cut: -1, loads: new Map() });
   }
-  function wound(r) { let w = 0; for (const e of r.ends) if (e.kind === 'drum') w += e.wrap * e.radius * e.turn.angle; return w; }
-  function pathLength(pts) { let s = 0; for (let i = 1; i < pts.length; i++) s += len(sub(pts[i], pts[i - 1])); return s; }
   function along(pts, d) { for (let i = 1; i < pts.length; i++) { const l = len(sub(pts[i], pts[i - 1])); if (d <= l || i === pts.length - 1) { const t = l > 0 ? Math.min(1, d / l) : 0; return [0, 1, 2].map(c => pts[i - 1][c] + (pts[i][c] - pts[i - 1][c]) * t); } d -= l; } return pts.at(-1).slice(); }
   // where an end holds the chain now: a body's point, a fixed point, or where the rope leaves a drum (the tangent from the
   // drum's circle toward the next bead, on the side the rope winds)
@@ -71,7 +78,7 @@ export function createRopeChains(M, o = {}) {
   function settle(c) {
     if (o.contacts === false) return;
     c.cands = nearOf(c);
-    for (let k = 0; k < 120; k++) solve(c, 1 / 600, true);
+    for (let k = 0; k < ROPE_SETTLE; k++) solve(c, 1 / 600, true);
     let s = 0; for (let i = 1; i < c.n; i++) s += Math.hypot(c.P[i * 3] - c.P[i * 3 - 3], c.P[i * 3 + 1] - c.P[i * 3 - 2], c.P[i * 3 + 2] - c.P[i * 3 - 1]);
     const ideal = M.ropeLength(c.rope) - wound(c.rope);
     c.extra = Math.max(0, s - ideal);

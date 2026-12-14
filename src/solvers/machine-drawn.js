@@ -26,11 +26,18 @@
 // angles is exactly the drawn solid there); an extrusion as its hull; a mesh as a hull, a set of hulls (split by planes until
 // each is nearly convex), or, fixed, a triangle mesh. Every collider is in the body's frame, as the machine takes shapes.
 //
+// Bounded: checkPiece(piece) says what in a piece is past MACHINE_LIMITS (its segments, rings, radial and the like, a
+// lathe's profile, a tube's points, an extrusion's outline and holes, a mesh's size, decompose.maxHulls), and the machine op
+// refuses such a piece when the graph is built; drawnColliders checks it too, and takes `most`, the colliders it may make,
+// stopping (over_limit) past it. A lathe's pieces and a mesh's decomposition count their work (loopGuard).
+//
 // Plain functions; the module imports three.js for the geometry, so pages and the machine op (Node) share it.
 import * as THREE from 'three/webgpu';
 import { RoundedBoxGeometry } from 'three/addons/geometries/RoundedBoxGeometry.js';
 import { convexHullFaces, hullPlanes, hullDistance } from './hull.js';
-export { convexHullFaces };
+import { MACHINE_LIMITS, checkPiece } from './machine-limits.js';
+import { loopGuard, overLimit } from '../geo/limits.js';
+export { convexHullFaces, checkPiece };
 
 const DEG = Math.PI / 180;
 const qmul = (a, b) => [a[3] * b[0] + a[0] * b[3] + a[1] * b[2] - a[2] * b[1], a[3] * b[1] - a[0] * b[2] + a[1] * b[3] + a[2] * b[0], a[3] * b[2] + a[0] * b[1] - a[1] * b[0] + a[2] * b[3], a[3] * b[3] - a[0] * b[0] - a[1] * b[1] - a[2] * b[2]];
@@ -43,6 +50,7 @@ export const eulerQuat = ([x = 0, y = 0, z = 0]) => qmul(qaxis([0, 0, 1], z * DE
 export const pieceQuat = p => (p.quat ? qnorm(p.quat) : p.rotate ? eulerQuat(p.rotate) : [0, 0, 0, 1]);
 export const PIECE_KINDS = ['box', 'roundBox', 'sphere', 'cylinder', 'capsule', 'cone', 'torus', 'tube', 'lathe', 'extrude', 'mesh'];
 export const pieceKind = p => PIECE_KINDS.find(k => p[k] !== undefined) ?? null;
+
 
 // ---------------------------------------------------------------- the drawing
 // the piece's geometry in its own frame (its at and rotation are the mesh's position and quaternion)
@@ -113,7 +121,9 @@ const hullOf = pts => { const seen = new Set(), flat = []; for (const v of pts) 
 // The colliders a piece makes, in the body's frame: [{ box | roundBox | sphere | cylinder | capsule | cone | hull | mesh,
 // at, quat, material, density, friction, restitution }] (none when collide is false). kind: the body's ('fixed' allows a
 // triangle mesh).
-export function drawnColliders(p, kind = 'dynamic') {
+// most: the colliders it may make (MACHINE_LIMITS.colliders); past it, over_limit.
+export function drawnColliders(p, kind = 'dynamic', { most = MACHINE_LIMITS.colliders } = {}) {
+  const bad = checkPiece(p); if (bad) throw new Error(bad);
   if (p.collide === false) return [];
   const k = pieceKind(p), mode = p.collide === true || p.collide === undefined ? 'auto' : p.collide, local = [];
   const solid = () => local.push(hullOf(drawnPoints(p)));
@@ -141,16 +151,17 @@ export function drawnColliders(p, kind = 'dynamic') {
       for (let i = 1; i <= t.n; i++) { const cur = t.curve.getPointAt(i / t.n).toArray(); local.push(segCapsule(prev, cur, r)); prev = cur; }
       break;
     }
-    case 'lathe': local.push(...latheColliders(p, mode)); break;
+    case 'lathe': local.push(...latheColliders(p, mode, most)); break;
     case 'extrude': solid(); break;
     case 'mesh': {
       if (mode === 'trimesh' || (mode === 'auto' && kind === 'fixed')) local.push({ mesh: { vertices: Array.from(p.mesh.vertices), indices: Array.from(p.mesh.indices) } });
-      else if (mode === 'decompose') for (const h of decomposeMesh(p.mesh.vertices, p.mesh.indices, p.decompose ?? {})) local.push(hullOf(h));
+      else if (mode === 'decompose') for (const h of decomposeMesh(p.mesh.vertices, p.mesh.indices, { ...(p.decompose ?? {}), maxHulls: Math.min(p.decompose?.maxHulls ?? 8, most) })) local.push(hullOf(h));
       else solid();
       break;
     }
     default: throw new Error(`A drawn piece has none of ${PIECE_KINDS.join(', ')}`);
   }
+  if (local.length > most) overLimit(`a drawn piece makes ${local.length} colliders, past the ${most} the machine has room for (MACHINE_LIMITS.colliders)`, 'Fewer segments (colliderSegments), a simpler profile, or collide: false on decoration.');
   // into the body's frame: the piece's place and turn, then its own
   const at = p.at ?? [0, 0, 0], q = pieceQuat(p);
   const extra = {}; for (const key of ['material', 'density', 'friction', 'restitution']) if (p[key] !== undefined) extra[key] = p[key];
@@ -179,16 +190,18 @@ function openTube(hh, rTop, rBot, t, n) {
 // and a piece whose box stands more than `fit` (2 mm) out of it is cut in two (across its longer side) until it fits.
 // Boxes, not hulls: Rapier's ball-against-polyhedron contact lets balls through small flat hulls (a cup's floor a few
 // millimetres thick), while a ball against a box is exact.
-function latheColliders(p, mode) {
+// (bounded: at most `most` boxes, and the points made into sector hulls counted, at most 2^24 for one lathe)
+function latheColliders(p, mode, most = MACHINE_LIMITS.colliders) {
   const seg = p.segments ?? 32, nc = p.colliderSegments ?? Math.min(seg, 16), phi0 = p.lathe.phiStart ?? 0, phiL = p.lathe.phiLength ?? Math.PI * 2;
   const poly = cleanPolygon(p.lathe.profile.map(([r, y]) => [Math.max(0, r), y])), fit = p.fit ?? 0.002;
   const at = (v, a) => [v[0] * Math.sin(a), v[1], v[0] * Math.cos(a)];
   const angles = Array.from({ length: nc + 1 }, (_, i) => phi0 + phiL * i / nc);
   if (mode === 'hull') { const pts = []; for (const v of poly) for (const a of angles) pts.push(at(v, a)); return [hullOf(pts)]; }
-  const out = [];
+  const out = [], spent = loopGuard("a lathe's colliders (points made into sector hulls)", 1 << 24);
   const sectorBoxes = (pc, depth) => {
     const boxes = [];
     for (let i = 0; i < nc; i++) {
+      for (let k = 0; k < 2 * pc.length; k++) spent();
       const pts = []; for (const v of pc) for (const a of [angles[i], angles[i + 1]]) pts.push(at(v, a));
       const b = boxOfPoints(pts), planes = hullPlanes(pts);
       if (planes && depth < 4) {
@@ -203,7 +216,7 @@ function latheColliders(p, mode) {
   };
   const place = (pc, depth = 0) => {
     const boxes = sectorBoxes(pc, depth);
-    if (boxes) { out.push(...boxes); return; }
+    if (boxes) { if (out.length + boxes.length > most) overLimit(`a lathe makes more than ${most} colliders, past what the machine has room for (MACHINE_LIMITS.colliders)`, 'Fewer colliderSegments, a simpler profile, or a larger fit.'); out.push(...boxes); return; }
     // cut across the longer side: r or y
     const rs = pc.map(v => v[0]), ys = pc.map(v => v[1]), wr = Math.max(...rs) - Math.min(...rs), wy = Math.max(...ys) - Math.min(...ys);
     const ax = wr >= wy ? 0 : 1, mid = ax === 0 ? (Math.max(...rs) + Math.min(...rs)) / 2 : (Math.max(...ys) + Math.min(...ys)) / 2;
@@ -243,11 +256,12 @@ export function convexPieces2(P) {
   P = cleanPolygon(P);
   if (P.length < 3) return [];
   if (convex2(P)) return [P];
-  const idx = P.map((_, i) => i), tris = [];
+  const idx = P.map((_, i) => i), tris = [], step = loopGuard('convex pieces of an outline', 1 << 28);
   let guard = 0;
   while (idx.length > 3 && guard++ < 10000) {
     let cut = false;
     for (let k = 0; k < idx.length; k++) {
+      step();
       const i0 = idx[(k + idx.length - 1) % idx.length], i1 = idx[k], i2 = idx[(k + 1) % idx.length];
       if (cross2(P[i0], P[i1], P[i2]) <= 1e-15) continue;
       if (idx.some(j => j !== i0 && j !== i1 && j !== i2 && inTri(P[j], P[i0], P[i1], P[i2]))) continue;
@@ -262,6 +276,7 @@ export function convexPieces2(P) {
     again = false;
     for (let a = 0; a < polys.length && !again; a++) for (let b = a + 1; b < polys.length && !again; b++) {
       const A = polys[a], B = polys[b];
+      step();
       for (let i = 0; i < A.length && !again; i++) {
         const u = A[i], v = A[(i + 1) % A.length], j = B.indexOf(v);
         if (j < 0 || B[(j + 1) % B.length] !== u) continue;
@@ -282,8 +297,13 @@ export function convexPieces2(P) {
 // hull volume) until a piece's volume is within `tolerance` of its hull's, or `maxHulls` is reached. Volumes of a closed
 // mesh's pieces by the divergence theorem from a point on the cutting plane (the cap's share is then nothing). Returns lists
 // of points, one per hull.
+// (bounded: at most MACHINE_LIMITS.maxHulls hulls, a mesh of at most MACHINE_LIMITS.meshTriangles triangles and
+// MACHINE_LIMITS.hullPoints points, and the triangles its cuts clip counted, at most 2^26)
 export function decomposeMesh(vertices, indices, o = {}) {
-  const tol = o.tolerance ?? 0.12, maxHulls = o.maxHulls ?? 8;
+  const tol = o.tolerance ?? 0.12, maxHulls = Math.min(o.maxHulls ?? 8, MACHINE_LIMITS.maxHulls);
+  if (indices.length / 3 > MACHINE_LIMITS.meshTriangles) overLimit(`a mesh of ${Math.ceil(indices.length / 3)} triangles to cut into convex pieces, past the ${MACHINE_LIMITS.meshTriangles} it may have (MACHINE_LIMITS.meshTriangles)`);
+  if (vertices.length / 3 > MACHINE_LIMITS.hullPoints) overLimit(`a mesh of ${Math.ceil(vertices.length / 3)} points to cut into convex pieces, past the ${MACHINE_LIMITS.hullPoints} it may have (MACHINE_LIMITS.hullPoints)`);
+  const clipped = loopGuard('cutting a mesh into convex pieces (triangles clipped)', 1 << 26);
   const V = []; for (let i = 0; i < vertices.length; i += 3) V.push([vertices[i], vertices[i + 1], vertices[i + 2]]);
   const T = []; for (let i = 0; i < indices.length; i += 3) T.push([V[indices[i]], V[indices[i + 1]], V[indices[i + 2]]]);
   const vol = (tris, o3) => { let s = 0; for (const [a, b, c] of tris) { const A = [a[0] - o3[0], a[1] - o3[1], a[2] - o3[2]], B = [b[0] - o3[0], b[1] - o3[1], b[2] - o3[2]], C = [c[0] - o3[0], c[1] - o3[1], c[2] - o3[2]]; s += A[0] * (B[1] * C[2] - B[2] * C[1]) - A[1] * (B[0] * C[2] - B[2] * C[0]) + A[2] * (B[0] * C[1] - B[1] * C[0]); } return s / 6; };
@@ -293,6 +313,7 @@ export function decomposeMesh(vertices, indices, o = {}) {
     const out = [], inside = v => (v[ax] - at) * side >= 0;
     const cut = (p, q) => { const t = (at - p[ax]) / (q[ax] - p[ax]); return [p[0] + (q[0] - p[0]) * t, p[1] + (q[1] - p[1]) * t, p[2] + (q[2] - p[2]) * t]; };
     for (const t of tris) {
+      clipped();
       // (a face lying in the plane belongs to the side its solid is on: behind its outward normal)
       if (t.every(v => Math.abs(v[ax] - at) < 1e-9)) { const u = [t[1][0] - t[0][0], t[1][1] - t[0][1], t[1][2] - t[0][2]], w = [t[2][0] - t[0][0], t[2][1] - t[0][1], t[2][2] - t[0][2]], nx = [u[1] * w[2] - u[2] * w[1], u[2] * w[0] - u[0] * w[2], u[0] * w[1] - u[1] * w[0]][ax]; if (nx * side < 0) out.push(t); continue; }
       const poly = [];

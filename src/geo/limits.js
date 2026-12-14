@@ -52,6 +52,9 @@ export function limitsFor(base, ...raises) {
   // (more points asked for by the op: room for their attributes too, up to 32 components each; more prims, their corners)
   if (raises.some(r => r?.points > (base?.points ?? GEO_LIMITS.points))) up('values', out.points * 32);
   if (raises.some(r => r?.prims > (base?.prims ?? GEO_LIMITS.prims))) up('vertices', out.prims * 4);
+  // (the work budgets' multiplier (the machine's: solvers/machine-limits.js): the cook's own only, at most 64; no op's
+  // settings raise it)
+  if (typeof base?.work === 'number' && base.work > 0) out.work = Math.min(base.work, 64);
   return out;
 }
 

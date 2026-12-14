@@ -8,28 +8,41 @@
 // auditRun(R, { parts: [{ name, body, kind, shapes, data (Float32Array 7 per frame) }], frames, fps, partFrames, partFps
 //   (the parts' own rate, when their tracks are recorded between frames too: trackFps), joined: Set('a|b'),
 //   cloths: [{ name, n, frames (Float32Array), exclude: Set(body), radius }], ropes: [{ name, n, data, exclude, radius }],
-//   limit, impact }) -> { ok, limit, worst, parts: [...], cloth: [...], ropes: [...] }: each row (and worst) { pair, depth,
-//   at (s), point: [x, y, z] (the world point of the deepest overlap: a point of one inside the other), from, to, fails }
+//   limit, impact }) -> { ok, limit, worst, parts: [...], cloth: [...], ropes: [...], poses, work, stopped? }: each row (and
+//   worst) { pair, depth, at (s), point: [x, y, z] (the world point of the deepest overlap: a point of one inside the
+//   other), from, to, fails }; work, the units it counted; stopped, why it stopped short (its budget)
+//
+// Bounded: each pose, only pairs whose boxes overlap along one axis are tried (sweep and prune: the parts sorted along the
+// axis their centres spread most on, each against those still open beside it), each pair kept track of under one key, at
+// most MACHINE_LIMITS.auditPairs pairs, and the whole audit at most MACHINE_WORK.audit units (poses placed, pairs tried,
+// surface points measured). Past either it stops where it is: the result says so (`stopped`), is not ok, and holds what it
+// had found. o.limits: the node's (its work multiplier); o.work: a counter of its own ({ add(n) }) in place of the budget.
 const qmul = (a, b) => [a[3] * b[0] + a[0] * b[3] + a[1] * b[2] - a[2] * b[1], a[3] * b[1] - a[0] * b[2] + a[1] * b[3] + a[2] * b[0], a[3] * b[2] + a[0] * b[1] - a[1] * b[0] + a[2] * b[3], a[3] * b[3] - a[0] * b[0] - a[1] * b[1] - a[2] * b[2]];
 const qrot = (q, v) => { const u = [q[0], q[1], q[2]], c = (a, b) => [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]], t = c(u, v).map(x => x * 2), w = c(u, t); return [v[0] + t[0] * q[3] + w[0], v[1] + t[1] * q[3] + w[1], v[2] + t[2] * q[3] + w[2]]; };
 import { shapeSdf, surfacePoints } from './shape-sdf.js';
+import { MACHINE_LIMITS, machineWorkCounter } from './machine-limits.js';
+import { overLimit } from '../geo/limits.js';
 const DEG = Math.PI / 180;
 const qaxis = (ax, rad) => { const s = Math.sin(rad / 2); return [ax[0] * s, ax[1] * s, ax[2] * s, Math.cos(rad / 2)]; };
 const qeuler = ([x = 0, y = 0, z = 0]) => qmul(qaxis([0, 0, 1], z * DEG), qmul(qaxis([0, 1, 0], y * DEG), qaxis([1, 0, 0], x * DEG)));
 
+// a collider shape's reach from its centre, where it sits in its part and how it is turned there (null: a sensor, or a shape
+// the audit does not measure). (Plain numbers: the shapes are measured by their own formulas, shape-sdf.js, never by
+// Rapier, so nothing is made in Rapier's memory for them.)
 export function shapeOf(R, s) {
-  let d = null, r = 0;
-  if (s.box) { d = R.ColliderDesc.cuboid(...s.box); r = Math.hypot(...s.box); }
-  else if (s.roundBox) { d = R.ColliderDesc.roundCuboid(...s.roundBox); r = Math.hypot(...s.roundBox.slice(0, 3)) + s.roundBox[3]; }
-  else if (s.sphere !== undefined) { d = R.ColliderDesc.ball(s.sphere); r = s.sphere; }
-  else if (s.cylinder) { d = R.ColliderDesc.cylinder(...s.cylinder); r = Math.hypot(...s.cylinder); }
-  else if (s.capsule) { d = R.ColliderDesc.capsule(...s.capsule); r = s.capsule[0] + s.capsule[1]; }
-  else if (s.cone) { d = R.ColliderDesc.cone(...s.cone); r = Math.hypot(...s.cone); }
-  else if (s.hull) { d = R.ColliderDesc.convexHull(Float32Array.from(s.hull)); for (let i = 0; i < s.hull.length; i += 3) r = Math.max(r, Math.hypot(s.hull[i], s.hull[i + 1], s.hull[i + 2])); }
-  else if (s.mesh) { d = R.ColliderDesc.trimesh(Float32Array.from(s.mesh.vertices), Uint32Array.from(s.mesh.indices)); for (let i = 0; i < s.mesh.vertices.length; i += 3) r = Math.max(r, Math.hypot(s.mesh.vertices[i], s.mesh.vertices[i + 1], s.mesh.vertices[i + 2])); }
-  if (!d || s.sensor) return null;
+  let r = 0, known = true;
+  if (s.box) r = Math.hypot(...s.box);
+  else if (s.roundBox) r = Math.hypot(...s.roundBox.slice(0, 3)) + s.roundBox[3];
+  else if (s.sphere !== undefined) r = s.sphere;
+  else if (s.cylinder) r = Math.hypot(...s.cylinder);
+  else if (s.capsule) r = s.capsule[0] + s.capsule[1];
+  else if (s.cone) r = Math.hypot(...s.cone);
+  else if (s.hull) { for (let i = 0; i < s.hull.length; i += 3) r = Math.max(r, Math.hypot(s.hull[i], s.hull[i + 1], s.hull[i + 2])); }
+  else if (s.mesh) { for (let i = 0; i < s.mesh.vertices.length; i += 3) r = Math.max(r, Math.hypot(s.mesh.vertices[i], s.mesh.vertices[i + 1], s.mesh.vertices[i + 2])); }
+  else known = false;
+  if (!known || s.sensor) return null;
   const q = s.quat ?? (s.rotate ? qeuler(s.rotate) : [0, 0, 0, 1]), at = s.at ?? [0, 0, 0];
-  return { shape: d.shape, at: (s.hull || s.mesh) ? [0, 0, 0] : at, q: (s.hull || s.mesh) ? [0, 0, 0, 1] : q, r, mesh: !!s.mesh };
+  return { at: (s.hull || s.mesh) ? [0, 0, 0] : at, q: (s.hull || s.mesh) ? [0, 0, 0, 1] : q, r, mesh: !!s.mesh };
 }
 
 // a part's pose at time t: between frames, positions blended and rotations nlerped (the shorter way)
@@ -64,8 +77,10 @@ export function auditRun(R, o) {
     const reach = shapes.reduce((a, s) => Math.max(a, Math.hypot(...s.at) + s.r), 0);
     return { ...p, k, shapes, moving, reach };
   }).filter(p => p.shapes.length);
-  const times = [];
-  for (let f = 0; f < pf; f++) { times.push(f / pfps); if (f + 1 < pf) times.push((f + 0.5) / pfps); }
+  // (the poses: every recorded frame and halfway between, the sample's time worked out from its number, never kept in a list)
+  const poses = Math.max(0, 2 * pf - 1), timeOf = k => (k % 2 ? ((k - 1) / 2 + 0.5) / pfps : k / 2 / pfps);
+  // (what it does, counted: poses placed, pairs tried, points measured; past the budget it stops where it is)
+  const work = o.work ?? machineWorkCounter(o.limits, 'audit', { where: "the machine's interpenetration audit", product: 'poses, pairs and surface points', ask: 'Fewer moving parts, fewer poses (a lower trackFps or a shorter run), or audit: false' });
   // (a part's pose at t, its shapes placed only when it has moved, and a count of the poses it has had, so a pair of parts
   // neither of which has moved since they were last compared is not compared again)
   const place = (p, t) => {
@@ -116,39 +131,55 @@ export function auditRun(R, o) {
   const worst = new Map();
   // (each pair's deepest overlap: how deep, when, and the point in the world where it was)
   const note = (map, key, depth, t, point) => { const w = map.get(key) ?? { depth: 0, t, first: t, last: t, frames: 0, point: null }; if (depth > w.depth) { w.depth = depth; w.t = t; w.point = point ? point.slice() : w.point; } if (depth > limit) { if (!w.over) w.first = t; w.over = true; w.last = t; w.frames++; } map.set(key, w); };
-  const lastSeen = new Map();   // pair -> 'versionA|versionB' when last compared, and what was found
-  for (const t of times) {
-    for (const p of parts) if (p.moving || t === 0) place(p, t);
-    for (let i = 0; i < parts.length; i++) for (let j = i + 1; j < parts.length; j++) {
-      const A = parts[i], B = parts[j];
-      if (!A.moving && !B.moving && t > 0) continue;   // (two still parts: as they were at the start)
-      // (a breakable body's pieces are one piece of work while glued: checked against each other once either has broken off)
-      if (A.body === B.body && !(A.piece >= 0 && o.piecesApart !== false && Math.min(o.freeAt?.get(A.name) ?? Infinity, o.freeAt?.get(B.name) ?? Infinity) <= t)) continue;
-      if (isJoined(A, B)) continue;
-      if (Math.hypot(A.x[0] - B.x[0], A.x[1] - B.x[1], A.x[2] - B.x[2]) > A.reach + B.reach) continue;
-      if (A.hi[0] < B.lo[0] || B.hi[0] < A.lo[0] || A.hi[1] < B.lo[1] || B.hi[1] < A.lo[1] || A.hi[2] < B.lo[2] || B.hi[2] < A.lo[2]) continue;
-      const seen = `${A.version}|${B.version}`, pk = A.k * 4096 + B.k;
-      if (lastSeen.get(pk) === seen) { const w = lastSeen.get(-pk - 1); if (w?.d > 5e-5) note(worst, `${A.name} / ${B.name}`, w.d, t, w.p); continue; }
-      lastSeen.set(pk, seen);
-      const box = (e, P) => !(e.hi[0] < P.lo[0] || e.lo[0] > P.hi[0] || e.hi[1] < P.lo[1] || e.lo[1] > P.hi[1] || e.hi[2] < P.lo[2] || e.lo[2] > P.hi[2]);
-      const inB = e => box(e, B), inA = e => box(e, A);
-      const SA = A.s.filter(inB), SB = B.s.filter(inA);
-      let deepest = 0, point = null;
-      for (const a of SA) for (const b of SB) {
-        if (a.hi[0] < b.lo[0] || a.lo[0] > b.hi[0] || a.hi[1] < b.lo[1] || a.lo[1] > b.hi[1] || a.hi[2] < b.lo[2] || a.lo[2] > b.hi[2]) continue;
-        for (const [x, y] of [[a, b], [b, a]]) { const d = into(x, y); if (d > deepest) { deepest = d; point = at.slice(); } }
+  // (each pair near enough to be tried: the poses of both when last tried (a pair neither of which has moved since is not
+  // tried again) and what was found; under one key, the pair's two indices)
+  const lastSeen = new Map(), N = parts.length;
+  const pairsOf = makeSweep(parts);
+  let stopped = null;
+  try {
+    for (let k = 0; k < poses; k++) {
+      const t = timeOf(k);
+      let placed = 0;
+      for (const p of parts) if (p.moving || t === 0) { place(p, t); placed += p.shapes.length; }
+      work.add(placed + N);
+      // (the pairs whose boxes overlap along the sweep's axis, at least one of them moving after the start, in the order
+      // every pair was once tried in: by the first part's index, then the second's)
+      for (const key of pairsOf(t === 0, work)) {
+        const i = Math.floor(key / N), A = parts[i], B = parts[key - i * N];
+        work.add(1);
+        if (!A.moving && !B.moving && t > 0) continue;   // (two still parts: as they were at the start)
+        // (a breakable body's pieces are one piece of work while glued: checked against each other once either has broken off)
+        if (A.body === B.body && !(A.piece >= 0 && o.piecesApart !== false && Math.min(o.freeAt?.get(A.name) ?? Infinity, o.freeAt?.get(B.name) ?? Infinity) <= t)) continue;
+        if (isJoined(A, B)) continue;
+        if (Math.hypot(A.x[0] - B.x[0], A.x[1] - B.x[1], A.x[2] - B.x[2]) > A.reach + B.reach) continue;
+        if (A.hi[0] < B.lo[0] || B.hi[0] < A.lo[0] || A.hi[1] < B.lo[1] || B.hi[1] < A.lo[1] || A.hi[2] < B.lo[2] || B.hi[2] < A.lo[2]) continue;
+        let seen = lastSeen.get(key);
+        if (seen && seen.a === A.version && seen.b === B.version) { if (seen.d > 5e-5) note(worst, `${A.name} / ${B.name}`, seen.d, t, seen.p); continue; }
+        if (!seen) {
+          if (lastSeen.size >= MACHINE_LIMITS.auditPairs) overLimit(`the machine's interpenetration audit has more than ${MACHINE_LIMITS.auditPairs} pairs of parts near each other to keep track of (MACHINE_LIMITS.auditPairs)`);
+          lastSeen.set(key, seen = { a: 0, b: 0, d: 0, p: null });
+        }
+        seen.a = A.version; seen.b = B.version;
+        const box = (e, P) => !(e.hi[0] < P.lo[0] || e.lo[0] > P.hi[0] || e.hi[1] < P.lo[1] || e.lo[1] > P.hi[1] || e.hi[2] < P.lo[2] || e.lo[2] > P.hi[2]);
+        const inB = e => box(e, B), inA = e => box(e, A);
+        const SA = A.s.filter(inB), SB = B.s.filter(inA);
+        let deepest = 0, point = null;
+        for (const a of SA) for (const b of SB) {
+          if (a.hi[0] < b.lo[0] || a.lo[0] > b.hi[0] || a.hi[1] < b.lo[1] || a.lo[1] > b.hi[1] || a.hi[2] < b.lo[2] || a.lo[2] > b.hi[2]) continue;
+          for (const [x, y] of [[a, b], [b, a]]) { work.add(y.s.n); const d = into(x, y); if (d > deepest) { deepest = d; point = at.slice(); } }
+        }
+        seen.d = deepest; seen.p = point;
+        if (deepest > 5e-5) note(worst, `${A.name} / ${B.name}`, deepest, t, point);
       }
-      lastSeen.set(-pk - 1, { d: deepest, p: point });
-      if (deepest > 5e-5) note(worst, `${A.name} / ${B.name}`, deepest, t, point);
     }
-  }
+  } catch (e) { if (e?.code !== 'over_limit') throw e; stopped = e.message; }
   const posed = (p, t) => { place(p, t); return { s: p.s }; };
   // cloth points and rope beads: how far inside a part each goes (beyond its own radius, which is its thickness)
-  const pointsIn = (list, kind) => {
-    const out = new Map();
+  const pointsIn = (list, kind, out) => {
     for (const L of list) {
       const n = L.n, buf = new Float32Array(n * 3);
       for (let f = 0; f < frames; f++) {
+        work.add(n + parts.length);
         buf.set(L.data.subarray(f * n * 3, f * n * 3 + n * 3));
         const t = f / fps, lo = [Infinity, Infinity, Infinity], hi = [-Infinity, -Infinity, -Infinity];
         for (let i = 0; i < n; i++) for (let c = 0; c < 3; c++) { lo[c] = Math.min(lo[c], buf[i * 3 + c]); hi[c] = Math.max(hi[c], buf[i * 3 + c]); }
@@ -160,6 +191,7 @@ export function auditRun(R, o) {
           for (let i = 0; i < n; i++) if (Math.hypot(buf[i * 3] - x[0], buf[i * 3 + 1] - x[1], buf[i * 3 + 2] - x[2]) <= p.reach + L.radius) near.push(i);
           if (!near.length) continue;
           const S = posed(p, t).s;
+          work.add(S.length * near.length + n);
           for (const sh of S) for (const i of near) {
             const px = buf[i * 3], py = buf[i * 3 + 1], pz = buf[i * 3 + 2];
             if (px < sh.lo[0] - L.radius || px > sh.hi[0] + L.radius || py < sh.lo[1] - L.radius || py > sh.hi[1] + L.radius || pz < sh.lo[2] - L.radius || pz > sh.hi[2] + L.radius) continue;
@@ -169,9 +201,9 @@ export function auditRun(R, o) {
         }
       }
     }
-    return out;
   };
-  const cloth = pointsIn(o.cloths ?? [], 'cloth'), ropes = pointsIn(o.ropes ?? [], 'rope');
+  const cloth = new Map(), ropes = new Map();
+  if (!stopped) try { pointsIn(o.cloths ?? [], 'cloth', cloth); pointsIn(o.ropes ?? [], 'rope', ropes); } catch (e) { if (e?.code !== 'over_limit') throw e; stopped = e.message; }
   // (impact[1] frames of a strike: twice as many of the parts' samples (a pose and the halfway one) for each recorded frame)
   const fails = (w, per = 2 * pfps / fps) => w.depth > limit && !(w.depth <= impact[0] && w.frames <= per * impact[1] + 1);
   const pt = p => (p ? p.map(v => +v.toFixed(5)) : null);
@@ -180,8 +212,41 @@ export function auditRun(R, o) {
   const bad = [...[...worst.values()].filter(w => fails(w)), ...[...cloth.values(), ...ropes.values()].filter(w => fails(w, 2))];
   const deepest = [...worst.entries(), ...cloth.entries(), ...ropes.entries()].sort((a, b) => b[1].depth - a[1].depth)[0];
   return {
-    ok: bad.length === 0 ? 1 : 0, limit, impact, failing: bad.length,
+    ok: bad.length === 0 && !stopped ? 1 : 0, limit, impact, failing: bad.length,
     worst: deepest ? { pair: deepest[0], depth: +deepest[1].depth.toFixed(5), at: +deepest[1].t.toFixed(3), point: pt(deepest[1].point) } : null,
-    parts: rows(worst), cloth: rows(cloth, 2), ropes: rows(ropes, 2), poses: times.length,
+    parts: rows(worst), cloth: rows(cloth, 2), ropes: rows(ropes, 2), poses,
+    // (what it did, counted: poses placed, pairs tried and surface points measured; MACHINE_WORK.audit)
+    work: work.total,
+    // (an audit that stopped at its budget: why, and what it had found until then is above; it is not ok)
+    ...(stopped ? { stopped } : {}),
+  };
+}
+
+// Sweep and prune: the parts' boxes (lo, hi, as place() leaves them) sorted along one axis (the one their centres spread
+// most on at the start), each against those before it whose boxes still reach it there. pairsOf(all, work) -> the keys
+// (i * N + j, i < j) of the pairs that overlap along the axis, ascending (with all false, only pairs with a moving part).
+// The sort is Array.prototype.sort's, which takes a nearly sorted list (most poses move few parts far) in about one pass.
+function makeSweep(parts) {
+  const N = parts.length, order = parts.map((p, i) => ({ p, i }));
+  let ax = -1;
+  return (all, work) => {
+    if (ax < 0) {
+      const mean = [0, 1, 2].map(k => parts.reduce((t, p) => t + (p.x?.[k] ?? 0), 0) / Math.max(1, N));
+      const spread = [0, 1, 2].map(k => parts.reduce((t, p) => t + ((p.x?.[k] ?? 0) - mean[k]) ** 2, 0));
+      ax = spread[0] >= spread[1] && spread[0] >= spread[2] ? 0 : spread[1] >= spread[2] ? 1 : 2;
+    }
+    order.sort((a, b) => a.p.lo[ax] - b.p.lo[ax]);
+    const keys = [], active = [];
+    for (const e of order) {
+      const lo = e.p.lo[ax];
+      let w = 0;
+      for (let k = 0; k < active.length; k++) if (active[k].p.hi[ax] >= lo) active[w++] = active[k];
+      active.length = w;
+      work.add(w + 1);
+      for (let k = 0; k < w; k++) { const o = active[k]; if (all || e.p.moving || o.p.moving) keys.push(e.i < o.i ? e.i * N + o.i : o.i * N + e.i); }
+      if (keys.length > MACHINE_LIMITS.auditCandidates) overLimit(`the machine's interpenetration audit has more than ${MACHINE_LIMITS.auditCandidates} pairs of parts side by side in one pose (MACHINE_LIMITS.auditCandidates)`);
+      active.push(e);
+    }
+    return Float64Array.from(keys).sort();
   };
 }

@@ -6,8 +6,10 @@
 //
 // shapeSdf(shape) -> { d(p) -> signed distance (m, negative inside), normal(p) -> outward unit normal, r (its reach from
 //   its centre) } for a shape in its own frame (centred at its `at`, turned by its rotation): box, roundBox, sphere, capsule,
-//   cylinder, cone (along y, tip up), hull (its points in the frame it is given in).
-// surfacePoints(shape, spacing) -> [[x, y, z], ...] on its surface, about `spacing` apart (capped), in the same frame.
+//   cylinder, cone (along y, tip up), hull (its points in the frame it is given in); null for any other (a mesh) and for a
+//   hull of no planes. A hull's planes: hull.js (at most HULL_LIMITS.points points).
+// surfacePoints(shape, spacing, cap) -> [[x, y, z], ...] on its surface, about `spacing` apart, at most `cap` of them (the
+//   ones kept are the only ones made), in the same frame.
 import { hullPlanes } from './hull.js';
 
 const len3 = (x, y, z) => Math.sqrt(x * x + y * y + z * z);
@@ -35,7 +37,10 @@ export function shapeSdf(s) {
     r = Math.hypot(h, r1);
   } else if (s.hull) {
     const pts = []; for (let i = 0; i < s.hull.length; i += 3) pts.push([s.hull[i], s.hull[i + 1], s.hull[i + 2]]);
-    const planes = hullPlanes(pts) ?? [];
+    // (a hull of no planes, three points or a line of them, has no inside: no distance function, as for a shape of no kind
+    // here (its measure is left to Rapier); with none of its planes every point, however far, would read as infinitely deep)
+    const planes = hullPlanes(pts);
+    if (!planes) return null;
     // inside: the nearest face's plane is the surface's distance; outside: the farthest plane (exact over a face, a little
     // short past an edge or a corner, which is the safe side for a contact)
     d = p => { let m = -Infinity; for (const q of planes) { const v = q.n[0] * p[0] + q.n[1] * p[1] + q.n[2] * p[2] - q.d; if (v > m) m = v; } return m; };
@@ -46,30 +51,57 @@ export function shapeSdf(s) {
   return { d, normal, r };
 }
 
-// points over a shape's surface about `spacing` apart (at most `cap` of them)
+// Points over a shape's surface about `spacing` apart, at most `cap` of them: a grid over each face, rings round a round
+// shape, a spiral over a sphere, a hull's own points; when there are more than `cap`, every (count / cap)th of them in that
+// order. They are counted first and only the ones kept are made: the work and the memory are O(cap) plus a few for each
+// ring, however large the shape (a 100 m floor at 2 mm is some 10^10 grid points, of which `cap` are made). Past
+// SURFACE_LIMITS.runs rings and faces (a disc thousands of metres across), the spacing is doubled until they fit.
+export const SURFACE_LIMITS = Object.freeze({ runs: 1 << 16 });
 export function surfacePoints(s, spacing = 0.002, cap = 600) {
-  const out = [];
+  for (let sp = spacing, tries = 0; tries < 64; tries++, sp *= 2) {
+    const runs = surfaceRuns(s, sp, SURFACE_LIMITS.runs);
+    if (!runs) continue;
+    const start = []; let total = 0;
+    for (const r of runs) { start.push(total); total += r.n; }
+    if (!(total <= 2 ** 52)) continue;
+    const out = [];
+    if (total <= cap) { for (const r of runs) for (let i = 0; i < r.n; i++) out.push(r.at(i)); return out; }
+    const step = total / cap;
+    for (let i = 0, k = 0; i < cap; i++) {
+      const idx = Math.floor(i * step);
+      while (k + 1 < runs.length && start[k + 1] <= idx) k++;
+      out.push(runs[k].at(idx - start[k]));
+    }
+    return out;
+  }
+  return [];
+}
+// The points as runs { n, at(i) }, in the order they are spread: a face's grid, a ring, a spiral. null past maxRuns.
+function surfaceRuns(s, spacing, maxRuns) {
+  const runs = [];
+  // (a count that is not a number is none: a NaN size spreads nothing)
+  const add = (n, at) => { if (runs.length >= maxRuns) throw TOO_MANY; runs.push({ n: Number.isNaN(n) ? 0 : n, at }); };
   const n = (len, min = 2) => Math.max(min, Math.ceil(len / spacing) + 1);
   const box = (h, rr = 0) => {
     const H = h.map(v => v + rr);
     for (let a = 0; a < 3; a++) {
       const b = (a + 1) % 3, c = (a + 2) % 3, nb = n(2 * H[b]), nc = n(2 * H[c]);
-      for (const sgn of [-1, 1]) for (let i = 0; i < nb; i++) for (let j = 0; j < nc; j++) { const p = [0, 0, 0]; p[a] = sgn * H[a]; p[b] = -H[b] + 2 * H[b] * i / (nb - 1); p[c] = -H[c] + 2 * H[c] * j / (nc - 1); out.push(p); }
+      for (const sgn of [-1, 1]) add(nb * nc, idx => { const i = Math.floor(idx / nc), j = idx - i * nc, p = [0, 0, 0]; p[a] = sgn * H[a]; p[b] = -H[b] + 2 * H[b] * i / (nb - 1); p[c] = -H[c] + 2 * H[c] * j / (nc - 1); return p; });
     }
   };
-  const ring = (rad, y, k = n(2 * Math.PI * rad, 6)) => { for (let i = 0; i < k; i++) { const a = i / k * Math.PI * 2; out.push([rad * Math.cos(a), y, rad * Math.sin(a)]); } };
-  const disc = (rad, y) => { out.push([0, y, 0]); for (let k = 1, m = n(rad, 2); k < m; k++) ring(rad * k / (m - 1), y); };
-  if (s.box) box(s.box);
-  else if (s.roundBox) box(s.roundBox.slice(0, 3), s.roundBox[3]);
-  else if (s.sphere !== undefined) { const R = s.sphere, k = Math.max(12, Math.ceil(4 * Math.PI * R * R / (spacing * spacing))); for (let i = 0; i < k; i++) { const y = 1 - 2 * (i + 0.5) / k, rr = Math.sqrt(1 - y * y), a = i * Math.PI * (3 - Math.sqrt(5)); out.push([R * rr * Math.cos(a), R * y, R * rr * Math.sin(a)]); } }
-  else if (s.capsule) { const [hh, rad] = s.capsule; for (let i = 0, m = n(2 * hh); i < m; i++) ring(rad, -hh + 2 * hh * i / (m - 1)); for (const sg of [-1, 1]) for (let i = 1, m = n(rad * Math.PI / 2, 2); i <= m; i++) { const a = i / m * Math.PI / 2; ring(rad * Math.cos(a), sg * (hh + rad * Math.sin(a))); } }
-  else if (s.cylinder) { const [hh, rad] = s.cylinder; for (let i = 0, m = n(2 * hh); i < m; i++) ring(rad, -hh + 2 * hh * i / (m - 1)); disc(rad, -hh); disc(rad, hh); }
-  else if (s.cone) { const [h, rad] = s.cone; disc(rad, -h); for (let i = 0, m = n(Math.hypot(2 * h, rad)); i < m - 1; i++) { const u = i / (m - 1); ring(rad * (1 - u), -h + 2 * h * u); } out.push([0, h, 0]); }
-  else if (s.hull) {
-    const pts = []; for (let i = 0; i < s.hull.length; i += 3) pts.push([s.hull[i], s.hull[i + 1], s.hull[i + 2]]);
-    out.push(...pts);
-  }
-  if (out.length <= cap) return out;
-  const step = out.length / cap, thin = []; for (let i = 0; i < cap; i++) thin.push(out[Math.floor(i * step)]);
-  return thin;
+  const ring = (rad, y, k = n(2 * Math.PI * rad, 6)) => add(k, i => { const a = i / k * Math.PI * 2; return [rad * Math.cos(a), y, rad * Math.sin(a)]; });
+  // (rings of one radius stacked along y: one run)
+  const rings = (rad, m, yOf) => { const k = n(2 * Math.PI * rad, 6); add(m * k, idx => { const i = Math.floor(idx / k), j = idx - i * k, a = j / k * Math.PI * 2; return [rad * Math.cos(a), yOf(i), rad * Math.sin(a)]; }); };
+  const disc = (rad, y) => { add(1, () => [0, y, 0]); for (let k = 1, m = n(rad, 2); k < m; k++) ring(rad * k / (m - 1), y); };
+  try {
+    if (s.box) box(s.box);
+    else if (s.roundBox) box(s.roundBox.slice(0, 3), s.roundBox[3]);
+    else if (s.sphere !== undefined) { const R = s.sphere, k = Math.max(12, Math.ceil(4 * Math.PI * R * R / (spacing * spacing))); add(k, i => { const y = 1 - 2 * (i + 0.5) / k, rr = Math.sqrt(1 - y * y), a = i * Math.PI * (3 - Math.sqrt(5)); return [R * rr * Math.cos(a), R * y, R * rr * Math.sin(a)]; }); }
+    else if (s.capsule) { const [hh, rad] = s.capsule, m = n(2 * hh); rings(rad, m, i => -hh + 2 * hh * i / (m - 1)); for (const sg of [-1, 1]) for (let i = 1, m2 = n(rad * Math.PI / 2, 2); i <= m2; i++) { const a = i / m2 * Math.PI / 2; ring(rad * Math.cos(a), sg * (hh + rad * Math.sin(a))); } }
+    else if (s.cylinder) { const [hh, rad] = s.cylinder, m = n(2 * hh); rings(rad, m, i => -hh + 2 * hh * i / (m - 1)); disc(rad, -hh); disc(rad, hh); }
+    else if (s.cone) { const [h, rad] = s.cone; disc(rad, -h); for (let i = 0, m = n(Math.hypot(2 * h, rad)); i < m - 1; i++) { const u = i / (m - 1); ring(rad * (1 - u), -h + 2 * h * u); } add(1, () => [0, h, 0]); }
+    else if (s.hull) { const H = s.hull; add(Math.ceil(H.length / 3), i => [H[i * 3], H[i * 3 + 1], H[i * 3 + 2]]); }
+  } catch (e) { if (e === TOO_MANY) return null; throw e; }
+  return runs;
 }
+const TOO_MANY = Symbol('too many runs');

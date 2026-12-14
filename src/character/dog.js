@@ -714,7 +714,7 @@ export function dogMotionSpec(rig, { habits = {} } = {}) {
     look: { yaw: 1.35, up: 0.75, down: -0.95 },
     lidTravel: { upper: 0.62, lower: 0.22 },
     habits: {
-      breathsAwake: 24, breathsAsleep: 15, pantRate: 3.3, blinkEvery: 4.5, settle: 16,
+      breathsAwake: 24, breathsAsleep: 15, pantRate: 3.3, pantJaw: 0.24, blinkEvery: 4.5, settle: 16,
       pant: { eager: 0.7, begging: 0.85, content: 0.3, sleepy: 0 },
       lickEvery: 9, tiltEvery: 22, glanceEvery: 3, earEvery: 6, pawLiftEvery: 26, twitchEvery: 18, sighEvery: 70,
       wag: { eager: { amp: 0.3, rate: 2, bouts: 0.55 }, begging: { amp: 0.48, rate: 2.4, bouts: 0.75 }, content: { amp: 0.17, rate: 1.4, bouts: 0.35 }, sleepy: { amp: 0.04, rate: 0.8, bouts: 0.1 } },

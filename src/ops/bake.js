@@ -5,6 +5,7 @@
 import { Geometry, Field, triangulate } from '../geo/geometry.js';
 import { VIEWS, toView, rasterize, occlusion, dilate } from '../geo/raster.js';
 import { fail, suggest } from '../errors.js';
+import { plannedFits } from '../geo/limits.js';
 
 const BUILTIN = ['alpha', 'normal', 'height', 'thickness', 'occlusion'];
 // occlusion's own values: a radius and slab of metres, and the directions and elevations each texel looks along (every
@@ -69,6 +70,9 @@ const bake = {
       if (src.points.has(name)) { const a = src.points.get(name); if (a.type === 'str') ctx.fail('attribute_type', `'${name}' is a string attribute.`); return { at: 'point', size: a.size, data: a.data }; }
       const a = src.prims.get(name); if (a.type === 'str') ctx.fail('attribute_type', `'${name}' is a string attribute.`); return { at: 'prim', size: a.size, data: a.data };
     };
+    // (the sheet it makes, every layer's texels, held to the node's limits before a cell is drawn)
+    const chans = want.reduce((a, l) => a + (l === 'normal' ? 3 : BUILTIN.includes(l) ? 1 : attrOf(l).size), 0) + s.sums.length;
+    plannedFits(ctx.limits, { values: W * H * chans }, `bake (${W} x ${H} texels, ${chans} channels)`);
     const { tri: tv, prim } = triangulate(src);
     const nt = prim.length, tris = new Uint32Array(nt * 3);
     for (let i = 0; i < tv.length; i++) tris[i] = src.vertPoint[tv[i]];

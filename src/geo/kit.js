@@ -9,6 +9,7 @@
 // to the axis, with the angle measured from +x toward -z for 'y' (so a model written z-up and turned with mesh.zUp() comes
 // out the same as one made with axis 'y').
 import { perlin3, fbm3 } from '../rand.js';
+import { GEO_LIMITS, overLimit } from './limits.js';
 import { gearMesh } from './gear.js';
 import { airframe, AIR_PART } from './airframe.js';
 export { airframe, AIR_PART };
@@ -56,7 +57,8 @@ const lerp = (a, b, t) => a + (b - a) * t;
 export class Mesh {
   constructor() { this.P = []; this.F = []; this.A = {}; }
   get count() { return this.P.length; }
-  vert(p) { this.P.push([+p[0], +p[1], +p[2]]); return this.P.length - 1; }
+  // (checked as it grows: a mesh never holds more than GEO_LIMITS.builder points in its plain arrays)
+  vert(p) { if (this.P.length >= GEO_LIMITS.builder) overLimit(`a kit mesh: more than GEO_LIMITS.builder (${GEO_LIMITS.builder}) points`, 'A part asks for far more points than a model needs: check the counts and steps that build it.'); this.P.push([+p[0], +p[1], +p[2]]); return this.P.length - 1; }
   // a polygon through points (by number), with a material name and optionally a uv per corner
   face(idx, mat = 'default', uv = null) { this.F.push({ v: idx.slice(), mat, uv: uv ? uv.map(t => [t[0], t[1]]) : null, part: null }); return this; }
   // quads between rows of point numbers I[row][col]; uv[row][col] per corner; wrap joins the last column to the first
@@ -80,6 +82,7 @@ export class Mesh {
   // another mesh's points and faces (and tags), optionally moved by a matrix
   add(m, M = null) {
     const b = this.P.length;
+    if (b + m.P.length > GEO_LIMITS.builder) overLimit(`a kit mesh: more than GEO_LIMITS.builder (${GEO_LIMITS.builder}) points`, 'A part asks for far more points than a model needs: check the counts and steps that build it.');
     for (const p of m.P) this.P.push(M ? M4.apply(M, p) : p.slice());
     for (const f of m.F) this.F.push({ v: f.v.map(i => i + b), mat: f.mat, uv: f.uv ? f.uv.map(t => t.slice()) : null, part: f.part });
     for (const [k, d] of Object.entries(m.A)) { const t = (this.A[k] ??= new Map()); for (const [i, x] of d) t.set(i + b, Array.isArray(x) ? x.slice() : x); }

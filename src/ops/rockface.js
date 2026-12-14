@@ -19,6 +19,7 @@
 import { Geometry } from '../geo/geometry.js';
 import { pickField } from './code.js';
 import { fbm3 } from '../rand.js';
+import * as SH from './shapes.js';
 
 const RAD = Math.PI / 180;
 const unit = v => { const l = Math.hypot(...v) || 1; return v.map(c => c / l); };
@@ -93,12 +94,12 @@ const rockface = {
   inputs: { min: 1, max: 1, doc: "A height field ('height' layer: the ground)." },
   settings: {
     field: { type: 'string', default: '', doc: 'Which field (default: the only one).' },
-    box: { type: 'array', required: true, doc: 'The box [[x0, y0, z0], [x1, y1, z1]] (m) the face is made in.' },
+    box: { type: 'array', check: SH.shaped(SH.listOf(SH.vec(3), 2, 2)), required: true, doc: 'The box [[x0, y0, z0], [x1, y1, z1]] (m) the face is made in.' },
     dx: { type: 'number', default: 1, min: 0.05, doc: 'Cell size (m). Memory grows with (size / dx)^3.' },
     steep: { type: 'vec2', default: [35, 55], doc: 'The displacement grows from none at the first slope (deg) to all of it at the second.' },
-    strata: { type: 'object', default: { dip: 20, dipDir: 0, spacing: 6, ledge: 1.2, open: 0.45, roofs: 0.25, vary: 0.7, packet: 6 }, doc: 'Bedding: { dip (deg), dipDir (deg, the way it dips, from +x toward +z), spacing (m, the mean bed), ledge (m a bed stands out), open (share of beds that do), roofs (share of those that jut at the bottom), vary (0..1: thick and thin beds, log-normal; with it the beds fold gently and thin weak beds weather back; 0 every bed spacing thick), packet (beds per packet the thicknesses share, 6) }.' },
-    joints: { type: 'array', default: [{ strike: 0, dip: 85, spacing: 14, width: 0.8, depth: 2, open: 0.5 }, { strike: 90, dip: 80, spacing: 19, width: 1.2, depth: 2.5, open: 0.4 }], doc: 'Joint sets: [{ strike (deg), dip (deg), spacing (m), width (m), depth (m), open (share that open), segment (m: the stretches a joint opens in, 35), stretch (share of stretches open, 0.45) }].' },
-    faults: { type: 'array', default: [], doc: 'Fault sets: [{ strike (deg), dip (deg, 75), spacing (m between faults), throw (m: the beds of each block between two faults shifted by up to this, either way), width (m, 1.5), depth (m, 2), open (share of faults with crushed rock along them, a groove, 0.6) }].' },
+    strata: { type: 'object', check: SH.shaped(SH.obj({ dip: SH.num(-360, 360), dipDir: SH.num(-720, 720), spacing: SH.num(0.05, 1e4), ledge: SH.num(0, 1e4), open: SH.num(0, 1), roofs: SH.num(0, 1), vary: SH.num(0, 1), packet: SH.num(1, 1000) })), default: { dip: 20, dipDir: 0, spacing: 6, ledge: 1.2, open: 0.45, roofs: 0.25, vary: 0.7, packet: 6 }, doc: 'Bedding: { dip (deg), dipDir (deg, the way it dips, from +x toward +z), spacing (m, the mean bed), ledge (m a bed stands out), open (share of beds that do), roofs (share of those that jut at the bottom), vary (0..1: thick and thin beds, log-normal; with it the beds fold gently and thin weak beds weather back; 0 every bed spacing thick), packet (beds per packet the thicknesses share, 6) }.' },
+    joints: { type: 'array', check: SH.shaped(SH.listOf(SH.obj({ strike: SH.num(-720, 720), dip: SH.num(-360, 360), spacing: SH.num(0.05, 1e5), width: SH.num(0, 1e4), depth: SH.num(0, 1e4), open: SH.num(0, 1), segment: SH.num(0.1, 1e6), stretch: SH.num(0, 1) }), 16)), default: [{ strike: 0, dip: 85, spacing: 14, width: 0.8, depth: 2, open: 0.5 }, { strike: 90, dip: 80, spacing: 19, width: 1.2, depth: 2.5, open: 0.4 }], doc: 'Joint sets: [{ strike (deg), dip (deg), spacing (m), width (m), depth (m), open (share that open), segment (m: the stretches a joint opens in, 35), stretch (share of stretches open, 0.45) }].' },
+    faults: { type: 'array', check: SH.shaped(SH.listOf(SH.obj({ strike: SH.num(-720, 720), dip: SH.num(-360, 360), spacing: SH.num(0.5, 1e6), throw: SH.num(0, 1e4), width: SH.num(0, 1e4), depth: SH.num(0, 1e4), open: SH.num(0, 1) }), 16)), default: [], doc: 'Fault sets: [{ strike (deg), dip (deg, 75), spacing (m between faults), throw (m: the beds of each block between two faults shifted by up to this, either way), width (m, 1.5), depth (m, 2), open (share of faults with crushed rock along them, a groove, 0.6) }].' },
     rough: { type: 'number', default: 0.7, min: 0, doc: 'Roughness (m).' },
     roughScale: { type: 'number', default: 5, min: 0.1, doc: 'Its scale (m).' },
     sink: { type: 'number', default: 3, min: 0, doc: 'Cuts go no deeper than this (m); the faceSink layer says how far to sink the ground under the face.' },

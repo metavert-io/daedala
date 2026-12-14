@@ -143,6 +143,21 @@ may change the stable interface described in the README, and a patch version (0.
   `DGEO_LIMITS.header` that lists only blobs inside the file, and what it says it holds within the node's limits, all
   before its body is read; once decoded it is held to the limits again before it is kept in memory, so an entry over
   them is never kept. A result larger than a cache file may be stays in memory only.
+- Limits count everything a node holds: `checkGeometry` counts field layers and recorded frames as values and the
+  characters of str attributes (`GEO_LIMITS.chars`), on a cooked result and on a cache file from its header. A cook's own
+  `limits` are a ceiling: no op's settings raise past them (`op.limits` raises `GEO_LIMITS` at most to `GEO_CEILING`).
+- Ops check what they are about to make before they allocate it (`ctx.limits`, `plannedFits`): `scatter`,
+  `copytopoints`, `merge` (and every op that merges), `sweep` (whose `sides` are at most 256, as `divisions`), `resample`
+  (`segments` at most 2^24), `sample`, `extrude`, `heightfield`'s layers, `bake`'s sheet, `impostor`'s atlas, `weather`'s
+  walls, `cornice`'s and `snowbridge`'s volumes, the frames `rigid`, `cloth`, `cables` and `mpm` record (with
+  `seconds` at most an hour and `bakeFps` at most 1000), and `conifer`'s trunk; `facade` and `conifer` stop as they grow
+  past the node's points, `kit`'s `Mesh` and `moss` at `GEO_LIMITS.builder`. `liquid`'s `particles` is at most 16 million;
+  `facade`'s roof clutter at most 64 of each; `moss`'s domes at most 64, each at most a metre, its width at most 10 m.
+- Settings: every value is held to `SETTING_LIMITS` (a list's entries, a string's characters, how deep and how large an
+  object, array or any setting is), and every object, array and any setting of the core ops has a check of its keys and
+  what each holds (`src/ops/shapes.js`), except the params a scene's own code reads. Counts and durations have maximums
+  (simulation `seconds` an hour, `shallow` a day; street, traffic, economy and pattern counts). A test lists any setting
+  with neither a bound nor a reason.
 - Loops a setting could make endless are bounded: a deterministic L-system rule counts against the length cap; `leaf`'s
   `shape` is checked like `twig`'s, its size and width are at most 10 m and a maple lobe of no length is refused;
   `conifer`'s `overrides` take only a preset's own values within range; `glacier`'s `erode` needs a positive step and at

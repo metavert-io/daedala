@@ -3,6 +3,7 @@
 import { Geometry } from '../geo/geometry.js';
 import { fail } from '../errors.js';
 import { trapGpuErrors } from '../host/gpu.js';
+import * as SH from './shapes.js';
 
 const vec = (v, n) => Array.isArray(v) && v.length === n && v.every(Number.isFinite);
 // the most particles a pool holds or a burst adds at once, and the fastest an emitter adds them (per second)
@@ -28,7 +29,7 @@ const particles = {
   inputs: { min: 0, max: 2, doc: 'Optional: a height field (its height layer) is the ground; a volume with an sdf layer (the sdf op) is solid.' },
   settings: {
     count: { type: 'int', default: 65536, min: 1, max: PARTICLES_MAX, doc: `The pool: the most particles alive at once, at most ${PARTICLES_MAX} (the oldest slots are reused).` },
-    seconds: { type: 'number', default: 2, min: 0 },
+    seconds: { type: 'number', max: 3600, default: 2, min: 0 },
     fps: { type: 'int', default: 60, min: 1, max: 10000 },
     substeps: { type: 'int', default: 2, min: 1, max: 100 },
     gravity: { type: 'number', default: 9.81 },
@@ -44,8 +45,8 @@ const particles = {
     jitter: { type: 'number', default: 0, min: 0, doc: 'Tracers: random drift (m/s).' },
     merge: { type: 'bool', default: false, doc: 'Bubbles: two that touch become one (their gas added).' },
     skin: { type: 'number', default: 0.008, min: 0, doc: 'With an sdf input: how far off the solid particles are kept (m).' },
-    burst: { type: 'object', default: {}, doc: "With an sdf input: strikes faster than speed (m/s into the surface) burst into spray at chance: { speed: 0.9, chance: 0.4, kind: 1, keep: 0.55 (sliding speed kept), throw: [0.06, 0.34] (share of the strike thrown back out), scatter: 0.3 }. {} never." },
-    cling: { type: 'object', default: {}, doc: "With an sdf input: strikes faster than speed that do not burst cling and run on along the surface: { speed: 0.4, kind: 2, loss: 0.22 (speed lost per m/s of strike), adhesion: 0 (m/s^2 toward the surface), drag: 0 (per second) }. {}: they only slide." },
+    burst: { type: 'object', check: SH.shaped(SH.obj({ speed: SH.num(0, 1e6), chance: SH.num(0, 1), kind: SH.int(0, 255), keep: SH.num(0, 10), throw: SH.vec(2, 0, 10), scatter: SH.num(0, 10) })), default: {}, doc: "With an sdf input: strikes faster than speed (m/s into the surface) burst into spray at chance: { speed: 0.9, chance: 0.4, kind: 1, keep: 0.55 (sliding speed kept), throw: [0.06, 0.34] (share of the strike thrown back out), scatter: 0.3 }. {} never." },
+    cling: { type: 'object', check: SH.shaped(SH.obj({ speed: SH.num(0, 1e6), kind: SH.int(0, 255), loss: SH.num(0, 1e3), adhesion: SH.num(-1e6, 1e6), drag: SH.num(0, 1e6) })), default: {}, doc: "With an sdf input: strikes faster than speed that do not burst cling and run on along the surface: { speed: 0.4, kind: 2, loss: 0.22 (speed lost per m/s of strike), adhesion: 0 (m/s^2 toward the surface), drag: 0 (per second) }. {}: they only slide." },
     emitters: { type: 'array', required: true, check: checkEmitters, doc: '[{ at: [x, y, z], spread: [x, y, z] (half sizes), velocity, velocitySpread, life: [min, max], rate (per s) or burst (a count, at time), until (s), kind, onGround (start on the ground) }]' },
   },
   reads: ['height fields (ground)', 'volume fields: sdf (solid)'], writes: ['points: P, v, age, life, kind, struck (with an sdf)', 'detail.particles'],

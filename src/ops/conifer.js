@@ -3,7 +3,7 @@
 // like colonize's), so treeskeleton sizes it and sweeps it; then needles puts foliage on its thin shoots, and fuel says what
 // each piece would burn as.
 import { Geometry } from '../geo/geometry.js';
-import { loopGuard } from '../geo/limits.js';
+import { GEO_LIMITS, loopGuard, overLimit, plannedFits } from '../geo/limits.js';
 import { fail } from '../errors.js';
 import { codeHelpers } from './code.js';
 
@@ -91,10 +91,14 @@ const conifer = {
     for (let t = 0; t < trees.length; t++) {
       const T = trees[t], H = T.height, { randf, noise, curl } = codeHelpers(T.seed), r = (k) => randf(k * 1.618 + 0.37);
       const step = s.step || Math.max(0.08, H / 120);
-      const add = (p, par, o, a, d, b, w) => { P.push(p); parent.push(par); order.push(o); age.push(a); dead.push(d); branch.push(b); tree.push(t); whorl.push(w); return P.length - 1; };
+      // (checked as it grows: the trees never hold more points than the node may have)
+      const most = ctx.limits?.points ?? GEO_LIMITS.points;
+      const add = (p, par, o, a, d, b, w) => { if (P.length >= most) overLimit(`conifer: more than ${most} points (GEO_LIMITS.points)`, 'A larger step, fewer or smaller trees, or fewer whorls.'); P.push(p); parent.push(par); order.push(o); age.push(a); dead.push(d); branch.push(b); tree.push(t); whorl.push(w); return P.length - 1; };
       // the trunk: straight-ish, wandering a little, leaning; broken off for a snag
       const top = sp.broken ? H * (sp.broken + (r(1) - 0.5) * 0.1) : H;
       const n0 = P.length, nt = Math.max(2, Math.round(top / step));
+      // (the trunk's points, before the first is made: a step far finer than the tree asks for more than a node holds)
+      plannedFits(ctx.limits, { points: n0 + nt + 1 }, `conifer (a trunk of ${nt} steps)`);
       let prev = -1;
       const trunkAt = y => {   // the trunk's centre at height y
         const f = y / H, w = sp.wander * H;
@@ -214,8 +218,8 @@ const needles = {
     every: { type: 'number', default: 0.22, min: 0.01, doc: 'Spacing of sprays along a shoot (m); tufts sit at tips and every this far back.' },
     layers: { type: 'int', default: 1, min: 1, max: 4, doc: 'Sprays: cards at each place along a shoot, fanned round it (the foliage has depth, as real sprays overlap); 1 lies flat.' },
     tuftCards: { type: 'int', default: 2, min: 2, max: 5, doc: 'Tufts: cards crossed at each tip (2 a cross, more a star: the dense brush of a pine).' },
-    budget: { type: 'int', default: 0, min: 0, doc: 'At most this many cards (each kept with the same chance); 0: no limit.' },
-    variants: { type: 'int', default: 4, min: 1 },
+    budget: { type: 'int', max: 1 << 24, default: 0, min: 0, doc: 'At most this many cards (each kept with the same chance); 0: no limit.' },
+    variants: { type: 'int', max: 10000, default: 4, min: 1 },
     seed: { type: 'int', default: 0 },
   },
   reads: ['P', 'pscale', 'parent', 'mainc?', 'dead?', 'order?', 'tree?'], writes: ['P', 'axis (f32x3)', 'N (f32x3)', 'size', 'variant', 'h', 'path', 'order', 'depth', 'Nc (f32x3)'],

@@ -4,6 +4,7 @@ import { parse, compileElement } from '../expr.js';
 import { fail } from '../errors.js';
 import { solidCells } from './obstacles.js';
 import { trapGpuErrors } from '../host/gpu.js';
+import * as SH from './shapes.js';
 
 const smoke = {
   name: 'smoke', version: 4, category: 'simulate',
@@ -13,7 +14,7 @@ const smoke = {
     min: { type: 'vec3', required: true, doc: 'Lower corner of the box (m).' },
     max: { type: 'vec3', required: true, doc: 'Upper corner of the box (m).' },
     dx: { type: 'number', default: 0.1, min: 1e-4, doc: 'Cell size (m).' },
-    seconds: { type: 'number', default: 2, min: 0 },
+    seconds: { type: 'number', max: 3600, default: 2, min: 0 },
     fps: { type: 'int', default: 30, min: 1, max: 10000 },
     substeps: { type: 'int', default: 1, min: 1, max: 100 },
     iterations: { type: 'int', default: 40, min: 2, max: 10000, doc: 'Pressure (Jacobi) iterations per substep: more keeps the flow closer to incompressible.' },
@@ -41,7 +42,7 @@ const smoke = {
     wallDrag: { type: 'number', default: 0, min: 0, doc: 'How fast flow just over the ground is drawn toward half the speed of the flow above it (per second): a boundary layer, slower near the bottom.' },
     sponge: { type: 'number', default: 3, min: 0, doc: 'Cells along each inlet where the water is held to the current (so a current at an angle comes in whole).' },
     deposit: { type: 'bool', default: false, doc: "Record where the smoke touches obstacles: a 'deposit' layer (density x seconds in the fluid cells next to them), for soot and stains (weather's second input)." },
-    probes: { type: 'array', default: [], doc: 'Points [x, y, z] (world m) where the velocity is recorded every frame: detail.smoke.probes gives each one\'s series, and over the second half of the run its mean, spread and dominant frequency (spectral peak).' },
+    probes: { type: 'array', check: SH.shaped(SH.listOf(SH.vec(3), 256)), default: [], doc: 'Points [x, y, z] (world m) where the velocity is recorded every frame: detail.smoke.probes gives each one\'s series, and over the second half of the run its mean, spread and dominant frequency (spectral peak).' },
   },
   reads: ['sources: P, radius, density?, temperature?, speed?', 'obstacles: closed polygons, height field (height)'], writes: ["field 'smoke': density, temperature, speed, vx, vy, vz", 'detail.smoke'],
   example: "g.smoke('steam', [vents, city], { min: [-10, 0, -10], max: [10, 12, 10], dx: 0.2, seconds: 8, buoyancy: 2, dissipation: 0.2, cooling: 0.3, wind: [1.5, 0, 0], windRate: 0.5 })",

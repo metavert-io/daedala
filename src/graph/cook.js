@@ -29,7 +29,8 @@ export function cacheDirFor(graph) {
 //   targets: node names (default: the graph's outputs, or its leaves)
 //   force: ignore every cache and cook everything again
 //   keepGoing: record failed assertions and continue (used by `daedala test`); other errors still stop the cook
-//   limits: { points, prims, vertices, values } in place of GEO_LIMITS for every node of this cook (src/geo/limits.js)
+//   limits: { points, prims, vertices, values, chars } in place of GEO_LIMITS for every node of this cook, and a ceiling
+//           no op's own settings raise them past (src/geo/limits.js)
 // Returns { values: Map(name -> Geometry), nodes: [{ name, op, key, ms, cached }], asserts: [...] }
 export async function cook(graph, opts = {}) {
   const { force = false, keepGoing = false, log = () => {} } = opts;
@@ -70,8 +71,11 @@ async function cookNodes(graph, { force, keepGoing, log, cacheDir, targets, trac
     track.nodeStart?.();
     const t0 = performance.now(), gpu0 = gpuErrorCount();
     let value = null, cached = null, bytes = null;
-    // what this node's result may hold: GEO_LIMITS or the cook's own, raised by what the op's settings ask for (op.limits)
-    const held = v => { try { checkGeometry(v, limitsFor(limits, op.limits?.(n.settings)), `${name} (${n.op})`); } catch (e) { throw asDaedalaError(e, name, n.op); } };
+    // what this node's result may hold: GEO_LIMITS or the cook's own, raised by what the op's settings ask for (op.limits),
+    // never past the cook's own (geo/limits.js limitsFor); the op sees them as ctx.limits to check what it plans to make
+    let nodeLimits;
+    try { nodeLimits = limitsFor(limits, op.limits?.(n.settings)); } catch (e) { throw asDaedalaError(e, name, n.op); }
+    const held = v => { try { checkGeometry(v, nodeLimits, `${name} (${n.op})`); } catch (e) { throw asDaedalaError(e, name, n.op); } };
     if (!force && !op.sideEffect) {
       if (memo.has(key)) { value = memo.get(key); cached = 'memory'; bytes = memoBytes.get(key) ?? null; held(value); }
       else if (!op.noDiskCache && existsSync(file)) {
@@ -96,6 +100,7 @@ async function cookNodes(graph, { force, keepGoing, log, cacheDir, targets, trac
         output: file => track.output(file, name, key),   // an op that writes a file says so: output provenance
         outDir: join(graph.file ? dirname(graph.file) : process.cwd(), 'out'),
         keepGoing,
+        limits: nodeLimits,   // what the result may hold: an op checks what it is about to allocate against them (plannedFits)
       };
       try {
         value = await op.cook(ctx, inputs, n.settings);

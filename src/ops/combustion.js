@@ -15,7 +15,7 @@ const combustion = {
     min: { type: 'vec3', required: true, doc: 'Lower corner of the box (m).' },
     max: { type: 'vec3', required: true, doc: 'Upper corner of the box (m).' },
     dx: num('Cell size (m).', 0.1, 1e-3),
-    seconds: num('How long to run.', 3, 0),
+    seconds: { ...num('How long to run (s), at most an hour.', 3, 0), max: 3600 },
     fps: { type: 'int', default: 60, min: 1, max: 1000 },
     substeps: { type: 'int', default: 1, min: 1, max: 20 },
     iterations: { type: 'int', default: 30, min: 2, max: 2000, doc: 'Pressure iterations per substep.' },

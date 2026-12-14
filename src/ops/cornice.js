@@ -24,6 +24,7 @@ import { pickField } from './code.js';
 import { marchingTets } from '../geo/remesh.js';
 import { heightSampler } from '../solvers/wind.js';
 import { rng, fbm3 } from '../rand.js';
+import { plannedFits } from '../geo/limits.js';
 
 // ---- crests: cells that are a local high along the wind with a steep fall on the lee, chained across the wind
 export function findCrests(h, nx, nz, dx, ox, oz, toward, { minSlope = 35, minLength = 20, lee = 12 } = {}) {
@@ -257,6 +258,8 @@ const cornice = {
     let base = 0;
     for (const [ci, cr] of crests.entries()) {
       const S0 = -1, S1 = cr.len + 1, NS = Math.max(2, Math.ceil((S1 - S0) / V) + 1), NU = Math.ceil((sec.u1 - sec.u0) / V) + 1, NV = Math.ceil((sec.v1 - sec.v0) / V) + 1;
+      // (the crest's volume, voxel by voxel, held to the node's limits before it is made)
+      plannedFits(ctx.limits, { values: NS * NU * NV }, `cornice (crest ${ci}: ${NS} x ${NV} x ${NU} voxels)`);
       const fld = new Field({ kind: 'volume', dims: [NS, NV, NU], origin: [S0 - V / 2, sec.v0 - V / 2, sec.u0 - V / 2], dx: V });
       const d = fld.addLayer('sdf', 1);
       const slotU = new Float32Array(NS), slotW = new Float32Array(NS);

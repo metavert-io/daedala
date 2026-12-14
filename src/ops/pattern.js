@@ -16,7 +16,7 @@ const pattern = {
     res: { type: 'int', default: 256, min: 8, max: 4096, doc: 'Texels per side of the texture.' },
     scale: { type: 'number', default: 1, min: 0.25, max: 1, doc: 'Diffusion scale: the pattern grows with its square root (1: the widest the texture holds stably).' },
     steps: { type: 'int', default: 6000, min: 0, max: 200000 },
-    seeds: { type: 'int', default: 40, min: 0, doc: 'Spots of v to start from (more: a more even pattern sooner).' },
+    seeds: { type: 'int', max: 100000, default: 40, min: 0, doc: 'Spots of v to start from (more: a more even pattern sooner).' },
     seedSize: { type: 'number', default: 4, min: 0.5, doc: 'Their radius (texels, or mesh edges).' },
     noise: { type: 'number', default: 0.02, min: 0, max: 1, doc: 'A little random v everywhere.' },
     stretch: { type: 'vec4', default: [1, 0, 0, 1], doc: '[x, y, z, k]: diffuse k times faster along this direction (stripes across it on a texture, along it on a mesh); k 1: no stretch.' },

@@ -2,6 +2,7 @@
 import { Geometry } from '../geo/geometry.js';
 import { perlin3 } from '../rand.js';
 import { createCables } from '../solvers/cables.js';
+import { plannedFits } from '../geo/limits.js';
 
 const cables = {
   name: 'cables', version: 1, category: 'simulate',
@@ -19,11 +20,11 @@ const cables = {
     gust: { type: 'number', default: 0, min: 0, doc: 'Gusts: the wind varies by this share in space and time.' },
     gustFreq: { type: 'number', default: 0.3, min: 0, doc: 'How fast gusts come and go (per second).' },
     gravity: { type: 'number', default: 9.81 },
-    seconds: { type: 'number', default: 3, min: 0 },
+    seconds: { type: 'number', max: 3600, default: 3, min: 0 },
     fps: { type: 'int', default: 60, min: 1, max: 100000 },
     substeps: { type: 'int', default: 20, min: 1, max: 1000 },
     iterations: { type: 'int', default: 2, min: 1, max: 100, doc: 'Constraint passes per substep: long inextensible chains stretch less with more (or with more substeps).' },
-    bakeFps: { type: 'int', default: 0, min: 0, doc: 'Frames recorded per second (0 = only the final state). Must divide fps.' },
+    bakeFps: { type: 'int', max: 1000, default: 0, min: 0, doc: 'Frames recorded per second (0 = only the final state). Must divide fps.' },
     seed: { type: 'int', default: 0, doc: 'Seed for the gusts.' },
   },
   reads: ['P', 'pin?', 'mass?'], writes: ['P', 'v', 'frames: P', 'detail.cables'],
@@ -66,7 +67,10 @@ const cables = {
     const invMass = Float32Array.from({ length: count }, (_, i) => pinned[i] ? 0 : 1 / (mass[i] + extra[i]));
     const sim = createCables({ P: Float32Array.from(P), invMass, links: Int32Array.from(links), rest: Float32Array.from(rest), compliance: s.compliance, damping: s.damping, drag: s.drag, gravity: s.gravity, iterations: s.iterations });
     const wind = s.drag > 0 ? (s.gust > 0 ? (x, y, z, t) => { const k = 1 + s.gust * perlin3(x * 0.15 + t * s.gustFreq, y * 0.15, z * 0.15, s.seed); return s.wind.map(v => v * k); } : s.wind) : null;
-    const steps = Math.round(s.seconds * s.fps), every = s.bakeFps ? s.fps / s.bakeFps : 0, frames = every ? [Float32Array.from(sim.P)] : [], times = every ? [0] : [];
+    const steps = Math.round(s.seconds * s.fps), every = s.bakeFps ? s.fps / s.bakeFps : 0;
+    // (the frames it records, every node's position in each, held to the node's limits before the run)
+    if (every) { const nf = Math.floor(steps / every) + 1; plannedFits(ctx.limits, { values: nf * count * 3 + nf }, `cables (${nf} frames of ${count} nodes)`); }
+    const frames = every ? [Float32Array.from(sim.P)] : [], times = every ? [0] : [];
     for (let k = 1; k <= steps; k++) {
       sim.step(1 / s.fps, s.substeps, wind, (k - 1) / s.fps);
       if (every && k % every === 0) { frames.push(Float32Array.from(sim.P)); times.push(k / s.fps); }

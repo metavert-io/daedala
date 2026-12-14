@@ -14,6 +14,7 @@ import { Geometry } from '../geo/geometry.js';
 import { cragField, volumeSampler, gridSampler2, CRAG_DEFAULTS } from '../solvers/crag.js';
 import { loopGuard } from '../geo/limits.js';
 import { fail } from '../errors.js';
+import * as SH from './shapes.js';
 
 // levels of detail: a few, each a cell of at least 1 cm reaching out at most 10 km (the chunks they ask for are counted too)
 function checkLods(v, key, op, node) {
@@ -38,8 +39,8 @@ const crag = {
     layer: { type: 'string', default: 'sdf', doc: 'The volume\'s distance layer.' },
     band: { type: 'vec2', default: [40, 55], doc: 'Full crag within band[0] m of the path, fading to none at band[1].' },
     steep: { type: 'vec2', default: [0.84, 0.66], doc: 'By the base\'s normal y: no crag above steep[0] (gentle ground), all of it below steep[1].' },
-    beds: { type: 'object', default: CRAG_DEFAULTS.beds, doc: 'The beds: { dip, dipDir (deg), spacing (m), jitter (0..0.5 of spacing), gap: [min, max] crack width (m) }.' },
-    joints: { type: 'array', default: CRAG_DEFAULTS.joints, doc: 'Two joint sets: [{ strike, dip (deg), spacing (m), jitter, gap: [min, max] (m), stagger (0..1: shifted from bed to bed) }].' },
+    beds: { type: 'object', check: SH.shaped(SH.obj({ dip: SH.num(-360, 360), dipDir: SH.num(-720, 720), spacing: SH.num(0.05, 1e4), jitter: SH.num(0, 0.5), gap: SH.vec(2, 0, 100) })), default: CRAG_DEFAULTS.beds, doc: 'The beds: { dip, dipDir (deg), spacing (m), jitter (0..0.5 of spacing), gap: [min, max] crack width (m) }.' },
+    joints: { type: 'array', check: SH.shaped(SH.listOf(SH.obj({ strike: SH.num(-720, 720), dip: SH.num(-360, 360), spacing: SH.num(0.05, 1e4), jitter: SH.num(0, 1), gap: SH.vec(2, 0, 100), stagger: SH.num(0, 1) }), 8)), default: CRAG_DEFAULTS.joints, doc: 'Two joint sets: [{ strike, dip (deg), spacing (m), jitter, gap: [min, max] (m), stagger (0..1: shifted from bed to bed) }].' },
     relief: { type: 'number', default: CRAG_DEFAULTS.relief, min: 0, doc: 'Blocks stand out or back by up to this (m).' },
     swell: { type: 'number', default: CRAG_DEFAULTS.swell, min: 0, doc: 'A larger swell shared by neighbouring blocks (m).' },
     swellScale: { type: 'number', default: CRAG_DEFAULTS.swellScale, min: 0.5, doc: 'Its scale (m).' },
@@ -48,8 +49,8 @@ const crag = {
     tilt: { type: 'number', default: CRAG_DEFAULTS.tilt, min: 0, doc: 'How far a block\'s face turns from the base (slope of the turn).' },
     chamfer: { type: 'number', default: CRAG_DEFAULTS.chamfer, min: 0, max: 1, doc: 'Share of blocks with a corner cut off.' },
     crackDepth: { type: 'vec2', default: CRAG_DEFAULTS.crackDepth, doc: 'The cracks are floored this far below the base (m).' },
-    ice: { type: 'object', default: CRAG_DEFAULTS.ice, doc: '{ max (m, the thickest ice), bulge (m, bulges in it) }.' },
-    flows: { type: 'object', default: {}, doc: 'The water ice\'s flows: { count (sources, 40), maxLength (m, 140), minLength (12), width: [top, bottom] (m), thick: [top, bottom] (m), icy (share frozen, 0.62), stretch (m, frozen and bare stretches along a flow), step (m) }.' },
+    ice: { type: 'object', check: SH.shaped(SH.obj({ max: SH.num(0, 100), bulge: SH.num(0, 100), through: SH.num(0, 10) })), default: CRAG_DEFAULTS.ice, doc: '{ max (m, the thickest ice), bulge (m, bulges in it) }.' },
+    flows: { type: 'object', check: SH.shaped(SH.obj({ count: SH.int(0, 1000), maxLength: SH.num(0, 2000), minLength: SH.num(0, 2000), width: SH.vec(2, 0, 100), thick: SH.vec(2, 0, 100), icy: SH.num(0, 1), stretch: SH.num(0.01, 1e4), step: SH.num(0.1, 100), seed: SH.num() })), default: {}, doc: 'The water ice\'s flows: { count (sources, 40), maxLength (m, 140), minLength (12), width: [top, bottom] (m), thick: [top, bottom] (m), icy (share frozen, 0.62), stretch (m, frozen and bare stretches along a flow), step (m) }.' },
     lods: { type: 'array', default: [{ dx: 0.25, reach: 14 }, { dx: 0.6, reach: 55 }], check: checkLods, doc: 'Levels of detail: [{ dx (cell, m), reach (m from the path) }], finest first.' },
     chunk: { type: 'int', default: 40, min: 8, max: 128, doc: 'Cells a side per chunk.' },
     mask: { type: 'string', default: 'faceSink', doc: 'The third input\'s mask layer.' },

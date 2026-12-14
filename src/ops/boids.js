@@ -30,7 +30,7 @@ const boids = {
   inputs: { min: 1, max: 2, doc: 'Starting points (attributes used if present: species (int index into species), v (vec3)), then an optional solid: a volume field from sdf (its sdf layer).' },
   settings: {
     species: { type: 'array', default: [{}], check: checkSpecies, doc: `Per species: { name, ${Object.entries(SPECIES).map(([k, v]) => `${k}: ${JSON.stringify(v)}`).join(', ')} }. Speeds m/s, forces m/s^2, distances m.` },
-    seconds: { type: 'number', default: 5, min: 0 },
+    seconds: { type: 'number', max: 3600, default: 5, min: 0 },
     fps: { type: 'int', default: 60, min: 1, max: 1000 },
     substeps: { type: 'int', default: 1, min: 1, max: 32 },
     flow: { type: 'vec3', default: [0, 0, 0], doc: "The current (m/s); each species is carried by its drift share of it." },

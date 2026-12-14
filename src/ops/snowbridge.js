@@ -10,6 +10,7 @@ import { Geometry, Field } from '../geo/geometry.js';
 import { marchingTets } from '../geo/remesh.js';
 import { heightSampler } from '../solvers/wind.js';
 import { rng, fbm3 } from '../rand.js';
+import { plannedFits } from '../geo/limits.js';
 
 /** The bridge across a gap of width w (m) at a point a share x across it (-1..1, 0 mid-gap): the sag of its top below the
  *  lips (m) and its thickness (m). Sag grows with the square of the span (a beam under its own weight); thickness from the
@@ -117,6 +118,8 @@ const snowbridge = {
       const half = wMax / 2 + s.overlap + 2 * V, vTop = 1.5, vBot = -(s.sag * wMax + s.lip + 1), endBite = s.endBite;
       for (const [d0, d1] of stretches) {
         const S0 = d0 - 1, S1 = d1 + 1, NS = Math.ceil((S1 - S0) / V) + 2, NV = Math.ceil((vTop - vBot) / V) + 2, NN = Math.ceil(2 * half / V) + 2;
+        // (the slab's volume, voxel by voxel, held to the node's limits before it is made)
+        plannedFits(ctx.limits, { values: NS * NV * NN }, `snowbridge (${NS} x ${NV} x ${NN} voxels)`);
         const fld = new Field({ kind: 'volume', dims: [NS, NV, NN], origin: [S0, vBot, -half], dx: V });
         const sd = fld.addLayer('sdf', 1);
         const frame = [];

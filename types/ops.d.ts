@@ -407,7 +407,7 @@ export interface CombustionSettings {
   max: Vec3;
   /** Cell size (m). Default: 0.1. */
   dx?: number;
-  /** How long to run. Default: 3. */
+  /** How long to run (s), at most an hour. Default: 3. */
   seconds?: number;
   /** Default: 60. */
   fps?: number;
@@ -1307,7 +1307,7 @@ export interface LiquidSettings {
   sides?: SettingsObject;
   /** The box set into the sea (src/solvers/liquid-ocean.js): its sea sides open to the waves, which come in and go out through them. { waves: { height, period, heading, depth } (one wave, linear theory) or ocean: { wind, fetch, heading, depth, swell: { height, period, heading }, seed, choppiness } (createOcean); depth (m: the water's depth at the box, its sets brought from the open sea with linear shoaling: openSea), anchor: [x, z], breaking (largest Hs / depth), level (the sea's mean level, 0), sides (at sea: of x0, x1, z0, z1, y0; default the four walls), band (m), rate (1/s), tolerance, time (the sea's clock at the start (s), or 'biggest': the start of the highest-running stretch of the sea at the box within `search` s), search (s, 600), settle (s before measuring, two periods), spinup (s run before the first frame kept, with a cache 3: the box starts flat at the sea's mean level, whatever the waves are doing, and takes a few seconds to settle into them; the sea's clock at the cache's first frame is still `time`), runup (true: the highest ground the water reaches) }. Without fills the box starts filled to the sea's level. Reported in detail.liquid.sea: the mean level against the sea's (first and last period), each sea side's surface against the sea's just inside it, the volumes in and out, the run-up. Default: {}. */
   sea?: SettingsObject;
-  /** Capacity: the most particles at once (0: from the fills and jets). Default: 0. */
+  /** Capacity: the most particles at once, at most 16 million (0: from the fills and jets, within the same). Default: 0. */
   particles?: number;
   /** kg/m^3 of floating bodies without a density attribute. Default: 500. */
   bodyDensity?: number;
@@ -1435,7 +1435,7 @@ export interface MossSettings {
   kind?: "haircap" | "cushion" | "feather";
   /** 'clump': one clump about the origin, its foot at y = 0, about width across x and a third of that deep (a tuft card's picture, seen along -z). 'patch': moss over x and z in 0..width (a tile seen from above; shoots near an edge cross it, to be wrapped). Default: "clump". */
   form?: "clump" | "patch";
-  /** Metres across (0: by kind: clumps 5 cm; patches 0.8 m hair-cap, 0.6 cushion, 0.45 feather). Default: 0. */
+  /** Metres across, at most 10 (0: by kind: clumps 5 cm; patches 0.8 m hair-cap, 0.6 cushion, 0.45 feather). Default: 0. */
   width?: number;
   /** Shoots (hair-cap, feather fronds) in a clump, or per square metre in a patch (0: by kind). Cushions: shoots of velvet per square centimetre of dome x 10. Default: 0. */
   shoots?: number;
@@ -1445,7 +1445,7 @@ export interface MossSettings {
   dry?: Vec2;
   /** Hair-cap: spore capsules: a count in a clump, a share of the shoots in a patch. Default: 0. */
   capsules?: number;
-  /** Cushion clump: [[x, radius, height], ...] in metres (default one dome of 2.35 cm radius); a patch places its own. Default: []. */
+  /** Cushion clump: [[x, radius, height], ...] in metres, at most 64, each at most 1 m across and high (default one dome of 2.35 cm radius); a patch places its own. Default: []. */
   domes?: readonly unknown[];
   /** Feather clump: how steeply the fronds climb (0 flat .. 1). Default: [0.35,0.95]. */
   rise?: Vec2;
@@ -2763,7 +2763,7 @@ export interface WeatherSettings {
   res?: number;
   /** Atlas texel size (m) on lod 1 buildings. Default: 0.25. */
   farRes?: number;
-  /** Particles from each drip point (more: smoother streaks). Default: 40. */
+  /** Particles from each drip point (more: smoother streaks), at most 10,000. Default: 40. */
   drops?: number;
   /** Distance (m) a rivulet runs before it has laid down two thirds of its dirt. Default: 2.2. */
   reach?: number;

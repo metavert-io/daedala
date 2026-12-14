@@ -12,6 +12,19 @@
 // a part (0 leaf, 1 stem, 2 stalk, 3 capsule, 4 body). Built in metres, y up.
 import { Geometry } from '../geo/geometry.js';
 import { rng as makeRng } from '../rand.js';
+import { GEO_LIMITS, overLimit } from '../geo/limits.js';
+import { fail } from '../errors.js';
+
+// cushion domes: a few, each a finite [x, radius, height] in metres, a moss cushion's size (at most a metre across and high)
+function checkDomes(v, key, op, node) {
+  const bad = m => fail('setting_value', `${op.name} setting '${key}' (node '${node}'): ${m}.`, { node, op: op.name, hint: '[[x, radius, height], ...] in metres, e.g. [[0, 0.0235, 0.021]].' });
+  if (v.length > 64) bad('at most 64 domes');
+  return v.map((d, k) => {
+    if (!Array.isArray(d) || d.length !== 3 || !d.every(Number.isFinite)) bad(`dome ${k} must be [x, radius, height], three finite numbers`);
+    if (!(d[1] > 0 && d[1] <= 1 && d[2] >= 0 && d[2] <= 1 && Math.abs(d[0]) <= 100)) bad(`dome ${k}: radius from 0 to 1 m, height from 0 to 1 m, x within 100 m`);
+    return d.slice();
+  });
+}
 
 const PI = Math.PI, GOLDEN = 2.39996323;
 const lerp = (a, b, t) => a + (b - a) * t;
@@ -27,6 +40,8 @@ class Builder {
   constructor(zoff = 0) { this.P = []; this.T = []; this.C = []; this.S = []; this.K = []; this.zoff = zoff; }
   add(pts, tris, cols, shades, part) {
     const base = this.P.length / 3;
+    // (checked as it grows: a moss never holds more than GEO_LIMITS.builder points in its plain arrays)
+    if (base + pts.length > GEO_LIMITS.builder) overLimit(`moss: more than GEO_LIMITS.builder (${GEO_LIMITS.builder}) points`, 'Fewer shoots, or a smaller patch or dome.');
     for (let i = 0; i < pts.length; i++) { const p = pts[i]; this.P.push(p[0] / 100, p[2] / 100, this.zoff - p[1] / 100); const c = cols[i]; this.C.push(c[0], c[1], c[2]); this.S.push(shades[i]); this.K.push(part); }
     for (const t of tris) this.T.push(base + t[0], base + t[1], base + t[2]);
   }
@@ -161,12 +176,12 @@ const moss = {
   settings: {
     kind: { type: 'enum', values: ['haircap', 'cushion', 'feather'], default: 'haircap' },
     form: { type: 'enum', values: ['clump', 'patch'], default: 'clump', doc: "'clump': one clump about the origin, its foot at y = 0, about width across x and a third of that deep (a tuft card's picture, seen along -z). 'patch': moss over x and z in 0..width (a tile seen from above; shoots near an edge cross it, to be wrapped)." },
-    width: { type: 'number', default: 0, min: 0, doc: 'Metres across (0: by kind: clumps 5 cm; patches 0.8 m hair-cap, 0.6 cushion, 0.45 feather).' },
-    shoots: { type: 'int', default: 0, min: 0, doc: 'Shoots (hair-cap, feather fronds) in a clump, or per square metre in a patch (0: by kind). Cushions: shoots of velvet per square centimetre of dome x 10.' },
+    width: { type: 'number', default: 0, min: 0, max: 10, doc: 'Metres across, at most 10 (0: by kind: clumps 5 cm; patches 0.8 m hair-cap, 0.6 cushion, 0.45 feather).' },
+    shoots: { type: 'int', default: 0, min: 0, max: GEO_LIMITS.builder, doc: 'Shoots (hair-cap, feather fronds) in a clump, or per square metre in a patch (0: by kind). Cushions: shoots of velvet per square centimetre of dome x 10.' },
     tall: { type: 'number', default: 1, min: 0.1, doc: 'Hair-cap: stem length as a share of the usual (2 to 3 cm in a clump, about 3 cm in a patch).' },
     dry: { type: 'vec2', default: [0, 0], min: 0, doc: 'Hair-cap: how dry the shoots are, a range 0..1 (leaves folded up, straw-coloured).' },
     capsules: { type: 'number', default: 0, min: 0, doc: 'Hair-cap: spore capsules: a count in a clump, a share of the shoots in a patch.' },
-    domes: { type: 'array', default: [], doc: "Cushion clump: [[x, radius, height], ...] in metres (default one dome of 2.35 cm radius); a patch places its own." },
+    domes: { type: 'array', default: [], check: checkDomes, doc: "Cushion clump: [[x, radius, height], ...] in metres, at most 64, each at most 1 m across and high (default one dome of 2.35 cm radius); a patch places its own." },
     rise: { type: 'vec2', default: [0.35, 0.95], min: 0, doc: 'Feather clump: how steeply the fronds climb (0 flat .. 1).' },
     length: { type: 'vec2', default: [0.022, 0.034], min: 0, doc: 'Feather clump: frond lengths (m).' },
     seed: { type: 'int', default: 0 },
@@ -202,6 +217,8 @@ const moss = {
         const domes = s.domes.length ? s.domes.map(([x, rad, h]) => [x * 100, rad * 100, h * 100]) : [[0, 2.35 * W, 2.1 * W]];
         for (const [cx, rad, hgt] of domes) {
           const n = Math.round((s.shoots ? s.shoots / 10 : 950) * rad * rad);
+          // (each tries a shoot, some of them on the far side, which are skipped: as many tries as a moss may have points)
+          if (!(n <= GEO_LIMITS.builder)) overLimit(`moss: ${n} shoots on a dome of ${rad} cm, more than GEO_LIMITS.builder (${GEO_LIMITS.builder})`, 'Fewer shoots, or a smaller dome.');
           for (let k = 0; k < n; k++) {
             const u = r(), a = r() * 2 * PI, rr = Math.sqrt(u) * rad, z = hgt * Math.sqrt(Math.max(1 - (rr / rad) ** 2, 0)) * (1 + 0.06 * Math.sin(a * 3 + cx));
             const P = [cx + rr * Math.cos(a), rr * Math.sin(a) * 0.8, z - 0.05];

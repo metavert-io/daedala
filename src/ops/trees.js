@@ -42,7 +42,7 @@ const colonize = {
     inertia: { type: 'number', default: 0.6, min: 0, doc: 'How much a growing tip keeps its direction (keeps limbs from kinking).' },
     tropism: { type: 'number', default: 0.05, doc: 'Upward pull on growth (negative: drooping).' },
     maxKids: { type: 'int', default: 2, min: 1, max: 8, doc: 'Shoots per node: its continuation plus side shoots.' },
-    forkGap: { type: 'int', default: 3, min: 0, doc: 'Nodes between forks along a branch (fewer on higher-order branches).' },
+    forkGap: { type: 'int', max: 10000, default: 3, min: 0, doc: 'Nodes between forks along a branch (fewer on higher-order branches).' },
     forkAngle: { type: 'number', default: 38, min: 0, max: 90, doc: 'Smallest angle between a side shoot and the shoot already there (degrees).' },
     budChance: { type: 'number', default: 0.6, min: 0, max: 1, doc: 'Share of nodes with a bud that can later throw a side shoot.' },
     seed: { type: 'int', default: 0 },
@@ -185,7 +185,7 @@ const treeskeleton = {
   settings: {
     output: { type: 'enum', values: ['curves', 'graph'], default: 'curves' },
     baseRadius: { type: 'number', required: true, min: 1e-5, doc: 'Trunk radius at the root (m).' },
-    trunkNodes: { type: 'int', default: -1, min: -1, doc: 'The first nodes are the drawn trunk: smoothed less and never sagged. -1: the nodes colonize started from (age 0).' },
+    trunkNodes: { type: 'int', max: 1 << 24, default: -1, min: -1, doc: 'The first nodes are the drawn trunk: smoothed less and never sagged. -1: the nodes colonize started from (age 0).' },
     tipRadius: { type: 'number', default: 0.0016, min: 1e-6 },
     segmentGain: { type: 'number', default: 0.02, min: 0, doc: 'Pipe area added per segment, so long limbs taper.' },
     minExponent: { type: 'number', default: 1.7, min: 1 }, maxExponent: { type: 'number', default: 3.0, min: 1 },

@@ -1,6 +1,7 @@
 // Ops that make geometry from nothing.
 import { Geometry } from '../geo/geometry.js';
 import { fail } from '../errors.js';
+import * as SH from './shapes.js';
 
 const grid = {
   name: 'grid', version: 1, category: 'source',
@@ -122,7 +123,7 @@ const points = {
   inputs: { min: 0, max: 0 },
   settings: {
     positions: { type: 'array', required: true, doc: 'Positions as [[x, y, z], ...].', check: (v, key, op, node) => { if (!v.every(p => Array.isArray(p) && p.length === 3 && p.every(Number.isFinite))) fail('setting_type', `points setting 'positions' must be [x, y, z] arrays (node '${node}').`, { node, op: 'points' }); return v.map(p => p.slice()); } },
-    attribs: { type: 'object', default: {}, doc: 'Per-point float attributes: { name: [v0, v1, ...] } or { name: [[a, b], ...] } for vectors. One entry per point.' },
+    attribs: { type: 'object', check: SH.shaped(SH.record(SH.listOf(SH.either(SH.num(), SH.listOf(SH.num(), 16)), 1 << 24), 64)), default: {}, doc: 'Per-point float attributes: { name: [v0, v1, ...] } or { name: [[a, b], ...] } for vectors. One entry per point.' },
   },
   writes: ['P', '(your attribs)'],
   example: "g.points('lanterns', { positions: [[1, 0, 2], [-3, 0, 1]], attribs: { height: [1.2, 0.9] } })",

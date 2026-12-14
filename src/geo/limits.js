@@ -2,9 +2,12 @@
 // (plain JavaScript, browser-safe). The per-input limits (PNG_LIMITS, MAKEHUMAN_LIMITS, CAMPFIRE_LIMITS...) check what a
 // file or a setting claims; these are the backstop for whatever one of them misses:
 //
-//   - cook() checks every op's output against GEO_LIMITS (points, prims, vertices, attribute values), or against the
-//     cook's own `limits` (tighter or looser, for every node), raised only by what the op's own settings explicitly ask
-//     for (op.limits(settings), e.g. scatter's count);
+//   - cook() checks every op's output against GEO_LIMITS (points, prims, vertices, the numbers it holds: attribute values,
+//     field layers and recorded frames; and the characters of its str attributes), or against the cook's own `limits`
+//     (tighter or looser, for every node). An op's own settings may raise GEO_LIMITS (op.limits(settings), e.g. scatter's
+//     count), never past GEO_CEILING and never past a limit the cook was given: a caller's limits are a ceiling too;
+//   - ops that allocate from their settings check what they are about to make against the node's limits (ctx.limits:
+//     plannedFits) before they allocate it, so a setting that asks for too much fails at once, not after the memory is gone;
 //   - the builders that grow geometry in plain arrays (the twig op's Shape, the desert plants' PlantMesh) check
 //     GEO_LIMITS.builder as each point is added, so a runaway generator stops long before memory does;
 //   - loopGuard(what, max) is a counter for the step and iteration loops of the solvers and generators: past `max`
@@ -20,7 +23,11 @@ export const GEO_LIMITS = Object.freeze({
   values: 1 << 28,       // attribute values in all (points, vertices and prims, every component)
   builder: 1 << 22,      // points a builder holds in plain arrays (about 8 bytes a number: some 1.5 GB at the limit)
   iterations: 1 << 28,   // a guarded loop's default
+  chars: 1 << 28,        // characters in all of the str attributes' strings
 });
+// What no op's own ask raises a limit past (op.limits): scatter's largest count, with room for its attributes
+export const GEO_CEILING = Object.freeze({ points: 1 << 26, prims: 1 << 26, vertices: 1 << 28, values: 1 << 30, chars: 1 << 28 });
+const KEYS = ['points', 'prims', 'vertices', 'values', 'chars'];
 
 export function overLimit(what, hint = 'Lower the setting that asks for this much, or split the work.') {
   throw new DaedalaError('over_limit', what, { hint });
@@ -32,28 +39,52 @@ export function loopGuard(what, max = GEO_LIMITS.iterations) {
   return () => { if (++n > max) overLimit(`${what}: more than ${max} iterations`, 'A setting or an input asks for far more work than it should; check the values that drive this loop.'); };
 }
 
-/** The limits for one node: `base` (GEO_LIMITS, or a cook's own), raised (never lowered) by an op's explicit asks. */
+/**
+ * The limits for one node: `base` (a cook's own limits, else GEO_LIMITS), raised (never lowered) by an op's explicit asks,
+ * each raise capped: by the cook's own limit for that key when it gave one (a caller's limits are a ceiling no setting
+ * lifts), else by GEO_CEILING.
+ */
 export function limitsFor(base, ...raises) {
-  const out = { ...GEO_LIMITS };
-  for (const k of ['points', 'prims', 'vertices', 'values']) { const v = base?.[k]; if (typeof v === 'number' && v >= 0) out[k] = v; }
-  for (const r of raises) for (const k of ['points', 'prims', 'vertices', 'values']) {
-    const v = r?.[k];
-    if (typeof v === 'number' && Number.isFinite(v) && v > out[k]) out[k] = v;
-  }
-  // (more points asked for by the op: room for their attributes too, up to 32 components each)
-  if (raises.some(r => r?.points > (base?.points ?? GEO_LIMITS.points))) out.values = Math.max(out.values, out.points * 32);
-  if (raises.some(r => r?.prims > (base?.prims ?? GEO_LIMITS.prims))) out.vertices = Math.max(out.vertices, out.prims * 4);
+  const out = { ...GEO_LIMITS }, cap = { ...GEO_CEILING };
+  for (const k of KEYS) { const v = base?.[k]; if (typeof v === 'number' && v >= 0) { out[k] = v; cap[k] = v; } }
+  const up = (k, v) => { if (typeof v === 'number' && Number.isFinite(v) && v > out[k]) out[k] = Math.max(out[k], Math.min(v, cap[k])); };
+  for (const r of raises) for (const k of KEYS) up(k, r?.[k]);
+  // (more points asked for by the op: room for their attributes too, up to 32 components each; more prims, their corners)
+  if (raises.some(r => r?.points > (base?.points ?? GEO_LIMITS.points))) up('values', out.points * 32);
+  if (raises.some(r => r?.prims > (base?.prims ?? GEO_LIMITS.prims))) up('vertices', out.prims * 4);
   return out;
 }
 
-/** Throws over_limit unless g (a Geometry) is within `limits`: points, prims, vertices and attribute values. */
+/**
+ * Throws over_limit unless what an op is about to make fits `limits` (ctx.limits; GEO_LIMITS when it has none): counts of
+ * { points, prims, vertices, values } it has worked out from its settings and inputs, before it allocates them.
+ */
+export function plannedFits(limits, planned, where = 'this op') {
+  const L = limits ?? GEO_LIMITS;
+  for (const k of KEYS) {
+    const v = planned[k];
+    if (v === undefined) continue;
+    if (!(v <= L[k])) overLimit(`${where} would make ${Number.isFinite(v) ? Math.ceil(v) : v} ${k === 'values' ? 'values' : k}, more than the ${L[k]} a node may have (GEO_LIMITS.${k})`);
+  }
+}
+
+/**
+ * Throws over_limit unless g (a Geometry, or the shape of one: geometry.js dgeoShape) is within `limits`: points, prims,
+ * vertices; the numbers it holds (every attribute's values, every field layer's, and its recorded frames' times and
+ * values); and the characters of its str attributes' strings.
+ */
 export function checkGeometry(g, limits = GEO_LIMITS, where = 'the output') {
-  const L = limits;
+  const L = { ...GEO_LIMITS, ...limits };
   if (g.pointCount > L.points) overLimit(`${where} has ${g.pointCount} points, more than the ${L.points} a node may have (GEO_LIMITS.points)`);
   if (g.primCount > L.prims) overLimit(`${where} has ${g.primCount} prims, more than the ${L.prims} a node may have (GEO_LIMITS.prims)`);
   if (g.vertCount > L.vertices) overLimit(`${where} has ${g.vertCount} vertices, more than the ${L.vertices} a node may have (GEO_LIMITS.vertices)`);
-  let values = 0;
-  // (a simulation's recorded frames are its solver's to bound: they are not counted here)
-  for (const t of [g.points, g.verts, g.prims]) for (const a of t.map.values()) values += a.data.length;
-  if (values > L.values) overLimit(`${where} holds ${values} attribute values, more than the ${L.values} a node may have (GEO_LIMITS.values)`);
+  let values = 0, chars = 0;
+  for (const t of [g.points, g.verts, g.prims]) for (const a of t.map.values()) {
+    values += a.data.length;
+    if (a.type === 'str') for (const x of a.data) chars += typeof x === 'string' ? x.length : 0;
+  }
+  for (const f of g.fields?.values() ?? []) for (const d of f.layers.values()) values += d.length;
+  if (g.frames) { values += g.frames.times?.length ?? 0; for (const a of g.frames.attribs?.values() ?? []) values += a.data.length; }
+  if (values > L.values) overLimit(`${where} holds ${values} values (attributes, field layers and frames), more than the ${L.values} a node may have (GEO_LIMITS.values)`);
+  if (chars > L.chars) overLimit(`${where} holds ${chars} characters in its str attributes, more than the ${L.chars} a node may have (GEO_LIMITS.chars)`);
 }

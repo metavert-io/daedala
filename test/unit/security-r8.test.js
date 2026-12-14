@@ -1,5 +1,5 @@
 // Security round 8: what an op reads or writes by a path its scene names, and what a cook, a cache file and a setting may
-// make it hold. Each test here failed before its fix.
+// make it hold. Each test here failed before its fix (but one, which shows a project's own paths work as before).
 //
 //   - export and load stay inside the scene's project (and, through MCP, inside the server's root): an absolute path, a
 //     .. that climbs out, a link to a folder outside, a link at the file's own name, and an agent's `set` routed into the
@@ -7,6 +7,8 @@
 //   - the writers a program calls itself (writeImage, writeVat, writeImpostor) stay inside an MCP root when called in one.
 //   - a disk cache file is checked by its size and header before its body is read, and held to the cook's limits before
 //     it is kept in memory.
+//   - what a node holds counts its field layers, recorded frames and strings; a cook's own limits are a ceiling no op's
+//     settings lift; ops check what they are about to make against the node's limits before they allocate it.
 //   - loops a setting could make endless are bounded: deterministic L-system rules, a maple lobe of no length, glacier
 //     erosion with no step, ecoscatter's lattice, and the nested settings and durations that drove them (conifer
 //     overrides, traffic, fire and snow durations, bake's occlusion rays, particle bursts, crag's levels of detail).
@@ -219,10 +221,16 @@ process.exit(0);`);
 
 // ------------------------------------------------------------------ loops that never ended
 // (in a child with a time limit: before the fix each of these ran without end or until memory ran out)
-const cookChild = (build, timeout = 60000) => {
-  const r = spawnSync(process.execPath, ['--max-old-space-size=1024', '--input-type=module', '-e', `import { graph, cook } from ${JSON.stringify(INDEX)};
-try { await cook(graph('loop', ${build}), { cacheDir: process.argv[1] }); console.log('cooked'); } catch (e) { console.log(e.code); }`, tempDir()], { encoding: 'utf8', timeout });
-  return r.status === 0 ? r.stdout.trim().split('\n').pop() : `stopped (${r.signal ?? r.status}): ${r.stderr.slice(-200)}`;
+// cookChild(build, { limits, peak }): the code of a cook's result in a child ('cooked' when none), or with peak: true
+// { code, peak } (its peak memory in bytes: whether it allocated what the settings asked for before refusing them)
+const cookChild = (build, { timeout = 60000, limits = null, peak = false } = {}) => {
+  const r = spawnSync(process.execPath, ['--max-old-space-size=2048', '--input-type=module', '-e', `import { graph, cook } from ${JSON.stringify(INDEX)};
+let code = 'cooked';
+try { await cook(graph('loop', ${build}), { cacheDir: process.argv[1]${limits ? `, limits: ${JSON.stringify(limits)}` : ''} }); } catch (e) { code = e.code ?? String(e); }
+console.log(JSON.stringify({ code, peak: process.resourceUsage().maxRSS * 1024 }));`, tempDir()], { encoding: 'utf8', timeout });
+  if (r.status !== 0) return peak ? { code: `stopped (${r.signal ?? r.status})`, peak: Infinity } : `stopped (${r.signal ?? r.status}): ${r.stderr.slice(-200)}`;
+  const out = JSON.parse(r.stdout.trim().split('\n').pop());
+  return peak ? out : out.code;
 };
 
 test('a deterministic L-system rule is held to the length cap like a chosen one', { timeout: 120000 }, () => {
@@ -264,4 +272,74 @@ test('settings that drove a loop without end are refused when the graph is built
   await rejectsWith('setting_value', build(g => { const b = g.box('b', {}); g.crag('c', [b, b, b], { lods: [{ dx: 1e-6, reach: 1000 }] }); }));
   // the same values within reach build as before
   graph('ok', g => { g.conifer('c', [], { overrides: { whorl: 0.5, perWhorl: [3, 5], profile: 'cone' } }); g.leaf('l', { preset: 'blossom', size: 2 }); g.bake('k', g.box('b', {}), { frame: [-1, -1, 1, 1], layers: ['occlusion'], occlusion: { radius: 0.6, slab: 1e6, elevations: 64 } }); });
+});
+
+// ------------------------------------------------------------------ what a node may hold, and what an op makes before the check
+const MB = 2 ** 20;
+
+test("a node's field layers, recorded frames and strings count against its limits (checkGeometry)", async () => {
+  const { checkGeometry, GEO_LIMITS } = await import('../../src/geo/limits.js');
+  // a height field of 160,000 cells holds 160,000 values: over a cook's limit of 100,000 (before: fields were not counted)
+  await rejectsWith('over_limit', () => cook(graph('f', g => { g.heightfield('h', { size: [400, 400], dx: 1, layers: { height: '0' } }); }), { cacheDir: tempDir(), limits: { values: 1e5 } }));
+  // a rigid run's recorded frames: 601 frames of a box's 8 points (before: frames were not counted)
+  await rejectsWith('over_limit', () => cook(graph('r', g => { g.rigid('r', g.box('b', { size: [0.2, 0.2, 0.2], center: [0, 1, 0] }), { seconds: 10, fps: 60, bakeFps: 60 }); }), { cacheDir: tempDir(), limits: { values: 5000 } }));
+  // the characters of a str attribute's strings
+  const strs = { pointCount: 1, primCount: 0, vertCount: 0, points: { map: new Map([['name', { type: 'str', size: 1, data: ['x'.repeat(11)] }]]) }, verts: { map: new Map() }, prims: { map: new Map() } };
+  assert.throws(() => checkGeometry(strs, { ...GEO_LIMITS, chars: 10 }), e => e.code === 'over_limit' && /characters/.test(e.message));
+  checkGeometry(strs, { ...GEO_LIMITS, chars: 11 });
+});
+
+test("a cook's own limits are a ceiling: an op's settings (scatter's count) never raise past them", async () => {
+  const { limitsFor, GEO_CEILING } = await import('../../src/geo/limits.js');
+  const src = g => g.grid('g', { size: [1, 1], rows: 2, cols: 2 });
+  await rejectsWith('over_limit', () => cook(graph('s', g => { g.scatter('s', src(g), { count: 2000 }); }), { cacheDir: tempDir(), limits: { points: 1000, values: 1e5 } }));
+  assert.equal(limitsFor({ points: 1000 }, { points: 50e6 }).points, 1000);
+  assert.equal(limitsFor(undefined, { points: 50e6 }).points, 50e6);
+  assert.ok(limitsFor(undefined, { points: 50e6 }).values <= GEO_CEILING.values, 'a raise stays under the ceiling');
+});
+
+test('scatter checks what it is about to make before allocating it', { timeout: 120000 }, () => {
+  // 900,000 points each carrying four 16-value attributes is 64 million values: refused at once, not after they are made
+  const build = "g => { const s = g.wrangle('w', g.grid('g', { size: [1, 1], rows: 2, cols: 2 }), { reads: ['P'], writes: { a: 'f32x16', b: 'f32x16', c: 'f32x16', d: 'f32x16' }, code: () => {} }); g.scatter('s', s, { count: 900000 }); }";
+  const r = cookChild(build, { limits: { points: 1e6, values: 1e6 }, peak: true });
+  assert.equal(r.code, 'over_limit');
+  assert.ok(r.peak < 300 * MB, `peak memory ${(r.peak / MB).toFixed(0)} MB: the points were made before the check`);
+});
+
+test('copytopoints, merge, resample, sample, extrude and conifer check what they make before making it', { timeout: 600000 }, () => {
+  const limits = { points: 1e5, prims: 1e5, vertices: 4e5, values: 2e6 };
+  const cases = {
+    copytopoints: "g => { const s = g.grid('s', { size: [1, 1], rows: 100, cols: 100 }); g.copytopoints('c', [s, g.scatter('p', g.grid('t', { size: [9, 9], rows: 2, cols: 2 }), { count: 500 })], {}); }",
+    merge: "g => { const a = g.grid('a', { size: [1, 1], rows: 300, cols: 300 }); g.merge('m', Array.from({ length: 60 }, () => a)); }",
+    resample: "g => { g.resample('r', g.line('l', { points: [[0, 0, 0], [100, 0, 0]] }), { length: 1e-5 }); }",
+    sample: "g => { g.sample('s', g.heightfield('h', { size: [4, 4], dx: 1 }), { line: { from: [0, 0], to: [1, 0], count: 1e7 } }); }",
+    extrude: "g => { g.extrude('e', g.generate('c', { code: () => ({ P: [0, 0, 0, 1, 0, 0, 1, 0, 1, 0, 0, 1], polys: [[0, 1, 2, 3]] }) }), { height: 10, floors: 1e-5 }); }",
+    conifer: "g => { g.conifer('c', [], { height: 10, step: 1e-6 }); }",
+  };
+  for (const [op, build] of Object.entries(cases)) {
+    const r = cookChild(build, { limits, peak: true, timeout: 90000 });
+    assert.equal(r.code, 'over_limit', `${op}: ${JSON.stringify(r)}`);
+    assert.ok(r.peak < 300 * MB, `${op}: peak memory ${(r.peak / MB).toFixed(0)} MB: it made what it was asked for before the check`);
+  }
+});
+
+test('sweep, bake, impostor and weather check what they make before making it; sweep\'s sides are as many as its divisions may be', { timeout: 300000 }, async () => {
+  assert.equal(cookChild("g => { g.sweep('s', g.line('l', { points: [[0, 0, 0], [1, 0, 0]] }), { sides: [0, 1e6] }); }"), 'setting_range');
+  const small = { cacheDir: tempDir(), limits: { values: 1e6 } };
+  await rejectsWith('over_limit', () => cook(graph('k', g => { g.bake('k', g.box('b', {}), { frame: [-1, -1, 1, 1], res: [2048, 2048], layers: ['alpha', 'height'] }); }), small));
+  await rejectsWith('over_limit', () => cook(graph('i', g => { g.impostor('i', g.box('b', { size: [1, 4, 1] }), { frames: 32, size: 1024, across: 'tall' }); }), { cacheDir: tempDir() }));
+  const r = cookChild("g => { g.weather('w', g.facade('f', g.generate('c', { code: () => ({ P: [0, 0, 0, 12, 0, 0, 12, 0, 9, 0, 0, 9], polys: [[0, 1, 2, 3]] }) }), { height: 12 }), { res: 0.01 }); }", { limits: { values: 2e6, points: 1e6, prims: 1e6, vertices: 4e6 }, peak: true });
+  assert.equal(r.code, 'over_limit', JSON.stringify(r));
+});
+
+test('settings that made more than a node holds are refused when the graph is built: liquid particles, facade roofs, moss domes, resample segments', async () => {
+  const build = f => () => graph('b', f);
+  await rejectsWith('setting_range', build(g => { g.liquid('l', [], { min: [0, 0, 0], max: [1, 1, 1], particles: 1e9 }); }));
+  await rejectsWith('setting_type', build(g => { g.facade('f', g.generate('c', { code: () => ({ P: [0, 0, 0, 12, 0, 0, 12, 0, 9, 0, 0, 9], polys: [[0, 1, 2, 3]] }) }), { roof: { tanks: 1e9 } }); }));
+  await rejectsWith('setting_value', build(g => { g.moss('m', { kind: 'cushion', domes: [[0, 1e6, 1]] }); }));
+  await rejectsWith('setting_range', build(g => { g.resample('r', g.line('l', { points: [[0, 0, 0], [1, 0, 0]] }), { segments: 1e9 }); }));
+  // the plain-array builders stop as they grow: kit's Mesh
+  const { Mesh } = await import('../../src/geo/kit.js'), { GEO_LIMITS } = await import('../../src/geo/limits.js');
+  const m = new Mesh(); m.P.length = GEO_LIMITS.builder;
+  assert.throws(() => m.vert([0, 0, 0]), e => e.code === 'over_limit');
 });

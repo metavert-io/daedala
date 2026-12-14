@@ -163,6 +163,11 @@ through a link, a pipe or a device. `writeImage`, `writeVat` and `writeImpostor`
 where the program says, except within an MCP call, where they stay inside the root. A cache file's size and header are
 checked, and what it holds is held to the cook's limits, before its body is read (`DGEO_LIMITS`).
 
+What a scene's settings ask an op to make is bounded the same way, so a param an agent sets through MCP cannot make a cook
+take the machine's memory or run without end: every setting is held to `SETTING_LIMITS` and its op's own range or shape
+when the graph is built; an op checks what it is about to allocate against the node's limits (`GEO_LIMITS`, or the cook's
+own, which no setting raises past) before it allocates it; and the loops settings drive are counted.
+
 What Daedala keeps for a project, and the files it reads from one on its own account, go through one check that looks at
 where each really is (links followed) before it is opened: the project's `daedala.json` and `package.json` (and a
 plugin's or a package's `package.json`, inside its own folder), the params file (a plain file inside the project, never a

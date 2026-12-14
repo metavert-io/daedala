@@ -6,6 +6,7 @@
 import { Geometry } from '../geo/geometry.js';
 import { rng, hash01 } from '../rand.js';
 import { fail } from '../errors.js';
+import { GEO_LIMITS, overLimit } from '../geo/limits.js';
 
 export const MAT = { wall: 0, frame: 1, glass: 2, trim: 3, shopGlass: 4, shutter: 5, fascia: 6, roof: 7, parapet: 8, roofStuff: 9, door: 10, unit: 11, beacon: 12, grille: 13 };
 
@@ -53,7 +54,7 @@ const facade = {
     shop: { type: 'object', check: numbersObject(['shutter', 'door', 'recess', 'fascia', 'pillar']), default: { shutter: 0.35, door: 0.15, recess: 0.35, fascia: 0.75, pillar: 0.3 }, doc: 'Shopfronts: share of bays with a roller shutter down, share that are doors, recess depth, fascia height and the pillar between bays (m).' },
     units: { type: 'number', default: 0.2, min: 0, max: 1, doc: 'Share of windows with a unit (an air conditioner) hung under them.' },
     parapet: { type: 'vec2', min: 0, default: [0.9, 0.22], doc: 'Parapet height and thickness (m); 0 height: none.' },
-    roof: { type: 'object', check: numbersObject(['tanks', 'plant', 'hut', 'mast']), default: { tanks: 2, plant: 4, hut: 0.6, mast: 0.5 }, doc: 'Roof clutter: up to this many water tanks and plant boxes, the chance of a stair hut and of a mast (with a beacon).' },
+    roof: { type: 'object', check: numbersObject(['tanks', 'plant', 'hut', 'mast'], { max: 64 }), default: { tanks: 2, plant: 4, hut: 0.6, mast: 0.5 }, doc: 'Roof clutter: up to this many water tanks and plant boxes, the chance of a stair hut and of a mast (with a beacon).' },
     balconies: { type: 'number', default: 0, min: 0, max: 1, doc: 'Share of upper-storey bays with a balcony: a slab out from the wall with a low wall along its edge.' },
     balconyStyle: { type: 'number', default: 0, min: 0, max: 1, doc: '0: open balconies; 1: caged (barred up to the storey above and roofed, as in old Hong Kong blocks).' },
     bayWindows: { type: 'number', default: 0, min: 0, max: 1, doc: 'Share of windows built out from the wall as bay windows (glass on three sides).' },
@@ -103,6 +104,8 @@ const facade = {
     const anchors = { units: [], plant: [], sills: [], sillKind: [] };
     const at3 = (F, u, v, w) => [F.o[0] + F.T[0] * u + F.N[0] * w, F.o[1] + v, F.o[2] + F.T[2] * u + F.N[2] * w];
     const win0 = [0, 0, 0, 0, 0];   // wuv, wsize, wid when not a window
+    // (checked as it grows: the buildings never hold more points than the node may have, however tall or cluttered)
+    const most = ctx.limits?.points ?? GEO_LIMITS.points, tooMany = () => overLimit(`facade: more than ${most} points (GEO_LIMITS.points)`, 'Fewer or lower buildings, larger bays, or less roof clutter.');
 
     // one quad, its corners ordered so its normal is `want` (world vectors); uv per corner; optional window data per corner
     const sub = (a, b) => [a[0] - b[0], a[1] - b[1], a[2] - b[2]], crs = (a, b) => [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]];
@@ -111,6 +114,7 @@ const facade = {
       const n = crs(sub(c[1], c[0]), sub(c[2], c[0]));
       if (n[0] * want[0] + n[1] * want[1] + n[2] * want[2] < 0) { c = [c[0], c[3], c[2], c[1]]; u = [u[0], u[3], u[2], u[1]]; if (w) w = [w[0], w[3], w[2], w[1]]; }
       const l = Math.hypot(...want) || 1, nn = want.map(x => x / l), b = out.P.length / 3;
+      if (b + 4 > most) tooMany();
       c.forEach((p, k) => {
         out.P.push(p[0], p[1], p[2]); out.N.push(...nn); out.uv.push(u[k][0], u[k][1]); out.mat.push(mat); out.wall.push(cur.wall); out.bld.push(cur.bld); out.level.push(cur.level);
         const ww = w ? w[k] : win0; out.wuv.push(ww[0], ww[1]); out.wsize.push(ww[2], ww[3]); out.wid.push(ww[4]);
@@ -123,6 +127,7 @@ const facade = {
       const n = crs(sub(c[1], c[0]), sub(c[2], c[0]));
       if (n[0] * want[0] + n[1] * want[1] + n[2] * want[2] < 0) { c = [c[0], c[2], c[1]]; u = [u[0], u[2], u[1]]; }
       const b = out.P.length / 3;
+      if (b + 3 > most) tooMany();
       c.forEach((p, k) => {
         out.P.push(p[0], p[1], p[2]); out.N.push(...want); out.uv.push(u[k][0], u[k][1]); out.mat.push(mat); out.wall.push(cur.wall); out.bld.push(cur.bld); out.level.push(cur.level);
         out.wuv.push(0, 0); out.wsize.push(0, 0); out.wid.push(0); cur.carry.forEach((vals, i) => out.carried[i].push(...vals));

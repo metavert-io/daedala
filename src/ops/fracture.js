@@ -208,7 +208,20 @@ function earClip(q, idx, tol, best, band = 0, tick = () => {}) {
 // a triangle of q whose middle point is within eps of the line through the other two
 const flatQ = (q, [ia, ib, ic], eps) => { const a = q[ia], b = q[ib], c = q[ic]; return (b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0]) <= eps * Math.max(Math.hypot(c[0] - a[0], c[1] - a[1]), Math.hypot(b[0] - a[0], b[1] - a[1]), Math.hypot(c[0] - b[0], c[1] - b[1])); };
 
-const volumeOf = (P, tris) => tris.reduce((v, [a, b, c]) => v + dot(P[a], cross(P[b], P[c])) / 6, 0);
+// The signed volume of triangles over points P, about the first point (not the origin: far from it each triangle's term
+// would be the size of the distance squared, and an open mesh's the cone from the origin to its opening)
+const volumeOf = (P, tris) => {
+  if (!P.length) return 0;
+  const o = P[0];
+  return tris.reduce((v, [a, b, c]) => v + dot(sub(P[a], o), cross(sub(P[b], o), sub(P[c], o))) / 6, 0);
+};
+// closed: every edge used once each way (an open mesh has no inside to turn outward)
+const isClosed = tris => {
+  const e = new Map(), k = (a, b) => `${a},${b}`;
+  for (const [a, b, c] of tris) for (const [u, v] of [[a, b], [b, c], [c, a]]) { const key = k(u, v); if (e.has(key)) return false; e.set(key, 1); }
+  for (const key of e.keys()) { const [u, v] = key.split(','); if (!e.has(k(v, u))) return false; }
+  return true;
+};
 const areaOf = (P, tris) => tris.reduce((s, [a, b, c]) => s + Math.hypot(...cross(sub(P[b], P[a]), sub(P[c], P[a]))) / 2, 0);
 // The most seed points inside one part (count's largest)
 const MAX_SEEDS = 5000;
@@ -322,7 +335,8 @@ function soundPart(P, polys, eps, vol, tick = () => {}) {
   for (const t of out) for (let q = 0; q < 3; q++) if (used[t[q]] < 0) used[t[q]] = 1;
   P.forEach((p, i) => { if (used[i] > 0) { used[i] = Q.length; Q.push(p); } });
   const T = out.map(t => [used[t[0]], used[t[1]], used[t[2]], 0]);
-  if (!(Math.abs(volumeOf(Q, T) - vol) <= Math.abs(vol) * 2 ** -10)) return null;
+  const vQ = volumeOf(Q, T);
+  if (!(Math.abs(vQ) > 0 && Math.abs(vQ - vol) <= Math.abs(vol) * 2 ** -10)) return null;
   return { P: Q, tris: T, welded };
 }
 
@@ -368,6 +382,10 @@ const fracture = {
     // (seed points: finite, or a NaN would be dropped without a word)
     if (seeds?.pointCount) for (let i = 0; i < seeds.pointCount * 3; i++) if (!Number.isFinite(seeds.P[i])) ctx.fail('bad_input', `Seed point ${Math.floor(i / 3)} has the coordinate ${seeds.P[i]}: seed points must be finite.`);
     let volIn = 0, volOut = 0, pieces = 0, empty = 0, mended = 0;
+    // (each part's closed polygons, in their order, found in one pass: not a look at every polygon for each part)
+    const byPart = Array.from({ length: nparts }, () => []);
+    for (let p = 0; p < np; p++) if (g.primClosed[p]) byPart[partOf[p]].push(p);
+    tick(np + nparts);
     for (let pi = 0; pi < nparts; pi++) {
       // this part's triangles over its own point list
       const map = new Map(), polys = [];
@@ -380,13 +398,14 @@ const fracture = {
         }
         return k;
       };
-      for (let p = 0; p < np; p++) if (partOf[p] === pi && g.primClosed[p]) { const a = g.primStart[p], b = g.primStart[p + 1], poly = []; for (let k = a; k < b; k++) poly.push(at(g.vertPoint[k])); polys.push(poly); for (let k = 1; k + 1 < poly.length; k++) tris.push([poly[0], poly[k], poly[k + 1], 0]); }
+      for (const p of byPart[pi]) { const a = g.primStart[p], b = g.primStart[p + 1], poly = []; for (let k = a; k < b; k++) poly.push(at(g.vertPoint[k])); polys.push(poly); for (let k = 1; k + 1 < poly.length; k++) tris.push([poly[0], poly[k], poly[k + 1], 0]); }
       if (!tris.length) continue;
       tick(P.length + tris.length);
       const vol = volumeOf(P, tris); volIn += Math.abs(vol);
       const eps = onPlaneEps(P, vol, areaOf(P, tris)), sound = soundPart(P, polys, eps, vol, tick);
       if (sound) { P = sound.P; tris = sound.tris; mended++; }
-      if (vol < 0) for (const t of tris) { const x = t[1]; t[1] = t[2]; t[2] = x; }   // wound inward: turn it outward
+      // wound inward: turn it outward (a part still open after mending has no inside: as it came)
+      if (vol < 0 && (sound || isClosed(tris))) for (const t of tris) { const x = t[1]; t[1] = t[2]; t[2] = x; }
       // seeds: given points inside this part, or random ones inside it (ray parity against its triangles)
       // (not Math.min(...): a part of many points overflows the stack)
       const lo = [Infinity, Infinity, Infinity], hi = [-Infinity, -Infinity, -Infinity];
@@ -397,9 +416,19 @@ const fracture = {
       let S = [];
       if (seeds?.pointCount) {
         const Q = seeds.P;
-        for (let i = 0; i < seeds.pointCount; i++) if (isInside(Q[i * 3], Q[i * 3 + 1], Q[i * 3 + 2])) S.push([Q[i * 3], Q[i * 3 + 1], Q[i * 3 + 2]]);
-        // (as many as count may ask for: each piece is clipped by its nearest neighbours, found among them all)
-        if (S.length > MAX_SEEDS) ctx.fail('too_big', `${S.length} seed points inside part ${pi}; at most ${MAX_SEEDS} a part (count's largest).`, { hint: 'Give fewer seed points, or split the part.' });
+        // (inside its bounds before a ray is cast; one seed where several are in one place, which have no plane between them;
+        // as many as count may ask for, and the search stops at the first one past that: each piece is clipped by its
+        // nearest neighbours, found among them all)
+        const seen = new Set();
+        for (let i = 0; i < seeds.pointCount; i++) {
+          const x = Q[i * 3], y = Q[i * 3 + 1], z = Q[i * 3 + 2];
+          if (x < lo[0] || x > hi[0] || y < lo[1] || y > hi[1] || z < lo[2] || z > hi[2]) { tick(); continue; }
+          const key = `${x},${y},${z}`;
+          if (seen.has(key)) { tick(); continue; }
+          if (!isInside(x, y, z)) continue;
+          seen.add(key); S.push([x, y, z]);
+          if (S.length > MAX_SEEDS) ctx.fail('too_big', `More than ${MAX_SEEDS} seed points inside part ${pi}; at most ${MAX_SEEDS} a part (count's largest).`, { hint: 'Give fewer seed points, or split the part.' });
+        }
       }
       else for (let k = 0; k < s.count * 400 && S.length < s.count; k++) { const q = [0, 1, 2].map(c => lo[c] + (hi[c] - lo[c]) * randf(pi * 7919 + k * 3 + c + 0.5)); if (isInside(...q)) S.push(q); }
       if (S.length < 2) {   // one piece: the part itself

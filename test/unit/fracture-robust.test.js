@@ -237,3 +237,63 @@ test('what the pieces may hold (the node\'s limits) is checked as each piece is 
     assert.match(err.message, /fracture's pieces have \d+ (points|triangles)/);
   }
 });
+
+// ---------------------------------------------------------------- round two
+test('many small parts are found in one pass over the polygons, not one pass a part (each part was a look at every polygon)', { timeout: 120000 }, () => {
+  // 200 000 open two-point lines: as many parts as polygons; before, 4e10 looks, none of them counted as work
+  const r = cookChild(`g => {
+    const n = 200000, P = new Float32Array(n * 6), polys = [];
+    for (let i = 0; i < n; i++) { P.set([i * 3, 0, 0, i * 3 + 1, 0, 0], i * 6); polys.push([2 * i, 2 * i + 1]); }
+    g.fracture('f', g.generate('m', { params: { P: Array.from(P), polys, closed: false }, code: ({ params }) => params }), { count: 2 });
+  }`, 30000);
+  assert.ok(['cooked', 'no_polygons'].includes(r.code), r.code);
+});
+
+test('seeds in one place are one seed: the cell is cut once, not lost (a plane between them had no direction)', async () => {
+  const cube = g => g.box('cube', { size: [2, 2, 2] });
+  for (const [positions, pieces] of [[[[0, 0, 0], [0, 0, 0]], 1], [[[-0.5, 0, 0], [0.5, 0, 0], [0.5, 0, 0]], 2], [[[-0.5, 0.1, 0], [0.5, 0, 0], [0.5, 0, 0], [-0.5, 0.1, 0]], 2]]) {
+    const { values } = await cook(graph('t', g => g.fracture('f', [cube(g), g.points('s', { positions })], {})), { cacheDir: tempDir() });
+    const f = values.get('f').detail.fracture;
+    assert.equal(f.pieces, pieces, JSON.stringify(positions));
+    assert.equal(f.emptyCells, 0);
+    assert.ok(Math.abs(f.piecesVolume - 8) < 1e-9, `${f.piecesVolume}`);
+  }
+});
+
+test('more seed points than a part may have stop the search at the first one past the limit; points outside its bounds are not ray-tested', { timeout: 120000 }, () => {
+  const r = cookChild(`g => {
+    const pos = []; let s = 1; const r = () => ((s = (s * 16807) % 2147483647) / 2147483647 - 0.5) * 1.9;
+    for (let i = 0; i < 1000000; i++) pos.push(i % 2 ? [r(), r(), r()] : [r() + 50, r(), r()]);
+    g.fracture('f', [g.box('b', { size: [2, 2, 2] }), g.points('s', { positions: pos })], {});
+  }`, 30000);
+  assert.equal(r.code, 'too_big');
+});
+
+test('a mesh far from the origin is mended as near it: its volume worked out about its own first point, not the origin', async () => {
+  // the 2 m cube with a point in the middle of an edge (as a bevel leaves it), 2^23 m from the origin: about the origin each
+  // triangle's term was some 4e14 m^3, rounding to about 0.06 each, and the mend's volume check refused it
+  const o = 2 ** 23, P = [-1, -1, -1, 1, -1, -1, 1, 1, -1, -1, 1, -1, -1, -1, 1, 1, -1, 1, 1, 1, 1, -1, 1, 1, 0, 1, 1].map(v => v + o);
+  const polys = [[0, 4, 7, 3], [1, 2, 6, 5], [0, 1, 5, 4], [3, 7, 6, 2], [0, 3, 2, 1], [6, 8, 7, 4, 5], [8, 6, 7]];
+  const { values } = await cook(graph('t', g => g.fracture('f', [g.generate('m', { params: { P, polys }, code: ({ params }) => params }), g.points('s', { positions: [[o - 0.5, o, o], [o + 0.5, o, o]] })], {})), { cacheDir: tempDir() });
+  const f = values.get('f');
+  assert.equal(f.detail.fracture.mended, 1);
+  assert.equal(stats(f).mesh.openEdges, 0);
+});
+
+test('an open mesh is cut as it came: its winding is not turned by a volume it does not have', async () => {
+  // a box 10 km from the origin without its far (+x) face, wound outward: about the origin its "volume" is the cone to the
+  // missing face, negative, and every triangle was turned inward
+  const o = 1e4, b = box([1, 1, 1], [o, 0, 0]);
+  const polys = b.polys.filter(p => !(p.every(i => b.P[i * 3] > o)));
+  const { values } = await cook(graph('t', g => g.fracture('f', [g.generate('m', { params: { P: b.P, polys }, code: ({ params }) => params }), g.points('s', { positions: [[o, -0.2, 0], [o, 0.2, 0]] })], {})), { cacheDir: tempDir() });
+  const f = values.get('f'), P = f.P, ins = f.prims.data('inside');
+  let top = 0;
+  for (let p = 0; p < f.primCount; p++) {
+    if (ins[p]) continue;
+    const [a, c, d] = Array.from(f.vertPoint.subarray(f.primStart[p], f.primStart[p] + 3)).map(i => [P[i * 3], P[i * 3 + 1], P[i * 3 + 2]]);
+    if (![a, c, d].every(v => Math.abs(v[1] - 0.5) < 1e-6)) continue;
+    const ny = (c[2] - a[2]) * (d[0] - a[0]) - (c[0] - a[0]) * (d[2] - a[2]);
+    assert.ok(ny > 0, 'the top face still faces up'); top++;
+  }
+  assert.ok(top > 0);
+});

@@ -86,8 +86,10 @@ Daedala runs on your machine with your permissions. Its security model, in plain
   names a file to write (`--out`) must be inside the root, never the root itself. A process a call starts (a bake, a page
   build or shot) is held to the same root, fixed when Daedala loads in it: what it imports or runs through Daedala (a
   scene) must be inside the root and a trusted project's, and what it reads or writes through Daedala stays inside it.
-  What that process's own code does with the file system directly is the project's code, which runs only once you have
-  trusted the project; no root holds it. What
+  The root only narrows there: nothing inside it can clear it or take one above it (a context of its own, or an MCP
+  server it starts). What that process's own code does with the file system directly, or to its own environment before
+  Daedala loads in it (removing `DAEDALA_BOX`, say), is the project's code, which runs only once you have trusted the
+  project; no root holds it. What
   Daedala reads and writes for a
   call stays inside the root too, links followed: the project's params file, its plugin lockfile and the plugins it names
   by a path or finds in a `node_modules` folder (one outside the root is not looked at, hashed or loaded), and everything

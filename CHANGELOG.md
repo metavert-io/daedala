@@ -129,6 +129,16 @@ may change the stable interface described in the README, and a patch version (0.
 
 ### Security
 
+- `daedala.json` and the plugin lockfile are written at their own names in the project's real folder, never through a
+  link there (the rename that writes them replaces the link): written through `confine`, which follows the last step,
+  `init --manifest` and `plugin add` could overwrite where a project's link led (its `.git/config`, a nested project's
+  `daedala.json`). `fileIn` gives that path.
+- A path's folders are walked as it is written: `inRealFolder` cut `..` out of the text before following links, so the
+  params file could be named (`out/back/../p.json`, with `out` a link out of the project) to end up outside the project
+  and the MCP root. It now walks the path the kernel's way and refuses `.` or `..` as its last step; `paramsFileIn`
+  refuses any `..` and checks the path it returns is inside the project (and the root).
+- The MCP root only narrows: inside one, a run context that gives an empty root keeps it and one that gives a root above
+  it is refused (`outside_root`), and `daedala mcp` started inside a root refuses a `--root` outside it.
 - **A process an MCP call started was held to the server's root in what it wrote, not in what it ran.** A bake script
   that loaded a scene (`loadGraph`) ran it with no check at all, as a program of its own: a scene of an untrusted project
   inside the root ran. Any process that carries the root (`DAEDALA_BOX`) is now held to everything a call through MCP is

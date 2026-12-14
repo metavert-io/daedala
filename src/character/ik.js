@@ -12,7 +12,7 @@
 // solveDLS(x, residuals(x) -> number[], { iters, lambda, lo, hi, step }) -> x: damped least squares with a numerical
 //   Jacobian, for a few parameters.
 import { add, sub, scale, dot, cross, normalize, length, reject, clamp, qid, qmul, qconj, qnorm, qrot, qaxis, qbetween, swingTwist, qlog, qexp, dist } from './math.js';
-import { fk, limitJoint, jointAngles, fromAngles } from './rig.js';
+import { fk, limitJoint, jointAngles, fromAngles, limitExcess } from './rig.js';
 
 // the world rotation a bone's parent gives it before its own turn (its rest frame in the world)
 function parentFrame(rig, world, pose, i) {
@@ -76,7 +76,19 @@ export function solveLimb(rig, pose, side, kind, target, world = fk(rig, pose)) 
     if (length(cur2) > 1e-5 && length(want) > 1e-5) {
       const c = normalize(cur2), w = normalize(want);
       const ang = Math.atan2(dot(cross(c, w), axis), dot(c, w));
-      setWorldRot(rig, pose, world, upper, qnorm(qmul(qaxis(axis, ang), world.rot[upper])));
+      // (turning about the line to the target never changes the reach: take the turn nearest the pole's that keeps the
+      // upper bone inside its limits; if none is, the pole's)
+      const R0 = world.rot[upper], F = parentFrame(rig, world, pose, upper);
+      const excessAt = a => limitExcess(rig, upper, qnorm(qmul(qconj(F), qmul(qaxis(axis, a), R0))));
+      let best = ang;
+      if (excessAt(ang) > 1e-7) {
+        let bd = Infinity;
+        for (let k = 0; k < 72; k++) {
+          const a = ang + Math.PI * (k % 2 ? 1 : -1) * Math.ceil(k / 2) / 36;
+          if (excessAt(a) <= 1e-7) { const d = Math.abs(Math.atan2(Math.sin(a - ang), Math.cos(a - ang))); if (d < bd) { bd = d; best = a; } }
+        }
+      }
+      setWorldRot(rig, pose, world, upper, qnorm(qmul(qaxis(axis, best), R0)));
     }
   }
   // keep the upper bone in its cone and twist limits (the elbow's pole may ask too much), swinging back onto the target

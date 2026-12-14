@@ -74,7 +74,7 @@ export function posture(kind, { base, yaw, dims, opts = {} }) {
     st.pelvis = add(add(base, scale(f, -0.04)), [0, dims.thigh * 0.97 + 0.06, 0]);
     st.pelvisPitch = 8 * D2R; st.spine.flex = 10 * D2R;
     // (the front foot out to the side a little, as at a fire ring: clear of the stones, the knee over it)
-    st.feet[o] = footAt(base, yaw, o, dims, { fwd: dims.thigh * 0.55, out: 0.14, yawOff: (o === 'L' ? 1 : -1) * 0.35 });
+    st.feet[o] = footAt(base, yaw, o, dims, { fwd: dims.thigh * 0.2, out: 0.28, yawOff: (o === 'L' ? 1 : -1) * 0.7 });
     // the down foot: behind the knee by the shin's length, its toes on the ground (the heel up)
     const back = sub(kneePt, scale(f, dims.shin * 0.93));
     st.feet[k] = { pos: back, yaw: yaw, heel: 62 * D2R, planted: true, toesDown: true };
@@ -134,8 +134,19 @@ export function createPerformer(rig, { actor = 'actor', actions, ground = () => 
     switch (a.kind) {
       case 'walk': {
         const path = T.path.map(p => G([p[0], 0, p[1]]));
-        const plan = planSteps(path, start, a.t0, a.t1, dims);
-        seg.plan = plan; seg.end = plan.end; seg.at = t => walkState(plan, t, dims);
+        // (a walk that sets off in a very different direction turns on the spot first)
+        const yaw0 = path.length > 1 ? yawOf([path[1][0] - path[0][0], path[1][2] - path[0][2]]) : start.yaw;
+        const dYaw = Math.abs(angDiff(yaw0, start.yaw));
+        let from = start, tw = a.t0;
+        if (dYaw > 0.7) {
+          const turnT = Math.min((a.t1 - a.t0) * 0.35, 0.3 + dYaw * 0.32);
+          const pivot = posture('stand', { base: start.base, yaw: yaw0, dims });
+          seg.pivot = { from: start, to: pivot, t0: a.t0, t1: a.t0 + turnT };
+          from = pivot; tw = a.t0 + turnT;
+        }
+        const plan = planSteps(path, from, tw, a.t1, dims);
+        seg.plan = plan; seg.end = plan.end;
+        seg.at = t => (seg.pivot && t < seg.pivot.t1 ? turnState(seg.pivot.from, seg.pivot.to, (t - seg.pivot.t0) / (seg.pivot.t1 - seg.pivot.t0), dims) : walkState(plan, t, dims));
         break;
       }
       case 'turn': {
@@ -314,6 +325,9 @@ export function createPerformer(rig, { actor = 'actor', actions, ground = () => 
   // where hands go when carrying (in the body's frame)
   function carryPose(h, hold, frame, o) {
     const fwd = fwdOf(frame.state.yaw), right = rightOf(frame.state.yaw), s = h === 'L' ? -1 : 1, sh = frame.shoulder[h];
+    // (kneeling or squatting, a bundle rests in front at the lap, the sticks pointing forward, where the other hand can
+    // take from it)
+    if (hold === 'one-hand' && (frame.state.kind === 'kneel' || frame.state.kind === 'crouch')) return { pos: add(add(frame.state.pelvis, scale(fwd, 0.3)), add(scale(right, s * 0.08), [0, 0.1, 0])), rot: handRot(h, normalize(add(fwd, [0, -0.2, 0])), scale(right, -s), frame) };
     if (hold === 'one-hand') return { pos: add(add(sh, [0, -dims.arm * 0.92, 0]), add(scale(fwd, 0.08), scale(right, s * 0.04))), rot: handRot(h, normalize([0, -1, 0]), scale(right, -s), frame) };
     if (hold === 'armful') return { pos: add(add(frame.chest, scale(fwd, 0.3)), add(scale(right, s * 0.13), [0, -0.38, 0])), rot: handRot(h, fwd, [0, 1, 0], frame) };
     if (hold === 'two-hands') return { pos: add(add(frame.chest, scale(fwd, 0.3)), add(scale(right, s * 0.17), [0, -0.4, 0])), rot: handRot(h, normalize(add(fwd, scale(right, -s * 0.5))), scale(right, -s), frame) };
@@ -388,16 +402,28 @@ export function createPerformer(rig, { actor = 'actor', actions, ground = () => 
     // (the pelvis may tip and shift forward and drop only when crouching or kneeling; standing, the spine bends)
     // (by posture: kneeling the hips hinge far forward over the knee; squatting they are already folded, so the back
     // bends; standing, a hinge at the hips)
-    const B_ = { kneel: [0.55, 0.2, 0.12], crouch: [0.25, 0.08, 0.06], stand: [0.4, 0.06, 0.0], sit: [0.35, 0.1, 0.0] }[s.kind] ?? [0.3, 0.05, 0];
+    const B_ = { kneel: [0.8, 0.32, 0.18], crouch: [0.25, 0.08, 0.06], stand: [0.4, 0.06, 0.0], sit: [0.35, 0.1, 0.0] }[s.kind] ?? [0.3, 0.05, 0];
     const hiB = [1.1, 0.7, 0.35, ...B_], loB = [-0.35, -0.7, -0.35, -0.1, -0.05, 0];
     // (the feet stay where they stand: a pelvis that would take a hip out of its foot's reach, or crush its knee past
     // its bend, is penalised)
     const ankles = {}; for (const h of ['L', 'R']) if (s.feet[h]) ankles[h] = footTarget(s.feet[h], h, s).pos;
     const maxLeg = dims.leg * 0.995, minLeg = Math.sqrt(dims.thigh ** 2 + dims.shin ** 2 - 2 * dims.thigh * dims.shin * Math.cos(32 * D2R)) + 0.02;
+    // (each try solves the limbs too: a hand that cannot reach, or a foot that would have to leave its place, counts
+    // against it; legs heavily, they must not slide)
+    const legTargets = {}; for (const h of ['L', 'R']) if (s.feet[h]) { const ft = footTarget(s.feet[h], h, s); legTargets[h] = { pos: ft.pos, rot: ft.rot, pole: normalize(add(fwdOf(s.yaw), [0, s.kneeDown?.side === h ? -1.4 : 0, 0])) }; }
     const excess = adj => {
-      applySpine(adj); const w = fk(rig, pose); const res = [];
-      for (const h of ['L', 'R']) { const d = dist(w.pos[S[h].upperarm], targets[h].pos) - dims.arm * 0.93; res.push(Math.max(0, d) * 4); }
-      for (const h of ['L', 'R']) { if (!ankles[h]) { res.push(0); continue; } const d = dist(w.pos[S[h].thigh], ankles[h]); res.push((Math.max(0, d - maxLeg) + Math.max(0, minLeg - d)) * 6); }
+      applySpine(adj); let w = fk(rig, pose); const res = [];
+      for (const h of ['L', 'R']) {
+        const d = dist(w.pos[S[h].upperarm], targets[h].pos) - dims.arm * 0.93;
+        if (d > -0.08 && (targets[h].w ?? 1) >= 1) { const r = solveLimb(rig, pose, h, 'arm', { pos: targets[h].pos }, w); w = r.world; res.push(r.error * 5); }
+        else res.push(0);
+      }
+      for (const h of ['L', 'R']) {
+        if (!legTargets[h]) { res.push(0); continue; }
+        const d = dist(w.pos[S[h].thigh], ankles[h]);
+        const r = solveLimb(rig, pose, h, 'leg', legTargets[h], w); w = r.world;
+        res.push(r.error * 12 + (Math.max(0, d - maxLeg) + Math.max(0, minLeg - d)) * 6);
+      }
       res.push(adj[0] * 0.22, adj[1] * 0.35, adj[2] * 0.5, adj[3] * 0.2, adj[4] * 0.6, adj[5] * 0.6);
       return res;
     };
@@ -485,9 +511,11 @@ export function createPerformer(rig, { actor = 'actor', actions, ground = () => 
   }
 
   // ---------------------------------------------------------------------------------------------- running it
+  // before the first action: standing where it starts
+  const before = { a: { t0: -Infinity, t1: segs[0]?.a.t0 ?? 0, kind: 'wait', target: {} }, start: segs[0]?.start, end: segs[0]?.start, kind: 'wait', at: () => segs[0].start };
   function segAt(t) {
     let lo = 0, hi = segs.length - 1;
-    if (t <= segs[0].a.t0) return segs[0];
+    if (t < segs[0].a.t0) return before;
     while (lo < hi) { const m = (lo + hi + 1) >> 1; if (segs[m].a.t0 <= t) lo = m; else hi = m - 1; }
     return segs[lo];
   }
@@ -570,7 +598,10 @@ export function planSteps(path, start, t0, t1, dims) {
 }
 function walkState(plan, t, dims) {
   const { start, steps } = plan;
-  const s = plan.sAt(t), sp = plan.at(s), yaw = plan.yawAt(Math.min(plan.L - 1e-3, s));
+  const s = plan.sAt(t), sp = plan.at(s);
+  // (the body turns toward the path as it steps off: over the first step, from the way it faced)
+  const turnIn = smooth(clamp((t - plan.t0) / Math.max(0.3, (steps[0]?.tLand ?? plan.t0 + 0.6) - plan.t0 + 0.2), 0, 1));
+  const yaw = lerpAng(start.yaw, plan.yawAt(Math.min(plan.L - 1e-3, s)), turnIn);
   const st = posture('stand', { base: sp.p, yaw, dims });
   // each foot: its last landing (or where it started), and whether it is swinging toward the next
   for (const foot of ['L', 'R']) {
@@ -608,14 +639,24 @@ function walkArmSwing(plan, t, h) {
   const u = (t - sw.tLift) / (sw.tLand - sw.tLift), other = sw.foot !== h;
   return (other ? 1 : -1) * Math.sin(Math.PI * (u - 0.5)) * 0.1 * Math.min(1, plan.stride / 0.6);
 }
-// turning on the spot: two small steps, the pelvis turning between them
+// turning on the spot: in stages of at most about 70 degrees, each one foot then the other stepping round to the new
+// heading (the foot on the side it turns toward first), so the feet never cross; the pelvis turning with them
 function turnState(a, b, u, dims) {
+  const d = angDiff(b.yaw, a.yaw), n = Math.max(1, Math.ceil(Math.abs(d) / 1.2));
+  const k = Math.min(n - 1, Math.floor(clamp(u, 0, 0.9999) * n)), v = clamp(u * n - k, 0, 1);
+  const y0 = a.yaw + d * k / n, y1 = a.yaw + d * (k + 1) / n;
+  const base = a.base;
+  const feetAt = (yaw, prev) => (prev && k === 0 ? prev : posture('stand', { base, yaw, dims }).feet);
+  const F0 = k === 0 ? a.feet : posture('stand', { base, yaw: y0, dims }).feet, F1 = k === n - 1 ? b.feet : posture('stand', { base, yaw: y1, dims }).feet;
   const s = blendState(a, b, smooth(u));
-  for (const [k, foot] of [[0, 'L'], [1, 'R']]) {
-    const u0 = 0.1 + k * 0.4, u1 = u0 + 0.42, e = smooth((u - u0) / (u1 - u0));
-    const A = a.feet[foot], B = b.feet[foot];
-    s.feet[foot] = { pos: lerp(A.pos, B.pos, e), yaw: lerpAng(A.yaw ?? a.yaw, B.yaw ?? b.yaw, e), heel: 0, lift: Math.sin(Math.PI * clamp((u - u0) / (u1 - u0), 0, 1)) * 0.04, planted: u < u0 || u > u1 };
-  }
+  s.yaw = y0 + angDiff(y1, y0) * smooth(v);
+  const order = d > 0 ? ['L', 'R'] : ['R', 'L'];
+  order.forEach((foot, j) => {
+    const u0 = 0.05 + j * 0.45, u1 = u0 + 0.45, w = smooth((v - u0) / (u1 - u0));
+    const A = F0[foot], B = F1[foot];
+    s.feet[foot] = { pos: lerp(A.pos, B.pos, w), yaw: lerpAng(A.yaw ?? y0, B.yaw ?? y1, w), heel: 0, lift: Math.sin(Math.PI * clamp((v - u0) / (u1 - u0), 0, 1)) * 0.04, planted: v < u0 || v > u1 };
+  });
+  void feetAt;
   return s;
 }
 // from one posture to another: the pelvis along an arc (down and back for a crouch, forward then up to stand), feet

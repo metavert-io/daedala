@@ -6,6 +6,41 @@ may change the stable interface described in the README, and a patch version (0.
 
 ## [Unreleased]
 
+### Added
+
+- Characters, for people and animals that do things with their hands:
+  - `daedala/character/rig`: a rig from any skeleton of bones (head, tail, rotation-plane normal): rest frames, poses
+    as each bone's turn from its rest, forward kinematics, skinning matrices, the local quaternions a three.js skeleton
+    holds, and anatomical joint limits (`LIMITS`) whose signs are measured on the rest pose (a knee bends the foot back,
+    an elbow brings the wrist to the shoulder, a finger curls toward the palm; hinges measured from straight).
+    `ROLES_MAKEHUMAN` names MakeHuman's default skeleton's bones by role; `humanoidSkeleton({ height })` is a plain
+    figure with those names.
+  - `daedala/character/ik`: exact two-bone limbs with a pole (the turn about the line to the target chosen to keep the
+    upper bone inside its limits), the hand or foot turned to a target with the twist a wrist cannot take given to the
+    forearm; `lookAt` over the neck, the head and the eyes; `setChain` (a bend spread over a spine within each bone's
+    limits); `solveDLS` (damped least squares).
+  - `daedala/character/hand`: where a thing sits in a hand (`gripOffset`: power, pinch, cradle) and the fingers closed
+    round a cylinder until each phalanx touches it (`gripPose`), cupped, relaxed (fingers drawn together, curled more
+    toward the little finger) or open.
+  - `daedala/character/motion`: `createPerformer(rig, { actions, objects, ground, start })`: a timeline of actions
+    (walk a path with planted feet, turn on the spot in stages, crouch, kneel on one knee, sit in a chair, stand; pick a
+    thing up and gather sticks from one hand into the other; carry in one hand, an armful or both hands against the body;
+    hand over; place at an exact pose; strike a match and shield it; blow; look) performed as poses: the spine and the
+    pelvis bend and shift so the hands reach (each try solving the limbs too, so planted feet do not slide), what each
+    hand holds tracked as it goes, breathing and blinking on top.
+  - `daedala/character/clip`: baked animation as keyframes kept where interpolation would miss by more than a tolerance,
+    16-bit, packed; `createSampler` plays any time, in any order.
+  - `daedala/character/makehuman`: readers for MakeHuman's CC0 assets (its base mesh, targets, skeleton, weights and
+    proxies: clothes, hair, eyes, brows, teeth) and the fitting: `macroTargets` (gender, age, muscle, weight, height,
+    proportions, ethnicity), `fitSkeleton`, `fitProxy`, `proxyWeights`, `renderMesh`.
+  - `daedala/character/dog`: a dog's skeleton, its body as shapes for `buildBody`, its coat's colours, its postures
+    (standing, sitting, lying, trotting) as joints, the head turned to look, the jaw and tongue panting, the ears and
+    the tail wagging; `poseFromJoints` poses a rig from them.
+  - `daedala/nodes/human`: skin (a wrapped, red-shifted diffuse: light scattered under the skin; translucency of thin
+    parts lit from behind; pores), cloth by its weave (canvas, flannel checks, denim, leather, felt, twill) over a
+    garment's own folds, hair cards, eyes, brows and lashes, teeth.
+- `decodePng` and `resizeImage` (with `encodePNG`) from 'daedala': PNG in and out for bakes that read textures.
+
 ## [0.1.1] - 2026-12-13
 
 ### Added

@@ -1,0 +1,105 @@
+// Characters (motion, clip): a performer walks a plain humanoid round a corner, squats, picks a stick up, carries it,
+// kneels and sets it down at an exact pose. Planted feet do not slide; the feet never cross and the knees never pass
+// through each other while standing or walking; the hand is on the stick all the while it is carried; the stick ends
+// where it was to go; no hand or forearm passes into the trunk. Baked as a clip, the playback stays within its
+// tolerance of what was performed, and sampling any time out of order gives what sampling in order gave.
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { createRig, ROLES_MAKEHUMAN, humanoidSkeleton, localQuats } from '../../src/character/rig.js';
+import { createPerformer } from '../../src/character/motion.js';
+import { clipRecorder, packClip, unpackClip, createSampler } from '../../src/character/clip.js';
+import { dist, sub, dot, normalize, pmul, qangle, qframe } from '../../src/character/math.js';
+
+const rig = createRig(humanoidSkeleton({ height: 1.75 }), { roles: ROLES_MAKEHUMAN });
+const S = rig.roles.sides;
+const stick = { pose: { pos: [1.6, 0.015, 1.2], quat: qframe([1, 0, 0], [0, 1, 0]) }, length: 0.5, diameter: 0.025, type: 'stick' };
+const placeAt = { pos: [0.4, 0.2, 2.3], quat: qframe(normalize([0.3, 1, 0.2]), [1, 0, 0]) };
+const actions = [
+  { t0: 0, t1: 3.2, kind: 'walk', target: { path: [[0, 0], [0.8, 0.6], [1.5, 0.75]] } },
+  { t0: 3.2, t1: 4.2, kind: 'crouch', target: { at: [1.5, 0.75], facing: [0.2, 1] } },
+  { t0: 4.2, t1: 5.6, kind: 'pick', target: { pieces: ['stick'], hand: 'R', hold: 'two-hands' } },
+  { t0: 5.6, t1: 6.6, kind: 'stand', target: {} },
+  { t0: 6.6, t1: 9.0, kind: 'walk', target: { path: [[1.5, 0.75], [1.0, 1.4], [0.55, 1.75]] } },
+  { t0: 9.0, t1: 10.2, kind: 'kneel', target: { at: [0.55, 1.75], facing: [-0.2, 1], knee: 'R' } },
+  { t0: 10.2, t1: 13.0, kind: 'place', target: { piece: 'stick', hand: 'R', pose: placeAt } },
+  { t0: 13.0, t1: 14.3, kind: 'stand', target: {} },
+];
+
+let run = null;
+function perform() {
+  if (run) return run;
+  const P = createPerformer(rig, { actions, objects: { stick }, start: { pos: [0, 0], facing: [1, 0.6] }, seed: 2 });
+  const frames = [], rec = clipRecorder(rig.count, 30, 0);
+  let slide = 0, crossed = 0, kneeMin = Infinity, trunkMin = Infinity, carryMax = 0, placed = null, prev = { L: null, R: null };
+  P.run({
+    t0: 0, t1: 14.3, fps: 30,
+    onFrame: (t, pose, info) => {
+      const w = info.world, lq = localQuats(rig, pose), flat = new Float32Array(rig.count * 4);
+      lq.forEach((q, i) => flat.set(q, i * 4)); rec.push(flat, pose.root.pos); frames.push({ t, flat: flat.slice(), root: pose.root.pos.slice() });
+      for (const h of ['L', 'R']) {
+        const F = info.feet[h], foot = w.pos[S[h].foot];
+        if (F?.planted && prev[h] && dist(prev[h].target, F.ankle) < 1e-6) slide = Math.max(slide, dist(prev[h].pos, foot));
+        prev[h] = F?.planted ? { target: F.ankle, pos: foot } : null;
+      }
+      if (info.state.kind === 'stand') {
+        const yaw = info.state.yaw, right = [-Math.cos(yaw), 0, Math.sin(yaw)];
+        const width = -dot(sub(w.pos[S.L.foot], w.pos[S.R.foot]), right);
+        if (width < 0.06) crossed++;
+        kneeMin = Math.min(kneeMin, dist(w.pos[S.L.shin], w.pos[S.R.shin]));
+        // no hand or forearm in the trunk: their points stay outside a 0.1 m capsule from the pelvis to the chest
+        const a = w.pos[rig.roles.pelvis], b = w.pos[rig.roles.spine[rig.roles.spine.length - 1]];
+        for (const s of ['L', 'R']) for (const i of [S[s].hand, S[s].forearmTwist]) {
+          const p = w.pos[i], ab = sub(b, a), u = Math.max(0, Math.min(1, dot(sub(p, a), ab) / dot(ab, ab)));
+          trunkMin = Math.min(trunkMin, dist(p, [a[0] + ab[0] * u, a[1] + ab[1] * u, a[2] + ab[2] * u]));
+        }
+      }
+      // carried: the hand that holds it is within a grip of the stick's axis
+      for (const h of info.holds) {
+        const hand = { pos: w.pos[S[h.hand].hand], rot: w.rot[S[h.hand].hand] }, sp = pmul(hand, h.offset);
+        carryMax = Math.max(carryMax, dist(hand.pos, sp.pos));
+        if (t > 12.0 && t < 12.03) placed = sp;
+      }
+      if (!info.holds.length && t > 12.2 && !placed) placed = P.objPose('stick');
+    },
+  });
+  run = { frames, rec, slide, crossed, kneeMin, trunkMin, carryMax, placed: P.objPose('stick'), P };
+  return run;
+}
+
+test('motion: planted feet stay put, the feet never cross, the knees never touch, the arms keep out of the trunk', () => {
+  const r = perform();
+  assert.ok(r.slide < 0.003, `a planted foot slid ${r.slide.toFixed(4)} m`);
+  assert.equal(r.crossed, 0, `${r.crossed} frames with the feet crossed or closer than 6 cm`);
+  assert.ok(r.kneeMin > 0.08, `knees ${r.kneeMin.toFixed(3)} m apart`);
+  assert.ok(r.trunkMin > 0.1, `a hand or forearm came within ${r.trunkMin.toFixed(3)} m of the spine`);
+});
+
+test('motion: the hand stays on the stick while it is carried, and the stick ends at its pose', () => {
+  const r = perform();
+  // the hand bone's head is the wrist: a grip is about a hand's length (0.12 m) from it
+  assert.ok(r.carryMax < 0.3, `the stick ${r.carryMax.toFixed(3)} m from the hand`);
+  assert.ok(dist(r.placed.pos, placeAt.pos) < 1e-6 && qangle(r.placed.rot, placeAt.quat) < 1e-6, 'put down exactly where it was to go');
+});
+
+test('clip: the baked keyframes play back within tolerance, in any order', () => {
+  const r = perform();
+  const clip = r.rec.finish({ tolerance: 0.004 });
+  assert.ok(clip.error.max <= 0.0041, `played back ${clip.error.max} rad off`);
+  const keys = clip.keys.reduce((s, k) => s + k.frames.length, 0);
+  assert.ok(keys < r.frames.length * rig.count * 0.5, `${keys} keys for ${r.frames.length * rig.count} bone-frames`);
+  const packed = packClip(clip), byName = Object.fromEntries(packed.arrays);
+  const back = unpackClip(packed.header, n => byName[n]);
+  const A = createSampler(back), B = createSampler(back), qa = new Float32Array(rig.count * 4), qb = new Float32Array(rig.count * 4), ra = new Float32Array(3), rb = new Float32Array(3);
+  let worst = 0, at = null;
+  for (let k = 0; k < r.frames.length; k++) {
+    const f = r.frames[k]; A.sample(f.t, qa, ra);
+    for (let b = 0; b < rig.count; b++) { const e = qangle([qa[b * 4], qa[b * 4 + 1], qa[b * 4 + 2], qa[b * 4 + 3]], [f.flat[b * 4], f.flat[b * 4 + 1], f.flat[b * 4 + 2], f.flat[b * 4 + 3]]); if (e > worst) { worst = e; at = [k, rig.bones[b].name, f.t]; } }
+    assert.ok(dist(ra, f.root) < 0.0036, 'the root within its tolerance (2 mm an axis)');
+  }
+  assert.ok(worst < 0.0045, `sampled ${worst} rad off what was performed (${at})`);
+  // out of order: jumping back and forth gives the same as in order
+  for (const t of [13, 0.5, 7.7, 2, 14, 6.6, 0]) {
+    A.sample(t, qa, ra); B.sample(t + 1e-9, qb, rb);
+    for (let i = 0; i < qa.length; i++) assert.ok(Math.abs(qa[i] - qb[i]) < 1e-4);
+  }
+});

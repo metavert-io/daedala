@@ -24,6 +24,65 @@ may change the stable interface described in the README, and a patch version (0.
   enter, with Coulomb friction, that take the push of what they stop (a bucket of sand at rest is pushed down by its
   weight); a silo drains at a steady rate that follows Beverloo's law. The MPM solver's custom boundary now also gets the
   node's mass.
+- Editions: `daedala.json`'s `"edition"` says which edition of Daedala's defaults a project's scenes are written against
+  (1, Daedala 0.1's, when left out; `daedala init` writes the newest, and a loose file takes it). An op setting may default by
+  edition (`editions: { 2: value }`); the resolved value is in the node's cache key, and a setting a scene gives always wins.
+  `daedala project edition` shows a project's edition, `--set N --dry-run` lists the nodes whose defaults would change and
+  what to check again, and `--set N` writes it. `daedala describe` shows each setting's default by edition. The built-in
+  examples stay at edition 1, and every edition-1 output is as it was: every example and test scene's node outputs are the
+  same as Daedala 0.1.1's, the machine's `out` files too (what edition 2 adds to the machine waits for edition 2 or the
+  setting that asks: thin sand walls for `contain` or a region's `margin`, a fractured body's piece meshes and `draw` in
+  machine.json for `collideAsDrawn`, a wall listed twice still given twice). Each graph's edition is its own, fixed when it
+  is built (`graph.edition`): `graph(name, build, { edition })` and `loadGraph(file, { edition })` give it for that graph or
+  that load only (never the whole process's), a scene loaded again after its project moves edition is built at the new one
+  (in the MCP server and the console too), and a project nested in another is its own (its own `daedala.json`'s edition,
+  else 1). A plugin's op settings may declare `editions` too.
+- `machine` at edition 2: collisions and containment on. A body's `draw` (pieces in its frame: primitives, rings, tubes,
+  lathes, extrusions, meshes; `daedala/solvers/machine-drawn`) is both what a page draws and what the machine collides with
+  (`collideAsDrawn`): primitives exactly, rings and tubes as capsules, a lathe's outline cut into convex pieces turned into
+  boxes sector by sector, meshes as hulls; a fractured body's pieces are drawn as their own meshes. Cloth collides with the
+  bodies both ways (`clothContacts`); ropes hang as chains of beads that sag, wrap their pulleys, go round what lies in their
+  way and dangle in two when cut (`ropeContacts`); liquid and sand are kept out of every body in their box (`contain`);
+  small dynamic bodies get continuous collision (`ccd: 'auto'`); and every run is audited for anything passing through
+  anything (`audit`: `detail.machine.penetration`, parts at every frame and halfway between, cloth, ropes and particles,
+  failing the scene's checks past 3 mm unless declared `joined`, whether the run was cooked or read from the cache: an
+  op's `reports(value, settings)` gives checks its result carries). Rapier's ball-against-hull contacts and point projections
+  go wrong for some small flat hulls, so lathes collide as boxes and hulls are measured from their own planes
+  (`daedala/solvers/hull`). `daedala/solvers/cloth` takes an opt-in `contact` hook.
+- `machine`: the audit gives each finding (and `worst`) `point`, the world point of its deepest overlap, next to `pair`,
+  `depth` and `at`. At edition 2 (`wakeOnRule`), a body a rule acts on (release, fix, wake, move, impulse, load, a cut, a
+  motor or unlock on its joint), a fuse burning through a rope it hangs on, or a coupling starting with it wakes with
+  everything attached to it through joints, gears, racks and ropes, so a part that moves only late needs no
+  `canSleep: false`; edition 1 wakes only the body an action names, as before. A gear or rack that names a joint where a
+  body goes says which bodies that joint joins. A hinge motor's `speed` is documented as degrees a second (as it always
+  was), not radians.
+- `machine`: a fractured body's pieces, once broken, are kept out of each other and of what they meet by their hulls' own
+  planes as well as by Rapier's contacts (at edition 2, with `collideAsDrawn`): Rapier can report two small thin hulls
+  apart while they overlap, and shards settled into each other. `trackFps` records the parts' poses between frames too (a
+  multiple of `fps`; the cloth and ropes blended to it), so a small part spinning fast, which a page blends along a chord
+  of its arc, follows its real path, and the audit checks it there. A piece caught between two moving bodies closing on it slips out sideways. With `contain`, a piece that has broken
+  off is judged, and moves the liquid or sand, by its own body, not by what is left of the one it broke from.
+- `daedala/director`: replays (`options.replays: [{ from, to, at, speed, shot, focus }]`). When the run reaches `at`, it
+  waits while a stretch it has already shown plays again, slower, from another angle, between cuts, then goes on; `at(r)`
+  gives the earlier sim time and `replay` (its index) there, and `realAt(s)` the first time a moment is shown. None by
+  default.
+- `daedala/solvers/liquid-surface`: `stretch` draws each particle drawn out behind it along its velocity as seen from the
+  camera (a trail over where it has just been, never ahead of it into a vessel's floor; water going up, which has just
+  bounced, stays round), so a pour's particles, strung out
+  like beads at a liquid's cell size, read as one unbroken stream; `thin: [from, to, scale]`
+  draws fast particles narrower; `colorAt({ W, thick, tint })` and `normal({ W, N })` let a page shade the surface (sand
+  darker where it lies packed, grains on a heap). All off by default.
+- `daedala/solvers/liquid`: `sided` puts each particle back out of a body on the side it came from (judged from where it
+  was before the move), so walls and debris thinner than a cell hold water; off by default (the machine turns it on with
+  `contain`).
+- `daedala/solvers/mpm-bodies`: walls as thin as they are drawn. Given the grid's cell size (`dx`), a plate under two and a
+  half cells thick holds the material at the nodes within half a cell of its faces, and `collide` (passed to `createMPM`)
+  keeps every particle on the side of each body it came from, a `margin` off it (0.4 dx). The momentum it takes goes to the
+  body as the grid's does. A bucket of plate half a cell thick holds every grain of the sand poured into it and is pushed
+  down by its weight within 2 %; through the grid alone every grain fell through it. Pushes are rounded by a dither, so a
+  body's many small pushes add up. `createMPM` takes `friction: { sand }` (a material's own Drucker-Prager coefficient), and
+  the machine op's sand regions take `grainFriction` and `margin`. Sand poured onto a plate in 6 mm cells heaps at 32 degrees
+  with friction 1.0 (10 to 14 degrees at the default 0.62, which still matches Lube's granular collapses at a metre's scale).
 - `daedala/solvers/cloth`: `reactions`, the force the cloth pulls each pinned point with (its weight and the wind on it
   included), and `setPin` to move a pinned point, the sheet following. In `machine`, cloths pin to bodies and pull on them,
   and `pleats` make a sheet that hangs gathered.
@@ -188,6 +247,25 @@ may change the stable interface described in the README, and a patch version (0.
 
 ### Security
 
+- `machine`: what a machine may ask for and the work its run may do are bounded (`daedala/solvers/machine-limits`). Its
+  bodies' shapes and draw pieces are checked when the graph is built (`MACHINE_LIMITS`: a piece's segments, rings, radial
+  and collider segments, a torus's arc, a lathe's profile of at most 512 points, a tube's points, an extrusion's outline
+  and holes, `decompose.maxHulls`, a hull of at most 65,536 points, a mesh's triangles, 65,536 colliders in all, 1,024
+  ropes), and what they make is counted as it is made (a lathe's boxes and a mesh's convex pieces stop at the room the
+  machine has; a fractured input's pieces and triangles). A rope's beads (up to 400 a rope with `ropeContacts`) are counted
+  before its recorded points are allocated; before, it counted two points a rope, and a long run could allocate a hundred
+  times what `plannedFits` allowed. A liquid or sand region may be given at most 16,384 boxes and a sand region 4,096
+  substeps a frame, checked before a GPU is asked for. The work found as the run goes is counted against `MACHINE_WORK`
+  (cloth and rope contacts, broken pieces, the regions' boxes, a sand region's substeps, the ropes' beads, the audit and its
+  particles), each budget at least ten times what the largest machine made with Daedala so far asks; a script raises them all
+  with `cook(g, { limits: { work: N } })`, at most 64, and no scene setting can. A shape's surface points are made without
+  making all of them first (a 100 m floor at 2 mm was some 10^10 points before thinning, out of memory at once), and a
+  hull's planes are merged through a grid instead of against every plane kept (65,000 points: a second or two, not a minute and more); both
+  give the points and planes they gave before. The audit tries only parts side by side along one axis (a sweep and prune),
+  keeps each pair under its own key (past 4,096 parts two pairs shared one, and an overlap was read from another pair's
+  result), keeps track of at most 2^20 pairs, and past its budget stops where it is (`penetration.stopped`, not ok) instead
+  of running for hours. When a liquid or sand region stops, its push ends on every body it was given, those `contain` gave
+  it included (they kept their last push for the rest of the run).
 - No writer follows a link at its file's own name. The cache index (which `daedala cache --prune` writes for a project
   that is not trusted, through MCP too), the outputs record, graph snapshots, the run log, the cook's cache files,
   streamed caches, tracks, `machine.json`, render's picture (MCP's `--out` check included), export's file and the files

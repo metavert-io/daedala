@@ -112,6 +112,29 @@ Everything a project's cooks leave behind is in its `.daedala/` folder, which th
 - **Threads:** big occlusion and weather jobs run on worker threads with the same results as one thread; `DAEDALA_THREADS`
   sets how many (1: none).
 
+### Editions
+
+`daedala.json`'s `"edition"` (an integer; 1 when left out) picks the edition of Daedala's defaults a project's scenes are
+written against (`src/project/edition.js`). An op setting may declare `editions: { 2: value }`: when a scene leaves it out,
+it takes the value for the highest edition at or below its project's (else its `default`, or it is left out); the
+resolved value is in the node's settings and so in its cache key. `describeOp` and `daedala describe --json` give each
+such setting's `editions: { '1': value | null, '2': value }`; a plugin's op may declare them too. A scene's project is the
+nearest one holding it, as trust draws the line: a project nested in another (its own `daedala.json`, `package.json`,
+lockfile or registration) is never its enclosing project's edition, but its own `daedala.json`'s, else 1. Each graph's
+edition is fixed when it is built (`graph.edition`): `graph(name, build, { edition })` and `loadGraph(file, { edition })`
+say it for that graph or that load only (what `daedala project edition --set N --dry-run` uses to compare); otherwise a
+scene takes its project's, a graph built in code the running script's project's, else the working folder's, and a loose
+file the newest (`LATEST_EDITION`). A long-lived process (the MCP server, the console) loads a scene again when its
+project's edition changes. `daedala init` writes the newest; `init --manifest` writes 1 for a folder that already holds a
+project. Edition 1 is Daedala 0.1's `machine`, output for output: what edition 2 adds waits for edition 2 or for the
+setting that asks for it (`contain` or a sand region's `margin` for thin sand walls; `collideAsDrawn` for a fractured
+body's piece meshes and for `draw` in `machine.json`).
+
+| Edition | What changes |
+|---|---|
+| 1 | Daedala 0.1's defaults |
+| 2 | `machine`: `collideAsDrawn`, `clothContacts`, `ropeContacts`, `contain`, `wakeOnRule` true, `ccd: 'auto'`, `audit: { limit: 0.003 }` |
+
 ## Environment variables
 
 | variable | what it does |
@@ -166,8 +189,26 @@ frame, and the cloth's and ropes' points; `loadTracks(url)`, then `pose`, `apply
 scrubbed forwards or back), and `daedala/solvers/machine` runs a machine live on Rapier. `daedala/director` is a camera
 director for a baked run: shots per stage (cut, track, orbit, push, crane, wide), slow motion as a playback-time map
 (`timeline.simAt`/`realAt`), a closing reveal; `at(r)` is pure in playback time, and `frameShot` fits points in view.
+`daedala/solvers/machine-drawn` is one source of shape for a machine: a body's `draw` pieces (box, roundBox, sphere,
+cylinder, capsule, cone, torus, tube, lathe, extrude, mesh) give the page its geometry (`drawnGeometry`) and the machine its
+colliders (`drawnColliders`: primitives exactly, rings and tubes as capsules, lathes as boxes sector by sector, meshes as
+hulls or, `collide: 'decompose'`, convex pieces), so what is seen is what collides; `collide: false` draws a piece only. At
+edition 2 the machine op makes colliders from `draw`, lets cloth and ropes (chains of beads: `tracks` `rope:<name>`)
+collide with the bodies both ways, keeps liquid and sand out of every body in their box, and audits the run
+(`detail.machine.penetration`: parts, cloth, ropes and particles; pairs in `joined`, joined by a joint, or gears in mesh are
+left out). The audit is one of the scene's checks however the run was got (cooked, or from the cache: an op's
+`reports(value, settings)`). What a machine may ask for is bounded (`daedala/solvers/machine-limits`): `MACHINE_LIMITS`
+(colliders in all, a hull's points, a mesh's triangles, a body's pieces, a draw piece's segments, rings, profile, tube
+points and outline, ropes, a region's boxes and a sand region's substeps a frame), checked when the graph is built or
+before anything is made, and `MACHINE_WORK`, the work counted as it is done (ropes' beads, cloth and rope contacts,
+broken pieces, the regions' boxes, a sand region's substeps, the audit and its particles). Past a budget the cook fails
+with `over_limit`, but the audit stops where it is instead (`penetration.stopped`, not ok) and the run is kept; a script
+raises every budget with `cook(graph, { limits: { work: N } })` (at most 64). The audit tries only parts side by side
+along one axis (a sweep), and makes a shape's surface points without making all of them first.
 `daedala/solvers/mpm-bodies` gives the material point method moving solids (rounded boxes) that take the push of the sand
-they stop. A machine region's `keep` boxes say where its material belongs; the report gives the share outside them
+they stop; given the cell size (`createMpmColliders({ dx, margin })`, and `collide: col.collide` passed to `createMPM`),
+walls may be as thin as they are drawn, each particle kept on its own side of every body. `createMPM({ friction: { sand } })`
+sets a material's own internal friction; a machine's sand regions take `grainFriction` and `margin`. A machine region's `keep` boxes say where its material belongs; the report gives the share outside them
 (`regions.<name>.outsideMax`), and each measure the share it holds (`fraction`). Sand packs where its grains meet (a contact
 density, 0.62 of packed) instead of standing as a loose foam. Every folder these write (`out`, `cache.dir`, the cache op's `dir`) stays inside the scene's project and, through
 MCP, the server's root; a region's name is one plain name. Tracks, caches and timelines from elsewhere are checked against

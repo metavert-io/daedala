@@ -33,6 +33,10 @@ with `daedala guide 5`). This skill is the short version; where they differ, the
 - Wrangles declare `reads` and `writes`; changing a read-only attribute or writing NaN is an error naming the element.
 - Simulations refuse unstable time steps and say how many substeps they need; GPU validation errors fail the op.
 - Units are metres, seconds, kilograms; y is up.
+- **Editions.** A project's `daedala.json` says which edition of Daedala's defaults its scenes use (`"edition"`; none means 1).
+  New projects (`daedala init`) are edition 2, which turns collisions and containment on in the machine op. Never raise an
+  existing project's edition without asking its person: it changes what the project makes. To show them what would change:
+  `daedala project edition --set 2 --dry-run`.
 
 ## Patterns worth knowing
 
@@ -101,12 +105,16 @@ with `daedala guide 5`). This skill is the short version; where they differ, the
 - **Checking a machine's water and sand stayed put:** a region's `keep: [{ body, box } or { body, cyl: { r: [r0, r1], y: [y0, y1] } }]`
   says where it belongs; assert `detail.machine.regions.<name>.outsideMax <= 0.02` and a measure's
   `detail.machine.measures.<name>.fraction >= 0.97` (the share of it all that ends where it should).
-- **Sand that pushes on what holds it:** `daedala/solvers/mpm-bodies`' `createMpmColliders({ maxBodies, particleMass, floor })`
+- **Sand that pushes on what holds it:** `daedala/solvers/mpm-bodies`' `createMpmColliders({ maxBodies, particleMass, floor, dx })`
   gives the material point method rounded boxes that sand, snow or mud cannot enter (Coulomb friction on their faces) and that
-  take the push of what they stop: pass `boundary: col.boundary, ghostWalls: true` to `createMPM`, then each frame
-  `setBodies([...])`, `clear(renderer)`, `step`, and `await readForces(renderer, dt)` (a force and a torque per body: a bucket
-  of sand at rest gives its weight). Make walls at least two cells thick. A hole drains at Beverloo's rate with an empty
-  annulus two or three cells wide, so make holes several cells across.
+  take the push of what they stop: pass `boundary: col.boundary, collide: col.collide, ghostWalls: true` to `createMPM`, then
+  each frame `setBodies([...])`, `clear(renderer)`, `step`, and `await readForces(renderer, dt)` (a force and a torque per body:
+  a bucket of sand at rest gives its weight). Given `dx`, walls may be as thin as they are drawn (half a cell: a 3 mm copper
+  bucket at dx 6 mm): every grain is kept on its own side of every wall, `margin` (0.4 dx) off it. A hole drains at Beverloo's
+  rate with an empty annulus two or three cells wide, so make holes several cells across.
+- **Heaps of sand at their angle of repose:** a machine's sand region holds sand in walls as thin as they are drawn; for heaps
+  only a few cells tall to stand at 30 to 35 degrees, give the region `grainFriction: 1.0` (the default 0.62 matches large
+  granular collapses, but heaps come out flat at a bench's scale).
 - **Where water has been:** `shallow` with `record: true` adds `wetTime` (s) and `runLength` (m) layers: long wet and slow
   is where silt and grime settle; long runs are clean, washed channels.
 - **Seaweed and other strands:** `strands` grows a chain from each root point (attributes `dir`, `length`) that floats up
@@ -312,6 +320,23 @@ with `daedala guide 5`). This skill is the short version; where they differ, the
   for surfaces sampled with normals and things as balls, or `clearanceFromSdf(sdf, want)`), timed by arc length (a
   monotone cubic: even speed, holds where two keys share a place), its gaze on a critically damped spring; `playPath(path)`
   gives `{ eye, look }` at any time for a page; `path.report` has the least clearance and the acceleration (`motion`).
+- **A machine that collides as it is drawn (edition 2):** give each body `draw: [pieces]` instead of `shapes` (a piece is
+  box, roundBox, sphere, cylinder, capsule, cone, torus, tube, lathe, extrude or mesh, at, rotate | quat, material, look,
+  mass, collide), and draw the page from them with `daedala/solvers/machine-drawn`'s `drawnGeometry(piece)` and
+  `pieceQuat(piece)` (machine.json keeps each body's `draw`): the colliders are made from the same pieces. Cloth and ropes
+  collide with the bodies; `rope:<name>` points are a chain of beads (machine.json's `ropes[].beads`, `cutBead`). Read
+  `detail.machine.penetration` after a run (the worst overlaps of parts, cloth, ropes and particles, each with `point`, the
+  world point of its deepest overlap: frame a camera on it); declare parts made to touch in `joined: [{ a, b, why }]`. A
+  body a rule acts on wakes with what is attached to it (`wakeOnRule`): leave out `canSleep: false` for parts that only
+  move late. A small part that spins fast (a shard) wants `trackFps: 2 * fps`. A hinge motor's `speed` is in degrees a
+  second, not radians. Its sizes and work are bounded (`MACHINE_LIMITS`, `MACHINE_WORK` in `daedala/solvers/machine-limits`:
+  a draw piece's segments up to 2,048, a lathe's profile 512 points, 65,536 colliders in all, 16,384 boxes a region): an
+  `over_limit` names the one it hit; an audit past its budget says `penetration.stopped` and fails its check. Edition 1
+  (no `"edition"` in daedala.json) is Daedala 0.1's machine exactly; a nested project has its own edition.
+- **A replay of a quick moment:** `createDirector({ ..., options: { replays: [{ from, to, at, speed: 0.2, shot, focus }] } })`
+  plays `from`..`to` again from another angle once the run reaches `at` (`at(r).replay` is its index there).
+- **A pour drawn as one stream:** `createLiquidSurface(renderer, player, { stretch: 0.016, thin: [0.25, 1.1, 0.4] })` (the
+  source needs `buffers.vel`; cache players have it).
 - **A camera that follows a run:** `daedala/director`'s `createDirector({ stages: [{ name, t, done, focus: [x, y, z] |
   { part, offset } | { points }, shot: { kind: 'static' | 'track' | 'orbit' | 'push' | 'crane' | 'wide', eye, eyeOffset,
   distance, azimuth, elevation, fov, lead, hold, slow, slowAround: [t0, t1], cut, follow, ease } }], duration, poseOf(part, t)

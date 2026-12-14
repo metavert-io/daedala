@@ -19,8 +19,9 @@ import { autoActivate } from '../plugins/load.js';
 import { closeSync, readdirSync, readSync } from 'node:fs';
 import { createHash } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
-import { join } from 'node:path';
-import { paramsFileFor, readParamsFile, paramOverrides } from '../project/params.js';
+import { dirname, join } from 'node:path';
+import { paramsFileFor, readParamsFile, paramOverrides, loadingFileNow } from '../project/params.js';
+import { editionAt, editionDefault, editionOverride, isEdition, LATEST_EDITION } from '../project/edition.js';
 import { openPlainFile } from '../project/confine.js';
 
 export const ENGINE_VERSION = 1;   // bump when cooking semantics change in a way that invalidates every cache entry
@@ -73,13 +74,16 @@ class NodeRef {
 }
 
 export class Graph {
-  constructor(name) {
+  constructor(name, { edition } = {}) {
     this.name = name;
     this.nodes = new Map();   // name -> { name, op, inputs: [names], settings }
     this.outputs = [];
     this.file = null;
     this.params = new Map();   // name -> { type, default, min, max, step, options, doc, value, from: 'default' | 'file' | 'set' }
     this.plugins = activeSet();   // the ops (core and the project's plugins) this graph is built against
+    // the edition of Daedala's defaults its settings resolve through (project/edition.js): the one it was built with, else its
+    // project's, as it is built
+    this.edition = edition ?? sceneEdition();
     this.ops = this.plugins.ops;
   }
   node(name) {
@@ -113,6 +117,7 @@ export class Graph {
       graph: this.name,
       nodes: [...this.nodes.values()].map(n => { const op = this.ops.get(n.op), id = opIdentity(op); return { name: n.name, op: n.op, version: op.version, ...(id ? { plugin: id.tag.slice(7, id.tag.indexOf('#')) } : {}), inputs: n.inputs, settings: canonical(n.settings), key: keys.get(n.name).slice(0, 16) }; }),
       outputs: this.outputs.length ? this.outputs : this.leaves(),
+      edition: this.edition,
       ...(this.params.size ? { params: paramsJSON(this) } : {}),
     };
   }
@@ -153,10 +158,13 @@ function coerce(v, type, options = []) {
   return v;
 }
 
-export function graph(name, build) {
-  if (typeof name === 'function') { build = name; name = 'graph'; }
+// graph(name, build, { edition }): edition, the edition of Daedala's defaults its settings take (project/edition.js); else
+// its scene's project's
+export function graph(name, build, opts) {
+  if (typeof name === 'function') { opts = build; build = name; name = 'graph'; }
   if (typeof name !== 'string' || typeof build !== 'function') fail('bad_graph', 'Use graph(name, g => { ... }).');
-  const G = new Graph(name);
+  if (opts?.edition !== undefined && !isEdition(opts.edition)) fail('bad_graph', `graph '${name}': edition ${JSON.stringify(opts.edition)} is not an edition this Daedala knows (1 to ${LATEST_EDITION}).`);
+  const G = new Graph(name, { edition: opts?.edition });
   const add = (type, nodeName, inputs, settings) => {
     let op = G.ops.get(type);
     // nothing has chosen a project's plugins yet (a script building graphs itself): try the working folder's, once
@@ -175,7 +183,7 @@ export function graph(name, build) {
     });
     const [mn, mx] = [op.inputs?.min ?? 0, op.inputs?.max ?? 0];
     if (inputNames.length < mn || inputNames.length > mx) fail('input_count', `${type} takes ${mn === mx ? mn : `${mn} to ${mx === Infinity ? 'any number of' : mx}`} input${mx === 1 ? '' : 's'}; '${nodeName}' was given ${inputNames.length}.`, { node: nodeName, op: type, hint: op.inputs?.doc });
-    const s = validateSettings(op, settings ?? {}, nodeName);
+    const s = validateSettings(op, settings ?? {}, nodeName, G.edition);
     G.nodes.set(nodeName, { name: nodeName, op: type, inputs: inputNames, settings: s });
     return new NodeRef(G, nodeName);
   };
@@ -240,6 +248,19 @@ function mergeSettings(base, over) {
 // ------------------------------------------------------------------ settings
 const isVec = (v, n) => Array.isArray(v) && v.length === n && v.every(x => typeof x === 'number' && Number.isFinite(x));
 
+// The edition a graph built now takes: the one loadGraph was asked for (loadGraph(file, { edition }), held for that load
+// only); the project of the scene being loaded; for a graph built in code, the running script's project, else the working
+// folder's (as the params file is found); a loose file, the newest.
+function sceneEdition() {
+  const asked = editionOverride();
+  if (asked !== null) return asked;
+  const f = loadingFileNow();
+  if (f) return editionAt(f).edition;
+  const script = process.argv[1] ? editionAt(dirname(process.argv[1])) : null;
+  if (script && script.from !== 'loose') return script.edition;
+  return editionAt(process.cwd()).edition;
+}
+
 // What any setting's value may hold, whatever its type and wherever it came from (the scene's own text, a param from --set
 // or the params file, an agent's `set` through MCP), before its op's own checks see it:
 //   items:   entries in a list setting (numbers, strings, exprs)
@@ -286,7 +307,8 @@ const boundedList = (v, key, op, nodeName, spec) => {
   }
 };
 
-export function validateSettings(op, given, nodeName) {
+// (edition: a setting the scene leaves out takes its default for that edition, `editions` in its spec; 1 when not given)
+export function validateSettings(op, given, nodeName, edition = 1) {
   if (given === null || typeof given !== 'object' || Array.isArray(given)) fail('bad_settings', `Settings for '${nodeName}' must be an object.`, { node: nodeName, op: op.name });
   const schema = op.settings ?? {}, out = {};
   for (const key of Object.keys(given)) {
@@ -299,7 +321,8 @@ export function validateSettings(op, given, nodeName) {
     let v = given[key];
     if (v === undefined) {
       if (spec.required) fail('missing_setting', `${op.name} needs the setting '${key}' (node '${nodeName}').`, { node: nodeName, op: op.name, hint: spec.doc });
-      v = typeof spec.default === 'function' ? undefined : structuredClone(spec.default);
+      const d = spec.editions ? editionDefault(spec, edition) : spec.default;
+      v = typeof d === 'function' ? undefined : structuredClone(d);
       if (v === undefined) continue;
     }
     out[key] = checkValue(v, spec, key, op, nodeName);

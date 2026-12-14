@@ -27,6 +27,7 @@ import { profile } from '../project/profile.js';
 import { readManifest as readProjectManifest } from '../project/manifest.js';
 import { setParamOverrides, parseAssignment, paramsFileFor, paramsFileIn, readParamsFile, writeParams } from '../project/params.js';
 import { expandGlobs } from '../project/glob.js';
+import { editionAt, isEdition, LATEST_EDITION, EDITIONS } from '../project/edition.js';
 import { commandOf, parseCore } from './argv.js';
 import { assertRunnable, projectTrust, requireTrusted, reviewLines, trustProject, trustReview, trustRootOf } from '../project/trust.js';
 
@@ -51,6 +52,9 @@ const HELP = `daedala ${pkg.version}: procedural 3D and physics simulation for a
   daedala project show [dir|name]      its manifest, scenes, bakes, outputs, params, page and cache
   daedala project discover [roots...]  find projects (default roots: ~/Projects, ~/github); --add registers them, --depth <n>
   daedala project tidy                 one entry per real folder; git worktrees listed under their main checkout (--dry-run)
+  daedala project edition [dir]        which edition of Daedala's defaults the project's scenes are written against; --set <n>
+                                       --dry-run lists the nodes whose defaults would change and what to check again;
+                                       --set <n> alone writes it to daedala.json (never done by itself)
   daedala project thumbnail --from-page  take the project's thumbnail from its page (--url <url>, --out <file>, --alt <text>)
   daedala bake [name]                  run one of the project's bakes (daedala.json), logged with everything it cooks
   daedala log                          the project's run log: --since 1h|<ISO> --limit <n> --run <id> --source cli|mcp|script|console
@@ -124,7 +128,9 @@ async function main(argv) {
   const viaPlugin = await pluginMain(argv, { out, runCore: main, coreCommands: coreCommands() });
   if (viaPlugin !== undefined) return viaPlugin;
   const args = parseArgs(argv);
-  setParamOverrides(Object.fromEntries((args.set ?? []).map(parseAssignment)));
+  // (`project edition --set N`: --set there is the edition to move to, not a param)
+  const editionCmd = args._[0] === 'project' && args._[1] === 'edition';
+  setParamOverrides(editionCmd ? {} : Object.fromEntries((args.set ?? []).map(parseAssignment)));
   // --allow-loose: a file in no project may run, on the command line only (MCP and the console refuse the option)
   if (args['allow-loose'] && declaredSource() !== 'cli') throw usage('--allow-loose is for the command line only');
   try { return await (args['allow-loose'] ? withAllowLoose(() => command(args)) : command(args)); } finally { setParamOverrides({}); }
@@ -155,7 +161,7 @@ async function command(args) {
       const d = describeOp(op), presets = [...set.presets].filter(([k, p]) => !k.includes(':') || !set.presets.has(k.split(':')[1])).filter(([, p]) => set.ops.get(p.op) === op || set.ops.get(`${p.plugin}:${p.op}`) === op).map(([k, p]) => ({ name: k, plugin: p.plugin, ...(p.summary ? { summary: p.summary } : {}), settings: p.settings }));
       if (presets.length) d.presets = presets;
       const lines = [`${d.name} (v${d.version}, ${d.category}): ${d.summary}`, ...(d.source.plugin !== 'core' ? [`from: plugin ${d.source.plugin} ${d.source.version} (${d.source.kind}); always reachable as '${d.source.name}'`] : []), '', `inputs: ${d.inputs.min}..${d.inputs.max}${d.inputs.doc ? `  ${d.inputs.doc}` : ''}`, 'settings:'];
-      for (const [k, v] of Object.entries(d.settings)) lines.push(`  ${k}: ${v.type}${v.values ? ` (${v.values.join(' | ')})` : ''}${v.required ? ' REQUIRED' : v.default !== undefined ? ` = ${JSON.stringify(v.default)}` : ''}${v.doc ? `\n      ${v.doc}` : ''}`);
+      for (const [k, v] of Object.entries(d.settings)) lines.push(`  ${k}: ${v.type}${v.values ? ` (${v.values.join(' | ')})` : ''}${v.required ? ' REQUIRED' : v.default !== undefined ? ` = ${JSON.stringify(v.default)}` : ''}${v.editions ? `  [by edition: ${Object.entries(v.editions).map(([e, x]) => `${e}: ${x === null ? '(left out)' : JSON.stringify(x)}`).join(', ')}]` : ''}${v.doc ? `\n      ${v.doc}` : ''}`);
       if (d.reads.length) lines.push(`reads: ${d.reads.join(', ')}`);
       if (d.writes.length) lines.push(`writes: ${d.writes.join(', ')}`);
       if (d.example) lines.push('', `example: ${d.example}`);
@@ -305,7 +311,9 @@ async function command(args) {
         // only the manifest, for a folder that already holds a project
         if (!existsSync(dir)) throw new DaedalaError('not_found', `${dir} does not exist.`, { hint: 'Give the folder of an existing project, or leave out --manifest to start a new one.' });
         if (existsSync(join(dir, MANIFEST)) && !args.force) throw new DaedalaError('manifest_exists', `${join(dir, MANIFEST)} already exists.`, { hint: 'Edit it, or add --force to write a new one over it.' });
-        const m = inferManifest(dir, { daedalaVersion: pkg.version }), file = writeManifest(dir, m);
+        // (a folder that already holds a project ran its scenes as edition 1, a project without a manifest; it stays there
+        // until its person moves it: daedala project edition --set 2 --dry-run)
+        const inferred = inferManifest(dir, { daedalaVersion: pkg.version }), m = { name: inferred.name, edition: 1, ...inferred }, file = writeManifest(dir, m);
         // the person who writes a project's manifest trusts it (project/trust.js)
         const trust = trustReview(dir, trustProject(dir, { via: 'init' }));
         out(args, { ok: true, dir, file, manifest: m, trust }, `wrote ${file}\n${JSON.stringify(m, null, 2)}\ntrusted here: its commands, scenes and plugins may run`);
@@ -318,7 +326,7 @@ async function command(args) {
       const name = dir.split(/[\\/]/).pop().toLowerCase().replace(/[^a-z0-9-]+/g, '-');
       const files = {
         'package.json': JSON.stringify({ name, private: true, type: 'module', scripts: { test: 'daedala test scenes' }, dependencies: { daedala: installed ? githubSpec(pkg) : `file:${root}` } }, null, 2) + '\n',
-        [MANIFEST]: JSON.stringify({ name, scenes: ['scenes/**/*.ts'], bakes: [], outputs: [], params: 'daedala.params.json', daedala: `>=${pkg.version.replace(/-.*$/, '')}` }, null, 2) + '\n',
+        [MANIFEST]: JSON.stringify({ name, edition: LATEST_EDITION, scenes: ['scenes/**/*.ts'], bakes: [], outputs: [], params: 'daedala.params.json', daedala: `>=${pkg.version.replace(/-.*$/, '')}` }, null, 2) + '\n',
         'scenes/start.ts': STARTER,
         'README.md': `# ${name}\n\nA Daedala project. Scenes live in scenes/; each is a graph with its own checks.\n\n\`\`\`sh\nnpm install\nnpx daedala test scenes\nnpx daedala render scenes/start.ts hills --view persp\n\`\`\`\n`,
         'AGENTS.md': AGENT_NOTES,
@@ -507,12 +515,53 @@ async function command(args) {
         out(args, { ok: true, ...r }, `took ${r.file} (${r.width} x ${r.height}) from ${r.url} with ${r.with}; daedala.json's thumbnail is now ${JSON.stringify(r.thumbnail)}`);
         return 0;
       }
+      if (sub === 'edition') {
+        const dir = resolveProjectDir(more[0] ?? args.project), now = editionAt(dir);
+        if (!now.root || now.from === 'loose') throw new DaedalaError('no_project', `${dir} is in no project.`, { hint: 'A loose scene takes the newest edition; `daedala init --manifest <dir>` makes a folder a project.' });
+        const show = e => `edition ${e}: ${EDITIONS[e]}`;
+        if (args.set === undefined) {
+          out(args, { ok: true, dir: now.root, edition: now.edition, from: now.from, latest: LATEST_EDITION, editions: EDITIONS },
+            `${now.root}: ${show(now.edition)}${now.from === 'missing' ? ' (daedala.json gives none: edition 1)' : now.from === 'project' ? ' (no daedala.json: edition 1)' : ''}${now.edition < LATEST_EDITION ? `\nnewest: ${show(LATEST_EDITION)}\n\`daedala project edition --set ${LATEST_EDITION} --dry-run\` lists what would change` : ''}`);
+          return 0;
+        }
+        const want = Number([].concat(args.set).at(-1));
+        if (!isEdition(want)) throw usage(`--set takes an edition from 1 to ${LATEST_EDITION}`);
+        const root = now.root;
+        if (!existsSync(join(root, MANIFEST))) throw new DaedalaError('no_manifest', `${root} has no ${MANIFEST}, so it has nowhere to keep its edition.`, { hint: 'Write one with `daedala init --manifest <dir>` (it says edition 1), then move it.' });
+        // what changes: every scene built at both editions, node by node, the settings whose resolved defaults differ
+        assertRunnable(root, { what: 'its scenes' });
+        let globs = ['scenes/**/*.ts']; try { globs = readProjectManifest(root).manifest.scenes; } catch { /* defaults */ }
+        const files = expandGlobs(root, globs).files.map(f => join(root, f)), changes = [], failed = [], machines = [];
+        for (const f of files) {
+          let a, b;
+          try { a = (await loadGraph(f, { edition: now.edition })).toJSON(); b = (await loadGraph(f, { edition: want })).toJSON(); } catch (e) { failed.push({ scene: relative(root, f), error: e.message }); continue; }
+          const before = new Map(a.nodes.map(n => [n.name, n]));
+          for (const n of b.nodes) {
+            const o = before.get(n.name); if (!o || o.op !== n.op) continue;
+            const keys = new Set([...Object.keys(o.settings), ...Object.keys(n.settings)]), diff = {};
+            for (const k of keys) if (JSON.stringify(o.settings[k]) !== JSON.stringify(n.settings[k])) diff[k] = { from: o.settings[k] ?? null, to: n.settings[k] ?? null };
+            if (Object.keys(diff).length) changes.push({ scene: relative(root, f), node: n.name, op: n.op, settings: diff });
+            if (n.op === 'machine') machines.push(`${relative(root, f)}:${n.name}`);
+          }
+        }
+        let bakes = []; try { bakes = readProjectManifest(root).manifest.bakes.map(x => x.name); } catch { /* none */ }
+        const check = [...(bakes.length ? [`re-bake: ${bakes.map(x => `daedala bake ${x}`).join(', ')}`] : []), 'run the tests: daedala test scenes',
+          ...(machines.length && want >= 2 ? [`look at the interpenetration audit: detail.machine.penetration of ${machines.join(', ')}`] : [])];
+        const dry = !!args['dry-run'] || want === now.edition;
+        if (!dry) { const raw = readProjectManifest(root).raw, m = {}; for (const [k, v] of Object.entries(raw)) { m[k] = v; if (k === 'name') m.edition = want; } m.edition = want; writeManifest(root, m); }
+        const lines = [`${root}: edition ${now.edition} -> ${want}${want === now.edition ? ' (already)' : dry ? ' (dry run: nothing written)' : ' (written to daedala.json)'}`, show(want),
+          changes.length ? `nodes whose defaults change (${changes.length}):` : 'no node\'s defaults change',
+          ...changes.map(c => `  ${c.scene} ${c.node} (${c.op}): ${Object.entries(c.settings).map(([k, d]) => `${k} ${JSON.stringify(d.from)} -> ${JSON.stringify(d.to)}`).join('; ')}`),
+          ...failed.map(x => `  could not build ${x.scene}: ${x.error}`), 'then check again:', ...check.map(c => `  ${c}`)];
+        out(args, { ok: true, dir: root, from: now.edition, to: want, written: !dry, changes, failed, check }, lines.join('\n'));
+        return 0;
+      }
       if (sub === 'tidy') {
         const r = tidyRegistry({ dryRun: args['dry-run'] });
         out(args, { ok: true, ...r }, [...r.removed.map(x => `${r.dryRun ? 'would remove' : 'removed'} ${x.name} ${x.dir}: ${x.why}`), ...r.added.map(x => `${r.dryRun ? 'would add' : 'added'} ${x.name} ${x.dir} (the main checkout)`), `${r.kept} projects${r.dryRun ? ' would be' : ''} registered${!r.removed.length && !r.added.length ? '; nothing to tidy' : ''}`].join('\n'));
         return 0;
       }
-      const s = suggest(sub, ['list', 'add', 'remove', 'show', 'discover', 'tidy', 'thumbnail', 'trust']);
+      const s = suggest(sub, ['list', 'add', 'remove', 'show', 'discover', 'tidy', 'thumbnail', 'trust', 'edition']);
       throw usage(`unknown project command '${sub}'${s.length ? `; did you mean ${s.join(' or ')}?` : ''}`);
     }
 

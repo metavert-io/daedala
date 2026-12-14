@@ -3,6 +3,7 @@ import { assertRunnable } from './project/trust.js';
 import { resolve, dirname } from 'node:path';
 import { existsSync, statSync } from 'node:fs';
 import { setLoadingFile, paramsStamp } from './project/params.js';
+import { editionAt, isEdition, LATEST_EDITION, withEdition } from './project/edition.js';
 import { pathToFileURL } from 'node:url';
 import { registerLoader } from './host/register-loader.js';
 import { Graph } from './graph/graph.js';
@@ -27,6 +28,7 @@ export { addProject, removeProject, listProjects, discoverProjects } from './pro
 export { showProject } from './project/show.js';
 export { recordOutput } from './project/outputs.js';
 export { setParamOverrides } from './project/params.js';
+export { editionAt, editionDefault, LATEST_EDITION, EDITIONS } from './project/edition.js';
 // plugins: definePlugin for plugin authors; the rest for scripts, pages' tooling and the console (src/plugins)
 export { definePlugin } from './plugins/define.js';
 export { usePlugins, loadPluginSet, resolvePluginModule, findRoot as findPluginRoot } from './plugins/load.js';
@@ -42,21 +44,24 @@ const hookSelfImport = () => registerLoader();
 // that has changed since, or whose params have (its project's params file, --set), imports it again under a new URL, so
 // the graph is built again; modules the scene imports are not reloaded.
 // A scene whose import failed (Node keeps a module that threw, such as an op from a plugin not yet added) is imported
-// afresh next time too.
+// afresh next time too. So is one whose edition is not the one it was built at: its project's daedala.json moved to another
+// (`daedala project edition --set N`), or a load asks for another (loadGraph(file, { edition }): the graph is built at that
+// edition of Daedala's defaults, for this load only; project/edition.js).
 const loads = new Map();   // file -> { stamp, url, failed }
-export async function loadGraph(file) {
+export async function loadGraph(file, { edition } = {}) {
   hookSelfImport();
   const abs = resolve(file);
   if (!existsSync(abs)) throw new DaedalaError('graph_not_found', `No such file: ${file}`);
+  if (edition !== undefined && !isEdition(edition)) throw new DaedalaError('bad_edition', `loadGraph: edition ${JSON.stringify(edition)} is not an edition this Daedala knows (1 to ${LATEST_EDITION}).`);
   // importing a scene runs it: only a trusted project's (the command line, MCP and the console; project/trust.js)
   assertRunnable(abs, { what: 'its scenes' });
   await activatePlugins(dirname(abs));   // the scene's project's plugins, before the scene builds its graph
-  const stamp = `${statSync(abs).mtimeMs}-${paramsStamp(abs)}`, seen = loads.get(abs);
+  const ed = edition ?? editionAt(abs).edition, stamp = `${statSync(abs).mtimeMs}-${paramsStamp(abs)}-e${ed}`, seen = loads.get(abs);
   const url = !seen ? pathToFileURL(abs).href : seen.stamp === stamp && !seen.failed ? seen.url : `${pathToFileURL(abs).href}?daedala=${encodeURIComponent(stamp)}${seen.failed ? `-r${seen.failed}` : ''}`;
   loads.set(abs, { stamp, url });
   let mod;
   const prev = setLoadingFile(abs);
-  try { mod = await import(url); } catch (e) {
+  try { mod = await withEdition(ed, () => import(url)); } catch (e) {
     setLoadingFile(prev);
     loads.set(abs, { stamp, url, failed: (seen?.failed ?? 0) + 1 });
     if (e instanceof DaedalaError) { e.details = { ...(e.details ?? {}), file }; throw e; }

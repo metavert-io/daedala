@@ -22,7 +22,8 @@
 //   share, 0.97), pressure: 'mgpcg' | 'multigrid', iterations (CG, 16), tolerance (CG, 1e-4), cycles (multigrid: CG steps, 3),
 //   correction (volume correction strength, 0.5), viscosity (m^2/s), surfaceTension (N/m), solid: Float32Array per cell (1:
 //   solid), sdf (createSdf result: obstacles, also keeps particles out smoothly), sides: { x0, x1, y0, y1, z0, z1 }: 'wall' |
-//   'open' | 'flow' (default walls, open top), ground ({ height, nx, nz, dx, origin }: a height field, solid below, particles
+//   'open' | 'flow' (default walls, open top), sided (bodies push a particle back out on the side it came from, so walls
+//   thinner than a cell hold; off by default), ground ({ height, nx, nz, dx, origin }: a height field, solid below, particles
 //   kept above), maxBodies, cfl })
 // -> { step(dt, substeps), fill(spec), emit(spec), setBodies(list), readBodyForces(), readback(), readGrid(), stats(),
 //      velocityNode(p), densityNode(p), buffers, U, hooks, tsl helpers for coupling (spawn, kill, cell, face, particleId) }
@@ -625,13 +626,37 @@ export function createLiquid(renderer, o) {
         const sd = o.sdf.tsl.distance(X);
         If(sd.lessThan(R_P), () => { const n = o.sdf.tsl.normal(X); X.addAssign(n.mul(float(R_P).sub(sd))); v.subAssign(n.mul(min(dot(v, n), 0))); });
       }
-      if (MAXB) {
+      if (MAXB && !o.sided) {
         Loop({ start: int(0), end: U.nBodies, type: 'int', condition: '<', name: 'gb' }, ({ gb }) => {
           If(bodyNear(gb, X, dx), () => {
             const sd = bodySdf(gb, X);
             If(sd.lessThan(R_P), () => {
               const n = bodyNormal(gb, X), vb = bodyVelAt(gb, X), rel = dot(v.sub(vb), n);
               X.addAssign(n.mul(float(R_P).sub(sd))); v.subAssign(n.mul(min(rel, 0)));
+            });
+          });
+        });
+      }
+      // (o.sided: each particle is put back out on the side of a body it came from, judged from where it was before the move,
+      // not through the nearest face: a wall or a shard thinner than a cell can then not be crossed, nor a particle pushed out
+      // through its far side)
+      if (MAXB && o.sided) {
+        Loop({ start: int(0), end: U.nBodies, type: 'int', condition: '<', name: 'gb' }, ({ gb }) => {
+          If(bodyNear(gb, X, dx), () => {
+            const sd = bodySdf(gb, X);
+            If(sd.lessThan(R_P), () => {
+              const c = bodies.element(gb.mul(5)), q = bodies.element(gb.mul(5).add(1)), h = bodies.element(gb.mul(5).add(2));
+              const lp1 = qrot(qinv(q), X.sub(c.xyz)).toVar(), lp0 = qrot(qinv(q), P.xyz.sub(c.xyz)), d0 = abs(lp0).sub(h.xyz), d1 = abs(lp1).sub(h.xyz);
+              const was = max(d0.x, max(d0.y, d0.z)).greaterThan(h.w.negate()), d = select(was, d0, d1), ls = select(was, lp0, lp1);
+              const ax = d.x.greaterThanEqual(d.y).and(d.x.greaterThanEqual(d.z)), ay = ax.not().and(d.y.greaterThanEqual(d.z));
+              const e = select(ax, vec3(1, 0, 0), select(ay, vec3(0, 1, 0), vec3(0, 0, 1))), side = select(dot(ls, e).greaterThanEqual(0), float(1), float(-1));
+              const out = dot(h.xyz, e).add(h.w).add(R_P), now = dot(lp1, e).mul(side);
+              If(now.lessThan(out), () => {
+                lp1.addAssign(e.mul(side.mul(out.sub(now))));
+                X.assign(c.xyz.add(qrot(q, lp1)));
+                const n = qrot(q, e.mul(side)), vb = bodyVelAt(gb, X), rel = dot(v.sub(vb), n);
+                v.subAssign(n.mul(min(rel, 0)));
+              });
             });
           });
         });

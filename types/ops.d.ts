@@ -1369,6 +1369,8 @@ export interface MachineSettings {
   rate?: number;
   /** Frames recorded per second (tracks, caches, couplings). Must divide rate. Default: 60. */
   fps?: number;
+  /** The parts' poses recorded per second in the tracks (default: fps): a multiple of fps that divides rate. A page blends a part's pose between two recorded ones, and a small part spinning fast (a shard off a smashed pot) cuts a chord through its arc between them: at twice the frames it follows its real path, in slow motion too. The cloth and the ropes are recorded at fps and blended to it. */
+  trackFps?: number;
   /** Default: 9.81. */
   gravity?: number;
   /** Rapier's solver iterations a step. Default: 8. */
@@ -1377,7 +1379,7 @@ export interface MachineSettings {
   materials?: SettingsObject;
   /** [{ name, kind: 'dynamic' | 'fixed' | 'kinematic', at: [x, y, z], rotate: [x, y, z] (degrees, about the world's x then y then z) | quat, material, density, mass (kg), ccd, damping: [linear, angular], sleep, canSleep, velocity, angular, gravityScale, rolling (rolling resistance coefficient), radius (rolling radius), breakable (N: its shapes are glued pieces that break off past this), float: { water }, piecesFrom (an input: its pieces become hull shapes), shapes: [{ box: [hx, hy, hz] | roundBox: [hx, hy, hz, r] | sphere: r | cylinder: [halfHeight, r] | capsule: [halfHeight, r] | cone: [halfHeight, r] | hull: [x, y, z, ...], at, rotate (degrees) | quat, material, density, name }] }] Default: []. */
   bodies?: readonly unknown[];
-  /** [{ name, kind: 'hinge' | 'slider' | 'ball' | 'weld' | 'spring', a, b (omit: the world), at: [x, y, z] (world, at the start), axis: [x, y, z], limits: [lo, hi] (degrees or m, from the start), motor: { speed, force } | { target, stiffness, damping }, friction (N m or N in the joint), rest, stiffness, damping, to (a spring's other end) }] Default: []. */
+  /** [{ name, kind: 'hinge' | 'slider' | 'ball' | 'weld' | 'spring', a, b (omit: the world), at: [x, y, z] (world, at the start), axis: [x, y, z], limits: [lo, hi] (degrees or m, from the start), motor: { speed (a hinge's in degrees a second, not radians; a slider's in m/s), force } | { target (degrees or m), stiffness, damping }, friction (N m or N in the joint), rest, stiffness, damping, to (a spring's other end) }] Default: []. */
   joints?: readonly unknown[];
   /** [{ name, ends: [end, end], over: [[x, y, z], ...] (fixed pulleys it runs over), length, slack, stiffness (N/m), strength (N) }]; an end: { body, at } | { world: [x, y, z] } | { drum: body, radius, axis, wrap: 1 | -1 }. Taut only (they never push). Default: []. */
   ropes?: readonly unknown[];
@@ -1407,12 +1409,28 @@ export interface MachineSettings {
   cloths?: readonly unknown[];
   /** [{ name, min, max, dx, start (a coupling a rule starts: { start: name }; default its name), seconds, fill: [{ body, box: [[x, y, z], [x, y, z]] (in that body's frame) }], jets: [{ at, dir, radius, head: { height, area, volume } }] (a tap: the speed a head of water gives, v = sqrt(2 g h), the head falling as it drains), walls: [bodies] (their shapes are solids the water moves with and pushes on: boxes as they are, cylinders and capsules as the rounded boxes that fit them), measures: [{ name, body, box, weigh }] (litres held, and the fraction of all the water that is; weigh: that water's weight on the body, as a vessel carries it), keep: [{ body, box } or { body, cyl: { r: [r0, r1], y: [y0, y1] } }] (where the water belongs: its vessels and the way between them, boxes or round vessels in a body's frame; the report's regions.<name>.outsideMax and outsideFinal are the share outside them all), cache: { fps, surface } (or false: none), particles, iterations, transfer ('apic' | 'flip'), density (kg/m^3 a weigh counts, 1000), standin: [actions] (when couple is false) }]. At most 16 regions; a grid of at most 16 million cells; a fill of at most GEO_LIMITS.builder points (half a cell apart). Default: []. */
   liquids?: readonly unknown[];
-  /** [{ name, min, max, dx, start, seconds, fill: [{ body, box }], walls: [bodies], density (bulk kg/m^3, 1550), floor (y), friction (on the walls, 0.45), floorFriction (0.6), measures: [{ name, body, box }] (kg held, and the fraction of all the sand that is), keep: [{ body, box }] (where the sand belongs; outsideMax/outsideFinal as for liquids), cache: { fps }, particles, standin }]. At most 16 regions; a grid of at most 24 million cells; a fill as for liquids. Default: []. */
+  /** [{ name, min, max, dx, start, seconds, fill: [{ body, box }], walls: [bodies] (as thin as they are drawn: a plate half a cell thick holds sand; grains are kept margin off them, 0.4 dx), density (bulk kg/m^3, 1550), floor (y), friction (of the walls), grainFriction (the sand's own internal friction, a Drucker-Prager coefficient: 0.62 by default, which matches granular collapses at a metre's scale; about 1.0 for heaps a few cells tall to stand at 30 to 35 degrees), margin (m), measures: [{ name, body, box }] (kg held, and the fraction of all the sand that is), keep: [{ body, box }] (where the sand belongs; outsideMax/outsideFinal as for liquids), cache: { fps }, particles, standin }] Default: []. */
   sands?: readonly unknown[];
   /** Run the liquid and sand regions (GPU). false: their stand-ins instead (each region's standin actions when it starts: { load: { body, mass, over } }), for quick runs without a GPU. Default: true. */
   couple?: boolean;
   /** A folder (relative to the scene file) to write the run into: tracks/ (every part, cloth and rope, daedala/tracks), machine.json (bodies, stages, hits, events, couplings), liquid/<name>/ and sand/<name>/ (daedala/cache). Written when the node cooks. Default: "". */
   out?: string;
+  /** A body with `draw` (what it looks like: pieces in its frame, see daedala/solvers/machine-drawn) collides as it is drawn: its colliders are made from those pieces (primitives exactly, rings and tubes as capsules, lathes and meshes as convex pieces), so what is seen is what collides; a fractured body's pieces, once broken, are also kept out of each other and of what they meet by their hulls' own planes. A piece with collide: false is drawn only; a body may not give both draw and shapes. Edition 2: true. false: a body's shapes are its colliders, and its draw is only drawn (written to machine.json for the page). Left out (edition 1): as Daedala 0.1, shapes only, and machine.json as it was. */
+  collideAsDrawn?: boolean;
+  /** Cloth collides with the bodies (all but those it is pinned to), both ways: its points are kept its thickness off every collider, sliding with friction, and the bodies take the push. Edition 2: true. */
+  clothContacts?: boolean;
+  /** Ropes hang as chains of beads as long as the rope: straight when taut, sagging when slack, wrapping their pulleys' wheels and going round what lies in their way (pushing on it); after a cut, their halves fall and dangle. tracks' rope:<name> points are the beads. Edition 2: true; edition 1: a rope's points are its ends and pulleys. */
+  ropeContacts?: boolean;
+  /** Liquid and sand are kept out of every body whose bounds meet their region's box at its start, not only the walls listed. Edition 2: true. */
+  contain?: boolean;
+  /** Continuous collision: 'listed', the bodies that say ccd: true; 'auto', those and every small dynamic body (its colliders within 15 mm of its centre), which can move further than its own size in a step. Edition 2: 'auto'. */
+  ccd?: "listed" | "auto";
+  /** The interpenetration audit, reported as detail.machine.penetration (each finding { pair, depth, at, point: the world point of its deepest overlap, from, to, fails }) and checked with the scene's checks: over every frame and halfway between, every part against every other (their colliders: with collideAsDrawn, what is drawn), cloth and ropes against the bodies, and the liquid's and sand's particles inside bodies. { limit (m: deeper fails, 0.003), impact: [m, frames] (a hard strike may dent this deep for at most this many frames, [0.004, 3]), particles (true), every (frames between particle checks, 3) }. Pairs made to touch are left out: those in `joined`, two bodies a joint joins, and gears and racks in mesh. Edition 2: { limit: 0.003 }. */
+  audit?: SettingsObject;
+  /** A body a rule acts on (release, fix, wake, move, impulse, load, cut, a motor or unlock on its joint), a fuse burning through a rope it hangs on, or a coupling starting with it (its walls, fills, measures and keeps) wakes, and with it everything attached to it through joints, gears, racks and ropes: a part that only moves late in a run needs no canSleep: false. Edition 2: true; edition 1: only the body an action names wakes. */
+  wakeOnRule?: boolean;
+  /** Pairs of bodies made to touch: they never collide with each other, and the audit leaves them out: [[a, b], ...] or [{ a, b, why }] (a pin in its bracket, a lever hinged in a tap, wheels in mesh). Name a body and every piece of it is meant. */
+  joined?: readonly unknown[];
 }
 
 /** Settings of the `medium` op (fields): Water's optics: absorption and scattering by wavelength (pure water, chlorophyll, dissolved organic matter, particles) turned into colours: what a line of sight keeps over a distance (beam), what daylight keeps going down (down), the water's own colour at a depth (body), the visibility. Outputs an atlas field with the three as rows over distance (pages use daedala/solvers/medium for the same as TSL nodes) and detail.medium. */

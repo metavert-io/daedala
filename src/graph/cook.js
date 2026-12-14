@@ -3,6 +3,9 @@
 // A node's key is the hash of its op, op version, settings and its inputs' keys (Graph.keys). Results are kept in memory
 // for the process and on disk under <graph folder>/.daedala/cache, so a change re-cooks only the nodes downstream of it.
 // Ops marked `sideEffect` (exports) always run. Ops marked `noDiskCache` are kept in memory only.
+// An op whose result carries checks of its own (the machine's interpenetration audit) gives `reports(value, settings)`:
+// called for every result, cooked now or taken from a cache, so a check that failed fails every `daedala test` that reads
+// it, not only the one that cooked it.
 import { closeSync, mkdirSync, readSync, existsSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { asDaedalaError, DaedalaError, fail } from '../errors.js';
@@ -132,6 +135,12 @@ async function cookNodes(graph, { force, keepGoing, log, cacheDir, targets, trac
           memoBytes.set(key, bytes = buf.length);
         }
       }
+    }
+    // (the checks the result itself carries, cooked or cached)
+    if (op.reports) {
+      let rs;
+      try { rs = op.reports(value, n.settings); } catch (e) { throw asDaedalaError(e, name, n.op); }
+      for (const r of rs ?? []) asserts.push({ node: name, ...r });
     }
     values.set(name, value);
     const ms = +(performance.now() - t0).toFixed(1);

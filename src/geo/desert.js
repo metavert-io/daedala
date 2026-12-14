@@ -735,7 +735,7 @@ export function paloverde(m, rnd, { height = 5, lod = 0, blue = false }) {
   };
   const from = m.n, w = woody(m, rnd, sp, [{ p: [0, -0.1, 0], d: unit([rnd.n(0, 0.1), 1, rnd.n(0, 0.1)]), L: H * rnd.u(0.22, 0.32), r: R0 }]);
   standTo(m, w, H - 0.15, from);
-  crownCards(m, fork(rnd), w.axes, { cell: r => 4 * 1 + r.i(0, 3), density: [9, 5, 2.2][lod], size: [0.3, 0.38, 0.6][lod], from: 0.35, minOrder: lod === 2 ? 2 : 3, center: crownC, sway: (o) => clamp(0.4 + o * 0.12, 0, 1), maxR: 0.02 });
+  crownCards(m, fork(rnd), w.axes, { cell: r => 4 * 1 + r.i(0, 3), density: [6.5, 3.6, 1.7][lod], size: [0.3, 0.38, 0.6][lod], from: 0.35, minOrder: lod === 2 ? 2 : 3, center: crownC, sway: (o) => clamp(0.4 + o * 0.12, 0, 1), maxR: 0.02 });
   return { height: H, blue, axes: w.axes.length };
 }
 
@@ -760,7 +760,7 @@ export function mesquite(m, rnd, { height = 6, lod = 0 }) {
   for (let k = 0; k < nt; k++) { const az = TAU * k / nt + rnd.n(0, 0.4), lean = rnd.u(0.2, 0.45); stems.push({ p: [Math.cos(az) * 0.06, -0.1, Math.sin(az) * 0.06], d: dirAE(az, PI / 2 - lean), L: H * rnd.u(0.3, 0.42), r: R0 * rnd.u(0.6, 0.85) }); }
   const from = m.n, w = woody(m, rnd, sp, stems);
   standTo(m, w, H - 0.2, from);
-  crownCards(m, fork(rnd), w.axes, { cell: r => 4 * 2 + r.i(0, 3), density: [8, 4.5, 2][lod], size: [0.34, 0.42, 0.65][lod], from: 0.3, minOrder: lod === 2 ? 2 : 3, center: crownC, sway: o => clamp(0.45 + o * 0.12, 0, 1), droop: 0.35, maxR: 0.02 });
+  crownCards(m, fork(rnd), w.axes, { cell: r => 4 * 2 + r.i(0, 3), density: [6, 3.4, 1.6][lod], size: [0.34, 0.42, 0.65][lod], from: 0.3, minOrder: lod === 2 ? 2 : 3, center: crownC, sway: o => clamp(0.45 + o * 0.12, 0, 1), droop: 0.35, maxR: 0.02 });
   // pods: two to five together, 12 to 18 cm, flattened and curving, hanging from the twigs
   if (lod < 2) for (const a of w.axes) {
     if (a.order < 3 || !rnd.chance(0.12)) continue;

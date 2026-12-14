@@ -68,11 +68,11 @@ export function machineWorkCounter(limits, key, { where = 'machine', product = '
   };
 }
 
-
 // What in a draw piece (solvers/machine-drawn) is past MACHINE_LIMITS: a message, or null when it is within them. (Its
 // numbers' own sense, such as a segment count of zero, is three.js's to judge; only their size is held here, so a piece
-// cannot ask for a mesh or a set of colliders without end.)
-export function checkPiece(p) {
+// cannot ask for a mesh or a set of colliders without end.) collides: whether it is made into colliders (collideAsDrawn);
+// a mesh's points are a hull's only then.
+export function checkPiece(p, { collides = true } = {}) {
   if (!p || typeof p !== 'object' || Array.isArray(p)) return 'a piece is an object';
   const L = MACHINE_LIMITS, len = v => (Array.isArray(v) || ArrayBuffer.isView(v) ? v.length : 0);
   const at = (v, max, what) => (v !== undefined && !(typeof v === 'number' && v <= max) ? `${what} ${JSON.stringify(v)} is past the ${max} a piece may have (MACHINE_LIMITS)` : null);
@@ -84,14 +84,14 @@ export function checkPiece(p) {
     const e = p.extrude, m = at(e.curveSegments, L.curveSegments, 'extrude.curveSegments'); if (m) return m;
     if (len(e.outline) > L.outline) return `an outline of ${len(e.outline)} points is past the ${L.outline} it may have (MACHINE_LIMITS.outline)`;
     if (len(e.holes) > L.holes) return `${len(e.holes)} holes are past the ${L.holes} an extrusion may have (MACHINE_LIMITS.holes)`;
-    for (const h of e.holes ?? []) if (len(h) > L.outline) return `a hole of ${len(h)} points is past the ${L.outline} it may have (MACHINE_LIMITS.outline)`;
+    for (const h of Array.isArray(e.holes) ? e.holes : []) if (len(h) > L.outline) return `a hole of ${len(h)} points is past the ${L.outline} it may have (MACHINE_LIMITS.outline)`;
   }
   if (p.decompose) { const m = at(p.decompose.maxHulls, L.maxHulls, 'decompose.maxHulls'); if (m) return m; }
   if (p.mesh) {
     const nv = len(p.mesh.vertices) / 3, nt = len(p.mesh.indices) / 3;
     if (nt > L.meshTriangles) return `a mesh of ${Math.ceil(nt)} triangles is past the ${L.meshTriangles} it may have (MACHINE_LIMITS.meshTriangles)`;
     // (made into hulls, as a dynamic body's mesh is: its points are a hull's)
-    if (p.collide !== 'trimesh' && p.collide !== false && nv > L.hullPoints) return `a mesh of ${Math.ceil(nv)} points made into hulls is past the ${L.hullPoints} a hull may have (MACHINE_LIMITS.hullPoints): collide: 'trimesh' for a fixed body`;
+    if (collides && p.collide !== 'trimesh' && p.collide !== false && nv > L.hullPoints) return `a mesh of ${Math.ceil(nv)} points made into hulls is past the ${L.hullPoints} a hull may have (MACHINE_LIMITS.hullPoints): collide: 'trimesh' for a fixed body`;
   }
   return null;
 }

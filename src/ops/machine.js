@@ -134,7 +134,7 @@ const machineOp = {
         if (nt / 3 > MACHINE_LIMITS.meshTriangles) bad(`${who}.shapes[${j}] is a mesh of ${Math.ceil(nt / 3)} triangles, more than the ${MACHINE_LIMITS.meshTriangles} a mesh may have (MACHINE_LIMITS.meshTriangles)`);
       }
       shapes += b.shapes?.length ?? 0;
-      for (const [j, pc] of (b.draw ?? []).entries()) { const m = checkPiece(pc); if (m) bad(`${who}.draw[${j}]: ${m}`, 'Fewer segments or points: what a piece draws is what it collides as, and a page draws it too.'); }
+      for (const [j, pc] of (b.draw ?? []).entries()) { const m = checkPiece(pc, { collides: !!s.collideAsDrawn }); if (m) bad(`${who}.draw[${j}]: ${m}`, 'Fewer segments or points: what a piece draws is what it collides as, and a page draws it too.'); }
     }
     if (!(shapes <= MACHINE_LIMITS.colliders)) bad(`its bodies have ${shapes} shapes, more than the ${MACHINE_LIMITS.colliders} colliders a machine may have (MACHINE_LIMITS.colliders)`);
     const frames = Math.round(s.seconds * s.fps) + 1;

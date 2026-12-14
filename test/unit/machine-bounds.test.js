@@ -129,6 +129,10 @@ test('a draw piece that asks for colliders or geometry without end is refused wh
     assert.ok(checkPiece(piece), `checkPiece passes ${JSON.stringify(piece).slice(0, 80)}`);
     assert.throws(() => graph('t', g => g.machine('run', [], { collideAsDrawn: true, seconds: 0.1, bodies: [bench, body(piece)] })), e => e instanceof DaedalaError && e.code === 'setting_range', JSON.stringify(piece).slice(0, 80));
   }
+  // (a mesh's points are a hull's only when it collides: drawn only, it may be finer)
+  const fine = { mesh: { vertices: Array.from({ length: (MACHINE_LIMITS.hullPoints + 1) * 3 }, (_, i) => Math.sin(i)), indices: [0, 1, 2] } };
+  assert.ok(checkPiece(fine)); assert.equal(checkPiece(fine, { collides: false }), null);
+  assert.doesNotThrow(() => checkPiece({ extrude: { outline: [[0, 0], [1, 0], [1, 1]], holes: 3, depth: 1 } }), 'holes that are not a list are three.js\'s to refuse');
   // a hull shape of too many points, and too many shapes in all
   const big = Array.from({ length: (MACHINE_LIMITS.hullPoints + 1) * 3 }, (_, i) => Math.sin(i));
   assert.throws(() => graph('t', g => g.machine('run', [], { seconds: 0.1, bodies: [{ name: 'h', shapes: [{ hull: big }] }] })), e => e.code === 'setting_range');

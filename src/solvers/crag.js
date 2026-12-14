@@ -89,8 +89,13 @@ export function polylineIndex(points, cell = 12) {
 
 // water running down the base surface from sources in the band: each traced along the fall line on the base (gravity less its
 // part along the base's normal), kept on the surface, to gentle ground, the band's edge or `maxLength`; frozen in stretches
+// (the settings a trace uses: these, under what it is given)
+export const flowSettings = (o = {}) => ({ count: 40, step: 0.6, maxLength: 140, minLength: 12, width: [0.35, 2.6], thick: [0.05, 0.42], icy: 0.62, stretch: 22, seed: 1, ...o });
+// The steps a trace may take: each source's flow at most maxLength / step steps down the face (the work crag holds to
+// WORK_LIMITS.crag before it traces)
+export const flowWork = (o = {}) => { const S = flowSettings(o); return S.count * Math.ceil(S.maxLength / S.step); };
 export function traceFlows(F, o = {}) {
-  const S = { count: 40, step: 0.6, maxLength: 140, minLength: 12, width: [0.35, 2.6], thick: [0.05, 0.42], icy: 0.62, stretch: 22, seed: 1, ...o };
+  const S = flowSettings(o);
   const flows = [], g = [0, 0, 0];
   const path = F.path, idx = F.pathIndex, L = idx.length;
   for (let k = 0; k < S.count; k++) {

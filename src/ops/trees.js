@@ -1,7 +1,7 @@
 // Trees: growth by space colonisation, and the skeleton that turns a grown graph into sized branch curves.
 import { Geometry } from '../geo/geometry.js';
 import { codeHelpers } from './code.js';
-import { GEO_LIMITS, overLimit, plannedFits } from '../geo/limits.js';
+import { GEO_LIMITS, overLimit, plannedFits, workCounter } from '../geo/limits.js';
 
 // A hash grid of points for "nearest within a radius" queries.
 class PointGrid {
@@ -68,9 +68,13 @@ const colonize = {
       if (p >= i) ctx.fail('setting_range', `Point ${i} has parent ${p}: parents must come before their children.`);
       parent.push(p);
     }
+    // (each point's children, in one pass: parents come before their children, so each list is in order, its first the
+    // lowest-numbered child)
+    const children = Array.from({ length: n0 }, () => []);
+    for (let j = 0; j < n0; j++) if (parent[j] >= 0) children[parent[j]].push(j);
     for (let i = 0; i < n0; i++) {
       dir.push(parent[i] >= 0 ? norm([0, 1, 2].map(c => P[i][c] - P[parent[i]][c])) : [0, 1, 0]);
-      const ch = []; for (let j = i + 1; j < n0; j++) if (parent[j] === i) ch.push(j);
+      const ch = children[i];
       kids.push(ch.length); ppt.push(parent[i]); kpt.push(ch.length ? ch[0] : -1);
       kiddir.push(ch.length ? norm([0, 1, 2].map(c => P[ch[0]][c] - P[i][c])) : dir[i]);
       ord.push(0); bud.push(randf(i * 7.31 + 3.0) < s.budChance ? 1 : 0); age.push(0); open.push(ch.length <= 1);
@@ -104,6 +108,7 @@ const colonize = {
     };
     const A = [], alive = [];
     for (let a = 0; a < attract.pointCount; a++) { A.push([attract.P[a * 3], attract.P[a * 3 + 1], attract.P[a * 3 + 2]]); alive.push(true); }
+    let live = A.length;
     const D = s.step, cosMin = Math.cos(s.forkAngle * Math.PI / 180), off = [s.seed * 3.1, s.seed * 1.7, s.seed * 5.3];
     const spaced = (k, gap) => {
       let a = ppt[k];
@@ -122,14 +127,18 @@ const colonize = {
       plannedFits(lim, { points: n, values: 6 * n, prims: n - roots, vertices: 2 * (n - roots) }, `colonize (${n} nodes by iteration ${iter + 1})`);
       overLimit(`colonize: ${n} nodes by iteration ${iter + 1}, more than GEO_LIMITS.builder (${GEO_LIMITS.builder})`, 'Fewer iterations, a longer step, or fewer attraction points.');
     };
+    // (the work, counted as it grows: each iteration looks at every live attraction point and every node, held to its
+    // budget before the iteration starts; the same input stops at the same count on any machine)
+    const work = workCounter(ctx.limits, 'colonize', { where: 'colonize', product: 'live attraction points and nodes, summed over its iterations', ask: 'Fewer iterations, fewer attraction points, or a longer step' });
     for (; iter < s.iterations; iter++) {
+      work.add(live + P.length);
       const n = P.length, all = new PointGrid(Math.max(s.reach, D) * 2), opens = new PointGrid(Math.max(s.influence / 4, D * 2));
       for (let k = 0; k < n; k++) { all.add(k, ...P[k]); if (open[k]) opens.add(k, ...P[k]); }
       // every attraction point is used up once wood comes close; until then it pulls on the nearest node that can still grow
-      const sum = new Map();
+      const sum = new Map(), liveBefore = live;
       for (let a = 0; a < A.length; a++) {
         if (!alive[a]) continue;
-        if (all.nearest(...A[a], s.reach) >= 0) { alive[a] = false; continue; }
+        if (all.nearest(...A[a], s.reach) >= 0) { alive[a] = false; live--; continue; }
         const k = opens.nearest(...A[a], s.influence);
         if (k < 0) continue;
         const v = norm([0, 1, 2].map(c => A[a][c] - P[k][c])), e = sum.get(k);
@@ -169,13 +178,18 @@ const colonize = {
         grew++;
       }
       // who may grow next: tips, and nodes with a live bud far enough from other forks
+      let opened = false;
       for (let k = 0; k < was; k++) {
         const nk = kids[k];
         let ok = nk === 0;
         if (nk >= 1 && nk < s.maxKids && bud[k] === 1) ok = spaced(k, Math.max(1, s.forkGap - ord[k]));
+        if (open[k] !== ok) opened = true;
         open[k] = ok;
       }
       grewLast = grew;
+      // an iteration that grew nothing, used up no attraction point and left the same nodes free to grow left everything as
+      // it found it: every later one would do exactly the same, so the growth is what it is now (iterations: those run)
+      if (!grew && live === liveBefore && !opened) { iter++; break; }
     }
     const n = P.length, g = Geometry.fromPositions(Float32Array.from(P.flat()));
     g.points.set('parent', 'i32', 1, Int32Array.from(parent));
@@ -184,7 +198,7 @@ const colonize = {
     // one segment per node back to its parent, to see the growth
     const segs = []; for (let i = 0; i < n; i++) if (parent[i] >= 0) segs.push([parent[i], i]);
     g.setPolys(segs, false);
-    g.detail.colonize = { nodes: n, grown: n - n0, attractors: A.length, attractorsLeft: alive.filter(Boolean).length, iterations: iter, grewLastIteration: grewLast };
+    g.detail.colonize = { nodes: n, grown: n - n0, attractors: A.length, attractorsLeft: alive.filter(Boolean).length, iterations: iter, asked: s.iterations, grewLastIteration: grewLast };
     return g;
   },
 };

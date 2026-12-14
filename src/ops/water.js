@@ -2,12 +2,19 @@
 import { pickField } from './fields.js';
 import { fail } from '../errors.js';
 import { settle, trapGpuErrors } from '../host/gpu.js';
-import { plannedFits } from '../geo/limits.js';
+import { plannedFits, plannedWork } from '../geo/limits.js';
 
 const G = 9.81, VMAX = 22;   // the solver's gravity and speed cap
 // the most substeps a frame: what a person may give, and what the automatic choice may pick (each is a GPU dispatch, five
 // at order 2); and how many may be queued for the GPU before the run waits for it to catch up
 const SUBSTEPS_MAX = 100000, SETTLE_SUBSTEPS = 2048;
+// The work a shallow run does (geo/limits.js WORK_LIMITS.shallow), in cell substeps: every cell, every substep of every
+// frame; a small grid counts as SHALLOW_FLOOR cells (each substep's dispatches take their time whatever the grid).
+// { units, product }
+const SHALLOW_FLOOR = 1 << 14;
+export function shallowWork(cells, frames, substeps) {
+  return { units: Math.max(cells, SHALLOW_FLOOR) * frames * substeps, product: `cell substeps (${cells} cells${cells < SHALLOW_FLOOR ? `, counted as ${SHALLOW_FLOOR},` : ''} x ${frames} frames x ${substeps} substeps)` };
+}
 
 const shallow = {
   name: 'shallow', version: 8, category: 'simulate',
@@ -194,6 +201,9 @@ const shallow = {
       }
     }
     const steps = Math.round(s.seconds * s.fps);
+    // the work, before the GPU is asked for (shallowWork)
+    const work = shallowWork(n, steps, sub);
+    plannedWork(ctx.limits, 'shallow', work.units, { where: 'shallow', product: work.product, ask: 'Fewer seconds or frames per second, fewer substeps (or a larger dx, which needs fewer), or a smaller field' });
     let h = h0, hu = null, hv = null, foam = null, drained = 0, drainedBefore = null, recorded = null;
     const foamOn = Object.keys(s.foam).length > 0;
     if (steps > 0) {

@@ -8,7 +8,7 @@ import { meshTree, fieldTriangles, triGeo } from './occlusion.js';
 import { rayBVH } from '../geo/bvh.js';
 import { pointNormals } from './modify.js';
 import { occlusionHash } from '../geo/occlude.js';
-import { plannedFits } from '../geo/limits.js';
+import { plannedFits, plannedWork } from '../geo/limits.js';
 
 // the most cells the wind's box may have: the wind op's own largest (its grids and the solver's live on the GPU)
 const WIND_MAX_CELLS = 24e6;
@@ -42,6 +42,12 @@ const common = {
   sun: { type: 'vec3', default: [0, 0.8, 0.6], doc: "The sun's mean direction for melt (the season's midday sun; +z is south)." },
 };
 
+// The snowpack's work, as its run does it: steps of dt over the hours, each a pass over the field's cells (and at least
+// SNOW_CELLS_FLOOR's worth: a small field's step costs its dispatches all the same). Held to WORK_LIMITS.snowSteps.
+export const SNOW_CELLS_FLOOR = 65536;
+export const snowSteps = s => Math.round(s.hours * 3600 / s.dt);
+export const snowWork = (steps, cells) => steps * Math.max(cells, SNOW_CELLS_FLOOR);
+
 // the height-field run: the wind (if any), then the snowpack for `hours`
 async function runField(ctx, src, s, drift) {
   const g = src.clone();
@@ -63,6 +69,10 @@ async function runField(ctx, src, s, drift) {
   // (and the layers the field comes out with, the ones it has and the ones the run adds, one number a cell each)
   const adds = ['snow', 'swe', 'density', 'age', 'crust', 'slab', 'exposure', 'change', 'scour', 'deposit', ...(box ? ['windX', 'windZ', 'sep'] : [])].filter(k => !f.layers.has(k)).length;
   plannedFits(ctx.limits, { values: (f.layers.size + adds) * N }, `${drift ? 'drift' : 'snowcover'} (${f.layers.size + adds} layers of ${nx} x ${nz} cells)`);
+  // (the work: every step over every cell, held to its budget before anything is made or the GPU is asked for; a small
+  // field still costs each step its dispatches, as much as 65,536 cells)
+  const steps = snowSteps(s);
+  plannedWork(ctx.limits, 'snowSteps', snowWork(steps, N), { where: drift ? 'drift' : 'snowcover', product: `steps x cells (${steps} steps of ${s.dt} s over ${s.hours} hours, x ${N} cells${N < SNOW_CELLS_FLOOR ? `, counted as ${SNOW_CELLS_FLOOR}` : ''})`, ask: 'Fewer hours, a longer dt or a coarser field' });
   const gpu = await ctx.gpu();
   const { createWind } = await import('../solvers/wind.js');
   const { createSnowpack } = await import('../solvers/snowpack.js');
@@ -83,7 +93,6 @@ async function runField(ctx, src, s, drift) {
   pack.U.windSpeed.value = s.windSpeed;
   pack.U.drift.value = drift ? 1 : 0;
   pack.U.gustOn.value = 0;
-  const steps = Math.round(s.hours * 3600 / s.dt);
   let start, end, r;
   const t0 = performance.now();
   await trapGpuErrors(gpu, 'the snowpack', async () => {
@@ -125,7 +134,11 @@ async function runField(ctx, src, s, drift) {
 // the mesh run: per point, flake paths back up through a uniform wind against the scene's triangles
 function runMesh(ctx, inputs, s) {
   const [target, ...rest] = inputs;
-  const g = target.clone(), n = g.pointCount, P = g.P;
+  const n = target.pointCount;
+  // (the work: every point's density settled in steps of ten minutes over the hours, held to its budget first)
+  const settles = Math.ceil(s.hours * 3600 / 600);
+  plannedWork(ctx.limits, 'snowMesh', n * settles, { where: 'snowcover', product: `point-settling steps (${n} points x ${settles} steps of ten minutes over ${s.hours} hours)`, ask: 'Fewer hours, or fewer points' });
+  const g = target.clone(), P = g.P;
   let N; if (g.points.has('N')) N = g.points.data('N'); else { N = pointNormals(g); g.points.set('N', 'f32', 3, N); }
   let box = [Infinity, Infinity, Infinity, -Infinity, -Infinity, -Infinity];
   for (let i = 0; i < n * 3; i += 3) for (let c = 0; c < 3; c++) { box[c] = Math.min(box[c], P[i + c]); box[3 + c] = Math.max(box[3 + c], P[i + c]); }

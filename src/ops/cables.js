@@ -2,7 +2,14 @@
 import { Geometry } from '../geo/geometry.js';
 import { perlin3 } from '../rand.js';
 import { createCables } from '../solvers/cables.js';
-import { GEO_LIMITS, overLimit, plannedFits } from '../geo/limits.js';
+import { GEO_LIMITS, overLimit, plannedFits, plannedWork } from '../geo/limits.js';
+
+// The work cables do (geo/limits.js WORK_LIMITS.cables), in constraint passes: every node, every step, each substep's step
+// with its wind (3 passes' worth) and its constraint passes (1 each). { units, product }
+export function cablesWork(nodes, { seconds, fps, substeps, iterations }) {
+  const steps = Math.round(seconds * fps);
+  return { units: nodes * steps * substeps * (iterations + 3), product: `node passes (${nodes} nodes x ${steps} steps x ${substeps} substeps x (${iterations} iterations + 3))` };
+}
 
 const cables = {
   name: 'cables', version: 1, category: 'simulate',
@@ -41,6 +48,9 @@ const cables = {
     const steps = Math.round(s.seconds * s.fps), every = s.bakeFps ? s.fps / s.bakeFps : 0, nf = every ? Math.floor(steps / every) + 1 : 0;
     plannedFits(ctx.limits, { points: total, prims: cablesN, vertices: total, values: 7 * total + nf * total * 3 + nf }, `cables (${cablesN} cables of ${total} nodes in all${nf ? `, ${nf} frames of them` : ''})`);
     if (!(total <= GEO_LIMITS.builder)) overLimit(`cables: ${total} nodes, more than GEO_LIMITS.builder (${GEO_LIMITS.builder}) built in plain arrays`, 'Fewer segments, or fewer cables.');
+    // and the work (cablesWork)
+    const work = cablesWork(total, s);
+    plannedWork(ctx.limits, 'cables', work.units, { where: 'cables', product: work.product, ask: 'Fewer seconds or frames per second, fewer substeps or iterations, or fewer segments' });
     const P = [], pinned = [], extra = [], links = [], rest = [], polys = [];
     let count = 0;
     for (let p = 0; p < src.primCount; p++) {

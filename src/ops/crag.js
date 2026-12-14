@@ -11,8 +11,8 @@
 // path to the nearest point) and side (m from the path). detail.crag: the settings, the path and the flows (to evaluate the
 // same field elsewhere: cragField), the drips (icicle sites under roofs and ice lips: [x, y, z, rate]) and counts.
 import { Geometry } from '../geo/geometry.js';
-import { cragField, volumeSampler, gridSampler2, CRAG_DEFAULTS } from '../solvers/crag.js';
-import { GEO_LIMITS, loopGuard, overLimit, plannedFits } from '../geo/limits.js';
+import { cragField, volumeSampler, gridSampler2, CRAG_DEFAULTS, flowSettings, flowWork } from '../solvers/crag.js';
+import { GEO_LIMITS, loopGuard, overLimit, plannedFits, plannedWork } from '../geo/limits.js';
 import { fail } from '../errors.js';
 import * as SH from './shapes.js';
 
@@ -84,6 +84,9 @@ const crag = {
       maskSpec.raw = raw;
     }
     const settings = { band: s.band, steep: s.steep, beds: s.beds, joints: s.joints, relief: s.relief, swell: s.swell, swellScale: s.swellScale, missing: s.missing, missingDepth: s.missingDepth, tilt: s.tilt, chamfer: s.chamfer, crackDepth: s.crackDepth, ice: s.ice, seed: s.seed };
+    // (the flows' tracing, held to its budget before it starts: each source's flow at most maxLength / step steps)
+    const fl = flowSettings(s.flows);
+    plannedWork(ctx.limits, 'crag', flowWork(s.flows), { where: 'crag', product: `flow steps (${fl.count} flows x ${Math.ceil(fl.maxLength / fl.step)} steps: maxLength ${fl.maxLength} m in steps of ${fl.step} m)`, ask: 'Fewer flows (flows.count), a shorter flows.maxLength or a longer flows.step' });
     const F = cragField({ ...settings, base, path, mask, flowSettings: s.flows });
     // ---- each level: chunks near the path the base surface crosses, sampled, meshed by surface nets
     const P = [], N = [], A = { ice: [], wet: [], crack: [], recess: [], proud: [], block: [], gone: [] }, T = [], primLod = [], primS = [], primSide = [], lodStats = [];

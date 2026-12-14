@@ -32,7 +32,8 @@ export function cacheDirFor(graph) {
 //   force: ignore every cache and cook everything again
 //   keepGoing: record failed assertions and continue (used by `daedala test`); other errors still stop the cook
 //   limits: { points, prims, vertices, values, chars } in place of GEO_LIMITS for every node of this cook, and a ceiling
-//           no op's own settings raise them past (src/geo/limits.js)
+//           no op's own settings raise them past; work: a multiplier for every op's work budget (WORK_LIMITS: the steps,
+//           iterations and frames its settings ask for), at most WORK_CEILING (64) (src/geo/limits.js)
 // Returns { values: Map(name -> Geometry), nodes: [{ name, op, key, ms, cached }], asserts: [...] }
 export async function cook(graph, opts = {}) {
   const { force = false, keepGoing = false, log = () => {} } = opts;

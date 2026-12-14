@@ -1,9 +1,17 @@
 // rope: fixed lines and handlines between anchors in the weather (src/solvers/rope.js, on the cables solver).
 import { Geometry } from '../geo/geometry.js';
 import { createRope, groundFromHeights, ropeNodes, ROPE_MODELS, workingLimit } from '../solvers/rope.js';
-import { plannedFits } from '../geo/limits.js';
+import { plannedFits, plannedWork } from '../geo/limits.js';
 
 const MODELS = Object.keys(ROPE_MODELS);
+
+// The work a rope does (geo/limits.js WORK_LIMITS.rope), in constraint passes: every node, every frame (one when only
+// weather hours pass): its weather and wind (about 32 passes' worth), each substep's step (3) and each of its constraint
+// passes (1). A line that falls asleep skips frames: counted as if none did. { units, product }
+export function ropeWork(nodes, { seconds, fps, substeps, iterations, hours = 0 }) {
+  const steps = Math.round(seconds * fps), frames = steps || (hours > 0 ? 1 : 0);
+  return { units: nodes * frames * (32 + substeps * (iterations + 3)), product: `node passes (${nodes} nodes x ${frames} frames x (32 + ${substeps} substeps x (${iterations} iterations + 3)))` };
+}
 
 const rope = {
   name: 'rope', version: 1, category: 'simulate',
@@ -57,8 +65,10 @@ const rope = {
     // pin, u, tension, rime, rimeDir, snow, buried; each line model and length)
     const nodes = ropeNodes({ lines, segment: s.segment });
     plannedFits(ctx.limits, { points: nodes, vertices: nodes, prims: lines.length, values: 15 * nodes + 2 * lines.length }, `rope (${lines.length} lines of ${nodes} nodes at a segment of ${s.segment} m)`);
+    // the work, before the rope is made (ropeWork)
+    const steps = Math.round(s.seconds * s.fps), dt = 1 / s.fps, work = ropeWork(nodes, s);
+    plannedWork(ctx.limits, 'rope', work.units, { where: 'rope', product: work.product, ask: 'Fewer seconds or frames per second, fewer substeps or iterations, or a longer segment' });
     const sim = createRope({ lines, segment: s.segment, slack: s.slack, ground, friction: s.friction, damping: s.damping, substeps: s.substeps, iterations: s.iterations, seed: s.seed });
-    const steps = Math.round(s.seconds * s.fps), dt = 1 / s.fps;
     const env = { wind: s.wind, gust: s.gust, snowfall: s.snowfall, lwc: s.lwc, temperature: s.temperature, snowSurface: ground?.snowSurface ?? null, timeScale: s.seconds > 0 ? s.hours * 3600 / s.seconds : 0 };
     let maxSpeed = 0;
     for (let k = 0; k < steps; k++) sim.step(dt, env);

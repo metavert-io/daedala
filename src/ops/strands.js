@@ -3,7 +3,25 @@
 import { Geometry } from '../geo/geometry.js';
 import { fail } from '../errors.js';
 import { trapGpuErrors } from '../host/gpu.js';
-import { plannedFits } from '../geo/limits.js';
+import { plannedFits, plannedWork } from '../geo/limits.js';
+
+// what one frame's read back from the GPU costs, in terms of the record's search (geo/limits.js WORK_LIMITS.strandsRecord)
+const RECORD_READ = 1 << 15;
+// The record's search, as it runs below: over the second half of the frames (when there are more than 8), frequencies from
+// one cycle per half up to a quarter of the frame rate in steps of an eighth of a cycle: { half, freqs, terms }
+export function tipSearch(frames, fps) {
+  if (!(frames > 8)) return { half: 0, freqs: 0, terms: 0 };
+  const half = frames - Math.floor(frames / 2), dur = half / fps;
+  let freqs = 0;
+  for (let f = 1 / dur; f <= fps / 4; f += 1 / (8 * dur)) freqs++;
+  return { half, freqs, terms: half * freqs };
+}
+// The work a record does (geo/limits.js WORK_LIMITS.strandsRecord), in terms of its search: the search's, and RECORD_READ
+// for each frame read back. { units, product }
+export function recordWork(frames, fps) {
+  const q = tipSearch(frames, fps);
+  return { units: q.terms + RECORD_READ * frames, product: `terms (${q.half} frames x ${q.freqs} frequencies in its search, and ${frames} frames read back x ${RECORD_READ})` };
+}
 
 const strands = {
   name: 'strands', version: 2, category: 'simulate',
@@ -49,6 +67,9 @@ const strands = {
     // strand each, one polyline a root). (record's series, the tips' mean every frame, is at most seconds x fps: 3.6 million.)
     const M = s.nodes, steps = Math.round(s.seconds * s.fps);
     plannedFits(ctx.limits, { points: n * M, prims: n, vertices: n * M, values: 4 * n * M }, `strands (${n} roots of ${M} nodes)`);
+    // record: the series' search for its period, over the second half of the frames (tipSearch: the terms it sums), and
+    // the frames read back from the GPU to make the series (RECORD_READ terms' worth each), counted before the run
+    if (s.record) { const work = recordWork(steps, s.fps); plannedWork(ctx.limits, 'strandsRecord', work.units, { where: 'strands\' record', product: work.product, ask: 'Fewer seconds or frames per second, or record: false' }); }
     const P = src.P, dirA = src.points.has('dir') ? src.points.data('dir') : null, lenA = src.points.has('length') ? src.points.data('length') : null;
     const dirs = new Float32Array(n * 3), lengths = new Float32Array(n);
     for (let i = 0; i < n; i++) { if (dirA) dirs.set([dirA[i * 3], dirA[i * 3 + 1], dirA[i * 3 + 2]], i * 3); else dirs[i * 3 + 1] = 1; lengths[i] = lenA ? lenA[i] : s.length; }

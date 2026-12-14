@@ -4,8 +4,24 @@ import { parse, compileElement } from '../expr.js';
 import { fail } from '../errors.js';
 import { solidCells } from './obstacles.js';
 import { trapGpuErrors } from '../host/gpu.js';
-import { plannedFits } from '../geo/limits.js';
+import { plannedFits, plannedWork } from '../geo/limits.js';
 import * as SH from './shapes.js';
+
+// The work a smoke run does (geo/limits.js WORK_LIMITS.smoke), in cell passes: every cell, every substep of every frame,
+// its pressure iterations and the rest of its step (SMOKE_STEP passes' worth); a small grid counts as SMOKE_FLOOR cells.
+// { units, product }
+const SMOKE_FLOOR = 1 << 16, SMOKE_STEP = 32;
+export function smokeWork(cells, frames, { substeps, iterations }) {
+  return { units: Math.max(cells, SMOKE_FLOOR) * frames * substeps * (iterations + SMOKE_STEP), product: `cell passes (${cells} cells${cells < SMOKE_FLOOR ? `, counted as ${SMOKE_FLOOR},` : ''} x ${frames} frames x ${substeps} substeps x (${iterations} iterations + ${SMOKE_STEP}))` };
+}
+// The probes' search, as it runs below: over the second half of the frames, frequencies from two cycles per half up to a
+// quarter of the frame rate in steps of a quarter cycle per half: { half, freqs, terms } (terms: what one probe's sums take)
+export function probeSearch(frames, fps) {
+  const h0 = Math.floor(frames / 2), half = frames - h0, dur = half / fps;
+  let freqs = 0;
+  if (half > 0) for (let fq = 2 / dur; fq <= fps / 4; fq += 1 / (4 * dur)) freqs++;
+  return { half, freqs, terms: half * freqs };
+}
 
 const smoke = {
   name: 'smoke', version: 4, category: 'simulate',
@@ -61,6 +77,11 @@ const smoke = {
     // (nine with deposit), and the probes' record, every probe's velocity every frame (on the GPU, then in detail.smoke)
     const layers = 8 + (s.deposit ? 1 : 0), NPR = s.probes.length, frames = Math.round(s.seconds * s.fps);
     plannedFits(ctx.limits, { values: layers * NC + 4 * NPR * frames }, `smoke (${layers} layers of ${NX} x ${NY} x ${NZ} cells${NPR ? `, and ${NPR} probes recorded over ${frames} frames` : ''})`);
+    // and the work, before anything is made or the GPU is asked for (smokeWork), and the probes' search over the second
+    // half of their series (probeSearch: the terms it sums)
+    const work = smokeWork(NC, frames, s);
+    plannedWork(ctx.limits, 'smoke', work.units, { where: 'smoke', product: work.product, ask: 'Fewer seconds or frames per second, fewer substeps or iterations, or fewer cells (a larger dx or a smaller box)' });
+    if (NPR) { const q = probeSearch(frames, s.fps); plannedWork(ctx.limits, 'smokeProbes', NPR * q.terms, { where: 'smoke\'s probes', product: `terms of their search (${NPR} probes x ${q.half} frames x ${q.freqs} frequencies)`, ask: 'Fewer probes, or fewer seconds or frames per second' }); }
     const o = s.min, dx = s.dx, cell = (i, j, k) => [o[0] + (i + 0.5) * dx, o[1] + (j + 0.5) * dx, o[2] + (k + 0.5) * dx];
     // solids: cells under a height field's ground, and cells inside closed meshes (ray parity)
     const vf = obstacles ? [...obstacles.fields.values()].find(f => f.kind === 'volume' && f.layers.has('sdf')) : null;

@@ -11,7 +11,13 @@
 //   - the builders that grow geometry in plain arrays (the twig op's Shape, the desert plants' PlantMesh) check
 //     GEO_LIMITS.builder as each point is added, so a runaway generator stops long before memory does;
 //   - loopGuard(what, max) is a counter for the step and iteration loops of the solvers and generators: past `max`
-//     iterations it throws, naming the loop.
+//     iterations it throws, naming the loop;
+//   - the work an op's loops will do (steps x cells, walkers x steps, nodes x frames x substeps x iterations...) is counted
+//     from its settings and input before the loop starts and held to its budget (WORK_LIMITS: plannedWork; workCounter for
+//     work only known as it goes), so a setting cannot make a cook run for hours. The counts are the op's own, never a
+//     clock: whether a node fits never depends on the machine or its load, and its cache key stays what it was. The one
+//     raise is the cook's own `limits.work`, a multiplier for every budget (at most WORK_CEILING), which no scene setting
+//     and no param reaches.
 //
 // All of them throw a DaedalaError with the code 'over_limit'.
 import { DaedalaError } from '../errors.js';
@@ -28,6 +34,58 @@ export const GEO_LIMITS = Object.freeze({
 // What no op's own ask raises a limit past (op.limits): scatter's largest count, with room for its attributes
 export const GEO_CEILING = Object.freeze({ points: 1 << 26, prims: 1 << 26, vertices: 1 << 28, values: 1 << 30, chars: 1 << 28 });
 const KEYS = ['points', 'prims', 'vertices', 'values', 'chars'];
+
+// The work one node may do, in each op's own units, counted from its settings and input. Each is sized so the most it
+// allows takes about one to three minutes on an Apple M-series machine, and at least ten times what the largest real use
+// asks (the built-in examples, the tests, and large scenes made with Daedala).
+export const WORK_LIMITS = Object.freeze({
+  snowSteps: 2 ** 36,       // snowcover, drift: steps x max(cells, 65,536)
+  snowMesh: 2 ** 32,        // snowcover on a mesh: points x hours x 6 (its settling steps of ten minutes)
+  walkers: 2 ** 28,         // streets' walk: walkers x steps
+  walkGrid: 2 ** 36,        // streets' walk: cells x steps (the ground's blur and decay)
+  routes: 2 ** 28,          // streets' worn paths: routes x cells (each a least-cost route over the ground)
+  colonize: 2 ** 25,        // colonize: live attraction points + nodes, summed over its iterations (counted as it grows)
+  rope: 2 ** 31,            // rope: node passes, nodes x frames x (32 + substeps x (iterations + 3)) (its weather, steps, passes)
+  crag: 2 ** 20,            // crag's flows: count x maxLength / step
+  shallow: 1e11,            // shallow: cell substeps, max(cells, 16,384) x frames x substeps
+  cables: 2 ** 32,          // cables: node passes, nodes x steps x substeps x (iterations + 3) (each substep's step, its passes)
+  strandsRecord: 2 ** 32,   // strands' record: its search's terms (half the frames x frequencies) + frames read x 32,768
+  smokeProbes: 2 ** 32,     // smoke's probes: their search's terms, probes x half the frames x frequencies
+  smoke: 7e11,              // smoke: cell passes, max(cells, 65,536) x frames x substeps x (iterations + 32)
+});
+// The most the cook's own limits.work may multiply them by
+export const WORK_CEILING = 64;
+// The multiplier a node's limits give: the cook's own work (a number above zero, at most WORK_CEILING), else 1
+export const workOf = limits => { const w = limits?.work; return typeof w === 'number' && w > 0 ? Math.min(w, WORK_CEILING) : 1; };
+// The budget for one kind of work under these limits
+export const workBudget = (limits, key) => {
+  if (!Object.hasOwn(WORK_LIMITS, key)) throw new Error(`workBudget: no WORK_LIMITS.${key}`);
+  return WORK_LIMITS[key] * workOf(limits);
+};
+const workHint = (ask, limits) => `${ask ? `${ask}, or raise` : 'Raise'} every budget for this cook from a script: cook(g, { limits: { work: N } }), at most ${WORK_CEILING} (now ${workOf(limits)}).`;
+const big = n => (Number.isFinite(n) ? (n >= 1e6 ? n.toPrecision(3) : String(Math.ceil(n))) : String(n));
+/**
+ * Throws over_limit unless the work an op is about to do fits its budget: units, counted from its settings and input
+ * before the loop starts, as `product` says ('steps x cells', with the numbers), against WORK_LIMITS[key] times the cook's
+ * limits.work. where: the op ('rope'); ask: what to lower ('Fewer seconds, a larger dt or fewer substeps').
+ */
+export function plannedWork(limits, key, units, { where = 'this op', product = 'units of work', ask } = {}) {
+  const budget = workBudget(limits, key);
+  if (!(units <= budget)) overLimit(`${where} would take ${big(units)} ${product}, more than the ${big(budget)} it may (WORK_LIMITS.${key}${workOf(limits) !== 1 ? ` x ${workOf(limits)}` : ''})`, workHint(ask, limits));
+}
+/**
+ * The same for work only known as it goes (how many points are still live, how many nodes have grown): add(n) counts n
+ * more units and throws over_limit once the total passes the budget. Deterministic: the same settings and input stop at
+ * the same count, whatever the machine. Returns { add, get total }.
+ */
+export function workCounter(limits, key, { where = 'this op', product = 'units of work', ask } = {}) {
+  const budget = workBudget(limits, key);
+  let total = 0;
+  return {
+    add(n) { total += n; if (!(total <= budget)) overLimit(`${where} has taken more than the ${big(budget)} ${product} it may (WORK_LIMITS.${key}${workOf(limits) !== 1 ? ` x ${workOf(limits)}` : ''})`, workHint(ask, limits)); },
+    get total() { return total; },
+  };
+}
 
 export function overLimit(what, hint = 'Lower the setting that asks for this much, or split the work.') {
   throw new DaedalaError('over_limit', what, { hint });
@@ -52,6 +110,8 @@ export function limitsFor(base, ...raises) {
   // (more points asked for by the op: room for their attributes too, up to 32 components each; more prims, their corners)
   if (raises.some(r => r?.points > (base?.points ?? GEO_LIMITS.points))) up('values', out.points * 32);
   if (raises.some(r => r?.prims > (base?.prims ?? GEO_LIMITS.prims))) up('vertices', out.prims * 4);
+  // (the work budgets' multiplier: the cook's own only, at most WORK_CEILING; no op's settings raise it)
+  out.work = workOf(base);
   return out;
 }
 

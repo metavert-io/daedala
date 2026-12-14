@@ -13,7 +13,7 @@ import { Network } from './network.js';
 import { segIntersect, distToSegment, simplifyLine, chaikin } from './geom2.js';
 import { leastCostRoute } from './route.js';
 import { rng } from '../rand.js';
-import { GEO_LIMITS, overLimit, plannedFits } from '../geo/limits.js';
+import { GEO_LIMITS, overLimit, plannedFits, plannedWork } from '../geo/limits.js';
 
 const TAU = Math.PI * 2;
 const wrapPi = a => { while (a > Math.PI) a -= TAU; while (a < -Math.PI) a += TAU; return a; };
@@ -120,6 +120,13 @@ function blur(src, nx, nz, rad, passes = 3) {
   return a;
 }
 
+// The pairs of places worn routes are read between: those given, else every pair a trip walks (every place to every
+// other when no trips are given), each once whichever way round
+function routePairs(routes, trips, places) {
+  const list = routes ?? trips ?? places.flatMap((_, i) => places.map((__, j) => [i, j])).filter(([i, j]) => i !== j);
+  return new Set(list.map(([a, b]) => a < b ? `${a},${b}` : `${b},${a}`));
+}
+
 // Worn paths. Options:
 //   places: [{ x, z, weight }] (houses, a well, the market, field gates...), trips: [[from, to, count]] (place indices) or
 //   omitted (every place to every other, more often to heavier ones), box: [x0, z0, x1, z1], cell (m, default 3), ground ((x, z) =>
@@ -145,6 +152,14 @@ export function wornPaths(o) {
   else if (places.length > 1) { nTrips = places.length * (places.length - 1); let all = 0; for (const q of places) { const c = often(q); if (c >= 1) all += c; } draws = (places.length - 1) * all; }
   plannedFits(o.limits, { values: 8 * N }, `worn paths (${nx} x ${nz} ground cells of ${cell} m, some eight numbers each)`);
   if (!(nTrips + draws <= GEO_LIMITS.builder)) overLimit(`worn paths: ${nTrips} trips between ${places.length} places, walked ${draws} times in all, more than GEO_LIMITS.builder (${GEO_LIMITS.builder})`, 'Fewer places, or weights closer to each other (a place is walked to as many times as it is heavier than the mean).');
+  // (and the work, before any of it is done: the walk, every walker every step and the ground every step (its blur and
+  // decay), and the worn routes read after it, each a least-cost route over the ground; none when nothing is walked)
+  const steps = o.steps ?? 6000, nWalkers = o.walkers ?? 40, nRoutes = draws > 0 ? routePairs(o.routes ?? null, o.trips ?? null, places).size : 0;
+  if (draws > 0) {
+    plannedWork(o.limits, 'walkers', nWalkers * steps, { where: 'worn paths', product: `walker-steps (${nWalkers} walkers x ${steps} steps)`, ask: 'Fewer walkers or fewer steps' });
+    plannedWork(o.limits, 'walkGrid', N * steps, { where: 'worn paths', product: `cell-steps (${nx} x ${nz} ground cells of ${cell} m x ${steps} steps)`, ask: 'Fewer steps, a larger cell or a smaller box' });
+    plannedWork(o.limits, 'routes', nRoutes * N, { where: 'worn paths', product: `route-cells (${nRoutes} routes between places, each over ${nx} x ${nz} ground cells)`, ask: 'Fewer places or routes, a larger cell or a smaller box' });
+  }
   const G = new Float32Array(N), attraction = o.attraction ?? 1.4, speed = (o.speed ?? 0.8) * cell, intensity = o.intensity ?? 1;
   const decay = o.decay ?? 4000, sigmaCells = Math.max(1, Math.round((o.sigma ?? 4 * cell) / cell)), Gmax = 20;
   const trips = o.trips ?? (() => {
@@ -155,11 +170,11 @@ export function wornPaths(o) {
   const bag = []; for (const [a, b, c] of trips) for (let k = 0; k < c; k++) bag.push([a, b]);
   if (!bag.length) return { wear: { nx, nz, dx: cell, origin: [x0, z0], data: G }, paths: [], network: new Network({ snap: cell }) };
   const pick = () => bag[Math.floor(r() * bag.length)];
-  const walkers = Array.from({ length: o.walkers ?? 40 }, () => { const [a, b] = pick(); return { x: places[a].x, z: places[a].z, to: b, from: a }; });
+  const walkers = Array.from({ length: nWalkers }, () => { const [a, b] = pick(); return { x: places[a].x, z: places[a].z, to: b, from: a }; });
   let V = new Float32Array(N);
   const idx = (x, z) => Math.max(0, Math.min(nz - 1, Math.floor((z - z0) / cell))) * nx + Math.max(0, Math.min(nx - 1, Math.floor((x - x0) / cell)));
   const Vat = (x, z) => V[idx(x, z)];
-  const steps = o.steps ?? 6000, groundAt = o.ground;
+  const groundAt = o.ground;
   for (let t = 0; t < steps; t++) {
     if (t % 25 === 0) V = blur(G, nx, nz, sigmaCells);
     for (const w of walkers) {
@@ -184,7 +199,7 @@ export function wornPaths(o) {
   // the worn routes: least-cost routes where trodden ground is cheap
   const minWear = o.minWear ?? 0.15, H = { nx, nz, dx: cell, origin: [x0, z0], data: new Float32Array(N) };
   const cost = { nx, nz, dx: cell, origin: [x0, z0], data: Float32Array.from(wear, v => 4 / (0.15 + v) - 3.5) };
-  const pairs = new Set((o.routes ?? trips).map(([a, b]) => a < b ? `${a},${b}` : `${b},${a}`));
+  const pairs = routePairs(o.routes ?? null, trips, places);
   const net = new Network({ snap: cell * 1.2, cell: cell * 8 }), paths = [];
   for (const k of pairs) {
     const [a, b] = k.split(',').map(Number);

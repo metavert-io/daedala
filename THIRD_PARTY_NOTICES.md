@@ -57,6 +57,12 @@ three.js type packages (`console/package.json` devDependencies). None of them is
 
 ## Examples and data
 
-Daedala ships no third-party textures, models or data sets. The example projects' scenes, data and pictures are made
-with Daedala and are covered by its MIT licence. The physics checks compare against published results (cited in each
+Daedala ships no third-party textures or models, and one data set:
+
+| data | what | licence | source |
+|---|---|---|---|
+| The Yale Bright Star Catalogue, 5th revised edition (Hoffleit and Warren 1991) | `src/nodes/stars-bsc.js`: every star's J2000 position, V magnitude and B-V colour, packed by `scripts/stars-bsc.mjs` | public domain (a US government work, from NASA's Astronomical Data Center; catalogue V/50) | https://heasarc.gsfc.nasa.gov/W3Browse/star-catalog/bsc5p.html |
+
+The proper names of the bright stars in it are the IAU's, and the constellation figures are Daedala's own. The example
+projects' scenes, data and pictures are made with Daedala and are covered by its MIT licence. The physics checks compare against published results (cited in each
 check's comments), not against copied data.

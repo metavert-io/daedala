@@ -7,6 +7,7 @@ import { mkdirSync, renameSync, rmSync, writeFileSync, existsSync } from 'node:f
 import { dirname, join } from 'node:path';
 import { asDaedalaError, DaedalaError, fail } from '../errors.js';
 import { Geometry, encode, decode } from '../geo/geometry.js';
+import { checkGeometry, limitsFor } from '../geo/limits.js';
 import { registry } from '../ops/index.js';
 import { getGpu, gpuErrorCount } from '../host/gpu.js';
 import { findProjectRoot } from '../project/manifest.js';
@@ -27,6 +28,7 @@ export function cacheDirFor(graph) {
 //   targets: node names (default: the graph's outputs, or its leaves)
 //   force: ignore every cache and cook everything again
 //   keepGoing: record failed assertions and continue (used by `daedala test`); other errors still stop the cook
+//   limits: { points, prims, vertices, values } in place of GEO_LIMITS for every node of this cook (src/geo/limits.js)
 // Returns { values: Map(name -> Geometry), nodes: [{ name, op, key, ms, cached }], asserts: [...] }
 export async function cook(graph, opts = {}) {
   const { force = false, keepGoing = false, log = () => {} } = opts;
@@ -39,7 +41,7 @@ export async function cook(graph, opts = {}) {
   // the run log and the registry (see src/project/track.js): never allowed to break or slow the cook
   const track = startCook(graph, { cacheDir, explicit: !!opts.cacheDir, targets, force });
   try {
-    const r = await cookNodes(graph, { force, keepGoing, log, cacheDir: cacheAt, targets, track });
+    const r = await cookNodes(graph, { force, keepGoing, log, cacheDir: cacheAt, targets, track, limits: opts.limits });
     track.end({ ok: true, asserts: r.asserts });
     return r;
   } catch (e) {
@@ -48,7 +50,7 @@ export async function cook(graph, opts = {}) {
   }
 }
 
-async function cookNodes(graph, { force, keepGoing, log, cacheDir, targets, track }) {
+async function cookNodes(graph, { force, keepGoing, log, cacheDir, targets, track, limits }) {
   for (const t of targets) graph.node(t);
   const keys = graph.keys();
 
@@ -91,6 +93,8 @@ async function cookNodes(graph, { force, keepGoing, log, cacheDir, targets, trac
         value = await op.cook(ctx, inputs, n.settings);
         if (!(value instanceof Geometry)) fail('bad_output', `${n.op} returned ${value?.constructor?.name ?? typeof value}, not Geometry.`, { hint: 'Ops must return a Geometry.' });
         value.validate();
+        // no node's output is larger than GEO_LIMITS (or the cook's limits), unless its own settings ask for more (op.limits)
+        checkGeometry(value, limitsFor(limits, op.limits?.(n.settings)), `${name} (${n.op})`);
       } catch (e) {
         throw asDaedalaError(e, name, n.op);
       }
@@ -107,6 +111,8 @@ async function cookNodes(graph, { force, keepGoing, log, cacheDir, targets, trac
         }
       }
     }
+    // (a cached result is held to this cook's limits too)
+    if (cached) { try { checkGeometry(value, limitsFor(limits, op.limits?.(n.settings)), `${name} (${n.op})`); } catch (e) { throw asDaedalaError(e, name, n.op); } }
     values.set(name, value);
     const ms = +(performance.now() - t0).toFixed(1);
     nodes.push({ name, op: n.op, key: key.slice(0, 16), ms, cached: cached ?? false, points: value.pointCount, prims: value.primCount });

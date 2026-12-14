@@ -1,0 +1,152 @@
+// Hands for a rig (daedala/character/rig) holding things: where an object sits in a hand for a grip, and the fingers'
+// pose that grips it (closed until they touch it). Plain JavaScript, browser-safe.
+//
+// handFrame(rig, side) -> { palm, along, across, centre, thickness } in the hand bone's own frame: the palm's normal, the
+//   direction to the fingers, across the knuckles toward the thumb, the palm's centre and its half thickness (m)
+// gripOffset(rig, side, { kind: 'power' | 'pinch' | 'cradle', radius, at, twist }) -> { pos, rot }: the object's pose
+//   in the hand bone's frame. For a round thing (stick, split, log, handle) its long axis (+Y) runs across the palm toward
+//   the thumb, `at` metres along it from its middle sits in the palm; a pinch holds a small thing between the thumb's and
+//   the index finger's tips.
+// gripPose(rig, side, { kind, radius }) -> Map(bone -> quaternion): the fingers and thumb closed round a cylinder of that
+//   radius until each phalanx touches it (power), the tips meeting (pinch), slightly cupped ('cup', shielding a flame),
+//   'relaxed' (a hand at rest: a little more curl toward the little finger), or 'open'
+// applyGrip(rig, pose, side, grip, weight) blends a grip into a pose's fingers (weight 0..1)
+import { add, sub, scale, dot, cross, normalize, length, clamp, qid, qmul, qconj, qnorm, qrot, qbasis, qslerp, qaxis } from './math.js';
+import { fk, restPose, fromAngles, tailOf } from './rig.js';
+
+const cache = new WeakMap();
+function restWorld(rig) { let w = cache.get(rig); if (!w) { w = fk(rig, restPose(rig)); cache.set(rig, w); } return w; }
+const FINGERS = ['index', 'middle', 'ring', 'little'];
+
+export function handFrame(rig, side) {
+  const S = rig.roles.sides[side], w = restWorld(rig), h = S.hand, inv = qconj(w.rot[h]);
+  const loc = p => qrot(inv, sub(p, w.pos[h])), dir = v => normalize(qrot(inv, v));
+  const palm = dir(rig.palm[side]), along0 = [0, 1, 0];
+  const bases = FINGERS.map(f => S.fingers[f]?.[0]).filter(i => i >= 0).map(i => loc(w.pos[i]));
+  const kIndex = bases[0], kLittle = bases[bases.length - 1];
+  const across = normalize(sub(kIndex, kLittle));
+  const knuck = scale(bases.reduce((a, b) => add(a, b), [0, 0, 0]), 1 / bases.length);
+  // the palm's centre: a little back from the knuckles toward the wrist, on the palm's side of the bones
+  const along = normalize(sub(knuck, scale(palm, dot(knuck, palm))));
+  const centre = add(scale(knuck, 0.72), scale(palm, 0.004));
+  return { palm, along: length(along) > 0.5 ? along : along0, across, centre, thickness: 0.016, knuckles: knuck };
+}
+
+export function gripOffset(rig, side, { kind = 'power', radius = 0.015, at = 0, twist = 0 } = {}) {
+  const F = handFrame(rig, side);
+  if (kind === 'pinch') {
+    // between the thumb's and index finger's tips once pinched: the object's +Y along the index finger
+    const g = gripPose(rig, side, { kind: 'pinch' }), w = posedHand(rig, side, g), S = rig.roles.sides[side];
+    const tip = (ch) => w.tip(ch[2]);
+    const p = scale(add(tip(S.fingers.index), tip(S.fingers.thumb)), 0.5);
+    const Y = normalize(F.along), Z = F.palm, X = normalize(cross(Y, Z));
+    return { pos: p, rot: qbasis(X, Y, cross(X, Y)) };
+  }
+  if (kind === 'cradle') {
+    // lying on the palm and fingers of an open hand, across them
+    const Y = F.across, Z = F.palm, X = normalize(cross(Y, Z));
+    return { pos: add(F.centre, scale(F.palm, F.thickness + radius)), rot: qbasis(X, Y, cross(X, Y)) };
+  }
+  // power grip: the object's axis across the palm toward the thumb, its centre a radius and the palm's thickness off it
+  const Y = F.across, Z0 = F.palm, X0 = normalize(cross(Y, Z0));
+  // (turned about its own axis by `twist`: a split's bark against the palm or the fingers)
+  const rot = qmul(qbasis(X0, Y, cross(X0, Y)), qaxis([0, 1, 0], twist));
+  const pos = sub(add(F.centre, scale(F.palm, F.thickness + radius)), scale(Y, at));
+  return { pos, rot };
+}
+
+// the hand's bones posed by a grip (in the hand bone's frame): tips and joints, for testing contact
+function posedHand(rig, side, grip) {
+  const p = restPose(rig); for (const [i, q] of grip) p.d[i] = q;
+  const w = fk(rig, p), h = rig.roles.sides[side].hand, inv = qconj(w.rot[h]);
+  const loc = x => qrot(inv, sub(x, w.pos[h]));
+  return { w, loc, tip: i => loc(tailOf(rig, w, i)), head: i => loc(w.pos[i]) };
+}
+
+const gripCache = new WeakMap();
+export function gripPose(rig, side, { kind = 'power', radius = 0.015 } = {}) {
+  let byRig = gripCache.get(rig); if (!byRig) { byRig = new Map(); gripCache.set(rig, byRig); }
+  const key = `${side}:${kind}:${radius.toFixed(4)}`;
+  if (byRig.has(key)) return byRig.get(key);
+  const S = rig.roles.sides[side], out = new Map(), D = Math.PI / 180;
+  const set = (i, flex, abd = 0) => { if (i >= 0) out.set(i, fromAngles(rig, i, { flex: flex * D, abd: abd * D })); };
+  if (kind === 'relaxed' || kind === 'cup' || kind === 'open') {
+    // a hand at rest: the fingers drawn together (each turned toward the middle finger's line, keeping a little of
+    // their spread) and curled more toward the little finger; cupped round a flame, curled further; open (laid flat on
+    // the ground, a treat on the palm), together and all but straight
+    const c = kind === 'cup' ? 1.5 : kind === 'open' ? 0.2 : 1;
+    const mid = S.fingers.middle;
+    const restDir = (i) => { const H = posedHand(rig, side, new Map()); return normalize(sub(H.tip(i), H.head(i))); };
+    const md = mid ? restDir(mid[0]) : null;
+    FINGERS.forEach((f, k) => {
+      const ch = S.fingers[f]; if (!ch) return;
+      let abd = 0;
+      if (md && f !== 'middle') {
+        // the abduction that brings this finger's base most nearly parallel to the middle finger's
+        let best = 0, bd = Infinity;
+        for (let a = -24; a <= 24; a += 1) { const m = new Map([[ch[0], fromAngles(rig, ch[0], { abd: a * Math.PI / 180 })]]); const H = posedHand(rig, side, m); const d = length(sub(normalize(sub(H.tip(ch[0]), H.head(ch[0]))), md)); if (d < bd) { bd = d; best = a; } }
+        abd = best * 0.75;
+      }
+      set(ch[0], (18 + 6 * k) * c, abd); set(ch[1], (24 + 7 * k) * c); set(ch[2], (14 + 4 * k) * c);
+    });
+    const th = S.fingers.thumb; if (th) { set(th[0], 14 * c, 10); set(th[1], 14 * c); set(th[2], 10 * c); }
+  } else if (kind === 'pinch') {
+    FINGERS.forEach((f, k) => { const ch = S.fingers[f]; if (!ch) return; const curl = f === 'index' ? [38, 42, 18] : [55 + 6 * k, 70, 40]; set(ch[0], curl[0]); set(ch[1], curl[1]); set(ch[2], curl[2]); });
+    // the thumb opposed until its tip meets the index finger's
+    const th = S.fingers.thumb;
+    if (th) {
+      let best = null, bd = Infinity;
+      for (let a = 0; a <= 50; a += 2.5) for (let b = 0; b <= 60; b += 3) {
+        set(th[0], a, 25); set(th[1], b); set(th[2], b * 0.5);
+        const H = posedHand(rig, side, out), d = length(sub(H.tip(th[2]), H.tip(S.fingers.index[2])));
+        if (d < bd) { bd = d; best = [a, b]; }
+      }
+      set(th[0], best[0], 25); set(th[1], best[1]); set(th[2], best[1] * 0.5);
+    }
+  } else {
+    // power: close each finger joint by joint until it touches the cylinder (its axis where gripOffset puts it)
+    const off = gripOffset(rig, side, { kind: 'power', radius });
+    const axisP = off.pos, axisD = qrot(off.rot, [0, 1, 0]);
+    const distToAxis = p => { const v = sub(p, axisP); return length(sub(v, scale(axisD, dot(v, axisD)))); };
+    const fingerR = 0.0085;
+    const close = (ch, limits) => {
+      const ang = [0, 0, 0];
+      for (let j = 0; j < 3; j++) {
+        if (ch[j] < 0) continue;
+        for (let a = 0; a <= limits[j]; a += 2) {
+          ang[j] = a; set(ch[j], ang[j]);
+          // the parts beyond this joint follow with a share of its bend (fingers curl together)
+          for (let k = j + 1; k < 3; k++) set(ch[k], Math.min(limits[k], a * 0.6));
+          const H = posedHand(rig, side, out);
+          const pts = [H.tip(ch[j]), ...(j < 2 ? [H.tip(ch[2])] : [])];
+          if (pts.some(p => distToAxis(p) <= radius + fingerR)) break;
+        }
+      }
+    };
+    FINGERS.forEach(f => S.fingers[f] && close(S.fingers[f], [90, 100, 80]));
+    const th = S.fingers.thumb;
+    if (th) {
+      // the thumb comes round over the other side of the object
+      set(th[0], 20, 35);
+      close(th, [55, 65, 70]);
+    }
+  }
+  byRig.set(key, out);
+  return out;
+}
+
+export function applyGrip(rig, pose, side, grip, weight = 1) {
+  if (!grip || weight <= 0) return;
+  for (const [i, q] of grip) pose.d[i] = weight >= 1 ? q.slice() : qslerp(pose.d[i], q, weight);
+}
+
+// how far the gripping fingers' tips and joints are from a cylinder's surface (for tests): { min, max } of
+// distance - radius over the fingers' bones' tails that touch it
+export function gripContact(rig, side, grip, { radius }) {
+  const off = gripOffset(rig, side, { kind: 'power', radius }), axisP = off.pos, axisD = qrot(off.rot, [0, 1, 0]);
+  const H = posedHand(rig, side, grip), S = rig.roles.sides[side];
+  const d = p => { const v = sub(p, axisP); return length(sub(v, scale(axisD, dot(v, axisD)))) - radius; };
+  const tips = FINGERS.filter(f => S.fingers[f]).map(f => d(H.tip(S.fingers[f][2])));
+  const inside = FINGERS.filter(f => S.fingers[f]).flatMap(f => S.fingers[f].map(i => d(H.tip(i))));
+  return { tips, minAll: Math.min(...inside) };
+}

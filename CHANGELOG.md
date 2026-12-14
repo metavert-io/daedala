@@ -43,6 +43,81 @@ may change the stable interface described in the README, and a patch version (0.
   to look at, how to shoot it) it plans an opening, one shot per stage with cuts or eases, slow motion eased in and out over
   the moments asked for, and a closing reveal; `at(r)` gives the camera and the run's time at any playback time, purely, so
   a page can scrub and replay. `frameShot` frames a set of points; `createTimeline` is the clock on its own.
+- `daedala/nodes/twilight`: the sky from afternoon through twilight to night for a page. `createTwilight({ units })`
+  gives a TSL function of a direction (`skyAt`) and uniforms that `update(sunDir)` sets: by day daedala/nodes/sky's
+  Preetham model measured against its own zenith and scaled to the zenith's real light (its aureole eased with a low
+  sun); below the sun the zenith's light after measured twilight values (`zenithLuminance`), the glow over the set sun,
+  the Earth's shadow rising about as fast as the sun sinks (`earthShadowTop`) with the belt of Venus over it until civil
+  dusk, and the airglow of a moonless night. `twilightState` and `twilightJS` are its CPU twins.
+- `daedala/nodes/stars`: the night sky for a page. `createStarSky({ lat, lst, magLimit, faint })` draws the Yale Bright
+  Star Catalogue's stars where they stand for a latitude and a sidereal time (brightness from the V magnitude, colour
+  from B-V through Ballesteros' temperature and a blackbody, extinction and reddening by air mass, twinkling stronger
+  toward the horizon, nothing below it), a field of fainter stars to magnitude 9 crowding toward the galactic plane, and
+  the Milky Way in galactic coordinates (the bulge, the star clouds, the Great Rift and the Ophiuchus dark clouds, the
+  dust's reddening, the brightest nebulae), all in cd/m^2 for one exposure with a twilight sky; optional constellation
+  figures. CPU helpers: `altAz`, `galactic`, `equatorialToWorld`, `airmass`, `bvToKelvin`, `kelvinToRgb`, `findStar`.
+- `desertplant`: the plants of an upland desert of the American Southwest, modelled whole by species, at three levels of
+  detail from one structure per seed: saguaro (pleated ribs, an areole every 2.5 cm along each crest with its spines, arms
+  by age, a corky foot, woodpecker cavities with their callused rims), teddy-bear and chain-fruit cholla (joints of
+  tubercles; dense straw-gold spines, or a soft shell of them further off; fallen joints; hanging chains of fruit), prickly
+  pear (pads on pads, areoles on a lattice, purple fruit), ocotillo (canes, spines, leaves after rain), barrel cactus
+  (deep ribs, hooked red-tan spines, leaning south-south-west, yellow fruit), palo verde, mesquite (with bean pods),
+  creosote bush and brittlebush (branching axes, pipe-model radii, leaves as cards). Points carry part, mat, along,
+  crest, tone, uv, kind and sway for a page's shading and wind. The builder itself is `daedala/desert` (browser-safe), so a
+  page builds the same plants in workers.
+- `desertscatter` and `daedala/solvers/desertscatter`: desert plants placed the way they grow: dart throwing with
+  variable radii, species by species, kept by habitat (water, rock, a wash's bed, slope) and by competition between their
+  roots (creosote bush's regular spacing), young saguaros under nurse trees, teddy-bear cholla in patches. Each species
+  gets its number (its density, plants per square metre where its habitat is perfect, times the area times its mean
+  habitat there; `densities` scales species one by one); `nearestNeighbour` gives Clark and Evans' ratio.
+- `twig` presets `creosote`, `paloverde`, `mesquite`, `brittlebush`, `ocotillo`: the desert sprays, one 20 cm cell each,
+  drawn at the scale their cards show them (the desertplant op's atlas).
+- `campfire` and `daedala/solvers/campfire`: a campfire at the scale of its pieces, from tinder to logs laid by hand over
+  time. Each piece is cut into segments that heat by radiation (view factors between cylinders, the flames, the bed of
+  coals) and convection, dry at the boil, char inward behind a char front (0.5 to 1 mm/min in burning wood, no faster
+  than a few times the crib burning rate for its thickness), give off gas that flames above the critical mass flux with a
+  pilot, and glow where their char meets air (oxidation limited by kinetics and diffusion, slowed by ash). The flames are
+  McCaffrey's plume from each flaming segment and the fire's merged flame zone from Heskestad's virtual origin, leaning
+  with the wind (the AGA tilt); the draft limits what burns inside; pieces break where they have burned through, fall
+  onto what is under them and crumble into a bed of coals and ash. Smoke rate and colour, sparks (pops and showers), the
+  fire's light (lumens and colour temperature) and `heatAt(point)`; `roastHotdog` browns a hot dog along a path (Maillard
+  kinetics). `runCampfire` records a run frame by frame for a page; `lay()` adds fuel while it burns.
+  `blackbody`/`blackbodyTable` give the colour of glowing things from Planck's law and the CIE 1931 observer.
+- Characters, for people and animals that do things with their hands:
+  - `daedala/character/rig`: a rig from any skeleton of bones (head, tail, rotation-plane normal): rest frames, poses
+    as each bone's turn from its rest, forward kinematics, skinning matrices, the local quaternions a three.js skeleton
+    holds, and anatomical joint limits (`LIMITS`) whose signs are measured on the rest pose (a knee bends the foot back,
+    an elbow brings the wrist to the shoulder, a finger curls toward the palm; hinges measured from straight).
+    `ROLES_MAKEHUMAN` names MakeHuman's default skeleton's bones by role; `humanoidSkeleton({ height })` is a plain
+    figure with those names.
+  - `daedala/character/ik`: exact two-bone limbs with a pole (the turn about the line to the target chosen to keep the
+    upper bone inside its limits), the hand or foot turned to a target with the twist a wrist cannot take given to the
+    forearm; `lookAt` over the neck, the head and the eyes; `setChain` (a bend spread over a spine within each bone's
+    limits); `solveDLS` (damped least squares).
+  - `daedala/character/hand`: where a thing sits in a hand (`gripOffset`: power, pinch, cradle) and the fingers closed
+    round a cylinder until each phalanx touches it (`gripPose`), cupped, relaxed (fingers drawn together, curled more
+    toward the little finger) or open (together and all but straight, laid flat).
+  - `daedala/character/motion`: `createPerformer(rig, { actions, objects, ground, start })`: a timeline of actions
+    (walk a path with planted feet, turn on the spot in stages, crouch, kneel on one knee, sit in a chair, stand; pick
+    a thing up and gather sticks from one hand into the other; carry in one hand, an armful or both hands against the
+    body; hand over (to a dog: held out low where its muzzle comes, `extra.meet`); place at an exact pose, the piece
+    taken into the grip whose turn about it the arm can reach, or turned in the fingers to it on the way when it was
+    carried in that hand, the elbow's swing about the line to the hand chosen so the hand turns as the piece needs;
+    strike a match and shield it; blow; stretch; look) performed as poses: the spine and the pelvis bend and shift so the hands
+    reach (each try solving the limbs too, so planted feet do not slide), what each hand holds tracked as it goes,
+    breathing and blinking on top.
+  - `daedala/character/clip`: baked animation as keyframes kept where interpolation would miss by more than a tolerance,
+    16-bit, packed; `createSampler` plays any time, in any order.
+  - `daedala/character/makehuman`: readers for MakeHuman's CC0 assets (its base mesh, targets, skeleton, weights and
+    proxies: clothes, hair, eyes, brows, teeth) and the fitting: `macroTargets` (gender, age, muscle, weight, height,
+    proportions, ethnicity), `fitSkeleton`, `fitProxy`, `proxyWeights`, `renderMesh`.
+  - `daedala/character/dog`: a dog's skeleton, its body as shapes for `buildBody`, its coat's colours, its postures
+    (standing, sitting, lying, trotting) as joints, the head turned to look, the jaw and tongue panting, the ears and
+    the tail wagging; `poseFromJoints` poses a rig from them.
+  - `daedala/nodes/human`: skin (a wrapped, red-shifted diffuse: light scattered under the skin; translucency of thin
+    parts lit from behind; pores), cloth by its weave (canvas, flannel checks, denim, leather, felt, twill) over a
+    garment's own folds, hair cards, eyes, brows and lashes, teeth.
+- `decodePng` and `resizeImage` (with `encodePNG`) from 'daedala': PNG in and out for bakes that read textures.
 
 ### Changed
 
@@ -66,6 +141,46 @@ may change the stable interface described in the README, and a patch version (0.
   together and how many point sets there are.
 - `createTimeline` and `createDirector` refuse a non-finite duration or step and sample within `TIMELINE_LIMITS` (a very
   long run is sampled more coarsely); segments and stages are capped.
+- `decodePng` checks a PNG's size against `PNG_LIMITS` (16384 pixels a side, 2^26 in all) before anything is inflated or
+  allocated, inflates no more than its rows take (a deflate bomb is refused as it inflates), and refuses a malformed file
+  (a chunk past the end, a missing or second header, rows missing, an unknown filter, a pixel past its palette) instead of
+  reading past it; it takes a Uint8Array as well as a Buffer. `resizeImage` makes nothing larger than `PNG_LIMITS` and
+  refuses image data shorter than its size. `parseProxy` checks the vertices a proxy deletes against `MAKEHUMAN_LIMITS`
+  before it makes the mask, so a malformed file cannot make it loop or allocate without bound.
+- MakeHuman meshes, skeletons and baked clips are checked before they are allocated or walked: `parseObj` refuses face
+  indices outside the vertices and texture coordinates before them (negative ones too) and more vertices, corners or
+  groups than `MAKEHUMAN_LIMITS`, and finds groups by name in a map; `renderMesh` and `vertexNormals` check the indices
+  they are given and never spread a mesh's indices onto the stack; `fitSkeleton` walks up each bone's ancestors instead of
+  recursing, refuses a bone that is its own ancestor, a missing parent, a joint or plane that is not the skeleton's own,
+  a joint at a vertex the mesh does not have and more than `MAKEHUMAN_LIMITS.bones` bones; `createRig` needs every bone's
+  parent before it. `unpackClip` checks the header against `CLIP_LIMITS` and every bone's keys against the arrays.
+- The campfire: `start` is from 0 to `CAMPFIRE_LIMITS.time` and the op runs a whole number of steps; the solver refuses a
+  start, time step or `advance`/`runCampfire`/`roastHotdog` span it could not step through, and a step that would not
+  move the time on. The fuel is at most 256 pieces (also with `lay()`), each at most 5 m long and 1 m across, of a type
+  that is `WOOD_TYPES`' own; a tinder bundle is at most 16 segments.
+- `desertplant`'s height, arms, ribs and holes have maximums (`DESERT_LIMITS`, also checked by `buildPlant`).
+  `desertscatter`'s density, each of densities (own species only) and the spacing factors have maximums
+  (`DESERT_SCATTER_LIMITS`), its area must be four numbers in order and is clipped to the field, and the darts thrown in
+  all are capped; a dart looks through the plants themselves when there are fewer of them than grid cells in reach.
+- The twig op's cell is at most 2 m a side; the desert sprays are built in a cell of at most 40 cm and `rich` within
+  +-8, so their branching does not grow with the cell.
+- A second round on the same: a desert plant's height is at least `DESERT_LIMITS.minHeight` (5 cm) and a stem's dome
+  closes in at most 32 rings, lod is 0 to 2; `unpackClip` needs each array to be the type `packClip` makes; a proxy has
+  at most `MAKEHUMAN_LIMITS.vertices` vertices, each naming base vertices that can be, and `fitProxy`/`proxyWeights`
+  check them (and the scale's) against the base mesh; an `.obj` face has at least three corners; `resizeImage` holds the
+  image it is given to `PNG_LIMITS` and needs its data as bytes; the twig op's `rich` is -8 to 8 and its `shape`
+  overrides plain bounded data, cherry and cedar always step on; `roastHotdog` needs a positive `every` and caps its
+  steps and samples; `desertScatter` refuses an area too large to measure and a species of its own out of bounds, caps
+  the plants and neighbour checks (and takes `limits` of its own), and checks nothing when nothing is spaced.
+- Limits for everything: no node's output may be larger than `GEO_LIMITS` (2^24 points and prims, 2^26 vertices, 2^28
+  attribute values) unless its own settings ask for more (`op.limits(settings)`; scatter's count) or the cook sets other
+  `limits`; the plant and twig builders stop at `GEO_LIMITS.builder` points as they grow; the campfire, the hot dog, the
+  performer and the clip recorder count their steps and frames; and a declared min and max is now enforced on lists of
+  numbers and scales too, as on every other numeric setting. Past any of these the error is `over_limit`.
+- `createStarSky` bounds its options (`STAR_LIMITS`): `faint` up to magnitude 12 and a faint field of at most 2^20 stars
+  (give `faintCount`, or a brighter `faint`, past that), the dome's segments 3 to 256 a side, a finite latitude, sidereal
+  time and seed, a positive radius; `noiseVolume` takes a size up to 256 and a period up to 64, checked even once it is
+  made; the faint field's sampling loop is counted.
 
 ## [0.1.1] - 2026-12-13
 

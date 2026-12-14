@@ -95,6 +95,8 @@ export interface CookOptions {
   cacheDir?: string;
   /** Record failed assertions and go on (as `daedala test` does). */
   keepGoing?: boolean;
+  /** Limits in place of GEO_LIMITS for every node of this cook (an op's own settings may still ask for more); past them a cook fails with over_limit. */
+  limits?: { points?: number; prims?: number; vertices?: number; values?: number };
   log?: (...args: unknown[]) => void;
 }
 export declare function cook(graph: Graph, options?: CookOptions): Promise<CookResult>;
@@ -157,6 +159,9 @@ export declare function describeOp(op: unknown): any;
 export declare function getGpu(): Promise<{ THREE: any; renderer: any; device: any; info: { vendor?: string; architecture?: string; device?: string; description?: string } }>;
 export declare function closeGpu(): Promise<void>;
 export declare function writeImage(...args: any[]): any;
+export declare function encodePNG(rgba: Uint8Array, width: number, height: number): Uint8Array;
+export declare function decodePng(buffer: Uint8Array): { width: number; height: number; data: Uint8Array };
+export declare function resizeImage(img: { width: number; height: number; data: Uint8Array }, width: number, height: number): { width: number; height: number; data: Uint8Array };
 export declare function writeImpostor(...args: any[]): any;
 export declare function writeVat(...args: any[]): any;
 export declare function parseExpression(text: string): any;

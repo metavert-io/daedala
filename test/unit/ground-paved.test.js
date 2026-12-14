@@ -1,0 +1,99 @@
+// Paved ground (src/nodes/ground.js's pavedGround), built in the node graph and drawn on the GPU:
+// - its nodes build without a GPU (a material takes them), and it refuses what it cannot draw;
+// - drawn: stones over sand where density keeps them (contrast), only sand where it keeps none;
+// - the marks map's prints press the surface in (the height the march lands on is lower in a print);
+// - its self-shadowing: with the key light low the stones shade the ground round them; overhead, or with the relief turned
+//   off (enabled 0), nothing is shaded;
+// - far off (a stone smaller than a pixel) the stones melt into their mean colour: the picture goes smooth;
+// - the existing exports of nodes/ground are all still there (their own tests: ground.test.js).
+import { test, after } from 'node:test';
+import assert from 'node:assert/strict';
+import * as THREE from 'three/webgpu';
+import { vec3, float } from 'three/tsl';
+import { getGpu, closeGpu } from '../../src/host/gpu.js';
+import * as GROUND from '../../src/nodes/ground.js';
+import { pavedGround, stoneTextures, mapTexture, sampleMap, stoneDensity, PAVED_DEFAULTS } from '../../src/nodes/ground.js';
+import { stoneTile, coverTable } from '../../src/ground/stones.js';
+import { createMarks } from '../../src/ground/marks.js';
+
+let gpu = null, gpuReason = null;
+try { gpu = await getGpu(); } catch (e) { gpuReason = `no WebGPU here: ${e.message}`; }
+const gpuTest = (name, fn) => test(name, { skip: gpuReason ?? false }, fn);
+after(closeGpu);
+
+const TILE = stoneTile({ size: 256, tile: 0.5, seed: 2, cover: 0.75, radius: [0.004, 0.03], height: 0.02, grain: 0.0015 });
+const TEX = stoneTextures(TILE);
+const MARKS = (() => { const m = createMarks({ origin: [-1, -1], size: [2, 2], cell: 0.01, step: 0.00015, seed: 1 }); m.boot(0, 0, 0, 1, { depth: 0.012 }); return m.bake(); })();
+const MTEX = mapTexture(MARKS.data, MARKS.nx, MARKS.nz);
+const stones = { data: TEX.data, albedo: TEX.albedo, tile: TILE.tile, height: TILE.height, grain: TILE.grain, size: TILE.size, cover: coverTable(TILE), mean: TILE.mean };
+const ground = ({ keep = 0.9, ...o } = {}) => pavedGround({ stones, marks: { texture: MTEX, origin: MARKS.origin, size: MARKS.size, step: MARKS.step }, density: () => float(keep), sand: () => vec3(0.5, 0.42, 0.33), ...o });
+
+// draw a 4 m square of the ground seen from straight above (an orthographic camera `span` m across), W x W pixels
+async function draw(G, { span = 2, W = 96, basic = false, height = 3 } = {}) {
+  const { renderer } = gpu, scene = new THREE.Scene();
+  scene.add(new THREE.AmbientLight(0xffffff, 0.6)); const sun = new THREE.DirectionalLight(0xffffff, 1.5); sun.position.set(0.3, 1, 0.2); scene.add(sun);
+  const geo = new THREE.PlaneGeometry(Math.max(4, span * 1.5), Math.max(4, span * 1.5), 4, 4); geo.rotateX(-Math.PI / 2);
+  const mat = basic ? new THREE.MeshBasicNodeMaterial() : new THREE.MeshLambertNodeMaterial();
+  mat.positionNode = G.positionNode; mat.colorNode = G.colorNode; if (!basic) { mat.normalNode = G.normalNode; mat.receivedShadowNode = G.receivedShadowNode; }
+  scene.add(new THREE.Mesh(geo, mat));
+  const cam = new THREE.OrthographicCamera(-span / 2, span / 2, span / 2, -span / 2, 0.1, height + 10); cam.up.set(0, 0, -1); cam.position.set(0, height, 0); cam.lookAt(0, 0, 0); cam.updateMatrixWorld();
+  const rt = new THREE.RenderTarget(W, W, { depthBuffer: true });
+  renderer.setRenderTarget(rt); renderer.setClearColor(0x000000, 1); renderer.clear(); renderer.render(scene, cam); renderer.setRenderTarget(null);
+  const px = await renderer.readRenderTargetPixelsAsync(rt, 0, 0, W, W); rt.dispose(); mat.dispose(); geo.dispose();
+  return { px, W, at: (i, j, c = 0) => px[(j * W + i) * 4 + c] };
+}
+const stats = ({ px, W }) => { let s = 0, s2 = 0; for (let k = 0; k < W * W; k++) { const l = (px[k * 4] + px[k * 4 + 1] + px[k * 4 + 2]) / 3; s += l; s2 += l * l; } const m = s / (W * W); return { mean: m, sd: Math.sqrt(Math.max(0, s2 / (W * W) - m * m)) }; };
+
+test('pavedGround: its nodes build without a GPU; what it cannot draw is refused; the old exports all stay', () => {
+  const G = ground();
+  for (const k of ['positionNode', 'colorNode', 'normalNode']) assert.ok(G[k]?.isNode, `${k} is a node`);
+  assert.ok(G.receivedShadowNode, 'receivedShadowNode');
+  for (const k of ['enabled', 'wind', 'lightDir', 'lightPoint', 'pointLight']) assert.ok(G.uniforms[k]?.isNode, `uniform ${k}`);
+  const m = new THREE.MeshLambertNodeMaterial(); m.colorNode = G.colorNode; m.normalNode = G.normalNode; m.positionNode = G.positionNode;
+  // a caller's own uniforms are used as given
+  const own = ground({ uniforms: { enabled: G.uniforms.enabled } });
+  assert.equal(own.uniforms.enabled, G.uniforms.enabled);
+  assert.throws(() => pavedGround({ density: () => float(1), sand: () => vec3(1) }), /stones needs data and albedo/);
+  assert.throws(() => pavedGround({ stones: { ...stones, cover: [] }, density: () => float(1), sand: () => vec3(1) }), /cover/);
+  assert.throws(() => pavedGround({ stones, sand: () => vec3(1) }), /density/);
+  assert.throws(() => pavedGround({ stones, density: () => float(1), sand: () => vec3(1), marks: { texture: MTEX } }), /marks needs/);
+  assert.ok(stoneDensity({ base: 0.5, vary: [[float(0.7), 0.2]], thin: [[float(0.5), 1]] }).isNode);
+  assert.ok(sampleMap(MTEX, { origin: [0, 0], size: [2, 2] }, vec3(0).xz).isNode);
+  for (const k of ['untiled', 'untiledWith', 'heightBlend', 'aaStep', 'aaBand', 'aaSquare', 'toMean', 'categoryWeights', 'smoothEdge', 'noiseTexture', 'noise4', 'valueNoise', 'flattenImage']) assert.equal(typeof GROUND[k], 'function', `nodes/ground still exports ${k}`);
+  assert.equal(PAVED_DEFAULTS.steps[0], 24);
+});
+
+gpuTest('pavedGround: stones over sand where density keeps them, only sand where it keeps none', async () => {
+  const full = stats(await draw(ground({ keep: 0.95 }))), none = stats(await draw(ground({ keep: 0 })));
+  assert.ok(full.mean > 20, `drawn (${full.mean.toFixed(1)})`);
+  assert.ok(full.sd > 2.5 * none.sd, `stones make contrast: ${full.sd.toFixed(1)} against bare sand's ${none.sd.toFixed(1)}`);
+});
+
+gpuTest("pavedGround: a print in the marks map presses the surface in", async () => {
+  // the height where the march lands, drawn as a grey (x 12), from straight above
+  const img = await draw(ground({ finish: (c, S) => vec3(S.height.mul(12)) }), { basic: true, span: 1, W: 100 });
+  // the print lies along x through the middle (0.29 m long: 29 pixels); its heel and forefoot pressed in
+  const line = i => { let s = 0; for (let j = 47; j <= 53; j++) s += img.at(i, j); return s / 7; };
+  const heel = line(50 - 10), toe = line(50 + 9), off = (line(10) + line(90)) / 2;
+  assert.ok(heel < off - 10 && toe < off - 10, `heel ${heel.toFixed(1)}, toe ${toe.toFixed(1)}, untouched ${off.toFixed(1)}`);
+});
+
+gpuTest('pavedGround: its stones shade the ground toward a low light, not an overhead one, nor with the relief off', async () => {
+  const shade = async (dir, enabled = 1) => {
+    const G = ground({ finish: (c, S) => vec3(S.shadow) });
+    G.uniforms.lightDir.value.set(...dir).normalize(); G.uniforms.enabled.value = enabled;
+    const img = await draw(G, { basic: true }); let dark = 0; for (let k = 0; k < img.W * img.W; k++) if (img.px[k * 4] < 0.5 * 255) dark++;
+    return { mean: stats(img).mean / 255, dark: dark / (img.W * img.W) };
+  };
+  const low = await shade([1, 0.12, 0.3]), high = await shade([0, 1, 0]), off = await shade([1, 0.12, 0.3], 0);
+  assert.ok(high.mean > 0.99 && off.mean > 0.99, `overhead ${high.mean.toFixed(3)}, relief off ${off.mean.toFixed(3)}: nothing shaded`);
+  assert.ok(low.mean < 0.97 && low.dark > 0.03, `a low light: the ground ${((1 - low.mean) * 100).toFixed(1)} % shaded, ${(low.dark * 100).toFixed(1)} % of it deeply`);
+  // a point light (a fire) close by, low: the same
+  const G = ground({ finish: (c, S) => vec3(S.shadow) }); G.uniforms.pointLight.value = 1; G.uniforms.lightPoint.value.set(3, 0.3, 0);
+  assert.ok(stats(await draw(G, { basic: true })).mean / 255 < 0.95, 'shaded toward a low fire');
+});
+
+gpuTest('pavedGround: far off the stones melt into their mean', async () => {
+  const near = stats(await draw(ground(), { span: 1, W: 96 })), far = stats(await draw(ground(), { span: 400, W: 96, height: 3 }));
+  assert.ok(far.sd < 0.35 * near.sd, `far ${far.sd.toFixed(2)} against near ${near.sd.toFixed(2)}`);
+});

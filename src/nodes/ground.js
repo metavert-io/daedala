@@ -37,8 +37,15 @@
 //   neighbourhood's, a wrapped box of radius pixels), its fine grain kept. A photo's blotches are what make a tile show
 //   and what make untiled()'s patches differ; the page puts its own large-scale variety back with noise.
 //   (Plain JavaScript; the page or a bake runs it once.)
+// pavedGround({ stones, marks, density, press, rippleAmount, flat, sand, finish, ... }) -> { positionNode, normalNode,
+//   colorNode, receivedShadowNode, uniforms, nodes }: ground with real relief close up: a tile of packed stones
+//   (daedala/ground/stones), sand grain and wind ripples and the marks left on it (daedala/ground/marks), by parallax
+//   occlusion in world space, self-shadowed toward the sun or a fire, its stones thinned by a density the caller gives,
+//   faded to the stones' mean colour where they are smaller than a pixel (more in the section below).
+// stoneTextures(tile), mapTexture(bytes, w, h, { repeat }), sampleMap(tex, { origin, size }, xz), stoneDensity({ base,
+//   vary, thin, max }): the textures and fields pavedGround reads.
 import * as THREE from 'three/webgpu';
-import { Fn, float, int, uint, vec2, vec3, vec4, floor, fract, sin, mix, smoothstep, max, min, clamp, abs, dot, select, texture, dFdx, dFdy, fwidth } from 'three/tsl';
+import { Fn, Loop, If, Break, float, int, uint, vec2, vec3, vec4, floor, fract, sin, mix, smoothstep, step, max, min, clamp, abs, dot, select, texture, dFdx, dFdy, fwidth, hash, pow, length, normalize, positionWorld, positionLocal, cameraPosition, normalWorld, transformNormalToView, mx_noise_float, uniform } from 'three/tsl';
 
 const node = v => (typeof v === 'number' ? float(v) : v);
 
@@ -154,4 +161,189 @@ export function flattenImage(rgba, size, { radius = Math.max(1, Math.round(size 
   const out = new Uint8ClampedArray(rgba.length);
   for (let j = 0; j < N * N; j++) { const f = mean / Math.max(b[j], 1); for (let c = 0; c < 3; c++) out[j * 4 + c] = rgba[j * 4 + c] * f; out[j * 4 + 3] = rgba[j * 4 + 3]; }
   return out;
+}
+
+// ---------------------------------------------------------------------------------------------------- paved ground
+// Ground with real relief close up: a tile of packed stones (daedala/ground/stones), sand grain and wind ripples, and
+// the marks left on it (daedala/ground/marks), found by marching the view ray down through that height field (parallax
+// occlusion in world space, refined between its last two steps) and shadowed by marching up toward the key light (the
+// sun, or a fire after dark). Further off its normals and colour come from the same field, and past where a stone is
+// smaller than a pixel, from the stones' mean colour at the cover kept there.
+//
+// Two textures make it: the stone tile (R height, G rank, B hash, A grain) and its premultiplied albedo, wrapping; and
+// optionally the marks map (R height change, G loose, B ash, A soot) over its rectangle. The caller says, per point:
+//   density(S0) -> 0..1   the stones kept (a stone stays where its rank is under it): stoneDensity() helps build one
+//   press(S0) -> 0..1     how far the stones stand (trodden ground presses them in; default 1 - 0.6 x loose)
+//   rippleAmount(S0)      how much the wind's ripples show (default 0)
+//   flat(xz) -> 0..1      where the ground is smooth and bare (under a tent's floor): no relief there
+//   sand(S) -> colour     the matrix's colour (linear) before its grain, ripples and the stones' shade (S.grit(c) adds
+//                         the odd dark and pale grain); finish(colour, S) -> colour: anything drawn over it all
+// S0 = { xz, P, dist, V, loose, ash, soot, flat }: the mesh's point (marks sampled there); S = S0 + { at (where the ray
+// landed), height, shadow, grain, tone, stone, kept, ripple, grit }.
+//
+//   const g = pavedGround({ stones, marks, density, press, rippleAmount, flat, sand, finish, ...settings })
+//   material.positionNode = g.positionNode; material.normalNode = g.normalNode; material.colorNode = g.colorNode;
+//   material.receivedShadowNode = g.receivedShadowNode;  g.uniforms: { enabled, wind, lightDir, lightPoint, pointLight }
+//   stones: { data, albedo (textures: stoneTextures(tile)), tile, height, grain, size, cover (coverTable(tile)), mean, turn }
+//   marks:  { texture (mapTexture(m.data, m.nx, m.nz)), origin, size: [w, d], step } or null
+// The mesh is drawn in world space (no transform); it is lifted by `top - offset - 0.55 x grain` close up, so the sand
+// between the stones lies where the mesh would be.
+//
+// stoneTextures(tile) -> { data, albedo }: the tile's two textures (repeating, mipmapped, linear data)
+// mapTexture(bytes, w, h, { repeat }) -> THREE.DataTexture: an RGBA map for these (mipmapped, linear data)
+// sampleMap(tex, { origin, size }, xz) -> vec4: a map over a square or rectangle (size: a length or [w, d]), 0 off it
+// stoneDensity({ base, vary: [[noise 0..1, amount]...], thin: [[mask 0..1, k]...], max }) -> float: a density that varies
+//   at every scale (each noise moves it by amount x (noise - 0.5)) and thins where masks say (x (1 - k x mask))
+const toColor = c => (c?.isColor ? c : new THREE.Color(c));
+export function mapTexture(bytes, w, h, { repeat = false, anisotropy = 8 } = {}) {
+  const t = new THREE.DataTexture(bytes, w, h, THREE.RGBAFormat, THREE.UnsignedByteType);
+  t.wrapS = t.wrapT = repeat ? THREE.RepeatWrapping : THREE.ClampToEdgeWrapping; t.magFilter = THREE.LinearFilter; t.minFilter = THREE.LinearMipmapLinearFilter;
+  t.generateMipmaps = true; t.anisotropy = anisotropy; t.colorSpace = THREE.NoColorSpace; t.needsUpdate = true;
+  return t;
+}
+export const stoneTextures = tile => ({ data: mapTexture(tile.data, tile.size, tile.size, { repeat: true }), albedo: mapTexture(tile.albedo, tile.size, tile.size, { repeat: true }) });
+// (1 inside the unit square, 0 outside: step products, so a map's edge is where its texels end)
+const inside = uv => step(0, uv.x).mul(step(0, uv.y)).mul(step(uv.x, 1)).mul(step(uv.y, 1));
+export function sampleMap(tex, { origin, size }, xz) {
+  const sz = Array.isArray(size) ? vec2(size[0], size[1]) : size;
+  const uv = xz.sub(vec2(origin[0], origin[1])).div(sz);
+  return texture(tex, uv.clamp(0, 1)).mul(inside(uv));
+}
+export function stoneDensity({ base, vary = [], thin = [], max: cap = 0.98 }) {
+  let d = node(base);
+  for (const [n, k] of vary) d = d.add(node(n).sub(0.5).mul(k));
+  for (const [m, k] of thin) d = d.mul(float(1).sub(k === 1 ? node(m) : node(m).mul(k)));
+  return d.clamp(0, cap);
+}
+
+export const PAVED_DEFAULTS = Object.freeze({
+  offset: 0.013, top: 0.046, ripple: 0.0035, near: [4.5, 7.5], steps: [24, 14], closeUnder: 2.5, slant: 0.06,
+  shadow: Object.freeze({ rises: [0.002, 0.005, 0.0095, 0.016, 0.026], soft: [0.45, 0.0012], strength: 0.92, above: 0.015, least: 0.05 }),
+  normals: Object.freeze({ fade: [12, 35], least: 0.0022, footprint: 0.8, marks: 0.009 }),
+  ripples: Object.freeze({ wavelength: 0.075, wander: 0.9, swing: 2.2, skew: 0.65, shade: 0.06 }),
+  grain: Object.freeze({ shade: 0.14, base: 0.93 }), keep: 0.015, cavity: 0.5, blur: 6, tint: [0.16, 0.92], toneScale: 2.1, toneLift: 0.08,
+  far: Object.freeze({ fade: [5, 16], mean: 1.05, cover: 0.9 }),
+  colours: Object.freeze({ ash: '#a9a49c', ashDark: '#5f5b56', soot: '#1c1916' }), ashNoise: 14,
+});
+export function pavedGround(o = {}) {
+  const D = PAVED_DEFAULTS, S = o.stones;
+  if (!S?.data?.isTexture || !S?.albedo?.isTexture) throw new Error('pavedGround: stones needs data and albedo textures (stoneTextures(tile))');
+  for (const k of ['tile', 'height', 'grain', 'size']) if (!(typeof S[k] === 'number' && S[k] > 0 && Number.isFinite(S[k]))) throw new Error(`pavedGround: stones.${k} must be a positive number, got ${S[k]}`);
+  if (!Array.isArray(S.cover) || S.cover.length < 2 || S.cover.length > 1025 || !S.cover.every(Number.isFinite)) throw new Error('pavedGround: stones.cover must be a cover table (coverTable(tile): 2 to 1025 numbers)');
+  if (!Array.isArray(S.mean) || S.mean.length !== 3 || !S.mean.every(Number.isFinite)) throw new Error('pavedGround: stones.mean must be the stones\' mean colour [r, g, b] (linear)');
+  if (typeof o.density !== 'function' || typeof o.sand !== 'function') throw new Error('pavedGround: density(S0) and sand(S) are required functions');
+  const Mk = o.marks ?? null;
+  if (Mk && (!Mk.texture?.isTexture || !Array.isArray(Mk.origin) || !Array.isArray(Mk.size) || !(Mk.step > 0))) throw new Error('pavedGround: marks needs { texture, origin: [x, z], size: [w, d], step }');
+  const offset = o.offset ?? D.offset, top = o.top ?? D.top, RIP = o.ripple ?? D.ripple, [n0, n1] = o.near ?? D.near, [stepsClose, stepsFar] = o.steps ?? D.steps;
+  const closeUnder = o.closeUnder ?? D.closeUnder, slant = o.slant ?? D.slant;
+  const SH = { ...D.shadow, ...(o.shadow ?? {}) }, NM = { ...D.normals, ...(o.normals ?? {}) }, RP = { ...D.ripples, ...(o.ripples ?? {}) }, GN = { ...D.grain, ...(o.grain ?? {}) }, FAR = { ...D.far, ...(o.far ?? {}) };
+  const CL = { ...D.colours, ...(o.colours ?? {}) }, ashC = toColor(CL.ash), ashDarkC = toColor(CL.ashDark), sootC = toColor(CL.soot);
+  const keepW = o.keep ?? D.keep, cavity = o.cavity ?? D.cavity, blur = o.blur ?? D.blur, [tintK, tintB] = o.tint ?? D.tint, toneScale = o.toneScale ?? D.toneScale, toneLift = o.toneLift ?? D.toneLift;
+  const HS = S.height, GR = S.grain, LIFT = top - offset - GR * 0.55;
+  const U = {
+    enabled: o.uniforms?.enabled ?? uniform(1), wind: o.uniforms?.wind ?? uniform(new THREE.Vector2(0, 1)),
+    lightDir: o.uniforms?.lightDir ?? uniform(new THREE.Vector3(0, 1, 0)), lightPoint: o.uniforms?.lightPoint ?? uniform(new THREE.Vector3(0, 1, 0)), pointLight: o.uniforms?.pointLight ?? uniform(0),
+  };
+  const turn = S.turn ?? 0.37, rotC = Math.cos(turn), rotS = Math.sin(turn);
+  const tileUV = xz => vec2(xz.x.mul(rotC).sub(xz.y.mul(rotS)), xz.x.mul(rotS).add(xz.y.mul(rotC))).div(S.tile);
+  const marksUV = Mk ? (xz => xz.sub(vec2(Mk.origin[0], Mk.origin[1])).div(vec2(Mk.size[0], Mk.size[1]))) : null;
+  const camD = p => length(p.sub(cameraPosition));
+  // (wind ripples: crests across the wind, a gentle stoss and a steep lee, their lines wandering)
+  const ripple = xz => { const ph = dot(xz, U.wind).div(RP.wavelength).add(mx_noise_float(vec3(xz.x.mul(RP.wander), 1.3, xz.y.mul(RP.wander))).mul(RP.swing)), q = ph.mul(6.2832); return sin(q.add(sin(q).mul(RP.skew))).mul(0.5).add(0.5); };
+  // ---- close up the mesh is lifted so the sand between the stones lies on it; it fades with the relief
+  let lift = float(LIFT).mul(float(1).sub(smoothstep(n0, n1, camD(positionLocal)))).mul(U.enabled);
+  if (o.flat) lift = lift.mul(float(1).sub(o.flat(positionLocal.xz)));
+  const positionNode = positionLocal.add(vec3(0, lift, 0));
+  const P = positionWorld, xz0 = P.xz, dist = camD(P), V = normalize(P.sub(cameraPosition));
+  // ---- what the marks say at the mesh's point (constant over the few centimetres the march travels)
+  let cuv0 = null, loose = float(0), ash = float(0), soot = float(0);
+  if (Mk) { cuv0 = marksUV(xz0); const cIn = inside(cuv0), Cm = texture(Mk.texture, cuv0.clamp(0, 1)); loose = Cm.g.mul(cIn); ash = Cm.b.mul(cIn); soot = Cm.a.mul(cIn); }
+  const flat0 = o.flat ? o.flat(xz0).toVar() : null;
+  const S0 = { xz: xz0, P, dist, V, loose, ash, soot, flat: flat0 ?? float(0) };
+  const dens = o.density(S0).toVar();
+  const press = (o.press ? o.press(S0) : float(1).sub(loose.mul(0.6))).toVar();
+  const ripAmt = (o.rippleAmount ? o.rippleAmount(S0) : float(0)).toVar();
+  let kk = float(1).sub(smoothstep(n0, n1, dist)).mul(U.enabled);
+  if (flat0) kk = kk.mul(float(1).sub(flat0));
+  const k = kk.toVar();
+  // (the textures' gradients, taken here in uniform control flow, for every sample the marches take)
+  const uv0 = tileUV(xz0), gx = dFdx(uv0), gy = dFdy(uv0), cgx = Mk ? dFdx(cuv0) : null, cgy = Mk ? dFdy(cuv0) : null;
+  // the field in two parts: the fine one (stones, grain, ripples: the tile) and the marks (their map)
+  const fineAt = xz => {
+    const T = texture(S.data, tileUV(xz)).grad(gx, gy), kept = float(1).sub(smoothstep(dens.sub(keepW), dens.add(keepW), T.g));
+    return T.a.mul(GR).add(ripple(xz).mul(RIP).mul(ripAmt)).add(T.r.mul(HS).mul(kept).mul(press));
+  };
+  const marksAt = xz => { const cu = marksUV(xz); return texture(Mk.texture, cu.clamp(0, 1)).grad(cgx, cgy).r.sub(128 / 255).mul(255 * Mk.step).mul(inside(cu)); };
+  const hAt = Mk ? (xz => float(offset).add(marksAt(xz)).add(fineAt(xz))) : (xz => float(offset).add(fineAt(xz)));
+  // ---- the march along the view ray down through the field; the first crossing, refined between the last two steps
+  const pom = Fn(() => {
+    const pom = vec4(xz0.x, xz0.y, hAt(xz0), 1).toVar();
+    If(k.greaterThan(0.002), () => {
+      // (more steps close to the eye, where a stone's side would show the slices)
+      const dir = V.xz.div(max(V.y.negate(), slant)).mul(k), N = select(dist.lessThan(closeUnder), stepsClose, stepsFar), ds = float(top).div(float(N));
+      const sPrev = float(0).toVar(), dPrev = float(top).sub(pom.z).toVar();
+      Loop({ start: 1, end: N.add(1), type: 'int', condition: '<', name: 'i' }, ({ i }) => {
+        const sI = float(i).mul(ds), x = xz0.add(dir.mul(sI)), d = float(top).sub(hAt(x));
+        If(sI.greaterThanEqual(d), () => {
+          const f0 = sPrev.sub(dPrev), f1 = sI.sub(d), t = f0.div(f0.sub(f1).min(-1e-6)).clamp(0, 1), sh = mix(sPrev, sI, t);
+          pom.assign(vec4(xz0.add(dir.mul(sh)), float(top).sub(sh), 1)); Break();
+        });
+        sPrev.assign(sI); dPrev.assign(d);
+      });
+      // ---- the stones' shadows toward the key light: march up toward it, the nearest occluder's penumbra
+      const Lw = normalize(mix(U.lightDir, U.lightPoint.sub(P), U.pointLight));
+      If(Lw.y.greaterThan(SH.above), () => {
+        const run = Lw.xz.div(max(Lw.y, SH.least)), occ = float(0).toVar();
+        for (const rise of SH.rises) {
+          const hh = hAt(pom.xy.add(run.mul(rise)));
+          occ.assign(max(occ, hh.sub(pom.z.add(rise)).div(rise * SH.soft[0] + SH.soft[1])));
+        }
+        pom.w.assign(float(1).sub(occ.clamp(0, 1).mul(k).mul(SH.strength)));
+      });
+    });
+    return pom;
+  })().toVar('pom');
+  const xz = pom.xy, h = pom.z;
+  // ---- the surface where the ray landed: its slope from the field (fading out far off, where it would only shimmer)
+  const fp = length(fwidth(xz0)), e = max(NM.least, fp.mul(NM.footprint)), nf = float(1).sub(smoothstep(NM.fade[0], NM.fade[1], dist));
+  const f0 = fineAt(xz), fx = fineAt(xz.add(vec2(e, 0))).sub(f0).div(e), fz = fineAt(xz.add(vec2(0, e))).sub(f0).div(e);
+  let tilt;
+  if (Mk) {
+    // (the marks are a map of their own cell: their slope by central differences about a cell apart, so their outlines are
+    // smooth curves rather than the cells' steps)
+    const em = NM.marks, mx = marksAt(xz.add(vec2(em, 0))).sub(marksAt(xz.sub(vec2(em, 0)))).div(2 * em), mz = marksAt(xz.add(vec2(0, em))).sub(marksAt(xz.sub(vec2(0, em)))).div(2 * em);
+    tilt = vec3(fx.add(mx).negate(), 0, fz.add(mz).negate());
+  } else tilt = vec3(fx.negate(), 0, fz.negate());
+  const nW = normalize(normalWorld.add(tilt.mul(nf)));
+  // ---- its colour: the stone there (the albedo tile: premultiplied, so a mip level is its stones' mean) or the sand,
+  // faded to their mean where a stone is smaller than a pixel
+  const T = texture(S.data, tileUV(xz)).grad(gx, gy), Ta = texture(S.albedo, tileUV(xz)).grad(gx, gy), Tb = texture(S.data, tileUV(xz)).grad(gx.mul(blur), gy.mul(blur));
+  const kept = float(1).sub(smoothstep(dens.sub(keepW), dens.add(keepW), T.g)), stone = T.r.mul(kept).mul(press);
+  // (each repeat of the tile a little differently tinted, so no two neighbouring patches of stones match)
+  const tileId = floor(tileUV(xz)), tint = vec3(hash(tileId.dot(vec2(1, 157))), hash(tileId.dot(vec2(7, 311))), hash(tileId.dot(vec2(13, 59)))).mul(tintK).add(tintB);
+  const grain = T.a, tone = mx_noise_float(vec3(xz.x.mul(toneScale), 5.3, xz.y.mul(toneScale))).mul(0.5).add(0.5);
+  const stoneLin = pow(Ta.rgb.div(max(Ta.a, 0.004)), vec3(2.2)).mul(tint).mul(mix(1, 1 + toneLift, smoothstep(0.65, 0.85, tone)));
+  const grit = c => c.mul(float(1).sub(smoothstep(0.82, 0.95, grain).mul(0.28)).add(smoothstep(0.16, 0.05, grain).mul(0.18)));
+  const SX = { ...S0, at: xz, height: h, shadow: pom.w, grain, tone, stone, kept, ripple: ripple(xz), grit, density: dens, press, rippleAmount: ripAmt, relief: k };
+  let sand = o.sand(SX);
+  sand = sand.mul(grain.mul(GN.shade).add(GN.base)).mul(ripple(xz).mul(RP.shade).mul(ripAmt).add(1 - RP.shade / 2));
+  // (the sand round a stone's foot in its shade: the blurred height above this point's)
+  const cav = Tb.r.mul(kept).sub(stone).clamp(0, 1);
+  sand = sand.mul(float(1).sub(cav.mul(cavity)));
+  let col = mix(sand, stoneLin, Ta.a.mul(kept).mul(smoothstep(0.0, 0.06, stone).mul(0.6).add(0.4)));
+  const cover = S.cover, nC = cover.length - 1;
+  const covAt = d => { const x = d.clamp(0, 1).mul(nC), i = floor(x), f = x.sub(i); let lo = float(cover[0]), hi = float(cover[1]); for (let q = 1; q < nC; q++) { lo = select(i.greaterThanEqual(q), float(cover[q]), lo); hi = select(i.greaterThanEqual(q), float(cover[q + 1]), hi); } return mix(lo, hi, f); };
+  const meanCol = mix(sand, vec3(...S.mean).mul(FAR.mean), covAt(dens).mul(FAR.cover));
+  const fpA = abs(dFdx(xz0).x.mul(dFdy(xz0).y).sub(dFdx(xz0).y.mul(dFdy(xz0).x))).sqrt();
+  col = mix(col, meanCol, smoothstep(FAR.fade[0], FAR.fade[1], fpA.mul(S.size / S.tile)));
+  // the marks' ash and soot
+  if (Mk) {
+    col = mix(col, mix(ashC, ashDarkC, mx_noise_float(vec3(xz.x.mul(o.ashNoise ?? D.ashNoise), 2.2, xz.y.mul(o.ashNoise ?? D.ashNoise))).mul(0.5).add(0.5).mul(0.6)), ash.mul(0.92));
+    col = mix(col, sootC, soot.mul(0.85).mul(float(1).sub(ash.mul(0.4))));
+  }
+  if (o.finish) col = o.finish(col, SX);
+  return {
+    positionNode, colorNode: col, normalNode: transformNormalToView(nW), receivedShadowNode: Fn(([shadow]) => shadow.mul(pom.w)), uniforms: U,
+    nodes: { pom, at: xz, height: h, shadow: pom.w, density: dens, press, rippleAmount: ripAmt, relief: k, normal: nW, stone, kept, grain, tone },
+  };
 }

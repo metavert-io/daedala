@@ -63,6 +63,33 @@ may change the stable interface described in the README, and a patch version (0.
   the Milky Way in galactic coordinates (the bulge, the star clouds, the Great Rift and the Ophiuchus dark clouds, the
   dust's reddening, the brightest nebulae), all in cd/m^2 for one exposure with a twilight sky; optional constellation
   figures. CPU helpers: `altAz`, `galactic`, `equatorialToWorld`, `airmass`, `bvToKelvin`, `kelvinToRgb`, `findStar`.
+- `daedala/nodes/ground`: `pavedGround`, ground with real relief close up: a tile of packed stones, sand grain, wind
+  ripples and the marks left on the ground, found by marching the view ray through that height field (parallax occlusion
+  in world space, refined between its last two steps, more steps near the eye) and shadowed by marching toward the key
+  light (the sun, or a fire's point after dark); normals from the same field, the marks' by central differences so their
+  outlines are curves; the stones kept by a density the caller gives (`stoneDensity`: noises at several scales, masks
+  that thin it), pressed in where the ground is trodden, faded to their mean colour at the cover kept where they are
+  smaller than a pixel; the matrix's colour, ash and soot, and anything over it from the caller. With `stoneTextures`,
+  `mapTexture` and `sampleMap`. Opt-in: nothing in nodes/ground that was there before changes.
+- `daedala/ground/stones` (plain JavaScript, for a worker): `stoneTile`, a wrapping tile of packed stones: rounded convex
+  slabs of `sides` worn round by `wear`, power-law sizes laid largest first to a `cover`, standing `proud` of a fine silt
+  matrix, coloured from a `palette` of kinds (varnish darkening their tops, granite speckled), ranked so a density thins
+  the small ones first; its cover at each density (`coverTable`) and its stones' mean colour.
+- `daedala/ground/marks` (plain JavaScript): `createMarks`, a map of the marks people, animals and things leave: boot
+  prints along each walk (heel and forefoot pressed in, lugs, the sand kicked back from the toe), alternating feet at a
+  stride that grows with speed, each along its heading; crouches and kneels, paw prints, where an animal lay, feet's
+  dents and scrapes, a box's footprint, a floor pressed flat, stakes in their heaps of sand, drag furrows, scuffs, a fire
+  pit's ash blown downwind and the scorch round it. A print's depth is given, or comes from a weight on its area by
+  Bekker's pressure-sinkage relation (`sinkage`, with Wong's soils in `SOILS`); `bakeMarks` makes one from data. Checked
+  against a value worked by hand (dry sand, a 10 cm plate at 10 kPa: 10.27 mm).
+- `daedala/ground/relief` (plain JavaScript) and the `microrelief` op: the small relief of ground people use: swells calm
+  at a centre and growing outward, coppice mounds trailing downwind, hollows, rills down the ground's fall, placed clear
+  of the sites and routes; on the sites the ground is the settled ground exactly. `reliefMaps` makes the windblown sand,
+  rill floor, crust, trampled and leaf-litter maps a material reads; `braidedBed` a dry wash's bed of bars and low-water
+  threads; `gradientNoise`. `test/physics/microrelief.ts` holds the sites flat and the mounds' sand in their lee.
+- `daedala/nodes/litter`: `scatterLitter`, what lies loose near the camera as instanced meshes: pebbles (sunk by their
+  size, coloured from a stone palette), twigs and bark chips, placed by a function, a density (`keep`), exclusions and
+  sources (`aroundSources`: under shrubs, blown downwind; `annulus`), from one seeded draw.
 - `desertplant`: the plants of an upland desert of the American Southwest, modelled whole by species, at three levels of
   detail from one structure per seed: saguaro (pleated ribs, an areole every 2.5 cm along each crest with its spines, arms
   by age, a corky foot, woodpecker cavities with their callused rims), teddy-bear and chain-fruit cholla (joints of

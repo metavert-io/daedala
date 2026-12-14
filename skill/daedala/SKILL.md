@@ -33,6 +33,10 @@ with `daedala guide 5`). This skill is the short version; where they differ, the
 - Wrangles declare `reads` and `writes`; changing a read-only attribute or writing NaN is an error naming the element.
 - Simulations refuse unstable time steps and say how many substeps they need; GPU validation errors fail the op.
 - Units are metres, seconds, kilograms; y is up.
+- **Editions.** A project's `daedala.json` says which edition of Daedala's defaults its scenes use (`"edition"`; none means 1).
+  New projects (`daedala init`) are edition 2, which turns collisions and containment on in the machine op. Never raise an
+  existing project's edition without asking its person: it changes what the project makes. To show them what would change:
+  `daedala project edition --set 2 --dry-run`.
 
 ## Patterns worth knowing
 
@@ -316,6 +320,17 @@ with `daedala guide 5`). This skill is the short version; where they differ, the
   for surfaces sampled with normals and things as balls, or `clearanceFromSdf(sdf, want)`), timed by arc length (a
   monotone cubic: even speed, holds where two keys share a place), its gaze on a critically damped spring; `playPath(path)`
   gives `{ eye, look }` at any time for a page; `path.report` has the least clearance and the acceleration (`motion`).
+- **A machine that collides as it is drawn (edition 2):** give each body `draw: [pieces]` instead of `shapes` (a piece is
+  box, roundBox, sphere, cylinder, capsule, cone, torus, tube, lathe, extrude or mesh, at, rotate | quat, material, look,
+  mass, collide), and draw the page from them with `daedala/solvers/machine-drawn`'s `drawnGeometry(piece)` and
+  `pieceQuat(piece)` (machine.json keeps each body's `draw`): the colliders are made from the same pieces. Cloth and ropes
+  collide with the bodies; `rope:<name>` points are a chain of beads (machine.json's `ropes[].beads`, `cutBead`). Read
+  `detail.machine.penetration` after a run (the worst overlaps of parts, cloth, ropes and particles); declare parts made to
+  touch in `joined: [{ a, b, why }]`.
+- **A replay of a quick moment:** `createDirector({ ..., options: { replays: [{ from, to, at, speed: 0.2, shot, focus }] } })`
+  plays `from`..`to` again from another angle once the run reaches `at` (`at(r).replay` is its index there).
+- **A pour drawn as one stream:** `createLiquidSurface(renderer, player, { stretch: 0.016, thin: [0.25, 1.1, 0.4] })` (the
+  source needs `buffers.vel`; cache players have it).
 - **A camera that follows a run:** `daedala/director`'s `createDirector({ stages: [{ name, t, done, focus: [x, y, z] |
   { part, offset } | { points }, shot: { kind: 'static' | 'track' | 'orbit' | 'push' | 'crane' | 'wide', eye, eyeOffset,
   distance, azimuth, elevation, fov, lead, hold, slow, slowAround: [t0, t1], cut, follow, ease } }], duration, poseOf(part, t)

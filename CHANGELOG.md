@@ -24,6 +24,35 @@ may change the stable interface described in the README, and a patch version (0.
   enter, with Coulomb friction, that take the push of what they stop (a bucket of sand at rest is pushed down by its
   weight); a silo drains at a steady rate that follows Beverloo's law. The MPM solver's custom boundary now also gets the
   node's mass.
+- Editions: `daedala.json`'s `"edition"` says which edition of Daedala's defaults a project's scenes are written against
+  (1, Daedala 0.1's, when left out; `daedala init` writes the newest, and a loose file takes it). An op setting may default by
+  edition (`editions: { 2: value }`); the resolved value is in the node's cache key, and a setting a scene gives always wins.
+  `daedala project edition` shows a project's edition, `--set N --dry-run` lists the nodes whose defaults would change and
+  what to check again, and `--set N` writes it. `daedala describe` shows each setting's default by edition. The built-in
+  examples stay at edition 1, and every edition-1 output is as it was.
+- `machine` at edition 2: collisions and containment on. A body's `draw` (pieces in its frame: primitives, rings, tubes,
+  lathes, extrusions, meshes; `daedala/solvers/machine-drawn`) is both what a page draws and what the machine collides with
+  (`collideAsDrawn`): primitives exactly, rings and tubes as capsules, a lathe's outline cut into convex pieces turned into
+  boxes sector by sector, meshes as hulls; a fractured body's pieces are drawn as their own meshes. Cloth collides with the
+  bodies both ways (`clothContacts`); ropes hang as chains of beads that sag, wrap their pulleys, go round what lies in their
+  way and dangle in two when cut (`ropeContacts`); liquid and sand are kept out of every body in their box (`contain`);
+  small dynamic bodies get continuous collision (`ccd: 'auto'`); and every run is audited for anything passing through
+  anything (`audit`: `detail.machine.penetration`, parts at every frame and halfway between, cloth, ropes and particles,
+  failing the scene's checks past 3 mm unless declared `joined`). Rapier's ball-against-hull contacts and point projections
+  go wrong for some small flat hulls, so lathes collide as boxes and hulls are measured from their own planes
+  (`daedala/solvers/hull`). `daedala/solvers/cloth` takes an opt-in `contact` hook.
+- `daedala/director`: replays (`options.replays: [{ from, to, at, speed, shot, focus }]`). When the run reaches `at`, it
+  waits while a stretch it has already shown plays again, slower, from another angle, between cuts, then goes on; `at(r)`
+  gives the earlier sim time and `replay` (its index) there, and `realAt(s)` the first time a moment is shown. None by
+  default.
+- `daedala/solvers/liquid-surface`: `stretch` draws each particle drawn out behind it along its velocity as seen from the
+  camera (a trail over where it has just been, never ahead of it into a vessel's floor), so a pour's particles, strung out
+  like beads at a liquid's cell size, read as one unbroken stream; `thin: [from, to, scale]`
+  draws fast particles narrower; `colorAt({ W, thick, tint })` and `normal({ W, N })` let a page shade the surface (sand
+  darker where it lies packed, grains on a heap). All off by default.
+- `daedala/solvers/liquid`: `sided` puts each particle back out of a body on the side it came from (judged from where it
+  was before the move), so walls and debris thinner than a cell hold water; off by default (the machine turns it on with
+  `contain`).
 - `daedala/solvers/mpm-bodies`: walls as thin as they are drawn. Given the grid's cell size (`dx`), a plate under two and a
   half cells thick holds the material at the nodes within half a cell of its faces, and `collide` (passed to `createMPM`)
   keeps every particle on the side of each body it came from, a `margin` off it (0.4 dx). The momentum it takes goes to the

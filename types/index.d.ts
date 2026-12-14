@@ -134,6 +134,16 @@ export declare class DaedalaError extends Error {
 export declare function recordOutput(file: string, from: unknown, options?: { hash?: boolean; note?: string }): unknown;
 export declare function setParamOverrides(values: { [name: string]: unknown }): void;
 
+/** Editions of Daedala's defaults (daedala.json's "edition"): the newest, and what each turns on. */
+export declare const LATEST_EDITION: number;
+export declare const EDITIONS: { readonly [edition: number]: string };
+/** The edition of the project holding a file or folder: its daedala.json's, 1 for a project without one, the newest for a loose file. */
+export declare function editionAt(start: string): { edition: number; root: string | null; from: 'manifest' | 'missing' | 'project' | 'loose' | 'override' };
+/** The default a setting's spec gives at an edition: its editions' value for the highest edition at or below, else its default. */
+export declare function editionDefault(spec: { default?: unknown; editions?: { [edition: number]: unknown } }, edition: number): unknown;
+/** Build graphs (load scenes) at another edition while fn runs. */
+export declare function withEdition<T>(edition: number, fn: () => T | Promise<T>): Promise<T>;
+
 /** A plugin: ops, page modules, commands, presets and checks. The module's default export. */
 export interface PluginSpec {
   name: string;

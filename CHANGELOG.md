@@ -173,22 +173,6 @@ may change the stable interface described in the README, and a patch version (0.
 
 ### Security
 
-- `fracture`'s inputs and work are bounded: a NaN or an infinity in the points or the seeds is refused (`bad_input`; it
-  dropped the mesh without a word), at most 5000 seed points inside a part (`too_big`), the mending's splits, a polygon's
-  fan search, one cap's ear clipping (`EAR_WORK`, then the rest of that cap is a fan, still closed and of the same volume)
-  and the whole cut (`FRACTURE_WORK`, `over_limit`; the destruction example uses a thirtieth of it) have bounds, where a
-  mesh made to be slow ran for minutes or hours or until memory ran out; where thousands of the cut's segments leave one
-  point their order is found by a sort. The pieces are held to the node's limits as each is added.
-- The liquid op's capacity is held to what the GPU holds before anything is allocated (`liquidCapacity`: one storage
-  buffer, 48 bytes a particle and 16 a face; 2.8 million particles on WebGPU's default 128 MiB): a capacity given past it,
-  or a grid of more faces than one buffer holds, is refused with `too_big` (16 million particles took 2.7 GB of memory
-  before the GPU refused them, 100 million crashed the process), and the automatic capacity is held to it. `createLiquid`
-  refuses them as well, and `biggestSets` more than `BIGGEST_SAMPLES` (4 M) samples of the sea's height.
-- The wind example's `windslices` op bounds what one run may ask for when the graph is built (`WIND_LIMITS`): spinup,
-  measure and every at most 3600 s, 100 000 steps, 256 probes and 8 M probe records, the spectra's work, and 16 M cells in
-  the grid the slices are resampled onto. A record of fewer than four steps after the spin-up looped without end in its
-  shedding spectrum until memory ran out; a record too short for a spectrum now gives a shedding (and a probe's frequency)
-  of null.
 - `machine`'s `out`, the liquid op's `cache.dir` and the cache op's `dir` are confined: inside the scene's project (links
   followed) and, through MCP, inside the server's root. A liquid's or sand's name must be one plain name (it names its
   cache folder). `createCacheWriter` needs a `root` to stay in and removes only a cache's own files from its folder (never
@@ -241,6 +225,22 @@ may change the stable interface described in the README, and a patch version (0.
   (give `faintCount`, or a brighter `faint`, past that), the dome's segments 3 to 256 a side, a finite latitude, sidereal
   time and seed, a positive radius; `noiseVolume` takes a size up to 256 and a period up to 64, checked even once it is
   made; the faint field's sampling loop is counted.
+- `fracture`'s inputs and work are bounded: a NaN or an infinity in the points or the seeds is refused (`bad_input`; it
+  dropped the mesh without a word), at most 5000 seed points inside a part (`too_big`), the mending's splits, a polygon's
+  fan search, one cap's ear clipping (`EAR_WORK`, then the rest of that cap is a fan, still closed and of the same volume)
+  and the whole cut (`FRACTURE_WORK`, `over_limit`; the destruction example uses a thirtieth of it) have bounds, where a
+  mesh made to be slow ran for minutes or hours or until memory ran out; where thousands of the cut's segments leave one
+  point their order is found by a sort. The pieces are held to the node's limits as each is added.
+- The liquid op's capacity is held to what the GPU holds before anything is allocated (`liquidCapacity`: one storage
+  buffer, 48 bytes a particle and 16 a face; 2.8 million particles on WebGPU's default 128 MiB): a capacity given past it,
+  or a grid of more faces than one buffer holds, is refused with `too_big` (16 million particles took 2.7 GB of memory
+  before the GPU refused them, 100 million crashed the process), and the automatic capacity is held to it. `createLiquid`
+  refuses them as well, and `biggestSets` more than `BIGGEST_SAMPLES` (4 M) samples of the sea's height.
+- The wind example's `windslices` op bounds what one run may ask for when the graph is built (`WIND_LIMITS`): spinup,
+  measure and every at most 3600 s, 100 000 steps, 256 probes and 8 M probe records, the spectra's work, and 16 M cells in
+  the grid the slices are resampled onto. A record of fewer than four steps after the spin-up looped without end in its
+  shedding spectrum until memory ran out; a record too short for a spectrum now gives a shedding (and a probe's frequency)
+  of null.
 
 ## [0.1.1] - 2026-12-13
 

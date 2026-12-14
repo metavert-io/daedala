@@ -79,14 +79,34 @@ const within = (root, p) => { const r = relative(root, p); return r === '' || (r
 // a call starts takes Daedala's preload (host/loader-import.js) before any of its own code runs. A process whose own
 // code runs before any copy of Daedala loads in it (started without the preload, or by a command that drops it) can put
 // a holder of its own there; that is the project's code, which runs only once the project is trusted.
+// What it holds is always a folder as the file system names it (resolved by the native realpath when it is narrowed:
+// never a relative path, an empty one, or one through a link that could later lead elsewhere) or a root nothing is inside
+// (UNRESOLVED, DISJOINT), which nothing changes after. Anything else it is given is refused (a TypeError), never taken.
 const BOX_KEY = Symbol.for('daedala.box');
+const NOTHING_INSIDE = new Set([UNRESOLVED, DISJOINT]);
+// (a root as the file system names it: an absolute path resolved, UNRESOLVED when it cannot be; a root nothing is inside as
+// it is; anything else, not an absolute path, a TypeError)
+function canonicalBox(at) {
+  if (typeof at === 'string' && NOTHING_INSIDE.has(at)) return at;
+  if (typeof at !== 'string' || !at || at.includes('\0') || !isAbsolute(at)) throw new TypeError('daedala.box: a root must be an absolute path.');
+  try { return realpathSync.native(resolve(at)); } catch { return UNRESOLVED; }
+}
 function processBox() {
   const had = Object.getOwnPropertyDescriptor(globalThis, BOX_KEY), h = had?.value;
   if (h && typeof h.get === 'function' && typeof h.narrow === 'function') return h;
   let box = null;
   const holder = Object.freeze({
     get: () => box,
-    narrow: at => { const p = String(at); if (box === null || within(box, p)) box = p; else if (!within(p, box)) box = DISJOINT; return box; },
+    // (only ever narrower: the first root, then a folder inside it; one around it changes nothing, one beside it leaves a
+    // root nothing is inside, and such a root stays)
+    narrow: at => {
+      const p = canonicalBox(at);
+      if (box === null) box = p;
+      else if (NOTHING_INSIDE.has(box)) return box;
+      else if (NOTHING_INSIDE.has(p) || within(box, p)) box = p;
+      else if (!within(p, box)) box = DISJOINT;
+      return box;
+    },
   });
   // (a property something else put there first, and cannot be replaced: this copy keeps its own holder, from now on)
   if (had && !had.configurable) return holder;
@@ -101,9 +121,12 @@ const PROCESS = processBox();
 const processRoot = () => { const b = PROCESS.get(); return b === null || b === undefined ? null : String(b); };
 // The root a run is held to: the narrower of its call's (the run's context) and the process's; when neither holds the
 // other, a root nothing is inside.
+// (a call's root is as the file system names it already: withRunContext resolves it, inside the root around it, before
+// the run starts; the process's is the holder's)
 export const runBox = () => {
   const call = field('box') ?? null, proc = processRoot();
-  if (!call || !proc) return call || proc || null;
+  if (call === null || proc === null) return call ?? proc;
+  if (NOTHING_INSIDE.has(call) || NOTHING_INSIDE.has(proc)) return NOTHING_INSIDE.has(call) ? call : proc;
   return within(proc, call) ? call : within(call, proc) ? proc : DISJOINT;
 };
 // The process's own root from now on, for a process that becomes an MCP server (cli/mcp.js serve): what it does outside any

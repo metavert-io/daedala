@@ -144,3 +144,29 @@ test('the lids shut: the upper turned down and the lower up overlap all the way 
   assert.ok(LID_OPEN.upper - LID_OPEN.lower > 0.8);
   assert.equal(Math.max(0, 1 - (LID_CORNER / LID_CORNER) ** 2), 0);
 });
+
+test('lying: rolled onto a hip, the hind paws on the ground, the tail down along it curling round; and up again, front first', () => {
+  const rig = createRig(dogSkeleton()), Q = createDogMotion(rig), ground = () => 0;
+  const plan = Q.plan([{ t: 0, kind: 'lie', at: [0, 0], facing: [0, 1], mood: 'sleepy', doze: true }, { t: 100, kind: 'go', to: [0, 3], facing: [0, 1], gait: 'walk' }], { ground, seed: 3 });
+  const r = Q.pose(plan, 50, {}), W = fk(rig, r.pose);
+  for (const f of r.feet) if (f.leg[1] === 'H') { assert.ok(f.point[1] < 0.05, `${f.leg} paw at ${f.point[1]}`); assert.ok(W.pos[rig.index.get(f.leg === 'LH' ? 'shinL' : 'shinR')][1] < 0.2, 'no stifle up in the air'); }
+  const tip = W.pos[rig.index.get('tail5')], base = W.pos[rig.index.get('tail1')];
+  assert.ok(tip[1] < 0.05, `the tail along the ground (${tip[1]})`);
+  assert.ok(Math.abs(tip[0] - base[0]) > 0.04, 'and curling round to a side');
+  // getting up: the chest rises before the pelvis
+  const up = plan.segs.find(s => s.kind === 'trans' && s.from === 'lie');
+  assert.ok(up);
+  const at = u => fk(rig, Q.pose(plan, up.t0 + u * (up.t1 - up.t0), {}).pose), a = at(0), b = at(0.35), ci = rig.index.get('chest'), pi = rig.index.get('root');
+  assert.ok((b.pos[ci][1] - a.pos[ci][1]) > 1.5 * (b.pos[pi][1] - a.pos[pi][1]), 'the front rises first');
+  for (let t = up.t0; t < up.t1 + 3; t += 0.05) for (const q of Q.pose(plan, t, {}).pose.d) assert.ok(q.every(Number.isFinite));
+});
+
+test('the face: a nose of its own with nostrils cut into it, gums under the teeth, the mouth\'s corners on their own bones', () => {
+  const B = body(), nose = B.pieces.find(p => p.name === 'nose'), names = B.pieces.map(p => p.name);
+  assert.ok(nose && nose.count > 1000);
+  assert.ok(nose.ao.filter(a => a < 0.5).length > 50, 'dark inside the nostrils');
+  assert.ok(names.includes('gumsUpper') && names.includes('gumsLower'));
+  const head = B.pieces.find(p => p.name === 'head'), lipL = B.skeleton.bones.findIndex(b => b.name === 'lipL');
+  let onLip = 0; for (let v = 0; v < head.count; v++) for (let k = 0; k < 4; k++) if (head.skinIndex[v * 4 + k] === lipL && head.skinWeight[v * 4 + k] > 0.5) onLip++;
+  assert.ok(onLip > 20, `the left corner's bone carries the corner (${onLip})`);
+});

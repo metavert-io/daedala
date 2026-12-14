@@ -220,18 +220,18 @@ function shapesFor(skel) {
     // the braincase, long and a little domed; the occiput running into the neck; the temporal muscles filling its sides
     ell('head', J(0, 0.747, 0.42), [0.044, 0.044, 0.062]), ell('head', J(0, 0.726, 0.39), [0.041, 0.043, 0.04]),
     // the forehead: between and over the eyes, falling to the stop
-    ell('head', J(0, 0.758, 0.465), [0.027, 0.024, 0.033]),
+    ell('head', J(0, 0.7565, 0.465), [0.031, 0.022, 0.034]),
     ...sides((s, sg) => [
-      ell('head', X(J(0.024, 0.752, 0.43), sg), [0.025, 0.031, 0.045]),
+      ell('head', X(J(0.0255, 0.751, 0.432), sg), [0.0265, 0.031, 0.045]),
       // the brow: the socket's upper rim, a ridge over each eye from the stop back and out
       along('head', X(J(0.0318, 0.759, 0.4848), sg), [0.0056, 0.016, 0.0068], X([0.62, 0.16, -0.77], sg)),
       // the cheekbone (the zygomatic arch): from under the eye's outer corner back toward the ear, the cheek's mass (the
       // masseter, on the jaw) under it
       // (the cheek one form from under the arch tapering forward into the corner of the mouth)
-      cone('head', X(J(0.0425, 0.7235, 0.474), sg), X(J(0.046, 0.7215, 0.43), sg), 0.0072, 0.0092),
+      cone('head', X(J(0.0452, 0.728, 0.471), sg), X(J(0.0495, 0.724, 0.43), sg), 0.0068, 0.0094),
       along('jaw', X(J(0.0342, 0.7005, 0.457), sg), [0.0122, 0.043, 0.0215], X([-0.2, -0.16, 1], sg)),
       // the socket's outer rim behind the eye (where the lids meet at its outer corner), and its lower rim
-      ell('head', X(J(0.0455, 0.7385, 0.4775), sg), [0.0055, 0.0095, 0.0075]), along('head', X(J(0.0405, 0.7262, 0.4875), sg), [0.0045, 0.0105, 0.0048], X([0.75, 0.25, -0.62], sg)),
+      ell('head', X(J(0.0448, 0.7385, 0.4772), sg), [0.0046, 0.0085, 0.0065]), along('head', X(J(0.0398, 0.7265, 0.4872), sg), [0.0036, 0.0095, 0.0038], X([0.75, 0.25, -0.62], sg)),
       // under the eye, where the face runs forward into the muzzle
       ell('head', X(J(0.0215, 0.7175, 0.504), sg), [0.011, 0.0175, 0.022]),
       // the base of the ear: the muscles that raise and turn it, a cushion the ear stands from

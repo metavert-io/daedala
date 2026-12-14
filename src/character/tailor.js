@@ -10,8 +10,9 @@
 //   lineAround(positions, { at, axis, samples, slab, keep }) -> points (closed): the surface's outline round an axis
 //     through `at`: a waistband's seam, a cuff, a yoke round the back
 //   lineThrough(positions, { points, side, samples, radius, keep }) -> points: through [x, y] points on the front (side
-//     'front': the surface's front-most points there) or the back, the curve between them sampled and put onto the
-//     surface likewise: a front pocket's scoop, a back yoke's V, a centre back seam
+//     'front': the surface's front-most points there) or the back, or [x, z] points on the top ('top': the highest), the
+//     curve between them sampled and put onto the surface likewise: a front pocket's scoop, a back yoke's V, a centre back
+//     seam, a shoulder seam
 //   smoothLine(points, passes) -> points          (a vertex-snapped line made smooth; ends kept)
 //   seamField(positions, normals, seams, { reach, keep, edge }) -> Float32Array(n * 4), per vertex
 //     [signed distance to the nearest seam (m; + on its stitched side), how far along that seam (m), the distance to the
@@ -80,6 +81,8 @@ export function lineAround(positions, { at, axis = [0, 1, 0], samples = 72, slab
 export function lineThrough(positions, { points, side = 'front', samples = 40, radius = 0.012, keep = null } = {}) {
   // (the curve through the given [x, y] points: a Catmull-Rom spline in x and y, each sample pushed onto the surface)
   const pts = points.map(p => [p[0], p[1]]), out = [], n = positions.length / 3, sg = side === 'back' ? -1 : 1;
+  // (the two coordinates given, and the one found: depth for the front and back, height for the top)
+  const [ia, ib, ic] = side === 'top' ? [0, 2, 1] : [0, 1, 2];
   const cr = (p0, p1, p2, p3, t) => [0, 1].map(k => 0.5 * (2 * p1[k] + (-p0[k] + p2[k]) * t + (2 * p0[k] - 5 * p1[k] + 4 * p2[k] - p3[k]) * t * t + (-p0[k] + 3 * p1[k] - 3 * p2[k] + p3[k]) * t * t * t));
   const segs = Math.max(1, pts.length - 1), per = Math.max(2, Math.round(samples / segs));
   for (let i = 0; i < segs; i++) for (let k = 0; k < per + (i === segs - 1 ? 1 : 0); k++) {
@@ -87,7 +90,7 @@ export function lineThrough(positions, { points, side = 'front', samples = 40, r
     let best = null, z = -Infinity, wsum = 0, acc = [0, 0, 0];
     for (let j = 0; j < n; j++) {
       if (keep && !keep(j)) continue;
-      const x = positions[j * 3], y = positions[j * 3 + 1], dz = positions[j * 3 + 2] * sg;
+      const x = positions[j * 3 + ia], y = positions[j * 3 + ib], dz = positions[j * 3 + ic] * sg;
       const d = Math.hypot(x - q[0], y - q[1]); if (d > radius) continue;
       if (dz > z) { z = dz; best = j; }
     }
@@ -95,11 +98,11 @@ export function lineThrough(positions, { points, side = 'front', samples = 40, r
     // (the front-most vertices near it, weighted toward the nearest in x, y: the surface's depth there)
     for (let j = 0; j < n; j++) {
       if (keep && !keep(j)) continue;
-      const x = positions[j * 3], y = positions[j * 3 + 1], dz = positions[j * 3 + 2] * sg;
+      const x = positions[j * 3 + ia], y = positions[j * 3 + ib], dz = positions[j * 3 + ic] * sg;
       const d = Math.hypot(x - q[0], y - q[1]); if (d > radius || dz < z - 0.03) continue;
       const w = Math.exp(-((d / (radius * 0.4)) ** 2)) * Math.exp((dz - z) / 0.004); wsum += w; acc[2] += dz * w;
     }
-    out.push([q[0], q[1], (wsum > 0 ? acc[2] / wsum : z) * sg]);
+    const o = []; o[ia] = q[0]; o[ib] = q[1]; o[ic] = (wsum > 0 ? acc[2] / wsum : z) * sg; out.push(o);
   }
   return out;
 }

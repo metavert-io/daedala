@@ -147,6 +147,23 @@ may change the stable interface described in the README, and a patch version (0.
   reading past it; it takes a Uint8Array as well as a Buffer. `resizeImage` makes nothing larger than `PNG_LIMITS` and
   refuses image data shorter than its size. `parseProxy` checks the vertices a proxy deletes against `MAKEHUMAN_LIMITS`
   before it makes the mask, so a malformed file cannot make it loop or allocate without bound.
+- MakeHuman meshes, skeletons and baked clips are checked before they are allocated or walked: `parseObj` refuses face
+  indices outside the vertices and texture coordinates before them (negative ones too) and more vertices, corners or
+  groups than `MAKEHUMAN_LIMITS`, and finds groups by name in a map; `renderMesh` and `vertexNormals` check the indices
+  they are given and never spread a mesh's indices onto the stack; `fitSkeleton` walks up each bone's ancestors instead of
+  recursing, refuses a bone that is its own ancestor, a missing parent, a joint or plane that is not the skeleton's own,
+  a joint at a vertex the mesh does not have and more than `MAKEHUMAN_LIMITS.bones` bones; `createRig` needs every bone's
+  parent before it. `unpackClip` checks the header against `CLIP_LIMITS` and every bone's keys against the arrays.
+- The campfire: `start` is from 0 to `CAMPFIRE_LIMITS.time` and the op runs a whole number of steps; the solver refuses a
+  start, time step or `advance`/`runCampfire`/`roastHotdog` span it could not step through, and a step that would not
+  move the time on. The fuel is at most 256 pieces (also with `lay()`), each at most 5 m long and 1 m across, of a type
+  that is `WOOD_TYPES`' own; a tinder bundle is at most 16 segments.
+- `desertplant`'s height, arms, ribs and holes have maximums (`DESERT_LIMITS`, also checked by `buildPlant`).
+  `desertscatter`'s density, each of densities (own species only) and the spacing factors have maximums
+  (`DESERT_SCATTER_LIMITS`), its area must be four numbers in order and is clipped to the field, and the darts thrown in
+  all are capped; a dart looks through the plants themselves when there are fewer of them than grid cells in reach.
+- The twig op's cell is at most 2 m a side; the desert sprays are built in a cell of at most 40 cm and `rich` within
+  +-8, so their branching does not grow with the cell.
 
 ## [0.1.1] - 2026-12-13
 

@@ -836,10 +836,19 @@ export const PRESETS = {
   creosote: { build: creosote, height: [0.9, 2.4], seed: 97 },
   brittlebush: { build: brittlebush, height: [0.4, 1], seed: 101 },
 };
+// What a plant may be asked for, so its mesh stays bounded (a saguaro's spines grow with its height and its ribs, its
+// arms with each other): height in metres, and a saguaro's arms, ribs and woodpecker cavities.
+export const DESERT_LIMITS = Object.freeze({ height: 25, arms: 24, ribs: 48, holes: 16 });
 /** One plant: preset, its size, seed and level of detail; extra settings go to the builder. Returns { mesh, info }. */
 export function buildPlant(preset, { height, seed = 0, lod = 0, ...opts } = {}) {
-  const P = PRESETS[preset];
+  const P = typeof preset === 'string' && Object.hasOwn(PRESETS, preset) ? PRESETS[preset] : null;
   if (!P) throw new Error(`unknown desert plant '${preset}'`);
+  const L = DESERT_LIMITS;
+  if (height !== undefined && !(Number.isFinite(height) && height > 0 && height <= L.height)) throw new Error(`desert plant: height must be more than 0 and at most DESERT_LIMITS.height (${L.height} m), got ${height}`);
+  for (const [k, lo] of [['arms', 0], ['ribs', 1], ['holes', 0]]) {
+    const v = opts[k];
+    if (v != null && !(Number.isInteger(v) && v >= lo && v <= L[k])) throw new Error(`desert plant: ${k} must be a whole number from ${lo} to DESERT_LIMITS.${k} (${L[k]}), got ${v}`);
+  }
   const rnd = new Rnd(P.seed, seed, lod === 2 ? 0 : 0);
   const H = height ?? lerp(P.height[0], P.height[1], new Rnd(P.seed, seed, 7).random());
   const m = new PlantMesh(), info = P.build(m, rnd, { height: H, lod, ...opts });

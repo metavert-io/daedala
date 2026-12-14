@@ -3,19 +3,21 @@
 // the live wood at one time as points (one per segment) with its state; detail.campfire has the fire's numbers.
 import { Geometry } from '../geo/geometry.js';
 import { fail } from '../errors.js';
-import { createCampfire, heskestad, WOOD_TYPES } from '../solvers/campfire.js';
+import { createCampfire, heskestad, WOOD_TYPES, CAMPFIRE_LIMITS } from '../solvers/campfire.js';
 
 const round = x => (Number.isFinite(x) ? +(+x).toPrecision(5) : x);
 
 function checkFuel(v, key, op, node) {
   const bad = msg => fail('setting_value', msg, { node, op: op.name });
   if (!Array.isArray(v)) bad(`${key} must be an array of pieces`);
+  if (v.length > CAMPFIRE_LIMITS.pieces) bad(`${key} has ${v.length} pieces, more than CAMPFIRE_LIMITS.pieces (${CAMPFIRE_LIMITS.pieces})`);
   v.forEach((f, i) => {
     const where = `${key}[${i}]${f && f.id ? ` (${f.id})` : ''}`;
     if (!f || typeof f !== 'object') bad(`${where} is not a piece`);
-    if (!WOOD_TYPES[f.type]) bad(`${where}: type '${f.type}' is not one of ${Object.keys(WOOD_TYPES).join(', ')}`);
+    if (typeof f.type !== 'string' || !Object.hasOwn(WOOD_TYPES, f.type)) bad(`${where}: type '${f.type}' is not one of ${Object.keys(WOOD_TYPES).join(', ')}`);
     for (const k of ['length', 'diameter', 'tPlace']) if (!Number.isFinite(f[k])) bad(`${where}: ${k} must be a number`);
     if (!(f.length > 0 && f.diameter > 0)) bad(`${where}: length and diameter must be positive (m)`);
+    if (f.length > CAMPFIRE_LIMITS.length || f.diameter > CAMPFIRE_LIMITS.diameter) bad(`${where}: length at most ${CAMPFIRE_LIMITS.length} m and diameter at most ${CAMPFIRE_LIMITS.diameter} m (CAMPFIRE_LIMITS)`);
     const p = f.pose?.pos, q = f.pose?.quat;
     if (!Array.isArray(p) || p.length !== 3 || !p.every(Number.isFinite) || !Array.isArray(q) || q.length !== 4 || !q.every(Number.isFinite)) bad(`${where}: pose needs pos [x, y, z] and quat [x, y, z, w]`);
   });
@@ -27,7 +29,7 @@ const campfire = {
   summary: 'A campfire built piece by piece: tinder, kindling, sticks, splits and logs laid by hand over time, lit by a match, burning through the fuel, air and heat cycle. Each piece is cut into segments that heat by radiation (view factors between pieces, the flames, the ember bed) and convection, dry, char inward at the rate burning wood does, give off gas that flames when there is enough of it and a pilot, glow where their char meets air, break where they have burned through and settle; the draft through the structure limits what burns inside; the bed of coals and ash builds up beneath. Outputs the live wood at a time as points; detail.campfire has the heat release, flame height (Heskestad), the plume, smoke, sparks, light and the bookkeeping.',
   inputs: { min: 0, max: 0 },
   settings: {
-    fuel: { type: 'array', default: [], doc: "The pieces in the order they are laid: { id, type: tinder | kindling | stick | split | log, length (m), diameter (m; a split's log), tPlace (s), pose: { pos: [x, y, z] (its middle), quat: [x, y, z, w] (its long axis is local +Y; a split's bark faces local +Z) }, moisture? }.",
+    fuel: { type: 'array', default: [], doc: "The pieces in the order they are laid: { id, type: tinder | kindling | stick | split | log, length (m), diameter (m; a split's log), tPlace (s), pose: { pos: [x, y, z] (its middle), quat: [x, y, z, w] (its long axis is local +Y; a split's bark faces local +Z) }, moisture? }. At most 256 pieces, each at most 5 m long and 1 m across (CAMPFIRE_LIMITS).",
       check: checkFuel },
     ignition: { type: 'object', default: {}, doc: 'The match: { t (s), point: [x, y, z] }, held to the piece nearest the point for burn (9) seconds; empty: no match.' },
     blow: { type: 'array', default: [], doc: 'Someone blowing on the fire: [[t0, t1, [x, y, z], speed m/s (2)], ...].' },
@@ -36,7 +38,7 @@ const campfire = {
     burner: { type: 'object', default: {}, doc: 'A gas burner for checks: { hrr (kW), diameter (m), at: [x, y, z], until (s) }.' },
     exposure: { type: 'object', default: {}, doc: 'A fixed heat flux on every piece, as in a cone calorimeter, for checks: { flux (kW/m^2), flames: false }.' },
     seconds: { type: 'number', default: 1500, min: 0.1, max: 36000, doc: 'How long to run (s), from start.' },
-    start: { type: 'number', default: 0, doc: 'The time the run starts (s).' },
+    start: { type: 'number', default: 0, min: 0, max: CAMPFIRE_LIMITS.time, doc: 'The time the run starts (s).' },
     at: { type: 'number', default: -1, doc: 'The time whose wood is output (s); -1: the end.' },
     dt: { type: 'number', default: 0.1, min: 0.01, max: 0.5, doc: 'Time step (s).' },
     every: { type: 'number', default: 10, min: 0.5, doc: "How often detail.campfire.series records the fire (s)." },
@@ -89,7 +91,9 @@ const campfire = {
       return { P, A, series: fire.series(), plume: fire.plumeFlameHeight() };
     };
     let next = s.start;
-    while (fire.t < end - 1e-9) {
+    // (a whole number of steps: the loop ends whatever the times add up to)
+    const steps = Math.max(0, Math.ceil(s.seconds / s.dt - 1e-9));
+    for (let k = 0; k < steps; k++) {
       if (fire.t >= next - 1e-9) { record(); next += s.every; }
       if (!snap && fire.t >= at - 1e-9) snap = snapshot();
       for (const e of fire.step()) {

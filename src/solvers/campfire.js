@@ -62,6 +62,24 @@ export const WOOD_TYPES = Object.freeze({
   log: Object.freeze({ shape: 'round', density: 800, moisture: 0.12, resin: 0.15, ash: 0.012 }),
 });
 
+// What one fire may hold, so its work stays bounded: pieces in all (laid at the start and with lay()), each piece's
+// length and diameter (m), a tinder bundle's segments, the time it starts at (s, either side of 0) and its time step (s).
+// Every step costs about the square of the segments (a piece is at most 8, a bundle at most `bundleSegments`).
+// runCampfire records at most `recorded` values a field (frames x segments).
+export const CAMPFIRE_LIMITS = Object.freeze({ pieces: 256, length: 5, diameter: 1, bundleSegments: 16, time: 1e6, dt: [1e-3, 1], recorded: 1 << 24 });
+
+/** Throws unless f is a piece a fire can lay: a known type, a length and diameter within CAMPFIRE_LIMITS, a pose. */
+export function checkPiece(f, where = 'fuel') {
+  const L = CAMPFIRE_LIMITS, bad = msg => { throw new Error(`campfire: ${where}: ${msg}`); };
+  if (!f || typeof f !== 'object') bad('not a piece');
+  if (typeof f.type !== 'string' || !Object.hasOwn(WOOD_TYPES, f.type)) bad(`type '${f.type}' is not one of ${Object.keys(WOOD_TYPES).join(', ')}`);
+  if (!(Number.isFinite(f.length) && f.length > 0 && f.length <= L.length)) bad(`length must be more than 0 and at most CAMPFIRE_LIMITS.length (${L.length} m), got ${f.length}`);
+  if (!(Number.isFinite(f.diameter) && f.diameter > 0 && f.diameter <= L.diameter)) bad(`diameter must be more than 0 and at most CAMPFIRE_LIMITS.diameter (${L.diameter} m), got ${f.diameter}`);
+  if (f.tPlace !== undefined && !Number.isFinite(f.tPlace)) bad('tPlace must be a number');
+  const p = f.pose?.pos, q = f.pose?.quat;
+  if (!Array.isArray(p) || p.length !== 3 || !p.every(Number.isFinite) || !Array.isArray(q) || q.length !== 4 || !q.every(Number.isFinite)) bad('pose needs pos [x, y, z] and quat [x, y, z, w]');
+}
+
 export const CAMPFIRE = Object.freeze({
   ambient: 300, emissivity: 0.9, cWood: 1500, cChar: 1100, kWood: 0.16, charYield: 0.25,
   Tp: 573, Lp: 3e5, Lv: 2.26e6, cWater: 4186,
@@ -166,6 +184,12 @@ export function createCampfire(o = {}) {
   const ringC = o.ring?.centre ?? [0, 0, 0], ringR = o.ring?.innerRadius ?? 0.45;
   const windFn = typeof o.wind === 'function' ? o.wind : (() => o.wind ?? [0, 0]);
   const rand = rng(o.seed ?? 0);
+  const LIM = CAMPFIRE_LIMITS, t0 = o.t0 ?? 0;
+  if (!(Number.isFinite(t0) && Math.abs(t0) <= LIM.time)) throw new Error(`campfire: t0 must be a time within CAMPFIRE_LIMITS.time (${LIM.time} s) of 0, got ${t0}`);
+  if (!(Number.isFinite(dt) && dt >= LIM.dt[0] && dt <= LIM.dt[1])) throw new Error(`campfire: dt must be from ${LIM.dt[0]} to ${LIM.dt[1]} s, got ${dt}`);
+  if (!Array.isArray(o.fuel ?? [])) throw new Error('campfire: fuel must be a list of pieces');
+  if ((o.fuel ?? []).length > LIM.pieces) throw new Error(`campfire: more than CAMPFIRE_LIMITS.pieces (${LIM.pieces}) pieces of fuel`);
+  (o.fuel ?? []).forEach((f, i) => { checkPiece(f, `fuel[${i}]`); if (!Number.isFinite(f.tPlace)) throw new Error(`campfire: fuel[${i}]: tPlace must be a number`); });
   const fuel = (o.fuel ?? []).map((f, i) => ({ ...f, index: i })).sort((a, b) => a.tPlace - b.tPlace || a.index - b.index);
   const exposure = o.exposure ?? null, flamesOn = !exposure || exposure.flames !== false;
   const Tsky = 0.0552 * Math.pow(Ta, 1.5);   // a clear night sky's radiating temperature (Swinbank 1963)
@@ -180,7 +204,7 @@ export function createCampfire(o = {}) {
   const grow = () => { cap *= 2; for (const k of fields) { const a = new Float64Array(cap); a.set(F[k]); F[k] = a; } };
   // kinds: 0 two-node wood, 1 thin twig, 2 tinder bundle
   const pieces = [];
-  let t = o.t0 ?? 0, events = [], allEvents = [], nextFuel = 0, geomDirty = true;
+  let t = t0, events = [], allEvents = [], nextFuel = 0, geomDirty = true;
   let view = [];   // per segment: [[j, F], ...]
   const bed = { mC: 0, mV: 0, mdotV: 0, Qflame: 0, mAsh: 0, T: Ta, x: ringC[0], z: ringC[2], R: 0.1, h: 0, y: groundAt(ringC[0], ringC[2]), mdotOx: 0, Q: 0, Qgas: 0, open: 1, fromPieces: 0 };
   if (o.bed) { bed.mC = o.bed.mass ?? 0; bed.T = o.bed.T ?? 1100; bed.mAsh = o.bed.ash ?? 0; }   // (a bed of coals to start on)
@@ -196,10 +220,10 @@ export function createCampfire(o = {}) {
 
   // ---- laying a piece: cut it into segments along its axis (local +Y), in the world by its pose
   function addPiece(f) {
-    const W = WOOD_TYPES[f.type];
+    const W = Object.hasOwn(WOOD_TYPES, f.type) ? WOOD_TYPES[f.type] : null;
     if (!W) throw new Error(`fuel ${f.id}: unknown type '${f.type}' (tinder, kindling, stick, split, log)`);
     const L = f.length, d = f.diameter, shape = W.shape;
-    const n = shape === 'bundle' ? Math.max(2, Math.round(L / 0.04)) : clamp(Math.round(L / P.segment), 1, 8);
+    const n = shape === 'bundle' ? clamp(Math.round(L / 0.04), 2, LIM.bundleSegments) : clamp(Math.round(L / P.segment), 1, 8);
     const pi = pieces.length;
     const piece = { index: pi, id: f.id, type: f.type, shape, length: L, diameter: d, density: f.density ?? W.density, born: t, died: Infinity, parent: -1,
       segs: [], pos: [...f.pose.pos], quat: norm4(f.pose.quat), poses: [{ t, pos: [...f.pose.pos], quat: norm4(f.pose.quat), fall: 0 }], supports: [], y0: -L / 2, y1: L / 2,
@@ -626,7 +650,11 @@ export function createCampfire(o = {}) {
     }
     // the structure: breaks, falls, crumbling into the bed (every half second)
     if (Math.floor((t + h) * 2) !== Math.floor(t * 2)) structure();
-    t += h;
+    // (t is kept within CAMPFIRE_LIMITS.time and h at least dt's least, so a step always moves it on: an endless run
+    // of steps that never reach a time is refused rather than looped)
+    const t1 = t + h;
+    if (!(t1 > t)) throw new Error(`campfire: the time no longer advances at t = ${t} s with steps of ${h} s`);
+    t = t1;
     return events;
   }
 
@@ -1040,10 +1068,17 @@ export function createCampfire(o = {}) {
       for (let it = 0; it < 30; it++) { const m = (lo + hi) / 2; if (gasAt(x0 + lx * m, y0 + ly * m, z0 + lz * m).dT >= 500) lo = m; else hi = m; }
       return lo;
     },
-    advance(until) { while (t < until - 1e-9) step(); return events; },
+    advance(until) {
+      if (!(Number.isFinite(until) && until - t0 <= LIM.time)) throw new Error(`campfire: advance to ${until} s: at most CAMPFIRE_LIMITS.time (${LIM.time} s) after the start`);
+      while (t < until - 1e-9) step();
+      return events;
+    },
     // lay more pieces as the fire burns (a camper tending it): each at its tPlace, or now if that has passed
     lay(more) {
-      for (const f of [].concat(more)) fuel.push({ ...f, tPlace: Math.max(f.tPlace ?? t, t), index: fuel.length });
+      const list = [].concat(more);
+      if (fuel.length + list.length > LIM.pieces) throw new Error(`campfire: more than CAMPFIRE_LIMITS.pieces (${LIM.pieces}) pieces of fuel`);
+      list.forEach((f, i) => checkPiece(f, `lay[${i}]`));
+      for (const f of list) fuel.push({ ...f, tPlace: Math.max(f.tPlace ?? t, t), index: fuel.length });
       const tail = fuel.splice(nextFuel).sort((a, b) => a.tPlace - b.tPlace || a.index - b.index);
       fuel.push(...tail);
     },
@@ -1057,7 +1092,11 @@ export function createCampfire(o = {}) {
 //   Q (kW), ash (0..1), wet (share of water left) } as Float32Array frames x S, series (per frame), events, totals, lights }
 export function runCampfire(o, { until = 1500, every = 0.5, onFrame } = {}) {
   const fire = createCampfire(o);
-  const t0 = fire.t, frames = Math.floor((until - t0) / every + 1e-9) + 1;
+  if (!(Number.isFinite(every) && every > 0)) throw new Error(`runCampfire: every must be a positive number of seconds, got ${every}`);
+  if (!(Number.isFinite(until) && until - fire.t <= CAMPFIRE_LIMITS.time)) throw new Error(`runCampfire: until must be at most CAMPFIRE_LIMITS.time (${CAMPFIRE_LIMITS.time} s) after the start, got ${until}`);
+  const t0 = fire.t, frames = Math.max(1, Math.floor((until - t0) / every + 1e-9) + 1);
+  // (what the frames hold: at most CAMPFIRE_LIMITS.recorded values per field)
+  if (frames > CAMPFIRE_LIMITS.recorded / 64) throw new Error(`runCampfire: ${frames} frames is more than CAMPFIRE_LIMITS allows (every ${every} s from ${t0} to ${until} s)`);
   const rec = { every, t0, frames, series: [], lights: [], fields: {} };
   const keys = ['Ts', 'Tc', 'char', 'mass', 'r', 'flame', 'Q', 'ash', 'wet', 'open'];
   let cap = 0, cols = 0;
@@ -1065,6 +1104,7 @@ export function runCampfire(o, { until = 1500, every = 0.5, onFrame } = {}) {
   const ensure = S => {
     if (S <= cols) return;
     const nc = Math.max(S, cols * 2, 64);
+    if (frames * nc > CAMPFIRE_LIMITS.recorded) throw new Error(`runCampfire: ${frames} frames of ${nc} segments is more than CAMPFIRE_LIMITS.recorded (${CAMPFIRE_LIMITS.recorded}) values a field`);
     for (const k of keys) { const a = new Float32Array(frames * nc); if (store[k]) for (let f = 0; f < frames; f++) a.set(store[k].subarray(f * cols, f * cols + cols), f * nc); store[k] = a; }
     cols = nc;
   };
@@ -1121,6 +1161,8 @@ export function roastHotdog(o) {
     return [a[1] + (b[1] - a[1]) * f, a[2] + (b[2] - a[2]) * f, a[3] + (b[3] - a[3]) * f];
   };
   const t0 = path[0][0], t1 = path[path.length - 1][0];
+  if (!(Number.isFinite(dt) && dt >= CAMPFIRE_LIMITS.dt[0] && dt <= CAMPFIRE_LIMITS.dt[1])) throw new Error(`roastHotdog: dt must be from ${CAMPFIRE_LIMITS.dt[0]} to ${CAMPFIRE_LIMITS.dt[1]} s, got ${dt}`);
+  if (!(Number.isFinite(t0) && Number.isFinite(t1) && Math.abs(t0) <= CAMPFIRE_LIMITS.time && t1 - t0 <= CAMPFIRE_LIMITS.time)) throw new Error(`roastHotdog: the path's times must be within CAMPFIRE_LIMITS.time (${CAMPFIRE_LIMITS.time} s)`);
   let next = t0;
   for (let t = t0; t <= t1 + 1e-9; t += dt) {
     const q = o.heat(t, at(t));

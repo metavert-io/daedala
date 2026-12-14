@@ -1,9 +1,10 @@
 // desertplant and desertscatter: the plants of an upland desert of the American Southwest, modelled by species
 // (src/geo/desert.js), and placed the way they grow there (src/solvers/desertscatter.js).
 import { Geometry } from '../geo/geometry.js';
+import { fail } from '../errors.js';
 import { pickField, sampler } from './code.js';
-import { buildPlant, PRESETS, SPECIES, PART, MAT, SPRAYS } from '../geo/desert.js';
-import { desertScatter, nearestNeighbour, DESERT_SPECIES } from '../solvers/desertscatter.js';
+import { buildPlant, PRESETS, SPECIES, PART, MAT, SPRAYS, DESERT_LIMITS } from '../geo/desert.js';
+import { desertScatter, nearestNeighbour, DESERT_SPECIES, DESERT_SCATTER_LIMITS } from '../solvers/desertscatter.js';
 
 const desertplant = {
   name: 'desertplant', version: 1, category: 'grow',
@@ -11,12 +12,12 @@ const desertplant = {
   inputs: { min: 0, max: 0 },
   settings: {
     preset: { type: 'enum', values: Object.keys(PRESETS), required: true, doc: 'The species: saguaro, teddybear, chainfruit, pricklypear, ocotillo, barrel, paloverde, mesquite, creosote, brittlebush.' },
-    height: { type: 'number', default: 0, min: 0, doc: "Height in metres (0: drawn from the species' range by the seed: saguaro 3-12, teddybear 0.8-1.6, chainfruit 1.8-3.5, pricklypear 0.5-1.3, ocotillo 2.5-6, barrel 0.4-1.2, paloverde 3.5-7, mesquite 4-8, creosote 0.9-2.4, brittlebush 0.4-1)." },
+    height: { type: 'number', default: 0, min: 0, max: DESERT_LIMITS.height, doc: "Height in metres (0: drawn from the species' range by the seed: saguaro 3-12, teddybear 0.8-1.6, chainfruit 1.8-3.5, pricklypear 0.5-1.3, ocotillo 2.5-6, barrel 0.4-1.2, paloverde 3.5-7, mesquite 4-8, creosote 0.9-2.4, brittlebush 0.4-1)." },
     seed: { type: 'int', default: 0, doc: 'Which plant: every seed a different one. The same seed gives the same plant at every level of detail.' },
     lod: { type: 'int', default: 0, min: 0, max: 2, doc: '0 close up (spines as needles, fine rings), 1 the middle distance (no needles: a fuzz shell where spines make the look), 2 far (few sides, only what makes the silhouette).' },
-    arms: { type: 'int', default: -1, min: -1, doc: 'saguaro: how many arms (-1: by its height, as its age gives them: none under 4 m).' },
-    ribs: { type: 'int', default: 0, min: 0, doc: 'saguaro: how many ribs (0: 12 to 24 by its size).' },
-    holes: { type: 'int', default: -1, min: -1, doc: 'saguaro: woodpecker cavities (-1: by chance on old plants).' },
+    arms: { type: 'int', default: -1, min: -1, max: DESERT_LIMITS.arms, doc: 'saguaro: how many arms (-1: by its height, as its age gives them: none under 4 m).' },
+    ribs: { type: 'int', default: 0, min: 0, max: DESERT_LIMITS.ribs, doc: 'saguaro: how many ribs (0: 12 to 24 by its size).' },
+    holes: { type: 'int', default: -1, min: -1, max: DESERT_LIMITS.holes, doc: 'saguaro: woodpecker cavities (-1: by chance on old plants).' },
     leafy: { type: 'number', default: 1, min: 0, max: 1, doc: 'ocotillo: the share of its canes in leaf (1 after rain, 0 bare in drought; between, some canes leafing from part way up).' },
     flowers: { type: 'bool', default: true, doc: 'barrel: a few late-summer flowers among the fruit.' },
   },
@@ -53,6 +54,14 @@ export function plantGeometry(mesh, info) {
   return g;
 }
 
+function checkDensities(v, key, op, node) {
+  for (const [k, x] of Object.entries(v)) {
+    if (!Object.hasOwn(DESERT_SPECIES, k)) fail('setting_value', `${op.name} setting '${key}': unknown species '${k}' (${Object.keys(DESERT_SPECIES).join(', ')}).`, { node, op: op.name });
+    if (!(typeof x === 'number' && Number.isFinite(x) && x >= 0 && x <= DESERT_SCATTER_LIMITS.multiplier)) fail('setting_range', `${op.name} setting '${key}': ${k} must be a number from 0 to ${DESERT_SCATTER_LIMITS.multiplier}, got ${JSON.stringify(x)}.`, { node, op: op.name });
+  }
+  return { ...v };
+}
+
 const desertscatter = {
   name: 'desertscatter', version: 1, category: 'place',
   summary: "Place desert plants the way they grow: dart throwing with variable radii (a Poisson disk), species by species from the biggest down, each kept by its habitat (water, rock, the wash's bed, slope) and only where no plant already stands within competition x the sum of their root radii, so plants on the dry flats come out evenly spaced (creosote bush's near-regular pattern) and thick where water gathers. Young saguaros grow under nurse trees (palo verde, mesquite); teddy-bear cholla grows in dense patches on rocky slopes. Points carry species, size, scale, yaw, nurse and colony.",
@@ -64,14 +73,14 @@ const desertscatter = {
     wash: { type: 'string', default: 'wash', doc: "Layer of a wash's sandy bed 0..1: no plants there." },
     exclude: { type: 'string', default: 'exclude', doc: 'Layer 0..1: no plants where it is over 0.5 (a campsite, paths).' },
     species: { type: 'strings', default: Object.keys(DESERT_SPECIES), doc: 'Which species, from mesquite, paloverde, saguaro, ocotillo, chainfruit, creosote, pricklypear, barrel, brittlebush, teddybear.' },
-    density: { type: 'number', default: 1, min: 0, doc: 'A multiplier on every species\' density (each species has its number: plants per square metre where its habitat is perfect, times the area, times its mean habitat there).' },
-    densities: { type: 'object', default: {}, doc: "Multipliers per species, e.g. { creosote: 0.5, chainfruit: 0.2 }." },
-    competition: { type: 'number', default: 0.85, min: 0, doc: 'Plants of one species stand at least this x the sum of their root radii apart (1: roots just touching).' },
-    between: { type: 'number', default: 0.5, min: 0, doc: 'The same between plants of different species.' },
+    density: { type: 'number', default: 1, min: 0, max: DESERT_SCATTER_LIMITS.multiplier, doc: 'A multiplier on every species\' density (each species has its number: plants per square metre where its habitat is perfect, times the area, times its mean habitat there).' },
+    densities: { type: 'object', default: {}, doc: "Multipliers per species, e.g. { creosote: 0.5, chainfruit: 0.2 } (each 0 to 10).", check: checkDensities },
+    competition: { type: 'number', default: 0.85, min: 0, max: DESERT_SCATTER_LIMITS.spacing, doc: 'Plants of one species stand at least this x the sum of their root radii apart (1: roots just touching).' },
+    between: { type: 'number', default: 0.5, min: 0, max: DESERT_SCATTER_LIMITS.spacing, doc: 'The same between plants of different species.' },
     nurse: { type: 'number', default: 0.55, min: 0, max: 1, doc: 'The chance that a nurse tree (palo verde, mesquite) shelters a young saguaro.' },
     variants: { type: 'object', default: {}, doc: "How many variants each species has (e.g. { saguaro: 6 }): writes variant = the size's share of them (variant 0 the smallest)." },
     seed: { type: 'int', default: 1 },
-    area: { type: 'array', default: [], doc: 'Only within [x0, z0, x1, z1] (default: the whole field).' },
+    area: { type: 'array', default: [], doc: 'Only within [x0, z0, x1, z1] (default: the whole field; clipped to it).' },
   },
   reads: ['field: height and the habitat layers'],
   writes: ['points: P (on the ground), species (index into detail.desertscatter.species), size (0..1, relative age), variant, scale, yaw (radians), nurse (the nurse plant\'s point, or -1), colony (-1 or the patch)', 'detail.desertscatter: species, counts, density, clarkEvans per species (Clark and Evans\' R: 1 random, above 1 regular)'],
@@ -85,14 +94,21 @@ const desertscatter = {
     const norm = d => { if (!d) return null; let mx = 0; for (let i = 0; i < d.length; i += 97) mx = Math.max(mx, d[i]); return mx > 1.5 ? 1 / 255 : 1; };
     const kW = norm(Wt), kR = norm(Rk), kB = norm(Ws), kE = norm(Ex);
     const [ox, , oz] = f.origin, X0 = ox + dx * 0.5, Z0 = oz + dx * 0.5, X1 = ox + (nx - 0.5) * dx, Z1 = oz + (nz - 0.5) * dx;
-    const area = s.area.length === 4 ? s.area : [X0, Z0, X1, Z1];
+    let area = [X0, Z0, X1, Z1];
+    if (s.area.length) {
+      const a = s.area;
+      if (a.length !== 4 || !a.every(x => typeof x === 'number' && Number.isFinite(x)) || !(a[2] > a[0] && a[3] > a[1])) ctx.fail('setting_value', `desertscatter: area must be [x0, z0, x1, z1] with x1 > x0 and z1 > z0, got ${JSON.stringify(a).slice(0, 80)}.`);
+      // (clipped to the field: nothing grows off it)
+      area = [Math.max(a[0], X0), Math.max(a[1], Z0), Math.min(a[2], X1), Math.min(a[3], Z1)];
+      if (!(area[2] > area[0] && area[3] > area[1])) ctx.fail('setting_value', `desertscatter: area ${JSON.stringify(a)} is off the field (${[X0, Z0, X1, Z1].map(x => +x.toFixed(3)).join(', ')}).`);
+    }
     const env = (x, z) => {
       const S = at(Math.min(X1, Math.max(X0, x)), Math.min(Z1, Math.max(Z0, z)));
       let slope = 0;
       if (H) { const e = dx, hx = (at(Math.min(X1, x + e), z)(H) - at(Math.max(X0, x - e), z)(H)) / (2 * e), hz = (at(x, Math.min(Z1, z + e))(H) - at(x, Math.max(Z0, z - e))(H)) / (2 * e); slope = Math.min(1, Math.hypot(hx, hz) / 0.6); }
       return { water: Wt ? S(Wt) * kW : 0, rock: Rk ? S(Rk) * kR : 0, wash: Ws ? S(Ws) * kB : 0, exclude: Ex ? S(Ex) * kE : 0, height: H ? S(H) : 0, slope };
     };
-    const sp = Object.fromEntries(s.species.map(n => { if (!DESERT_SPECIES[n]) ctx.fail('setting_value', `desertscatter: unknown species '${n}'.`, { hint: `Species: ${Object.keys(DESERT_SPECIES).join(', ')}.` }); return [n, DESERT_SPECIES[n]]; }));
+    const sp = Object.fromEntries(s.species.map(n => { if (!Object.hasOwn(DESERT_SPECIES, n)) ctx.fail('setting_value', `desertscatter: unknown species '${n}'.`, { hint: `Species: ${Object.keys(DESERT_SPECIES).join(', ')}.` }); return [n, DESERT_SPECIES[n]]; }));
     const r = desertScatter({ area, at: env, species: sp, seed: s.seed, density: s.density, densities: s.densities, competition: s.competition, between: s.between, nurse: s.nurse });
     const n = r.plants.length, P = new Float32Array(n * 3), A = k => new Float32Array(n);
     const spc = A(), size = A(), variant = A(), scale = A(), yaw = A(), nurse = A(), colony = A();

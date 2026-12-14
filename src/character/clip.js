@@ -8,7 +8,12 @@
 //   playback and what was pushed, over every bone and frame)
 // packClip(clip) -> { header, arrays: [[name, typedArray]] }   unpackClip(header, get(name)) -> clip
 // createSampler(clip) -> { sample(t, outQuats (Float32Array 4 x bones), outRoot (3)) }
+//
+// A baked clip is a file from elsewhere: unpackClip checks its header against CLIP_LIMITS and its arrays against each
+// other (every bone's keys inside the key arrays, in order, at least one each) before anything is allocated for it.
 import { qangle } from './math.js';
+
+export const CLIP_LIMITS = Object.freeze({ bones: 4096, frames: 1 << 24 });
 
 // (the playback's own interpolation, nlerp: the keys are chosen against exactly what the sampler will do)
 function qnlerp(a, b, t) {
@@ -71,9 +76,23 @@ export function packClip(clip) {
   return { header: { fps: clip.fps, frames: clip.frames, bones: clip.bones, t0: clip.t0, keys: total, error: clip.error }, arrays: [['keyStart', start], ['keyFrames', frames], ['keyQuats', quats], ['rootFrames', clip.root.frames], ['rootPos', clip.root.pos]] };
 }
 export function unpackClip(h, get) {
-  const start = get('keyStart'), frames = get('keyFrames'), quats = get('keyQuats');
-  const keys = []; for (let b = 0; b < h.bones; b++) keys.push({ frames: frames.subarray(start[b], start[b + 1]), quats: quats.subarray(start[b] * 4, start[b + 1] * 4) });
-  return { fps: h.fps, frames: h.frames, bones: h.bones, t0: h.t0, keys, root: { frames: get('rootFrames'), pos: get('rootPos') } };
+  const bad = msg => { throw new Error(`unpackClip: ${msg}`); };
+  if (!h || typeof h !== 'object') bad('no header');
+  const B = h.bones;
+  if (!Number.isInteger(B) || B < 0 || B > CLIP_LIMITS.bones) bad(`bones must be a whole number up to CLIP_LIMITS.bones (${CLIP_LIMITS.bones}), got ${B}`);
+  if (!Number.isInteger(h.frames) || h.frames < 1 || h.frames > CLIP_LIMITS.frames) bad(`frames must be a whole number from 1 to CLIP_LIMITS.frames (${CLIP_LIMITS.frames}), got ${h.frames}`);
+  if (!(Number.isFinite(h.fps) && h.fps > 0) || !Number.isFinite(h.t0)) bad('fps must be a positive number and t0 a number');
+  const arr = name => { const a = get(name); if (!ArrayBuffer.isView(a) || a instanceof DataView) bad(`${name} is not a typed array`); return a; };
+  const start = arr('keyStart'), frames = arr('keyFrames'), quats = arr('keyQuats'), rootFrames = arr('rootFrames'), rootPos = arr('rootPos');
+  if (start.length < B + 1) bad(`keyStart has ${start.length} entries for ${B} bones`);
+  if (quats.length < frames.length * 4) bad(`keyQuats has ${quats.length} values for ${frames.length} keys`);
+  // each bone at least one key, its keys inside the arrays and in order
+  const inOrder = (fr, a, b) => { for (let i = a + 1; i < b; i++) if (!(fr[i] > fr[i - 1])) return false; return true; };
+  if (start[0] !== 0) bad('keyStart must begin at 0');
+  for (let b = 0; b < B; b++) if (!(start[b + 1] > start[b] && start[b + 1] <= frames.length) || !inOrder(frames, start[b], start[b + 1])) bad(`bone ${b}'s keys (${start[b]} to ${start[b + 1]}) are not in order inside the ${frames.length} keys`);
+  if (rootFrames.length < 1 || rootPos.length < rootFrames.length * 3 || !inOrder(rootFrames, 0, rootFrames.length)) bad(`the root's ${rootFrames.length} keys and ${rootPos.length} positions do not match`);
+  const keys = []; for (let b = 0; b < B; b++) keys.push({ frames: frames.subarray(start[b], start[b + 1]), quats: quats.subarray(start[b] * 4, start[b + 1] * 4) });
+  return { fps: h.fps, frames: h.frames, bones: B, t0: h.t0, keys, root: { frames: rootFrames, pos: rootPos } };
 }
 
 export function createSampler(clip) {

@@ -24,14 +24,18 @@
 // proxyWeights(proxy, baseWeights) -> { index, weight } for the proxy's vertices, from its reference vertices'
 // parseMaterial(text) -> { key: value } of an .mhmat (textures, colours)
 //
-// A proxy file comes from elsewhere: the vertices it deletes are checked against MAKEHUMAN_LIMITS (each below
-// `vertices`, and no more than that many in all) before the mask is made, so a malformed file cannot make parseProxy
-// loop or allocate without bound.
+// These files come from elsewhere, so what they claim is checked against MAKEHUMAN_LIMITS before it is allocated or
+// walked: a mesh's vertices, texture coordinates, face corners and groups, and every face's indices (1 to the count
+// before them; relative, negative indices are refused); a proxy's deleted vertices (each below `vertices`, and no more
+// than that many in all); a skeleton's bones (no more than `bones`, each bone's parent a bone, never one of its own
+// descendants) and the vertices its joints name. renderMesh and vertexNormals check the indices they are given too.
 
 const num = Number;
 
-// MakeHuman's base mesh has about 19,000 vertices; a proxy deletes at most this many, each below it
-export const MAKEHUMAN_LIMITS = Object.freeze({ vertices: 1 << 20 });
+// MakeHuman's base mesh has about 19,000 vertices (its skeleton 163 bones); a mesh or a proxy may have up to `vertices`
+// vertices and texture coordinates, `corners` face corners and `groups` groups, a skeleton `bones` bones
+export const MAKEHUMAN_LIMITS = Object.freeze({ vertices: 1 << 20, corners: 1 << 23, groups: 1 << 16, bones: 4096 });
+const own = (o, k) => o !== null && typeof o === 'object' && typeof k === 'string' && Object.hasOwn(o, k);
 const deletedVertex = x => {
   const v = num(x);
   if (!Number.isInteger(v) || v < 0 || v >= MAKEHUMAN_LIMITS.vertices) throw new Error(`parseProxy: deleted vertex ${x} is not a vertex index below MAKEHUMAN_LIMITS.vertices (${MAKEHUMAN_LIMITS.vertices})`);
@@ -39,20 +43,35 @@ const deletedVertex = x => {
 };
 
 export function parseObj(text) {
-  const P = [], T = [], fv = [], ft = [], start = [0], group = [], groups = [];
+  const P = [], T = [], fv = [], ft = [], start = [0], group = [], groups = [], groupIndex = new Map(), L = MAKEHUMAN_LIMITS;
+  const bad = msg => { throw new Error(`parseObj: ${msg}`); };
   let g = -1;
   const lines = text.split('\n');
   for (let li = 0; li < lines.length; li++) {
     const l = lines[li];
     if (l.length < 2) continue;
     const c0 = l.charCodeAt(0), c1 = l.charCodeAt(1);
-    if (c0 === 118 && c1 === 32) { const s = l.trim().split(/\s+/); P.push(num(s[1]), num(s[2]), num(s[3])); }                 // v
-    else if (c0 === 118 && c1 === 116) { const s = l.trim().split(/\s+/); T.push(num(s[1]), num(s[2])); }                        // vt
-    else if (c0 === 102 && c1 === 32) {                                                                                         // f
+    if (c0 === 118 && c1 === 32) {                                                                                             // v
+      if (P.length >= L.vertices * 3) bad(`more than MAKEHUMAN_LIMITS.vertices (${L.vertices}) vertices`);
+      const s = l.trim().split(/\s+/); P.push(num(s[1]), num(s[2]), num(s[3]));
+    } else if (c0 === 118 && c1 === 116) {                                                                                     // vt
+      if (T.length >= L.vertices * 2) bad(`more than MAKEHUMAN_LIMITS.vertices (${L.vertices}) texture coordinates`);
+      const s = l.trim().split(/\s+/); T.push(num(s[1]), num(s[2]));
+    } else if (c0 === 102 && c1 === 32) {                                                                                      // f
       const s = l.trim().split(/\s+/);
-      for (let k = 1; k < s.length; k++) { const p = s[k].split('/'); fv.push(num(p[0]) - 1); ft.push(p[1] ? num(p[1]) - 1 : -1); }
+      if (fv.length + s.length - 1 > L.corners) bad(`more than MAKEHUMAN_LIMITS.corners (${L.corners}) face corners`);
+      for (let k = 1; k < s.length; k++) {
+        const p = s[k].split('/'), v = num(p[0]), t = p[1] ? num(p[1]) : 0;
+        if (!Number.isInteger(v) || v < 1 || v > P.length / 3) bad(`line ${li + 1}: a face names vertex ${p[0]} of the ${P.length / 3} before it`);
+        if (p[1] && (!Number.isInteger(t) || t < 1 || t > T.length / 2)) bad(`line ${li + 1}: a face names texture coordinate ${p[1]} of the ${T.length / 2} before it`);
+        fv.push(v - 1); ft.push(p[1] ? t - 1 : -1);
+      }
       start.push(fv.length); group.push(g < 0 ? 0 : g);
-    } else if (c0 === 103 && c1 === 32) { const name = l.slice(2).trim(); g = groups.indexOf(name); if (g < 0) { groups.push(name); g = groups.length - 1; } } // g
+    } else if (c0 === 103 && c1 === 32) {                                                                                      // g
+      const name = l.slice(2).trim();
+      g = groupIndex.get(name) ?? -1;
+      if (g < 0) { if (groups.length >= L.groups) bad(`more than MAKEHUMAN_LIMITS.groups (${L.groups}) groups`); groups.push(name); g = groups.length - 1; groupIndex.set(name, g); }
+    }
   }
   if (!groups.length) groups.push('default');
   return { positions: Float32Array.from(P), uvs: Float32Array.from(T), faces: { v: Int32Array.from(fv), t: Int32Array.from(ft), start: Int32Array.from(start), group: Int32Array.from(group) }, groups };
@@ -117,18 +136,40 @@ const vnorm = a => { const l = Math.hypot(a[0], a[1], a[2]) || 1; return [a[0] /
 // the bones in parents-first order, each at its joints on the shaped mesh; `scale` (MakeHuman's decimetres to metres
 // is 0.1) and `offset` (added after scaling) put it in the world's units
 export function fitSkeleton(skel, positions, { scale = 1, offset = [0, 0, 0] } = {}) {
-  const S = parseSkeleton(skel), joints = S.joints;
+  const S = parseSkeleton(skel), bad = msg => { throw new Error(`skeleton: ${msg}`); };
+  if (!S || typeof S !== 'object' || !S.bones || typeof S.bones !== 'object' || !S.joints || typeof S.joints !== 'object') bad('bones and joints are objects');
+  const joints = S.joints, nv = positions.length / 3;
   const P = scale === 1 && !offset.some(Boolean) ? positions : positions.map((v, i) => v * scale + offset[i % 3]);
-  const jointAt = name => { const ids = joints[name]; if (!ids) throw new Error(`skeleton: no joint ${name}`); return meanOf(P, ids); };
-  const names = Object.keys(S.bones), order = [], seen = new Set();
-  const visit = n => { if (seen.has(n)) return; const p = S.bones[n].parent; if (p) visit(p); seen.add(n); order.push(n); };
-  names.sort().forEach(visit);
+  const jointAt = name => {
+    if (!own(joints, name)) bad(`no joint ${name}`);
+    const ids = joints[name];
+    if (!Array.isArray(ids)) bad(`joint ${name} is not a list of vertices`);
+    for (const i of ids) if (!Number.isInteger(i) || i < 0 || i >= nv) bad(`joint ${name} names vertex ${i} of ${nv}`);
+    return meanOf(P, ids);
+  };
+  const names = Object.keys(S.bones);
+  if (names.length > MAKEHUMAN_LIMITS.bones) bad(`more than MAKEHUMAN_LIMITS.bones (${MAKEHUMAN_LIMITS.bones}) bones`);
+  // parents first: each bone after the chain of its ancestors not yet placed (walked up, not recursed, so a deep chain
+  // cannot overflow the stack, and a bone that is its own ancestor is refused)
+  const order = [], seen = new Set();
+  for (const n of names.sort()) {
+    const chain = [], onChain = new Set();
+    for (let c = n; c && !seen.has(c);) {
+      if (!own(S.bones, c) || !S.bones[c] || typeof S.bones[c] !== 'object') bad(`no bone ${c}${chain.length ? ` (the parent of ${chain[chain.length - 1]})` : ''}`);
+      if (onChain.has(c)) bad(`bone ${c} is its own ancestor`);
+      onChain.add(c); chain.push(c); c = S.bones[c].parent;
+    }
+    for (let i = chain.length - 1; i >= 0; i--) { seen.add(chain[i]); order.push(chain[i]); }
+  }
   const index = new Map(order.map((n, i) => [n, i]));
   const bones = order.map(name => {
     const b = S.bones[name], head = jointAt(b.head), tail = jointAt(b.tail);
     let normal = [1, 0, 0];
-    const pl = S.planes?.[b.rotation_plane];
-    if (pl) { const [a, c, d] = pl.map(jointAt); const n = vcross(vsub(d, c), vsub(c, a)); if (Math.hypot(...n) > 1e-9) normal = vnorm(n); }
+    const pl = own(S.planes, b.rotation_plane) ? S.planes[b.rotation_plane] : null;
+    if (pl) {
+      if (!Array.isArray(pl) || pl.length !== 3) bad(`plane ${b.rotation_plane} is not three joints`);
+      const [a, c, d] = pl.map(jointAt); const n = vcross(vsub(d, c), vsub(c, a)); if (Math.hypot(...n) > 1e-9) normal = vnorm(n);
+    }
     return { name, parent: b.parent ? index.get(b.parent) : -1, head, tail, normal };
   });
   return { bones, index };
@@ -140,7 +181,7 @@ export function parseWeights(json, boneNames, count, { max = 4 } = {}) {
   const bi = new Map(boneNames.map((n, i) => [n, i]));
   for (const [bone, pairs] of Object.entries(W)) {
     const b = bi.get(bone); if (b == null) continue;
-    for (const [v, w] of pairs) if (v < count && w > 0) lists[v].push([b, w]);
+    for (const [v, w] of pairs) if (Number.isInteger(v) && v >= 0 && v < count && w > 0) lists[v].push([b, w]);
   }
   const index = new Uint16Array(count * max), weight = new Float32Array(count * max);
   for (let v = 0; v < count; v++) {
@@ -243,8 +284,11 @@ export function parseMaterial(text) {
 // faces (by group, by deleted vertices); returns { positions, uvs, index, source (the original vertex of each) }
 export function renderMesh(obj, positions = obj.positions, keep = () => true) {
   const { v, t, start } = obj.faces, map = new Map(), src = [], uv = [], idx = [];
+  const nP = Math.floor(positions.length / 3), nT = Math.floor(obj.uvs.length / 2);
   const corner = (vi, ti) => {
-    const key = vi * 1048576 + (ti + 1);
+    if (!Number.isInteger(vi) || vi < 0 || vi >= nP) throw new Error(`renderMesh: a face names vertex ${vi} of ${nP}`);
+    if (!Number.isInteger(ti) || ti < -1 || ti >= nT) throw new Error(`renderMesh: a face names texture coordinate ${ti} of ${nT}`);
+    const key = vi * (nT + 1) + (ti + 1);
     let k = map.get(key);
     if (k == null) { k = src.length; map.set(key, k); src.push(vi); uv.push(ti >= 0 ? obj.uvs[ti * 2] : 0, ti >= 0 ? obj.uvs[ti * 2 + 1] : 0); }
     return k;
@@ -252,6 +296,7 @@ export function renderMesh(obj, positions = obj.positions, keep = () => true) {
   for (let f = 0; f < start.length - 1; f++) {
     if (!keep(f)) continue;
     const a = start[f], n = start[f + 1] - a;
+    if (!(a >= 0 && n >= 0 && a + n <= v.length && a + n <= t.length)) throw new Error(`renderMesh: face ${f}'s corners ${a} to ${a + n} are not in the mesh's ${v.length}`);
     const c = []; for (let k = 0; k < n; k++) c.push(corner(v[a + k], t[a + k]));
     // quads split along their shorter diagonal
     if (n === 4) {
@@ -267,10 +312,17 @@ export function renderMesh(obj, positions = obj.positions, keep = () => true) {
 
 // smooth vertex normals of an indexed triangle mesh, shared across uv seams (by `source`, the original vertex)
 export function vertexNormals(positions, index, source = null) {
-  const n = positions.length / 3, key = source ?? Int32Array.from({ length: n }, (_, i) => i);
-  const m = Math.max(...key) + 1, acc = new Float32Array(m * 3);
+  const n = Math.floor(positions.length / 3), key = source ?? Int32Array.from({ length: n }, (_, i) => i);
+  if (key.length < n) throw new Error(`vertexNormals: source has ${key.length} entries for ${n} vertices`);
+  // (the largest source vertex found by a loop: spreading a big mesh's indices into Math.max overflows the stack)
+  let m = 0;
+  for (let i = 0; i < n; i++) { const k = key[i]; if (!Number.isInteger(k) || k < 0) throw new Error(`vertexNormals: source vertex ${k}`); if (k >= m) m = k + 1; }
+  if (m > Math.max(n, MAKEHUMAN_LIMITS.vertices)) throw new Error(`vertexNormals: source names vertex ${m - 1}, past MAKEHUMAN_LIMITS.vertices (${MAKEHUMAN_LIMITS.vertices})`);
+  const acc = new Float32Array(m * 3);
+  if (index.length % 3) throw new Error(`vertexNormals: ${index.length} indices are not whole triangles`);
   for (let i = 0; i < index.length; i += 3) {
     const a = index[i], b = index[i + 1], c = index[i + 2];
+    if (!(Number.isInteger(a) && Number.isInteger(b) && Number.isInteger(c) && a >= 0 && b >= 0 && c >= 0 && a < n && b < n && c < n)) throw new Error(`vertexNormals: triangle ${i / 3} names vertices ${a}, ${b}, ${c} of ${n}`);
     const ax = positions[a * 3], ay = positions[a * 3 + 1], az = positions[a * 3 + 2];
     const e1 = [positions[b * 3] - ax, positions[b * 3 + 1] - ay, positions[b * 3 + 2] - az], e2 = [positions[c * 3] - ax, positions[c * 3 + 1] - ay, positions[c * 3 + 2] - az];
     const fn = vcross(e1, e2);   // (area-weighted)

@@ -7,6 +7,8 @@ import { toView, rasterize } from '../geo/raster.js';
 import * as PL from '../geo/plants.js';
 
 const CM = 0.01;
+// the largest cell the twig op draws (m a side): the biggest preset's is 0.60
+const TWIG_MAX_SIZE = 2;
 
 /** A Shape (cm) as Geometry (metres): quads, normals, the per-point values; thick and woodx for bake's sums. */
 export function shapeToGeometry(shape, { levels = 2, cell = null } = {}) {
@@ -46,7 +48,7 @@ const twig = {
     preset: { type: 'enum', values: Object.keys(PL.TWIGS), required: true, doc: 'What the cell holds. maple, cherry (variants 0-1 in blossom, 2-3 in leaf), pine (variant 2 seen from above, stem at the cell centre), bamboo, azalea, azalea_flower, cedar: sprays; maple_bare, cherry_bare: the same twigs in winter; maple_leaf, petal: one leaf or petal face-on filling the cell; fern: one frond (detail.twig.plan); fern_pinna: one pinna lying flat from the left-centre (variants 0-7, lengths 6.6 to 1.4 cm).' },
     variant: { type: 'int', default: 0, min: 0, doc: 'Which of the preset\'s shapes (0-3; fern_pinna 0-7).' },
     cell: { type: 'int', default: -1, min: -1, doc: "The prim attribute cell for bake's atlas mode (-1: the variant)." },
-    size: { type: 'numbers', default: [], doc: 'Cell width and height in metres (default: the preset\'s: maple 0.30, pine 0.16, bamboo 0.24, azalea 0.09, fern 0.14 x 0.56, cedar 0.60, maple_leaf 0.07, petal 0.02, fern_pinna 0.072 x 0.036).' },
+    size: { type: 'numbers', default: [], doc: 'Cell width and height in metres, at most 2 (default: the preset\'s: maple 0.30, pine 0.16, bamboo 0.24, azalea 0.09, fern 0.14 x 0.56, cedar 0.60, maple_leaf 0.07, petal 0.02, fern_pinna 0.072 x 0.036, the desert sprays 0.20; a desert spray in a cell over 0.40 keeps its 0.40 length).' },
     seed: { type: 'int', default: 0 },
     rich: { type: 'int', default: 0, doc: 'Richer (more leaves, nodes, needles) above 0, sparser below.' },
     steer: { type: 'bool', default: true, doc: 'Steer the coverage into the preset\'s range (maple 0.47-0.58, pine 0.36-0.48, azalea 0.66-0.74) by rebuilding one step richer or sparser.' },
@@ -59,6 +61,7 @@ const twig = {
   cook(ctx, _in, s) {
     const P = PL.TWIGS[s.preset], [w, h] = s.size.length ? s.size.map(x => x / CM) : P.size;
     if (!(w > 0 && h > 0)) ctx.fail('setting_range', `size must be two positive numbers (metres), got ${JSON.stringify(s.size)}.`);
+    if (w > TWIG_MAX_SIZE / CM || h > TWIG_MAX_SIZE / CM) ctx.fail('setting_range', `size must be at most ${TWIG_MAX_SIZE} m a side, got ${JSON.stringify(s.size)}.`);
     const table = { maple: PL.MAPLE_SPRAYS, maple_bare: PL.MAPLE_SPRAYS, pine: PL.PINE, bamboo: PL.BAMBOO, cherry: PL.CHERRY, cherry_bare: PL.CHERRY, fern: PL.FERN, cedar: PL.CEDAR, petal: PL.PETALS }[s.preset];
     const sp = table ? { ...table[s.variant % table.length], ...s.shape } : null;
     let plan = null;

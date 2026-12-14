@@ -148,8 +148,13 @@ export function hands(chair, kind, u, h, frame, { useArms = true, above = 0.075 
     const S = frame.roles.sides[h], hip = frame.world.pos[S.thigh], knee = frame.world.pos[S.shin];
     p = add(lerp(hip, knee, 0.78), [0, above, 0]);
   }
-  return { pos: lerp(R.pos, p, on), w: on, onGrip: on > 0.95 };
+  // (on its way between hanging at the side and the armrest, the hand bows out round the thigh's side and a little up:
+  // the straight way runs along the thigh as the hips bend)
+  const out = scale(rightOf(frame.state?.yaw ?? 0), h === 'L' ? -1 : 1), k = Math.sin(Math.PI * on) * (grips ? HAND_ROUND : 0);
+  return { pos: add(lerp(R.pos, p, on), scale(add(out, [0, 0.4, 0]), k)), w: on, onGrip: on > 0.95 };
 }
+// how far out the hands bow on their way to and from the armrests (m)
+export const HAND_ROUND = 0.06;
 export function phasesOf(kind, u) {
   if (kind === 'rise') return { name: u < 0.3 ? 'flexion' : u < 0.42 ? 'momentum transfer' : u < 0.88 ? 'extension' : 'stabilisation', seatOff: u >= SEAT_OFF, contact: u < SEAT_OFF };
   return { name: u < 0.12 ? 'step back' : u < SEAT_ON ? 'lowering' : u < 0.9 ? 'settling back' : 'seated', contact: u >= SEAT_ON };

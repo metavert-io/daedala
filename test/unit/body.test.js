@@ -88,3 +88,28 @@ test('cuts: each cut may carry its own tag', () => {
   for (let q = 0; q < B.count; q++) { if (B.tag[q] === 7) { seven++; assert.ok(B.positions[q * 3] > 0); } if (B.tag[q] === 3) { three++; assert.ok(B.positions[q * 3] < 0); } }
   assert.ok(seven > 10 && three > 10);
 });
+
+test('cuts: a soft cut rounds the edge it leaves (a lip, not a step), and carves no less than a sharp one', () => {
+  const ball = [{ bone: 0, kind: 'ellipsoid', c: [0, 0, 0], radii: [0.1, 0.1, 0.1], tag: 0 }];
+  const slit = soft => ({ kind: 'ellipsoid', c: [0, 0, 0.1], radii: [0.2, 0.008, 0.1], ...(soft ? { soft } : {}) });
+  const sharp = buildBody({ parts: ball, cell: 0.004, blend: 0.004, cuts: [slit(0)] }), round = buildBody({ parts: ball, cell: 0.004, blend: 0.004, cuts: [slit(0.01)] });
+  // the sharpest turn between neighbouring faces where the slit's wall meets the ball's skin
+  const crease = B => {
+    const I = B.indices, P = B.positions, fn = [], edge = new Map();
+    for (let t = 0; t < I.length; t += 3) {
+      const a = I[t] * 3, b = I[t + 1] * 3, c = I[t + 2] * 3, u = [P[b] - P[a], P[b + 1] - P[a + 1], P[b + 2] - P[a + 2]], v = [P[c] - P[a], P[c + 1] - P[a + 1], P[c + 2] - P[a + 2]];
+      const n = [u[1] * v[2] - u[2] * v[1], u[2] * v[0] - u[0] * v[2], u[0] * v[1] - u[1] * v[0]], l = Math.hypot(...n) || 1; fn.push(n.map(x => x / l));
+      for (let e = 0; e < 3; e++) { const p = I[t + e], q = I[t + (e + 1) % 3], k = p < q ? `${p},${q}` : `${q},${p}`; (edge.get(k) ?? edge.set(k, []).get(k)).push(t / 3); }
+    }
+    let worst = 0;
+    for (const [k, f] of edge) {
+      if (f.length !== 2) continue;
+      const vi = +k.split(',')[0], y = P[vi * 3 + 1], z = P[vi * 3 + 2]; if (Math.abs(y) > 0.02 || z < 0.03) continue;
+      const d = fn[f[0]][0] * fn[f[1]][0] + fn[f[0]][1] * fn[f[1]][1] + fn[f[0]][2] * fn[f[1]][2];
+      worst = Math.max(worst, Math.acos(Math.max(-1, Math.min(1, d))));
+    }
+    return worst;
+  };
+  assert.ok(crease(round) < crease(sharp) - 0.25, `the soft edge turns less sharply (${crease(round).toFixed(2)} vs ${crease(sharp).toFixed(2)} rad)`);
+  for (const p of [[0, 0.009, 0.08], [0.03, -0.0095, 0.09], [0, 0.05, 0]]) assert.ok(round.field(...p) >= sharp.field(...p) - 1e-9, 'never less carved');
+});

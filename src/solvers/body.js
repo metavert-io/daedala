@@ -13,7 +13,8 @@
 //   cell: metres (default 0.012), blend: metres (default 0.02), skinBlend: metres (default 0.035),
 //   cuts: [shapes as parts, without bone] (optional: carved out of the skin after the blend, sharply: a mouth's slit, an
 //   eye's socket, nostrils; the walls they leave are part of the skin, each vertex on one tagged with the cut's own `tag`
-//   or else `cutTag`, if either is given) })
+//   or else `cutTag`, if either is given; a cut's `soft` (metres) rounds the edge it leaves over about that width, as a
+//   lip's edge is round, instead of a sharp one the grid would show as steps) })
 // -> { positions, normals (Float32Array xyz), indices (Uint32Array), skinIndex (Uint16Array x4), skinWeight (Float32Array
 //      x4), tag (Float32Array: the tag of the part nearest each vertex), count, field(x, y, z), parts }
 // sdRoundCone, sdEllipsoid: the shapes' signed distances (exact for the cone, a close bound for the ellipsoid).
@@ -46,8 +47,15 @@ function partBox(p) {
 export function buildBody({ parts, cell = 0.012, blend = 0.02, skinBlend = 0.035, cuts = [], cutTag = null }) {
   if (!parts?.length) throw new Error('buildBody: no parts');
   const K = blend, margin = 6 * K + cell * 2;
-  // what the cuts carve: the blend's value raised to minus the nearest cut's distance where that is higher
-  const carve = (x, y, z, f) => { if (!cuts.length) return f; const p = [x, y, z]; let c = Infinity; for (const k of cuts) c = Math.min(c, partDist(p, k)); return Math.max(f, -c); };
+  // what the cuts carve: the blend's value raised to minus the nearest cut's distance where that is higher (by a smooth
+  // maximum over the cut's `soft` width, if it has one)
+  const smax = (a, b, k) => { const h = Math.max(k - Math.abs(a - b), 0) / k; return Math.max(a, b) + h * h * k * 0.25; };
+  const carve = (x, y, z, f) => {
+    if (!cuts.length) return f;
+    const p = [x, y, z]; let g = f;
+    for (const k of cuts) { const c = -partDist(p, k); g = k.soft > 0 ? smax(g, c, k.soft) : Math.max(g, c); }
+    return g;
+  };
   const cutAt = (x, y, z) => { let c = Infinity; for (const k of cuts) c = Math.min(c, partDist([x, y, z], k)); return c; };
   // the grid round everything
   const lo = [Infinity, Infinity, Infinity], hi = [-Infinity, -Infinity, -Infinity];

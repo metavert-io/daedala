@@ -7,14 +7,14 @@ import { describePlugin } from './define.js';
 import { entryOf, loadPluginSet, planFor, pluginRootOf, sourceLabel, readPackage } from './load.js';
 import { diffFiles, hashPlugin, isTrusted, lastTrusted, readLock } from './lock.js';
 import { assertRunnable } from '../project/trust.js';
-import { runBox, viaMcp } from '../project/context.js';
+import { runBox, underMcp } from '../project/context.js';
 import { isInside, realish } from '../project/confine.js';
 import { inspectPlugin } from './inspect.js';
 
 // why a plugin was not looked at (its code not run to say what it contributes)
 const NOT_LOOKED = {
   project: 'Not looked at: it is this project\'s own code, and nothing of a project runs until the project is trusted here (daedala project trust). Its files are listed; what it contributes is shown once the project is trusted.',
-  mcp: 'Not looked at through MCP: looking runs its code, and its files are not trusted here. What the lockfile records it contributes is shown instead; the person can look with `daedala plugin show` in their terminal.',
+  mcp: 'Not looked at through MCP (nor in a process an MCP call started): looking runs its code, and its files are not trusted here. What the lockfile records it contributes is shown instead; the person can look with `daedala plugin show` in their terminal.',
   elsewhere: 'Not looked at: its files are not in this project (it is a link to somewhere else), so they are neither hashed nor run as this project\'s code.',
 };
 // Are a project's own plugin's files in the project where they really are (and, through MCP, in the server's root)?
@@ -91,7 +91,7 @@ export async function showPlugin(start, name) {
       // as an import would be; never through MCP for files not trusted here: an agent's request is not the person's look.
       // The lockfile's record of what it contributes is shown instead.
       if (own && e.status !== 'ok') { out.contributes = null; out.inspection = NOT_LOOKED.project; }
-      else if (!own && viaMcp() && !isTrusted(hash.integrity)) { out.contributes = null; out.inspection = NOT_LOOKED.mcp; }
+      else if (!own && underMcp() && !isTrusted(hash.integrity)) { out.contributes = null; out.inspection = NOT_LOOKED.mcp; }
       else if (entry && !refused) {
         if (own) assertRunnable(entry, { what: 'its plugins' });
         const r = inspectPlugin(e.dir, entry); out.contributes = r.ok ? r.plugin : null; if (!r.ok) out.inspectError = r.error; out.inspection = r.note;
@@ -101,7 +101,7 @@ export async function showPlugin(start, name) {
   }
   const pending = set.pending.find(p => p.package === name || readPackage(p.dir)?.name === name);
   if (pending) {
-    if (viaMcp()) return { name: pending.package, kind: 'npm', status: 'not added', version: pending.version, dir: pending.dir, reason: pending.reason, contributes: null, inspection: NOT_LOOKED.mcp };
+    if (underMcp()) return { name: pending.package, kind: 'npm', status: 'not added', version: pending.version, dir: pending.dir, reason: pending.reason, contributes: null, inspection: NOT_LOOKED.mcp };
     const entry = entryOf(pending.dir), r = entry ? inspectPlugin(pending.dir, entry) : { ok: false, error: { code: 'bad_plugin', message: 'no entry module' } };
     return { name: pending.package, kind: 'npm', status: 'not added', version: pending.version, dir: pending.dir, reason: pending.reason, contributes: r.ok ? r.plugin : null, ...(r.note ? { inspection: r.note } : {}), ...(r.ok ? {} : { inspectError: r.error }) };
   }

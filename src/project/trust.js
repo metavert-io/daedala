@@ -114,8 +114,9 @@ export function assertRunnable(path, { via = declaredSource(), what = 'its code'
   // is in it nor has its own files read to say why not (its fingerprint and review are never computed here)
   if (b && root && !isInside(b, root)) throw new DaedalaError('outside_root', `${at} belongs to the project ${root}, which is outside this MCP server's root (${box}), so it does not run.`, { hint: 'Start `daedala mcp --root <dir>` at the project (the folder with its daedala.json or package.json), or run it from the command line.' });
   if (root) return requireTrusted(root, { what });
-  if (via === 'cli' && looseAllowed()) return null;
-  throw new DaedalaError('loose_file', `${at} is in no project, so ${what} does not run${via === 'cli' ? ' unless you say so' : ''}.`, { hint: via === 'cli' ? 'Run it anyway with --allow-loose, or trust the folder that holds it: `daedala project trust <dir>`.' : 'A file in no project never runs through MCP or the console: trust its folder in a terminal (`daedala project trust <dir>`) first.' });
+  // (--allow-loose is the person's, on their command line: never inside an MCP root, a process a call started included)
+  if (via === 'cli' && !b && looseAllowed()) return null;
+  throw new DaedalaError('loose_file', `${at} is in no project, so ${what} does not run${via === 'cli' && !b ? ' unless you say so' : ''}.`, { hint: via === 'cli' && !b ? 'Run it anyway with --allow-loose, or trust the folder that holds it: `daedala project trust <dir>`.' : 'A file in no project never runs through MCP or the console: trust its folder in a terminal (`daedala project trust <dir>`) first.' });
 }
 
 // assertRunnable's answer without throwing, for a caller that marks what would be refused before anything is imported

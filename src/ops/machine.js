@@ -425,7 +425,7 @@ const machineOp = {
         fuses: report.fuses, hits: M.hits, events: M.events, report,
       };
       // (out is the real folder; whatever stands at machine.json, a link included, is replaced by the rename, not followed)
-      writeFileExclusive(fileIn(out, 'machine.json', { what: 'machine.json' }), JSON.stringify(doc), { real: true });
+      writeFileExclusive(fileIn(out, 'machine.json', { what: 'machine.json', real: true }), JSON.stringify(doc), { real: true });
       ctx.output?.(join(out, 'machine.json')); ctx.output?.(join(out, 'tracks', 'tracks.json'));
       report.out = { dir: out, tracks: tm.stored, parts: tm.parts.length };
     }

@@ -26,7 +26,7 @@ const WORKER = "Daedala's own worker modules (a fixed URL next to the code)";
 // file -> { why, <api>: count }
 const ALLOWED = {
   // ------------------------------------------------------------------ the choke points themselves
-  'src/project/confine.js': { why: 'the safe file layer: openPlainFile (O_NOFOLLOW | O_NONBLOCK, a plain file) and readPlainFile, which every other reader uses; appendPlainFile (O_CREAT | O_APPEND | O_NOFOLLOW | O_NONBLOCK, a plain file), which state files are added to with; realish reads a dangling link\'s target text to follow it to where it leads', openSync: 2, readFileSync: 1, readlinkSync: 1 },
+  'src/project/confine.js': { why: 'the safe file layer: openPlainFile (O_NOFOLLOW | O_NONBLOCK, a plain file) and readPlainFile, which every other reader uses; appendPlainFile (O_CREAT | O_APPEND | O_NOFOLLOW | O_NONBLOCK, a plain file), which state files are added to with; removePlainFile and renamePlainFile, which remove or rename a file Daedala keeps only when it is a plain file at its own name in a folder still the one checked, looked at just before; realish reads a dangling link\'s target text to follow it to where it leads', openSync: 2, readFileSync: 1, readlinkSync: 1, renameSync: 1, unlinkSync: 1 },
   'src/index.js': { why: 'loadGraph imports a scene only after assertRunnable on its real path', 'import()': 1 },
   'src/plugins/load.js': { why: "a plugin's entry: a project's own only after assertRunnable (and the plan's real-path checks), a pinned one only when its files hash to what is pinned and trusted; plugins/ listed where it really is (confine, inside the project); its own package.json", 'import()': 1, 'require()': 1, readdirSync: 1, readFileSync: 1 },
   'src/project/bake.js': { why: "a bake runs only after assertRunnable on the project", spawn: 1 },
@@ -38,9 +38,9 @@ const ALLOWED = {
   'src/host/loader-hooks.js': { why: 'the module Node is loading, read for its types to be stripped: the import was decided before (assertRunnable, the plugin plan)', readFile: 1 },
 
   // ------------------------------------------------------------------ a project's state, checked through confine.js first
-  'src/project/snapshots.js': { why: 'graph snapshots: every path named from the state folder and resolved once (statePath), folders listed and files read where checked (readPlainFile real), old versions removed by name; written by writeFileExclusive real', readdirSync: 6, rmSync: 1 },
-  'src/project/cacheindex.js': { why: 'the cache folder and index where statePath put them; only plain files in it are listed or pruned; the index written by writeFileExclusive real', readdirSync: 1, rmSync: 2 },
-  'src/project/log.js': { why: 'the run log where statePath put it (a dangling link followed to where it leads, and checked), read with readPlainFile/readPlainRange and added to with appendPlainFile; rotation renames inside that folder', renameSync: 1, rmSync: 1 },
+  'src/project/snapshots.js': { why: 'graph snapshots: every path named from the state folder and resolved once (statePath), folders listed and files read where checked (readPlainFile real); the graphs folder and a graph\'s versions folder plain folders, never links; old versions removed with removePlainFile; written by writeFileExclusive real', readdirSync: 6 },
+  'src/project/cacheindex.js': { why: 'the cache folder and index where statePath put them; only plain files in it are listed, and pruned with removePlainFile; the index written by writeFileExclusive real', readdirSync: 1 },
+  'src/project/log.js': { why: 'the run log where statePath put it (a dangling link followed to where it leads, and checked), read with readPlainFile/readPlainRange and added to with appendPlainFile; rotated with removePlainFile and renamePlainFile, plain files only' },
   'src/project/show.js': { why: 'the cache folder where statePath put it, its plain files only', readdirSync: 1 },
   'src/console/preview.js': { why: 'the cache folder where statePath put it, its plain files only (read with readPlainFile, at most PREVIEW_MAX)', readdirSync: 1 },
   'src/project/glob.js': { why: "a project's globs: real folders under its root only (lstat), never through a link, node_modules, .git or .daedala", readdirSync: 1 },
@@ -53,14 +53,14 @@ const ALLOWED = {
   'src/plugins/lock.js': { why: `hashPlugin opens each of a plugin's plain files with openPlainFile, counted against HASH_LIMITS from its size before a byte of it is read; a link inside the plugin is read as a link (its target text), never followed; the plugin itself, when it is a link, is followed only for a project's own plugin (links: 'allow'), which the loader has checked where it really is; ${HOME} (the plugin trust store); the lockfile written by an exclusive temporary file`, readFileSync: 1, readdirSync: 1, readlinkSync: 4, renameSync: 1, rmSync: 1, writeFileSync: 1 },
   'src/plugins/report.js': { why: "plugin show reads the target text of a pinned plugin whose own folder is a link, to show it: nothing behind the link is read or hashed", readlinkSync: 1 },
   'src/plugins/sources.js': { why: 'plugin add and install (never through MCP): git and npm with fixed arguments into Daedala\'s store or a private temporary folder', execFileSync: 3, renameSync: 1, rmSync: 4 },
-  'src/plugins/cli.js': { why: "plugin new: the folder the person named (the command line only), checked empty, then scaffolded", readdirSync: 1, writeFileSync: 1 },
+  'src/plugins/cli.js': { why: "plugin new: the folder the person named (the command line only), checked empty, then scaffolded with writeFilesIn", readdirSync: 1 },
   'src/console/auth.js': { why: HOME, readFileSync: 3, renameSync: 2, writeFileSync: 2 },
   'src/console/urls.js': { why: HOME, readFileSync: 3 },
   'src/console/cli.js': { why: `${HOME}; the TLS files the person named; a private temporary page to open the browser with`, readFileSync: 3, renameSync: 1, rmSync: 2, spawn: 1, writeFileSync: 2 },
   'src/console/server.js': { why: `${OWN} (the app, the guide) and ${HOME} (the runtime file); a thumbnail opened with openPlainFile; benchmarks of Daedala or a trusted project's copy`, createReadStream: 2, readFileSync: 2, readdirSync: 1, rmSync: 1, writeFileSync: 1 },
-  'src/console/view.js': { why: "a trusted project's built page: real paths inside dist (or its public folder), no dot files, checked before they are sent", createReadStream: 2 },
+  'src/console/view.js': { why: "a trusted project's built page: real paths inside dist (or its public folder), no dot files, checked, opened with openPlainFile real and sent from that descriptor (createReadStream(null, { fd }))", createReadStream: 1 },
   'src/console/views.js': { why: "the cache folder where statePath put it, its plain files only; benchmark budgets of Daedala or a trusted project's copy", readFileSync: 1, readdirSync: 2 },
-  'src/cli/main.js': { why: `${OWN}; init and demo write where the person said; render's picture goes into its folder as resolved once (the default one checked inside the scene's folder; through MCP strictly inside the server's root) by writeFileExclusive; test resolves each path it is given once (realish, the kernel's way), checks that path (assertRunnable) and lists only it: its plain files, each checked again`, readFileSync: 2, readdirSync: 2, writeFileSync: 3 },
+  'src/cli/main.js': { why: `${OWN}; init and demo write where the person said, with writeFilesIn (no link at a file's name followed; demo's folder never a link); render's picture goes into its folder as resolved once (the default one checked inside the scene's folder; through MCP strictly inside the server's root) by writeFileExclusive; test resolves each path it is given once (realish, the kernel's way), checks that path (assertRunnable) and lists only it: its plain files, each checked again`, readFileSync: 2, readdirSync: 2 },
   'src/cli/mcp.js': { why: OWN, readFileSync: 1 },
   'src/cli/catalog.js': { why: OWN, readFileSync: 3 },
   'src/graph/graph.js': { why: `the engine hash of Daedala's own src, or for cache --prune --stale a project's copy where confine put it (through MCP inside the root, checked before any read): its real folders and plain .js files only, each opened with openPlainFile and counted against ENGINE_LIMITS before it is read`, readdirSync: 1 },
@@ -72,7 +72,7 @@ const ALLOWED = {
   // root, links followed), the .glb written with writeFileExclusive and the model read with openPlainFile; the writers a
   // program calls itself (host/image.js, host/vat.js, host/impostor.js) use writeFileExclusive, inside an MCP root when
   // called in one (scriptFile): none of them makes a raw call of its own any more)
-  'src/cache/writer.js': { why: "a cache folder confine put inside the caller's root (createCacheWriter requires one; the ops name their scene's project through project/outdir.js) and, through MCP, the server's root: only the cache's own plain files in it are listed and removed (never a folder, never recursively); every file is written by an exclusive temporary file (opened 'wx', and for a confined path checked once made: its folder still the one checked) and a rename (writeFileExclusive, which the cook's disk cache, tracks/writer.js, ops/machine.js, ops/export.js, the CLI's render and the image, VAT and impostor writers use), never through a link, a pipe or a device; a temporary file that is refused or not renamed is removed", openSync: 1, readdirSync: 1, renameSync: 1, rmSync: 3, writeFileSync: 1 },
+  'src/cache/writer.js': { why: "a cache folder confine put inside the caller's root (createCacheWriter requires one; the ops name their scene's project through project/outdir.js) and, through MCP, the server's root: only the cache's own plain files in it are listed and removed (never a folder, never recursively); every file is written by an exclusive temporary file (opened 'wx', and for a confined path checked once made: its folder still the one checked) and a rename (writeFileExclusive, which the cook's disk cache, tracks/writer.js, ops/machine.js, ops/export.js, the CLI's render and the image, VAT and impostor writers use), never through a link, a pipe or a device; a temporary file that is refused or not renamed is removed while it is still the file made (its inode); the cache's own old files removed with removePlainFile; writeFilesIn (init, plugin new, demo) names every file it writes with fileIn and writes it with writeFileExclusive", openSync: 1, readdirSync: 1, renameSync: 1, unlinkSync: 1, writeFileSync: 1 },
   'src/collide/index.js': { why: WORKER, Worker: 1 },
   'src/ops/occlusion.js': { why: WORKER, Worker: 1 },
   'src/ops/weather.js': { why: WORKER, Worker: 1 },
@@ -109,9 +109,11 @@ test('the scan reads code, not words: comments, strings and regular expressions 
     "const t = `rf(d) ${rf(e)}`;",
     "rf(f); statSync(g); fs.readdirSync(h); spawn('x'); const spawnLike = () => 0; spawnLike();",
     "await import(name); await import('./fixed.js');",
-  ].join('\n');
+    // (node:fs's promises through the namespace, or imported by name; and node:fs imported at run time)
+    "await fs.promises.writeFile(i, 'x'); const fsp = await import('node:fs/promises'); const cp = await import('child_process');",
+  ].join('\n') + "\nimport { promises as P } from 'node:fs';\nawait P.rm(j); await P.readFile(k);";
   const got = sitesIn('x.js', src).map(s => `${s.line}:${s.api}`).sort();
-  assert.deepEqual(got, ['6:readFileSync', '7:readFileSync', '7:readdirSync', '7:spawn', '8:import()']);
+  assert.deepEqual(got, ['11:rm', '11:readFile', '6:readFileSync', '7:readFileSync', '7:readdirSync', '7:spawn', '8:import()', '9:import(fs)', '9:import(fs)', '9:writeFile'].sort());
   assert.equal(codeOf("a('x // y'); b()").includes('b()'), true);
   // every kind is one scan knows
   for (const k of Object.values(KINDS).flat()) assert.equal(typeof k, 'string');

@@ -74,7 +74,9 @@ test('graph snapshots: a path one check resolved is never checked again as if a 
   symlinkSync(victim, join(evil3, 'x3', 's'));
   writeFileSync(join(evil3, 'x3', 's.json'), JSON.stringify({ hash: '0', graph: 's', ts: '2026-01-01T00:00:00Z', nodes: [], history: [] }));
   const g = graph('s', g => { g.box('b', { size: [1, 1, 1] }); });
-  assert.throws(() => snapshotGraph(join(evil3, '.daedala'), g, g.keys()), e => e.code === 'outside_project');
+  // (refused: its graphs folder is a link, which a snapshot is never written through (round 13), and its version folder leads
+  // out of the project)
+  assert.throws(() => snapshotGraph(join(evil3, '.daedala'), g, g.keys()), e => ['outside_project', 'bad_snapshot'].includes(e.code));
   assert.deepEqual(readdirSync(victim).sort(), ['a.json', 'b.json'], 'nothing written to or deleted from the folder the link leads to');
   assert.equal(readFileSync(join(secret, 'keep.json'), 'utf8'), '{"keep":1}');
   // a project's own state, kept the ordinary way, still works: cook, list, read, keys

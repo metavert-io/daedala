@@ -121,9 +121,11 @@ const besides = dir => readdirSync(dirname(dir)).filter(n => n !== basename(dir)
 
 test('a file Daedala writes is never its project folder or its MCP root itself: render --out ., export to the project, writeImage to the root', async () => {
   const proj = sceneProject();
-  // through MCP: render's picture named as the root
-  const r = await call('daedala_run', { action: 'render', scene: 'scenes/s.mjs', node: 'b', args: ['--out', '.'] }, { source: 'mcp' }, { root: proj, cwd: proj });
+  // through MCP: render's picture named as the root (and `.`, which names no file at all: refused before it is resolved)
+  const r = await call('daedala_run', { action: 'render', scene: 'scenes/s.mjs', node: 'b', args: ['--out', proj] }, { source: 'mcp' }, { root: proj, cwd: proj });
   assert.equal(r.result.error?.code, 'outside_root', JSON.stringify(r.result));
+  const dot = await call('daedala_run', { action: 'render', scene: 'scenes/s.mjs', node: 'b', args: ['--out', '.'] }, { source: 'mcp' }, { root: proj, cwd: proj });
+  assert.equal(dot.result.error?.code, 'bad_path', JSON.stringify(dot.result));
   assert.deepEqual(besides(proj), [], 'nothing written beside the root');
   // an op's file: the project folder itself
   await rejectsWith('outside_project', () => opFile({ graph: { file: join(proj, 'scenes', 's.mjs') } }, '..'));

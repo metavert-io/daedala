@@ -13,12 +13,13 @@
 // preferred when it is newer than dist's copy), so new data needs no new build. Opening a page never builds it: the
 // console's View builds first when the page is out of date. Only trusted projects' pages are served (project/trust.js).
 import { createHash, randomBytes } from 'node:crypto';
-import { createReadStream, realpathSync, statSync } from 'node:fs';
+import { closeSync, createReadStream, statSync } from 'node:fs';
+import { pipeline } from 'node:stream';
 import { basename, dirname, extname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { hostAllowed, readCookie, sameToken, splitHost } from './auth.js';
 import { assertRunnable, projectTrust } from '../project/trust.js';
 import { SKIP_DIRS } from '../project/glob.js';
-import { namedIn } from '../project/confine.js';
+import { namedIn, openPlainFile, realPath } from '../project/confine.js';
 import { projectSlugs } from './slugs.js';
 import { outputFiles, pageSpec, pageStatus, pageSteps } from '../project/page.js';
 import { readManifest } from '../project/manifest.js';
@@ -54,27 +55,30 @@ export function parseRange(header, size) {
   return { start, end };
 }
 
-// Send one file: MIME type, validators, 304, ranges, HEAD.
-export function sendFile(req, res, file, st, { immutable = false, headers = {} } = {}) {
-  const etag = `W/"${st.size.toString(16)}-${Math.floor(st.mtimeMs).toString(16)}"`, lastMod = new Date(Math.floor(st.mtimeMs / 1000) * 1000).toUTCString();
-  const h = { ...BASE, ...headers, 'content-type': VIEW_TYPES[extname(file).toLowerCase()] ?? 'application/octet-stream', etag, 'last-modified': lastMod, 'accept-ranges': 'bytes',
-    'cache-control': immutable ? 'private, max-age=31536000, immutable' : 'private, no-cache' };
-  const inm = req.headers['if-none-match'], ims = req.headers['if-modified-since'];
-  if ((inm && inm.split(',').map(s => s.trim()).some(t => t === etag || t === '*' || t.replace(/^W\//, '') === etag.replace(/^W\//, '')))
-    || (!inm && ims && Date.parse(ims) >= Date.parse(lastMod))) { res.writeHead(304, h); return res.end(); }
-  let range = req.headers.range ? parseRange(req.headers.range, st.size) : null;
-  // If-Range: the range only when the file is still the one the client has part of
-  const ifRange = req.headers['if-range'];
-  if (range && ifRange && ifRange !== etag && !(Date.parse(ifRange) >= Date.parse(lastMod))) range = null;
-  if (range === 'bad') { res.writeHead(416, { ...BASE, 'content-range': `bytes */${st.size}`, 'content-type': 'text/plain; charset=utf-8' }); return res.end('Range not satisfiable'); }
-  if (range) {
-    res.writeHead(206, { ...h, 'content-range': `bytes ${range.start}-${range.end}/${st.size}`, 'content-length': range.end - range.start + 1 });
-    if (req.method === 'HEAD') return res.end();
-    return createReadStream(file, { start: range.start, end: range.end }).on('error', () => res.destroy()).pipe(res);
-  }
-  res.writeHead(200, { ...h, 'content-length': st.size });
-  if (req.method === 'HEAD') return res.end();
-  createReadStream(file).on('error', () => res.destroy()).pipe(res);
+// Send one file: MIME type, validators, 304, ranges, HEAD. opened: the file as openPlainFile opened it ({ fd, size,
+// mtimeMs }): what is sent is read from that descriptor, never from the path again (a link or a pipe put at the path since
+// it was checked and opened is never what is sent); the descriptor is closed whatever happens.
+export function sendFile(req, res, file, opened, { immutable = false, headers = {} } = {}) {
+  const { fd } = opened, done = () => { try { closeSync(fd); } catch { /* closed */ } };
+  try {
+    const etag = `W/"${opened.size.toString(16)}-${Math.floor(opened.mtimeMs).toString(16)}"`, lastMod = new Date(Math.floor(opened.mtimeMs / 1000) * 1000).toUTCString();
+    const h = { ...BASE, ...headers, 'content-type': VIEW_TYPES[extname(file).toLowerCase()] ?? 'application/octet-stream', etag, 'last-modified': lastMod, 'accept-ranges': 'bytes',
+      'cache-control': immutable ? 'private, max-age=31536000, immutable' : 'private, no-cache' };
+    const inm = req.headers['if-none-match'], ims = req.headers['if-modified-since'];
+    if ((inm && inm.split(',').map(x => x.trim()).some(t => t === etag || t === '*' || t.replace(/^W\//, '') === etag.replace(/^W\//, '')))
+      || (!inm && ims && Date.parse(ims) >= Date.parse(lastMod))) { done(); res.writeHead(304, h); return res.end(); }
+    let range = req.headers.range ? parseRange(req.headers.range, opened.size) : null;
+    // If-Range: the range only when the file is still the one the client has part of
+    const ifRange = req.headers['if-range'];
+    if (range && ifRange && ifRange !== etag && !(Date.parse(ifRange) >= Date.parse(lastMod))) range = null;
+    if (range === 'bad') { done(); res.writeHead(416, { ...BASE, 'content-range': `bytes */${opened.size}`, 'content-type': 'text/plain; charset=utf-8' }); return res.end('Range not satisfiable'); }
+    const span = range ?? { start: 0, end: opened.size - 1 };
+    if (range) res.writeHead(206, { ...h, 'content-range': `bytes ${range.start}-${range.end}/${opened.size}`, 'content-length': range.end - range.start + 1 });
+    else res.writeHead(200, { ...h, 'content-length': opened.size });
+    if (req.method === 'HEAD' || opened.size === 0) { done(); return res.end(); }
+    // (from the descriptor, at most the size it had when it was opened; closed when the stream ends, fails or is cut off)
+    pipeline(createReadStream(null, { fd, start: span.start, end: span.end, autoClose: true }), res, () => {});
+  } catch (e) { done(); throw e; }
 }
 
 // a page of the view address's own: no scripts but its own (by nonce), nothing from elsewhere
@@ -228,13 +232,19 @@ fetch('/~daedala/enter',{method:'POST',credentials:'same-origin',cache:'no-store
   // the file under dist (or, for data a bake wrote after the build, in the page's public folder) a path names:
   // { file, st, immutable } or null. Real paths: a link that leads out of dist (or the project), or to a dot file, serves
   // nothing.
+  // The file is opened here, once, at the real path that was checked (openPlainFile real: no link at its name, no pipe or
+  // device, and once open its path must still be that and name that file), and sent from that descriptor (sendFile): a
+  // page file swapped for a link, or a folder of it for a link elsewhere, after the check is never what is sent.
+  // { file, opened: { fd, size, mtimeMs }, immutable }; the caller sends it, which closes the descriptor.
+  const openReal = f => { try { return openPlainFile(f, { what: 'A page file', real: true }); } catch { return null; } };
+  const close = o => { if (o) { try { closeSync(o.fd); } catch { /* closed */ } } };
   function locate(root, segs) {
     let manifest, realRoot;
-    try { manifest = readManifest(root).manifest; realRoot = realpathSync.native(root); } catch { return null; }
+    try { manifest = readManifest(root).manifest; realRoot = realPath(root); } catch { return null; }
     const spec = pageSpec(root, manifest);
     if (!spec) return null;
     let distReal;
-    try { distReal = realpathSync.native(spec.dist); } catch { distReal = null; }
+    try { distReal = realPath(spec.dist); } catch { distReal = null; }
     // dist is a folder of the project: a link that leads out of it serves nothing
     if (distReal && !(distReal.startsWith(realRoot + sep))) distReal = null;
     const rel = segs.join('/');
@@ -242,10 +252,9 @@ fetch('/~daedala/enter',{method:'POST',credentials:'same-origin',cache:'no-store
     if (distReal) {
       let f = resolve(distReal, ...segs);
       try {
-        let st = statSync(f);
-        if (st.isDirectory()) { f = join(f, 'index.html'); st = statSync(f); }
-        const real = realpathSync.native(f);
-        if (st.isFile() && clean(distReal, real)) hit = { file: real, st, immutable: segs.includes('assets') && hashed(basename(real)) };
+        if (statSync(f).isDirectory()) f = join(f, 'index.html');
+        const real = realPath(f);
+        if (clean(distReal, real)) { const opened = openReal(real); if (opened) hit = { file: real, opened, immutable: segs.includes('assets') && hashed(basename(real)) }; }
       } catch { /* not in dist */ }
     }
     // a declared output in the page's public folder (web/public/data/x.bin for data/x.bin, with dist web/dist: what the
@@ -254,8 +263,11 @@ fetch('/~daedala/enter',{method:'POST',credentials:'same-origin',cache:'no-store
       const distRel = relative(root, spec.dist).split(sep).join('/'), pub = `${dirname(distRel) === '.' ? '' : `${dirname(distRel)}/`}public/${rel}`;
       if (outputsOf(root).includes(pub) || (!hit && outputsOf(root, true).includes(pub))) {
         try {
-          const f = realpathSync.native(join(root, pub)), st = statSync(f);
-          if (st.isFile() && clean(realRoot, f) && (!hit || st.mtimeMs > hit.st.mtimeMs)) hit = { file: f, st, immutable: false };
+          const f = realPath(join(root, pub));
+          if (clean(realRoot, f)) {
+            const opened = openReal(f);
+            if (opened && (!hit || opened.mtimeMs > hit.opened.mtimeMs)) { close(hit?.opened); hit = { file: f, opened, immutable: false }; } else close(opened);
+          }
         } catch { /* gone */ }
       }
     }
@@ -317,7 +329,7 @@ fetch('/~daedala/enter',{method:'POST',credentials:'same-origin',cache:'no-store
       }
       const hit = locate(root, atEntry ? ['index.html'] : segs);
       if (!hit) return plain(res, 404, 'Not found.');
-      return sendFile(req, res, hit.file, hit.st, { immutable: hit.immutable });
+      return sendFile(req, res, hit.file, hit.opened, { immutable: hit.immutable });
     } catch (e) {
       if (res.headersSent) { try { res.end(); } catch { /* closed */ } return; }
       res.writeHead(500, { ...BASE, 'content-type': 'text/plain; charset=utf-8' });

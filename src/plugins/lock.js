@@ -247,7 +247,7 @@ function sortKeys(v) {
 // the name never followed (confine.js fileIn), written by an exclusive temporary file checked once made and renamed over
 // the name, so a link there is replaced, never written through (cache/writer.js writeFileExclusive real).
 function writeProjectJSON(root, name, value, what, code) {
-  writeFileExclusive(fileIn(root, name, { what, code }), JSON.stringify(value, null, 2) + '\n', { real: true });
+  writeFileExclusive(fileIn(root, name, { what, code, real: false }), JSON.stringify(value, null, 2) + '\n', { real: true });   // (real: false: the project's folder as its caller named it, resolved here for the first time)
 }
 // Write JSON atomically: Daedala's own files in its home. mode: for a private file (the trust store): the file gets it,
 // and a folder made for it 0700.

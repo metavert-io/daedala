@@ -111,6 +111,23 @@ test('every file Daedala writes for a project is named in its real folder at its
   }
   assert.deepEqual(bad, [], 'name the file with fileIn(realFolder, name), so a link at its name is replaced or refused, never followed');
   assert.equal(existsSync(join(SRC, 'project', 'confine.js')), true);
+  // and every fileIn says whether its folder is one a check already resolved (real: true: held to that, never resolved
+  // again, so a folder swapped for a link since the check is refused rather than followed), or a folder named here for the
+  // first time (real: false), only where listed (round 13)
+  const FIRST = { 'plugins/lock.js': 'a project\'s lockfile and daedala.json, in the project\'s folder as its caller named it', 'project/manifest.js': 'a project\'s daedala.json, in the folder as named' };
+  const unsaid = [];
+  for (const f of files) {
+    const rel = relative(SRC, f);
+    if (rel === 'project/confine.js') continue;
+    const t = readFileSync(f, 'utf8').split('\n').filter(l => !/^\s*\/\//.test(l)).join('\n');
+    for (const m of t.matchAll(/\bfileIn\(/g)) {
+      let depth = 0, i = m.index + m[0].length - 1;
+      for (; i < t.length; i++) { if (t[i] === '(') depth++; else if (t[i] === ')' && --depth === 0) break; }
+      const said = /\breal:\s*(true|false)\b/.exec(t.slice(m.index, i))?.[1];
+      if (said !== 'true' && !(said === 'false' && FIRST[rel])) unsaid.push(`${rel}: ${t.slice(m.index, m.index + 70)}`);
+    }
+  }
+  assert.deepEqual(unsaid, [], 'pass fileIn real: true (its folder is the path a check returned), or list the file in FIRST with why the folder is named there for the first time');
 });
 
 let gpuless = false;

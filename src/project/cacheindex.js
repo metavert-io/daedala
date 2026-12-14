@@ -10,9 +10,9 @@
 // the cache under its cap (cacheCap, below; src/project/track.js).
 // The cache folder and the index are used only where they stay in their project (confine.js): a cache folder or index that
 // leads out of it, through a link, is neither listed, written nor pruned (a DaedalaError).
-import { existsSync, lstatSync, readdirSync, rmSync, statSync, mkdirSync } from 'node:fs';
+import { existsSync, lstatSync, readdirSync, statSync, mkdirSync } from 'node:fs';
 import { basename, join, dirname } from 'node:path';
-import { fileIn, readPlainFile, statePath, statePathOrNull, stateRootOf } from './confine.js';
+import { fileIn, readPlainFile, removePlainFile, statePath, statePathOrNull, stateRootOf } from './confine.js';
 import { writeFileExclusive } from '../cache/writer.js';
 
 const TOUCH_EVERY = 10 * 60 * 1000;
@@ -53,7 +53,7 @@ function writeIndex(file, idx) {
   mkdirSync(dir, { recursive: true });
   // (in the folder statePath returned, at its own name, never followed: a link there is replaced by the rename that writes
   // it, never written through; written by an exclusive temporary file checked once made)
-  writeFileExclusive(fileIn(dir, basename(file), { what: 'The cache index' }), JSON.stringify(idx), { real: true });
+  writeFileExclusive(fileIn(dir, basename(file), { what: 'The cache index', real: true }), JSON.stringify(idx), { real: true });
 }
 
 // Collects one cook's changes; flush() merges them into the file.
@@ -150,8 +150,9 @@ export function pruneCache(cacheDir0, indexFile, { before = null, unused = false
   }
   const hour = now - 3.6e6, staleTmp = tmp.filter(f => { try { return statSync(join(cacheDir, f)).mtimeMs < hour; } catch { return false; } });
   if (!dryRun) {
-    for (const e of gone) rmSync(join(cacheDir, `${e.key}.dgeo`), { force: true });
-    for (const f of staleTmp) rmSync(join(cacheDir, f), { force: true });
+    // (each a plain file by its own name in the folder as checked, looked at just before it goes: confine.js removePlainFile)
+    for (const e of gone) removePlainFile(cacheDir, `${e.key}.dgeo`);
+    for (const f of staleTmp) removePlainFile(cacheDir, f);
     if (existsSync(indexFile)) {
       const idx = readIndex(indexFile), present = new Set(entries.map(e => e.key));
       for (const e of gone) delete idx.entries[e.key];

@@ -28,7 +28,7 @@
 // package.json). appendPlainFile is how a state file is added to (the run log): it creates or opens exactly the path it is
 // given, never through a link at its last step and never a pipe or a device. test/unit/security-fs-inventory.test.js fails
 // when a raw read or write appears anywhere else in src/ without a reason.
-import { closeSync, constants, fstatSync, lstatSync, openSync, readFileSync, readlinkSync, readSync, realpathSync, writeSync } from 'node:fs';
+import { closeSync, constants, fstatSync, lstatSync, openSync, readFileSync, readlinkSync, readSync, realpathSync, renameSync, unlinkSync, writeSync } from 'node:fs';
 import { basename, dirname, isAbsolute, join, parse as parsePath, relative, resolve, sep } from 'node:path';
 import { DaedalaError } from '../errors.js';
 import { runBox } from './context.js';
@@ -115,12 +115,44 @@ export function inRealFolder(p) {
 // A file named directly in a folder, to be written (a project's daedala.json, its plugin lockfile): the folder where it
 // really is (and, through MCP, inside the server's root), the name as named and never followed, so the rename that writes
 // it replaces a link there rather than writing through it (cache/writer.js writeFileExclusive real). name: one plain name.
-export function fileIn(dir, name, { what = 'This file', code = 'bad_file', box = runBox() } = {}) {
+// real: `dir` is a path a check already resolved (confine, statePath, realish, inRealFolder): it is not resolved again but
+// held to that, so a folder on it swapped for a link since the check is refused (why 'moved'), never followed to wherever
+// the link leads. Every caller says which (test/unit/security-r12.test.js): true, or false for a folder named here for
+// the first time (a project's folder as its person named it).
+export function fileIn(dir, name, { what = 'This file', code = 'bad_file', box = runBox(), real: checked } = {}) {
   const n = String(name);
   if (!n || n === '.' || n === '..' || /[\\/\0]/.test(n)) throw new DaedalaError(code, `${what}: '${n}' is not one plain file name.`);
   const real = realish(dir);
+  if (checked && real !== resolve(String(dir))) throw new DaedalaError(code, `${what}: its folder ${resolve(String(dir))} changed since it was checked (it now leads to ${real}), so nothing is written there.`, { hint: 'Something is changing the folders as Daedala writes: try again once it has stopped.', details: { why: 'moved' } });
   if (box) { const b = realish(box); if (!isInside(b, real)) throw new DaedalaError('outside_root', `${what} (in ${real}) is outside this MCP server's root (${b}), so it is not written.`, { hint: 'Through MCP, every file Daedala touches stays inside the root the user started `daedala mcp --root <dir>` with.' }); }
   return join(real, n);
+}
+// Is `dir` (a real path a check returned) still that: no link on it now? (false for anything that cannot be resolved)
+export const stillReal = dir => { try { return realish(dir) === dir; } catch { return false; } };
+// Remove a file Daedala keeps for a project (an old cache entry, an old graph snapshot, the oldest run log), named in a
+// folder a check resolved (`dir`, real) by its own name: only when it is a plain file there (never a link, a folder or
+// anything else, which stay as they are) and the folder still has no link on it, looked at just before. Returns whether
+// it removed it. (What a process changing the folder between that look and the removal can do, Node having no unlinkat:
+// make it remove a plain file of that very name where a link it swapped in leads.)
+export function removePlainFile(dir, name) {
+  const f = join(dir, String(name));
+  if (dirname(f) !== dir || !stillReal(dir)) return false;
+  let st;
+  try { st = lstatSync(f); } catch { return false; }
+  if (!st.isFile()) return false;
+  try { unlinkSync(f); return true; } catch { return false; }
+}
+// Rename a file Daedala keeps (the run log, rotated) to another name in the same checked folder: only when it is a plain
+// file and what stands at the new name is nothing or a plain file, the folder still with no link on it, looked at just
+// before; else a DaedalaError (code), nothing moved. (The same window as removePlainFile's is left.)
+export function renamePlainFile(dir, from, to, { code = 'bad_file', what = 'This file' } = {}) {
+  const a = join(dir, String(from)), b = join(dir, String(to));
+  if (dirname(a) !== dir || dirname(b) !== dir) throw new DaedalaError(code, `${what}: '${from}' and '${to}' must be plain names in ${dir}.`);
+  const kind = f => { try { const st = lstatSync(f); return st.isFile() ? 'file' : st.isSymbolicLink() ? 'link' : 'other'; } catch { return 'none'; } };
+  if (!stillReal(dir)) throw new DaedalaError(code, `${what}: its folder ${dir} changed since it was checked (a link came onto its path), so nothing is moved.`, { details: { why: 'moved' } });
+  const ka = kind(a), kb = kind(b);
+  if (ka !== 'file' || (kb !== 'none' && kb !== 'file')) throw new DaedalaError(code, `${what}: ${ka !== 'file' ? a : b} is ${(ka !== 'file' ? ka : kb) === 'link' ? 'a symbolic link' : 'not a plain file'}, so nothing is moved.`, { hint: 'Delete it; Daedala makes it again.', details: { why: 'not a plain file' } });
+  renameSync(a, b);
 }
 export const isInside = (root, p) => { const r = relative(root, p); return r === '' || (r !== '..' && !r.startsWith(`..${sep}`) && !isAbsolute(r)); };
 // Strictly inside: in root and not root itself. A file Daedala writes is never the folder it must stay in (writing one

@@ -11,7 +11,8 @@
 //   plugin new <name> [--dir <dir>]      scaffold a plugin: an op, a TSL node, a check scene, a unit test, docs
 //   plugin test [name...]                run the plugins' check scenes
 //   plugin run <command> [args...]       a plugin's command (also: daedala <command>, daedala <plugin>:<command>)
-import { existsSync, mkdirSync, readdirSync, writeFileSync } from 'node:fs';
+import { existsSync, readdirSync } from 'node:fs';
+import { writeFilesIn } from '../cache/writer.js';
 import { createInterface } from 'node:readline';
 import { dirname, join, relative, resolve } from 'node:path';
 import { DaedalaError, suggest } from '../errors.js';
@@ -24,7 +25,7 @@ import { dropStore, ensureNpm, fetchGit, installAsReviewed, isDir, npmInstalled,
 import { scaffoldFiles } from './scaffold.js';
 import { satisfies } from '../project/semver.js';
 import { reserveCommands } from './set.js';
-import { commandOf, parsePlugin } from '../cli/argv.js';
+import { commandOf, parsePlugin, readCommandArgs } from '../cli/argv.js';
 import { resolveProjectDir } from '../project/registry.js';
 import { projectTrust, trustProject } from '../project/trust.js';
 
@@ -61,12 +62,11 @@ export async function pluginMain(argv, ctx) {
   if (!cmd) return undefined;
   reserveCommands(ctx.coreCommands);
   if (cmd === 'plugin') {
-    const rest = argv.slice(1);
     if (c.sub === 'run') {
-      // the command's own options pass through untouched; only --project and --json are Daedala's
+      // the command's own options, as the one reading of its command line took them (argv.js readCommandArgs, which the MCP
+      // server checked too); only --project and --json are Daedala's
       const a = { json: c.opts.json, ...(c.opts.project !== undefined ? { project: c.opts.project } : {}) };
-      const own = rest.slice(c.runAt).filter((x, i, l) => x !== '--project' && l[i - 1] !== '--project');
-      return runCommand(own[0], own.slice(1), ctx, a);
+      return runCommand(c.run.name, c.run, ctx, a);
     }
     const args = c.opts;
     const [sub = 'list', ...more] = args._;
@@ -77,11 +77,12 @@ export async function pluginMain(argv, ctx) {
   if (ctx.coreCommands.has(cmd) || c.kind !== 'plugin-command') return undefined;
   // a plugin's command: '<plugin>:<command>', or its bare name when it has one
   const set = await loadPluginSet(process.cwd(), { strict: false });
-  if (set.commands.has(cmd)) return runCommand(cmd, argv.slice(1), ctx, { json: argv.includes('--json') }, set);
+  if (set.commands.has(cmd)) { const line = readCommandArgs(argv.slice(1), { offset: 1 }); return runCommand(cmd, line, ctx, { json: line.json }, set); }
   return undefined;
 }
 
-async function runCommand(name, argv, ctx, a, set) {
+// line: the command's own command line as argv.js readCommandArgs read it (the one reading, which the MCP server checks)
+async function runCommand(name, line, ctx, a, set) {
   if (!name) throw usage('plugin run needs a command');
   set ??= await loadPluginSet(a.project ? projectDirOf(a.project) : process.cwd(), { strict: false });
   const c = set.commands.get(name);
@@ -89,16 +90,9 @@ async function runCommand(name, argv, ctx, a, set) {
     const s = suggest(name, [...set.commands.keys()]);
     throw new DaedalaError('unknown_command', `No plugin here has a command '${name}'.`, { hint: s.length ? `Did you mean ${s.join(' or ')}?` : set.commands.size ? `Commands: ${[...set.commands.keys()].filter(k => k.includes(':')).join(', ')}.` : 'No plugin here adds commands.' });
   }
-  const json = argv.includes('--json') || !!a.json;
-  const rest = argv.filter(x => x !== '--json');
-  const flags = {}, positional = [];
-  for (let i = 0; i < rest.length; i++) {
-    const x = rest[i];
-    if (x.startsWith('--')) { const [k, v] = x.slice(2).split(/=(.*)/s); if (v !== undefined) flags[k] = v; else if (i + 1 < rest.length && !rest[i + 1].startsWith('--')) flags[k] = rest[++i]; else flags[k] = true; }
-    else positional.push(x);
-  }
+  const json = line.json || !!a.json;
   const lines = [];
-  const r = await c.run({ _: positional, flags, argv: rest }, { root: set.root, json, cwd: process.cwd(), log: t => lines.push(String(t)), plugins: set, version: DAEDALA_VERSION });
+  const r = await c.run({ _: [...line.positional], flags: { ...line.flags }, argv: [...line.argv] }, { root: set.root, json, cwd: process.cwd(), log: t => lines.push(String(t)), plugins: set, version: DAEDALA_VERSION });
   const obj = r && typeof r === 'object' && !Array.isArray(r) ? r : { result: r ?? null };
   const text = [...lines, typeof obj.text === 'string' ? obj.text : r === undefined ? '' : JSON.stringify(obj, null, 2)].filter(Boolean).join('\n');
   ctx.out({ json }, { ok: obj.ok ?? true, plugin: c.plugin, command: c.name, ...obj }, text);
@@ -359,7 +353,8 @@ const SUB = {
     // a plugin made here is this person's code: a trusted project stays trusted with it (its list of plugins is part of
     // what its trust covers), and a plugin folder of its own is trusted as it is made (project/trust.js)
     const before = inProject ? projectTrust(root) : null;
-    for (const [f, text] of Object.entries(files)) { mkdirSync(dirname(join(dir, f)), { recursive: true }); writeFileSync(join(dir, f), text); }
+    // (in the folder named, new or empty: each file at its own name in its real folder, never through a link)
+    writeFilesIn(dir, files, { what: 'The new plugin', followLink: true });
     if (before?.trusted && before.state !== 'builtin') trustProject(root, { via: 'plugin new' });
     else if (!inProject) trustProject(dir, { via: 'plugin new' });
     ctx.out(a, { ok: true, dir, files: Object.keys(files), inProject: !!inProject, next: inProject ? [`daedala plugin test ${name}`, `daedala describe ${name.replace(/-/g, '_')}`] : [`cd ${relative(process.cwd(), dir)}`, 'daedala plugin test'] },

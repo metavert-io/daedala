@@ -18,10 +18,11 @@
 // DAEDALA_NO_LOG=1 turns logging off. The log is read and written only where it stays in its project (a link that leads out
 // of an untrusted project, or out of an MCP server's root, is never followed: confine.js); a writer refused there goes
 // quiet. Log files are read as plain files (never a link at the last step, never waiting on a pipe), size-bounded.
-import { existsSync, mkdirSync, renameSync, rmSync, statSync } from 'node:fs';
+import { existsSync, lstatSync, mkdirSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 import { runBox, runContext } from './context.js';
-import { appendPlainFile, fileIn, readPlainFile, readPlainRange, realish, statePath, statePathOrNull, stateRootOf } from './confine.js';
+import { appendPlainFile, fileIn, readPlainFile, readPlainRange, removePlainFile, renamePlainFile, statePath, statePathOrNull, stateRootOf } from './confine.js';
+import { DaedalaError } from '../errors.js';
 
 export const LOG = 'log.jsonl';
 const KEEP = 3;
@@ -50,14 +51,16 @@ class Writer {
     // are dropped (the log is a record, never part of a cook)
     let dir, file;
     const opts = { box: this.box, root: this.root };
-    try { dir = statePath(this.dir, 'The run log\'s folder', opts); mkdirSync(dir, { recursive: true }); file = fileIn(dir, LOG, { what: LOGFILE, ...(this.box !== undefined ? { box: this.box } : {}) }); } catch (e) {
+    const boxed = this.box !== undefined ? { box: this.box } : {};
+    try { dir = statePath(this.dir, 'The run log\'s folder', opts); mkdirSync(dir, { recursive: true }); file = fileIn(dir, LOG, { what: LOGFILE, real: true, ...boxed }); } catch (e) {
       if (process.env.DAEDALA_LOG_DEBUG) process.stderr.write(`daedala: run log not written for ${this.dir}: ${e.message}\n`);
       return;
     }
     try {
+      // (its size as the file at its own name: a link there is never measured, nor rotated; appendPlainFile refuses it)
       let size = 0;
-      try { size = statSync(file).size; } catch { /* new */ }
-      if (size && size + text.length > maxBytes()) { rotate(dir); file = fileIn(dir, LOG, { what: LOGFILE, ...(this.box !== undefined ? { box: this.box } : {}) }); }
+      try { const st = lstatSync(file); if (st.isFile()) size = st.size; } catch { /* new */ }
+      if (size && size + text.length > maxBytes()) { rotate(dir); file = fileIn(dir, LOG, { what: LOGFILE, real: true, ...boxed }); }
       // in the folder statePath put it in, at its own name (fileIn: a link there is never followed, O_NOFOLLOW refuses it),
       // never into a pipe, nor once a link came onto its folders: appendPlainFile real
       appendPlainFile(file, text, { code: 'bad_log', what: LOGFILE, real: true });
@@ -68,13 +71,18 @@ class Writer {
   }
 }
 
-// (dir: the real folder statePath returned, checked again before each file is removed or renamed: a folder on its path
-// swapped for a link since leaves every file where it is, here and wherever the link leads)
+// (dir: the real folder statePath returned. The log's files are plain files at their own names in it: each is looked at
+// just before it is removed or renamed, and the folder checked again then (confine.js removePlainFile, renamePlainFile); a
+// link or anything else at one of their names stops the rotation (the writer goes quiet), and nothing is moved or removed
+// wherever a link leads)
 function rotate(dir) {
-  const f = k => join(dir, k ? `log.${k}.jsonl` : LOG), still = () => { try { return realish(dir) === dir; } catch { return false; } };
-  if (!still()) return;
-  rmSync(f(KEEP), { force: true });
-  for (let k = KEEP - 1; k >= 0; k--) { if (!still()) return; if (existsSync(f(k))) renameSync(f(k), f(k + 1)); }
+  const f = k => (k ? `log.${k}.jsonl` : LOG), what = LOGFILE;
+  const kind = k => { try { return lstatSync(join(dir, f(k))).isFile() ? 'file' : 'other'; } catch { return 'none'; } };
+  // (all of them looked at first: one that is not a plain file stops the rotation before anything is removed or moved)
+  const odd = [0, 1, 2, 3].slice(0, KEEP + 1).find(k => kind(k) === 'other');
+  if (odd !== undefined) throw new DaedalaError('bad_log', `${what}: ${join(dir, f(odd))} is not a plain file (a link, or a folder), so the log is not rotated.`, { hint: 'Delete it; Daedala makes it again.', details: { why: 'not a plain file' } });
+  if (kind(KEEP) === 'file' && !removePlainFile(dir, f(KEEP))) throw new DaedalaError('bad_log', `${what}: ${join(dir, f(KEEP))} could not be removed in its checked folder, so the log is not rotated.`, { details: { why: 'moved' } });
+  for (let k = KEEP - 1; k >= 0; k--) if (kind(k) === 'file') renamePlainFile(dir, f(k), f(k + 1), { code: 'bad_log', what });
 }
 
 const writers = new Map();   // dir + box -> Writer

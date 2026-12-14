@@ -36,9 +36,9 @@ export function writeTracks(dir, { fps, frames, parts = [], points = [], meta = 
   });
   const raw = Buffer.concat(blobs.map(b => Buffer.from(b.buffer, b.byteOffset, b.byteLength)));
   const gz = gzipSync(raw, { level: 6 });
-  writeFileExclusive(fileIn(dir, 'tracks.bin', { what: 'The tracks' }), gz, { real: true });
+  writeFileExclusive(fileIn(dir, 'tracks.bin', { what: 'The tracks', real: true }), gz, { real: true });
   const manifest = { format: TRACKS_FORMAT, version: TRACKS_VERSION, fps, frames, file: 'tracks.bin', bytes: raw.length, stored: gz.length, parts: outParts, points: outPoints, ...(meta ? { meta } : {}) };
-  writeFileExclusive(fileIn(dir, 'tracks.json', { what: 'The tracks manifest' }), JSON.stringify(manifest), { real: true });
+  writeFileExclusive(fileIn(dir, 'tracks.json', { what: 'The tracks manifest', real: true }), JSON.stringify(manifest), { real: true });
   return manifest;
 }
 

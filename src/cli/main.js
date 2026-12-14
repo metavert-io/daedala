@@ -1,7 +1,7 @@
 // The daedala command. Every command takes --json and then prints exactly one JSON object:
 //   { "ok": true, ... }   or   { "ok": false, "error": { "code", "message", "node"?, "op"?, "hint"?, "details"? } }
 // Exit status: 0 success, 1 failure (error or failed check), 2 bad command line.
-import { mkdirSync, writeFileSync, readdirSync, statSync, lstatSync, readFileSync, existsSync, renameSync } from 'node:fs';
+import { mkdirSync, readdirSync, statSync, lstatSync, readFileSync, existsSync } from 'node:fs';
 import { basename, dirname, join, resolve, relative, extname, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { pluginMain } from '../plugins/cli.js';
@@ -15,9 +15,9 @@ import { MANIFEST, inferManifest, writeManifest, findProjectRoot as findProjectR
 import { thumbnailInfo } from '../project/thumbnail.js';
 import { addProject, removeProject, listProjects, discoverProjects, resolveProjectDir, tidyRegistry } from '../project/registry.js';
 import { showProject } from '../project/show.js';
-import { declaredSource, runBox, withAllowLoose, withRunContext } from '../project/context.js';
+import { declaredSource, runBox, underMcp, withAllowLoose, withRunContext } from '../project/context.js';
 import { confine, fileIn, isInside, isStrictlyInside, readJsonInOrNull, readPlainRange, realish } from '../project/confine.js';
-import { writeFileExclusive } from '../cache/writer.js';
+import { writeFileExclusive, writeFilesIn } from '../cache/writer.js';
 import { readLog, followLog, formatEvent, parseSince, flushLogs } from '../project/log.js';
 import { runBake } from '../project/bake.js';
 import { cacheReport, pruneCache, indexFileFor, parseSize, cacheCap, formatSize } from '../project/cacheindex.js';
@@ -27,7 +27,7 @@ import { profile } from '../project/profile.js';
 import { readManifest as readProjectManifest } from '../project/manifest.js';
 import { setParamOverrides, parseAssignment, paramsFileFor, paramsFileIn, readParamsFile, writeParams } from '../project/params.js';
 import { expandGlobs } from '../project/glob.js';
-import { commandOf, parseCore } from './argv.js';
+import { commandOf, mcpRefusal, parseCore } from './argv.js';
 import { assertRunnable, projectTrust, requireTrusted, reviewLines, trustProject, trustReview, trustRootOf } from '../project/trust.js';
 
 const pkg = JSON.parse(readFileSync(join(dirname(fileURLToPath(import.meta.url)), '..', '..', 'package.json'), 'utf8'));
@@ -115,6 +115,11 @@ async function main(argv) {
   if (['--version', '-v'].includes(argv.find(a => a !== '--json'))) argv = ['version', ...argv.filter(a => !['--version', '-v'].includes(a))];
   // the command is the first word (argv.js: a command line that starts with an option is help, or an error)
   const { cmd } = commandOf(argv);
+  // inside an MCP call, or in a process one started (it carries the call's root: a bake script, a page build or shot, or
+  // what they run), every command line is held to what the call itself may run: the same actions, none of the options
+  // that trust or that answer yes for the person (argv.js mcpRefusal), whoever reads it (the CLI in that process, a
+  // plugin's command running another). Trusting, adding and making stay the person's acts.
+  if (underMcp()) { const no = mcpRefusal(argv); if (no) throw Object.assign(no, { exitCode: 2 }); }
   // `console ...` runs the web console (src/console), with options of its own
   if (cmd === 'console') {
     const { consoleMain } = await import('../console/cli.js');
@@ -125,8 +130,9 @@ async function main(argv) {
   if (viaPlugin !== undefined) return viaPlugin;
   const args = parseArgs(argv);
   setParamOverrides(Object.fromEntries((args.set ?? []).map(parseAssignment)));
-  // --allow-loose: a file in no project may run, on the command line only (MCP and the console refuse the option)
-  if (args['allow-loose'] && declaredSource() !== 'cli') throw usage('--allow-loose is for the command line only');
+  // --allow-loose: a file in no project may run, on the person's command line only (MCP and the console refuse the option,
+  // and so does the command line inside an MCP root: a process an MCP call started)
+  if (args['allow-loose'] && (declaredSource() !== 'cli' || runBox())) throw usage(runBox() ? '--allow-loose is not taken inside an MCP root (a process an MCP call started): a file in no project never runs there' : '--allow-loose is for the command line only');
   try { return await (args['allow-loose'] ? withAllowLoose(() => command(args)) : command(args)); } finally { setParamOverrides({}); }
 }
 
@@ -232,7 +238,7 @@ async function command(args) {
       mkdirSync(dirname(file), { recursive: true });
       // written beside it and renamed over it (a link already at that name is replaced, never written through; a failed
       // rename leaves no temporary file), the folder checked again as it is written (real: the path realish gave)
-      writeFileExclusive(fileIn(dirname(file), basename(file), { what: 'The picture' }), img.png, { real: true });
+      writeFileExclusive(fileIn(dirname(file), basename(file), { what: 'The picture', real: true }), img.png, { real: true });
       out(args, { ok: true, file, width: img.width, height: img.height, views: img.views, color: img.range }, `${file}${img.range ? `  (${img.range.attrib} ${img.range.of}: ${img.range.min.toPrecision(4)} .. ${img.range.max.toPrecision(4)})` : ''}`);
       return 0;
     }
@@ -324,7 +330,8 @@ async function command(args) {
         'AGENTS.md': AGENT_NOTES,
         '.gitignore': 'node_modules/\n.daedala/\nout/\n',
       };
-      for (const [f, text] of Object.entries(files)) { mkdirSync(dirname(join(dir, f)), { recursive: true }); writeFileSync(join(dir, f), text); }
+      // (in the folder the person named, new or empty: each file at its own name in its real folder, never through a link)
+      writeFilesIn(dir, files, { what: 'The new project', followLink: true });
       // a project made here is this person's: trusted as it is made (project/trust.js)
       trustProject(dir, { via: 'init' });
       out(args, { ok: true, dir, files: Object.keys(files), next: ['npm install', 'npx daedala test scenes'] }, `made ${dir}: ${Object.keys(files).join(', ')}\nnext: cd ${rest[0]} && npm install && npx daedala test scenes`);
@@ -333,7 +340,12 @@ async function command(args) {
 
     case 'demo': {
       const dir = resolve(rest[0] ?? 'daedala-demo'), root = resolve(dirname(fileURLToPath(import.meta.url)), '..', '..');
-      mkdirSync(dir, { recursive: true });
+      // (the folder first, before anything cooks: never a link at its own name, which a repository could have shipped to
+      // lead the demo's files into a folder of yours; each file then written at its own name in it, never through a link)
+      let at = null;
+      try { at = lstatSync(dir); } catch { /* made when written */ }
+      if (at?.isSymbolicLink()) throw new DaedalaError('bad_out', `${dir} is a symbolic link (it leads to ${realish(dir)}), so the demo is not written through it.`, { hint: 'Give a folder that is not a link: daedala demo <dir>.' });
+      if (at && !at.isDirectory()) throw new DaedalaError('bad_out', `${dir} is not a folder.`, { hint: 'Give a folder: daedala demo <dir>.' });
       const items = [
         ['examples/hello/scenes/hello.ts', 'scene', 'persp', 'Procedural basics: terrain, scattered rocks, a swept vine and a GPU ripple'],
         ['test/physics/dam-break.ts', 'flow', 'persp', "Shallow water: a dam break against Ritter's exact solution"],
@@ -348,11 +360,11 @@ async function command(args) {
       for (const [scene, node, view, caption, color] of items) {
         const g = await loadGraph(join(root, scene)), r = await cook(g, { targets: [node] });
         const img = await render(r.values.get(node), { view, width: 900, height: 600, ...(color ? { color } : {}) }), file = `${node}-${view}.png`;
-        writeFileSync(join(dir, file), img.png); shown.push({ scene, node, file, caption });
+        writeFilesIn(dir, { [file]: img.png }, { what: 'The demo folder' }); shown.push({ scene, node, file, caption });
         if (!args.json) process.stderr.write(`rendered ${scene} ${node}\n`);
       }
       const html = `<!doctype html><meta charset="utf-8"><title>Daedala demo</title><style>body{background:#0d0f14;color:#e6e9ef;font:15px system-ui;margin:32px}figure{display:inline-block;margin:0 18px 26px 0;vertical-align:top;width:900px;max-width:100%}img{width:100%;border-radius:8px}figcaption{margin-top:6px;opacity:.85}code{opacity:.6}</style><h1>Daedala</h1><p>Procedural 3D and physics for agents. Each picture below was cooked and rendered headless by <code>daedala demo</code>.</p>${shown.map(s => `<figure><img src="${s.file}"><figcaption>${s.caption}<br><code>${s.scene} · ${s.node}</code></figcaption></figure>`).join('')}`;
-      writeFileSync(join(dir, 'index.html'), html);
+      writeFilesIn(dir, { 'index.html': html }, { what: 'The demo folder' });
       out(args, { ok: true, dir, index: join(dir, 'index.html'), items: shown }, `${join(dir, 'index.html')} (${shown.length} renders)`);
       return 0;
     }
@@ -742,7 +754,8 @@ export async function run(argv, who = {}) {
   const cmd = Array.isArray(argv) && typeof argv[0] === 'string' && !argv[0].startsWith('-') ? argv[0] : undefined;
   // a command the console started in a process of its own is the console's (it only ever narrows what may run)
   const source = who.source ?? (process.env.DAEDALA_SOURCE === 'console' ? 'console' : 'cli');
-  try { return await withRunContext({ source, agent: who.agent, command: cmd ?? null, ...(who.run ? { run: who.run } : {}), ...(who.box ? { box: who.box } : {}) }, () => main(argv)); } catch (e) {
+  try {
+    return await withRunContext({ source, agent: who.agent, command: cmd ?? null, ...(who.run ? { run: who.run } : {}), ...(who.box ? { box: who.box } : {}) }, () => main(argv)); } catch (e) {
     const err = e instanceof DaedalaError ? e : new DaedalaError('crash', String(e?.message ?? e), { details: { stack: String(e?.stack ?? '').split('\n').slice(0, 6).join('\n') } });
     if (json) sink(JSON.stringify({ ok: false, error: err.toJSON() }) + '\n');
     else process.stderr.write(`error ${err.code}${err.node ? ` in '${err.node}'` : ''}: ${err.message}${err.hint ? `\n  hint: ${err.hint}` : ''}${err.details?.pointer ? `\n${err.details.pointer}` : ''}\n`);

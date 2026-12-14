@@ -127,7 +127,7 @@ async function cookNodes(graph, { force, keepGoing, log, cacheDir, targets, trac
             mkdirSync(cacheDir, { recursive: true });
             // (by an exclusive temporary file and a rename, the folder checked again as it is written: it is the real
             // path statePath or realish gave)
-            writeFileExclusive(fileIn(cacheDir, `${key}.dgeo`, { what: 'A cache file' }), buf, { real: true });
+            writeFileExclusive(fileIn(cacheDir, `${key}.dgeo`, { what: 'A cache file', real: true }), buf, { real: true });
           }
           memoBytes.set(key, bytes = buf.length);
         }

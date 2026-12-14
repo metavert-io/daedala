@@ -95,7 +95,7 @@ export function writeParams(file, changes, remove = []) {
   const cur = readParamsFile(file), next = { ...cur, ...changes };
   for (const k of remove) delete next[k];
   const sorted = Object.fromEntries(Object.keys(next).sort().map(k => [k, next[k]]));
-  writeFileExclusive(fileIn(dirname(file), basename(file), { what: 'The params file' }), JSON.stringify(sorted, null, 2) + '\n', { real: true });
+  writeFileExclusive(fileIn(dirname(file), basename(file), { what: 'The params file', real: true }), JSON.stringify(sorted, null, 2) + '\n', { real: true });
   fileCache.delete(file);
   return sorted;
 }

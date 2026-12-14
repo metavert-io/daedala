@@ -43,6 +43,9 @@ const TOSS_RISE = 0.25;
 // keeping a limb out of the body: what a turn of the elbow or knee costs per metre it travels in a frame (against 20 per
 // metre of overlap cleared), and the overlap below which a limb is let be
 const SWIVEL_TRAVEL = 1, SWIVEL_SLACK = 0.003;
+// and how far a hand moved off its target to get its arm clear may move from one frame to the next (m; more cleared some
+// moments and left more of the evening's arms against the trunk and the thighs)
+const CLEAR_PUSH = 0.04;
 // sticks taken in one grab lie this far apart side by side in the hand (m)
 const GATHER_GAP = 0.014;
 // eating off a fork longer than EAT_SLIDE_FROM (m), the hand slides up its shaft to EAT_GRIP_AT of its length from its
@@ -1160,7 +1163,7 @@ export function createPerformer(rig, { actor = 'actor', actions, ground = () => 
       const pen = limbPen(ids, world);
       // (clear, and either easing back already done or the solve's own elbow still where it was: nothing to do)
       if (pen.depth < 0.002 && (recent && mem.active ? Math.abs(prev) < 0.01 && length(push0) < 0.004 : !recent || Math.abs(prev) < 0.25)) { remember(world, false); continue; }
-      const Tbase = T.pos.slice(), PUSH = 0.04;
+      const Tbase = T.pos.slice(), PUSH = CLEAR_PUSH;
       const pushTo = (p) => { const dp = sub(p, push0), L = length(dp); return L > PUSH ? add(push0, scale(dp, PUSH / L)) : p; };
       if (kind === 'arm') T.pos = add(Tbase, pushTo(scale(push0, 0.9)));
       const maxStep = 0.2, base = prev * 0.93, lim = Math.max(kind === 'arm' ? 1.6 : 0.6, Math.abs(prev));

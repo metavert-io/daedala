@@ -455,7 +455,12 @@ with `daedala guide 5`). This skill is the short version; where they differ, the
   their place. Several sticks taken in one grab are drawn together in the hand (`target.regrips`: a stage each); a piece
   taken in both hands is taken from above, each wrist out on its own side. `skewer { prop, food }` loads a roasting fork:
   its hand slides up the shaft, the other takes the food from where it lies and pushes it onto the tines (give the food
-  an object with a pose). Check exposure with
+  an object with a pose). A thing to be put away rather than set down (a matchbox after the match) goes in
+  `stow: [{ item, t }]`: the hand takes it to the trouser pocket and the hold ends at t (otherwise it stays in the hand
+  for good and is carried as that hand's bundle). Sticks taken one by one from a bundle in the other hand are held out
+  to the taking hand and pushed out of the bundle first; tosses also try release points beside the line to the thrower
+  and prefer launches of 40 degrees or less. A near-upright piece in a teepee can only come in steeply: if the heat
+  allows, have it set down by hand (`mode` `'drop'`) instead. Check exposure with
   `exposure(samples, { peak, peakFor, sustained, window })` (peak, longest over the peak, the windowed average, the
   thermal dose). Keep where a person kneels sensible yourself: close only while a fire is small.
 - **Faces and clothes close up (0.5 to 1 m):** `skinMaterial({ map, face, age, male })` with `face` from

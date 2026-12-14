@@ -418,6 +418,25 @@ may change the stable interface described in the README, and a patch version (0.
   and swings through the release with the piece's own speed across it, follows through and is snatched back. Before, the flight was whatever the
   caller drew (a line, or an arc up to 0.4 m high in 0.2 s, several times gravity). A drop from rest straight over its
   place falls for its own time.
+- `character/motion`: `stow: [{ item, t }]` puts a held thing away (a matchbox into a pocket) instead of setting it
+  down: the hand takes it to the trouser pocket over the half second before t (the pocket rides on the thigh, so kneeling
+  with the knee up it faces up and out) and the hold ends at t. Before, a thing taken into a hand stayed there for the
+  rest of the run, and a bundle later gathered into that hand was carried and turned as the box. A hand braced on the
+  ground while holding something stays closed on it.
+- `character/motion`, taking one stick from a bundle in the other hand: that hand holds the bundle out toward the middle,
+  a little up, at least a third of a metre in front of the shoulders, and pushes the stick out along itself until the
+  two hands' grips are a hand's width apart; a hand's way from one side of the body to the other bows forward
+  (`HAND_ROUND`). Before, the taking hand crossed close in front of the belly to the bundle at the far knee, the forearm
+  through the chest, and could close on the stick where the other hand already held it. A stick taken to be tossed
+  starts its swing from where it was taken (it jumped part way to the wind-up the frame it changed hands). Kneeling, a
+  thing in the hand on the side of the knee that is down rests on its own side in front of the knees. A lying tinder
+  bundle is taken from above like a round stick.
+- `character/motion`, tosses: release points to either side of the line to the thrower (`TOSS_AZIMUTHS`, within reach)
+  are tried as well, and of the clear flights the one nearest an easy underarm lob is taken: launched at 40 degrees or
+  less if any is, then the least speed, then the candidates' order. Before, the slowest clear flight from the line
+  itself was taken, often a steep lob, and a toss whose way in from the thrower was blocked had none.
+- `character/seat`: on their way between hanging at the sides and a chair's armrests the hands bow out round the thighs
+  and a little up (`HAND_ROUND`, 6 cm); the straight way ran along the thighs as the hips bent.
 - `character/motion`: `skewer { prop, food }` loads a roasting fork crouched: the fork's hand slides up the shaft and
   holds the tines out in front, the other hand takes the food from where it lies, lines it up with the tines and pushes
   it on (its middle 7 cm from the tip), lets go, and the hand slides back down to the handle (before, the food appeared

@@ -158,7 +158,7 @@ test('motion: a stick tossed into a fire is let go clear of the pieces already t
   assert.ok(rel?.pose && clear('s', rel.pose), 'let go where the stick would be in what is there');
 });
 
-test('motion: a toss over something in the way goes higher: the gentlest lob whose whole flight is clear', () => {
+test('motion: a toss with something in the way goes over it or round it: a lob whose whole flight is clear', () => {
   const heat = p => 4 / Math.max(0.01, p[0] * p[0] + (p[1] - 0.15) ** 2 + p[2] * p[2]);
   const ax = normalize([0.6, 0.5, 0.1]), place = { pos: [0.12, 0.13, 0.02], quat: qframe(ax, [0, 1, 0]) };
   const objects2 = { s: { pose: { pos: [1.35, 0.03, -0.45], quat: qframe([0, 0, 1], [0, 1, 0]) }, length: 0.5, diameter: 0.04, type: 'stick' } };
@@ -176,7 +176,9 @@ test('motion: a toss over something in the way goes higher: the gentlest lob who
   const free = run(() => true);
   for (let k = 0; k <= 200; k++) { const q = free.arc.at(free.T * k / 200); if (Math.abs(Math.hypot(q.pos[0], q.pos[2]) - wallAt) < 0.01) wallH = Math.max(wallH, q.pos[1] + 0.04); }
   const over = run(clear);
-  assert.ok(over.clear && over.T > free.T, `the flight ${over.T} s over the wall, ${free.T} s with nothing there`);
+  // (over it, higher, or let go from beside the line to the thrower, where its way in is clear)
+  const moved = dist(over.pose.pos, free.pose.pos);
+  assert.ok(over.clear && (over.T > free.T || moved > 0.05), `the flight ${over.T} s over the wall from ${(moved * 100).toFixed(0)} cm off the free one's release, ${free.T} s with nothing there`);
   for (let k = 0; k < 12; k++) { const q = over.arc.at(over.T * k / 12); if (dist(q.pos, place.pos) > 0.04) assert.ok(clear('s', { pos: q.pos }), `through the wall ${k}/12 of the way`); }
   assert.ok(free.arc.speed <= 4.5 && over.arc.speed <= 4.5);
 });
@@ -205,7 +207,7 @@ test('motion: a split taken from a pile in both hands, however it lies: the hand
   assert.ok(order > -0.15, `the right wrist ${(-order * 100).toFixed(1)} cm left of the left`);
 });
 
-test('motion: a toss over something in the way goes higher: the gentlest lob whose whole flight is clear', () => {
+test('motion: a toss with something in the way goes over it or round it: a lob whose whole flight is clear', () => {
   const heat = p => 4 / Math.max(0.01, p[0] * p[0] + (p[1] - 0.15) ** 2 + p[2] * p[2]);
   const ax = normalize([0.6, 0.5, 0.1]), place = { pos: [0.12, 0.13, 0.02], quat: qframe(ax, [0, 1, 0]) };
   const objects2 = { s: { pose: { pos: [1.35, 0.03, -0.45], quat: qframe([0, 0, 1], [0, 1, 0]) }, length: 0.5, diameter: 0.04, type: 'stick' } };
@@ -223,7 +225,9 @@ test('motion: a toss over something in the way goes higher: the gentlest lob who
   const free = run(() => true);
   for (let k = 0; k <= 200; k++) { const q = free.arc.at(free.T * k / 200); if (Math.abs(Math.hypot(q.pos[0], q.pos[2]) - wallAt) < 0.01) wallH = Math.max(wallH, q.pos[1] + 0.04); }
   const over = run(clear);
-  assert.ok(over.clear && over.T > free.T, `the flight ${over.T} s over the wall, ${free.T} s with nothing there`);
+  // (over it, higher, or let go from beside the line to the thrower, where its way in is clear)
+  const moved = dist(over.pose.pos, free.pose.pos);
+  assert.ok(over.clear && (over.T > free.T || moved > 0.05), `the flight ${over.T} s over the wall from ${(moved * 100).toFixed(0)} cm off the free one's release, ${free.T} s with nothing there`);
   for (let k = 0; k < 12; k++) { const q = over.arc.at(over.T * k / 12); if (dist(q.pos, place.pos) > 0.04) assert.ok(clear('s', { pos: q.pos }), `through the wall ${k}/12 of the way`); }
   assert.ok(free.arc.speed <= 4.5 && over.arc.speed <= 4.5);
 });

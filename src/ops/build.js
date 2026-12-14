@@ -1,6 +1,6 @@
 // Building geometry: extrude footprints into prisms.
 import { Geometry } from '../geo/geometry.js';
-import { plannedFits } from '../geo/limits.js';
+import { nodeMemory, plannedFits } from '../geo/limits.js';
 
 const extrude = {
   name: 'extrude', version: 1, category: 'modify',
@@ -22,6 +22,9 @@ const extrude = {
     const carried = carry.map(() => []), carrySize = carry.reduce((t, a) => t + a.size, 0);
     const add = (x, y, z) => { pts.push(x, y, z); return pts.length / 3 - 1; };
     const planned = { points: 0, prims: 0, vertices: 0, values: 0 };
+    // (a footprint's points, copied into a plain array one footprint at a time: the most one has, counted once)
+    let most = 0; for (let p = 0; p < src.primCount; p++) if (src.primClosed[p]) most = Math.max(most, src.primStart[p + 1] - src.primStart[p]);
+    (ctx.alloc ? ctx : nodeMemory(ctx.limits, 'extrude')).reserve(2 * most, `a footprint's points (a plain array: ${most}, the most one has)`);
     for (let p = 0; p < src.primCount; p++) {
       if (!src.primClosed[p]) continue;
       let ids = Array.from(src.vertPoint.subarray(src.primStart[p], src.primStart[p + 1]));

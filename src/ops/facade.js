@@ -231,6 +231,13 @@ const facade = {
         boxIn(F, u0, top, 0, u1, top + 0.05, depth, MAT.trim, 'tbflr');
       }
     };
+    // (a footprint's points and its carried prim attributes, copied into plain arrays one building at a time: the most a
+    // footprint has, counted once)
+    {
+      let most = 0; for (let p = 0; p < src.primCount; p++) if (src.primClosed[p]) most = Math.max(most, src.primStart[p + 1] - src.primStart[p]);
+      const carried = carry.reduce((t, a) => t + a.size, 0);
+      (ctx.alloc ? ctx : nodeMemory(ctx.limits, 'facade')).reserve(2 * (most + carried), `a building's footprint points and carried prim attributes (plain arrays: ${most} points, the most one has, and ${carried} numbers)`);
+    }
     for (let p = 0; p < src.primCount; p++) {
       if (!src.primClosed[p]) continue;
       const ids = Array.from(src.vertPoint.subarray(src.primStart[p], src.primStart[p + 1]));

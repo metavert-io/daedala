@@ -30,7 +30,7 @@ import { DaedalaError } from '../errors.js';
 import { daedalaHome, ensureHome } from './home.js';
 import { MANIFEST, findProjectRoot } from './manifest.js';
 import { gitInfo, loadRegistry, registryFile, worktreesOf } from './registry.js';
-import { declaredSource, looseAllowed, runBox } from './context.js';
+import { declaredSource, looseAllowed, rootReal, runBox } from './context.js';
 import { confine, fileIn, forgetLinkedState, isInside, nameKey, readFileIn, readJsonInOrNull, realish, realPath } from './confine.js';
 import { writeFileExclusive } from '../cache/writer.js';
 
@@ -109,7 +109,7 @@ export function assertRunnable(path, { via = declaredSource(), what = 'its code'
   if (!via && !box) return null;
   via ??= 'mcp';
   // where it really is (a file not there yet, under a link to somewhere else, is there), and the root the same way
-  const at = real(path), b = box ? real(box) : null;
+  const at = real(path), b = box ? rootReal(box) : null;
   if (b && !isInside(b, at)) throw new DaedalaError('outside_root', `${at} is outside this MCP server's root (${box}), so it does not run.`, { hint: 'Paths through MCP, links followed, stay inside the root the user started `daedala mcp --root <dir>` with.' });
   const root = trustRootOf(at);
   // through MCP, the project that decides must be inside the root too: a project above the root neither vouches for what

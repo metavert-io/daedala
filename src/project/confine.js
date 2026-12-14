@@ -34,7 +34,7 @@
 import { closeSync, constants, fstatSync, lstatSync, mkdirSync, openSync, readFileSync, readlinkSync, readSync, realpathSync, renameSync, unlinkSync, writeSync } from 'node:fs';
 import { basename, dirname, isAbsolute, join, parse as parsePath, relative, resolve, sep } from 'node:path';
 import { DaedalaError } from '../errors.js';
-import { runBox } from './context.js';
+import { rootReal, runBox } from './context.js';
 import { daedalaHome } from './home.js';
 import { projectTrust, trustRootOf } from './trust.js';
 
@@ -127,7 +127,7 @@ export function fileIn(dir, name, { what = 'This file', code = 'bad_file', box =
   if (!n || n === '.' || n === '..' || /[\\/\0]/.test(n)) throw new DaedalaError(code, `${what}: '${n}' is not one plain file name.`);
   const real = realish(dir);
   if (checked && real !== resolve(String(dir))) throw new DaedalaError(code, `${what}: its folder ${resolve(String(dir))} changed since it was checked (it now leads to ${real}), so nothing is written there.`, { hint: 'Something is changing the folders as Daedala writes: try again once it has stopped.', details: { why: 'moved' } });
-  if (box) { const b = realish(box); if (!isInside(b, real)) throw new DaedalaError('outside_root', `${what} (in ${real}) is outside this MCP server's root (${b}), so it is not written.`, { hint: 'Through MCP, every file Daedala touches stays inside the root the user started `daedala mcp --root <dir>` with.' }); }
+  if (box) { const b = rootReal(box); if (!isInside(b, real)) throw new DaedalaError('outside_root', `${what} (in ${real}) is outside this MCP server's root (${b}), so it is not written.`, { hint: 'Through MCP, every file Daedala touches stays inside the root the user started `daedala mcp --root <dir>` with.' }); }
   return join(real, n);
 }
 // Is `dir` (a real path a check returned) still that: no link on it now? (false for anything that cannot be resolved)
@@ -225,10 +225,10 @@ export const forgetLinkedState = () => linkedCache.clear();
 //           file beside it renamed over it, and beside the root is outside it
 export function confine(root, path, { what = 'This file', box = runBox(), linked = false, code = 'outside_project', hint, strict = false } = {}) {
   // (the path as named, its `..` left for realish to take where the walk really is: never cut out of the text first)
-  const realRoot = realish(root), abs = isAbsolute(String(path)) ? String(path) : `${resolve(root)}${sep}${path}`, at = realish(abs);
+  const realRoot = rootReal(root), abs = isAbsolute(String(path)) ? String(path) : `${resolve(root)}${sep}${path}`, at = realish(abs);
   const itself = (dir, c, where) => new DaedalaError(c, `${what} (${abs}) ${at !== abs ? `leads to ${at}, which is` : 'is'} ${where} (${dir}) itself, not a file in it, so it is not read or written.`, { details: { why: 'the folder itself' }, hint: 'Name a file inside the folder (e.g. out/picture.png).' });
   if (box) {
-    const b = realish(box);
+    const b = rootReal(box);
     if (!isInside(b, at)) throw new DaedalaError('outside_root', `${what} (${abs}) ${at !== abs ? `leads to ${at}, ` : 'is '}outside this MCP server's root (${b}), so it is not read or written.`, { hint: 'Through MCP, every file Daedala touches stays inside the root the user started `daedala mcp --root <dir>` with, links followed. Keep the project\'s files (and its .daedala folder) inside it, or use the command line.' });
     if (strict && at === b) throw itself(b, 'outside_root', "this MCP server's root");
   }

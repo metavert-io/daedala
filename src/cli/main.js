@@ -15,7 +15,7 @@ import { MANIFEST, inferManifest, writeManifest, findProjectRoot as findProjectR
 import { thumbnailInfo } from '../project/thumbnail.js';
 import { addProject, removeProject, listProjects, discoverProjects, resolveProjectDir, tidyRegistry } from '../project/registry.js';
 import { showProject } from '../project/show.js';
-import { declaredSource, runBox, underMcp, withAllowLoose, withRunContext } from '../project/context.js';
+import { declaredSource, rootReal, runBox, underMcp, withAllowLoose, withRunContext } from '../project/context.js';
 import { confine, fileIn, isInside, isStrictlyInside, makeFolder, readJsonInOrNull, readPlainRange, realish } from '../project/confine.js';
 import { folderToFill, writeFileExclusive, writeFilesIn } from '../cache/writer.js';
 import { readLog, followLog, formatEvent, parseSince, flushLogs } from '../project/log.js';
@@ -245,7 +245,7 @@ async function command(args) {
       // server's root (never the root itself, which the temporary file written beside it would leave)
       try { if (statSync(file).isDirectory()) throw new DaedalaError('bad_out', `--out ${file} is a folder; the picture is a file.`, { hint: 'Give a file name, e.g. --out out/picture.png.' }); } catch (e) { if (e instanceof DaedalaError) throw e; }
       const box = runBox();
-      if (box && !isStrictlyInside(realish(box), file)) throw new DaedalaError('outside_root', `The picture (${file}) is not a file inside this MCP server's root (${box}), so it is not written.`, { hint: `Give --out a file inside ${box}.` });
+      if (box && !isStrictlyInside(rootReal(box), file)) throw new DaedalaError('outside_root', `The picture (${file}) is not a file inside this MCP server's root (${box}), so it is not written.`, { hint: `Give --out a file inside ${box}.` });
       // the arguments and where the picture goes are checked first, before anything cooks or renders: bad input fails
       // the same way with a GPU or without one
       const r = await cook(g, { targets: [rest[1]] });
@@ -644,7 +644,7 @@ async function command(args) {
             srcAt = confine(root, src, { what: "The project's copy of Daedala's src folder", linked: true, hint: linkHint });
             confine(root, dirname(srcAt), { what: "The folder holding the project's copy of Daedala's src", linked: true, hint: linkHint });
           }
-          if (box && !isInside(realish(box), srcAt)) throw new DaedalaError('outside_root', `The Daedala that cooks here (${srcAt}) is outside this MCP server's root (${box}), so its files are not read.`, { hint: 'Run `daedala cache --prune --stale` on the command line, or give --daedala <dir> inside the root.' });
+          if (box && !isInside(rootReal(box), srcAt)) throw new DaedalaError('outside_root', `The Daedala that cooks here (${srcAt}) is outside this MCP server's root (${box}), so its files are not read.`, { hint: 'Run `daedala cache --prune --stale` on the command line, or give --daedala <dir> inside the root.' });
           let isDir = false;
           try { isDir = statSync(srcAt).isDirectory(); } catch { /* not there */ }
           if (!isDir) throw new DaedalaError('not_found', `No Daedala src folder at ${src}.`, { hint: '--daedala <dir> names the Daedala checkout that cooks in this project.' });

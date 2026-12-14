@@ -60,6 +60,9 @@ const cables = {
     mem.reserve(6 * total + 3 * links0, `the nodes' masses and the copies handed to the solver (${of})`);
     for (const [v, what] of cablesBuffers(total, links0)) mem.reserve(v, `the cables solver's ${what} (${of})`);
     if (nf) { mem.reserve(nf * total * 3, `the frames (${nf} of ${total} nodes)`); mem.reserve(nf * total * 3, 'the frames joined'); }
+    // (a cable's drawn points, copied into a plain array one cable at a time: the most one has, counted once)
+    let most = 0; for (let p = 0; p < src.primCount; p++) most = Math.max(most, src.primStart[p + 1] - src.primStart[p]);
+    mem.reserve(2 * most, `a cable's drawn points (a plain array: ${most}, the most one has)`);
     const P = [], pinned = [], extra = [], links = [], rest = [], polys = [];
     let count = 0;
     for (let p = 0; p < src.primCount; p++) {

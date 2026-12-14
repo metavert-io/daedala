@@ -221,6 +221,9 @@ const sweep = {
       }
       plannedFits(ctx.limits, plan, 'sweep');
     }
+    // (a curve's points, copied into a plain array one curve at a time: the most one has, counted once)
+    let most = 0; for (let p = 0; p < src.primCount; p++) if (!src.primClosed[p]) most = Math.max(most, src.primStart[p + 1] - src.primStart[p]);
+    (ctx.alloc ? ctx : nodeMemory(ctx.limits, 'sweep')).reserve(2 * most, `a curve's points (a plain array: ${most}, the most one has)`);
     const parts = [];
     for (let p = 0; p < src.primCount; p++) {
       if (src.primClosed[p]) continue;

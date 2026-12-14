@@ -44,6 +44,9 @@ const rope = {
   cook(ctx, [src, terrain], s) {
     const SP = src.P, pinA = src.points.has('pin') ? src.points.data('pin') : null, modelA = src.prims.has('model') ? src.prims.data('model') : null;
     const lines = [];
+    // (a line's drawn points, copied into a plain array one line at a time: the most one has, counted once)
+    let most = 0; for (let p = 0; p < src.primCount; p++) most = Math.max(most, src.primStart[p + 1] - src.primStart[p]);
+    (ctx.alloc ? ctx : nodeMemory(ctx.limits, 'rope')).reserve(2 * most, `a line's drawn points (a plain array: ${most}, the most one has)`);
     for (let p = 0; p < src.primCount; p++) {
       const a = src.primStart[p], b = src.primStart[p + 1];
       if (b - a < 2) continue;

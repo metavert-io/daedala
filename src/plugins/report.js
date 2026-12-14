@@ -7,7 +7,7 @@ import { describePlugin } from './define.js';
 import { entryOf, loadPluginSet, planFor, pluginRootOf, sourceLabel, readPackage } from './load.js';
 import { diffFiles, hashPlugin, isTrusted, lastTrusted, readLock } from './lock.js';
 import { assertRunnable } from '../project/trust.js';
-import { runBox, underMcp } from '../project/context.js';
+import { rootReal, runBox, underMcp } from '../project/context.js';
 import { isInside, realish } from '../project/confine.js';
 import { inspectPlugin } from './inspect.js';
 
@@ -18,7 +18,7 @@ const NOT_LOOKED = {
   elsewhere: 'Not looked at: its files are not in this project (it is a link to somewhere else), so they are neither hashed nor run as this project\'s code.',
 };
 // Are a project's own plugin's files in the project where they really are (and, through MCP, in the server's root)?
-const ownFiles = (root, dir) => { try { const r = realish(dir), box = runBox(); return !!root && isInside(realish(root), r) && (!box || isInside(realish(box), r)); } catch { return false; } };
+const ownFiles = (root, dir) => { try { const r = realish(dir), box = runBox(); return !!root && isInside(realish(root), r) && (!box || isInside(rootReal(box), r)); } catch { return false; } };
 const statusOfCode = code => (/_collision$/.test(code) ? 'collision' : code === 'plugin_incompatible' ? 'incompatible' : code === 'plugin_missing' ? 'missing' : 'broken');
 
 function summary(plugin, info, set) {

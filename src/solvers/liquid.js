@@ -865,6 +865,9 @@ export function createLiquid(renderer, o) {
     if (spec.sphere) { E.centre.value.set(...spec.sphere.centre); E.radius.value = spec.sphere.radius; }
     E.vel.value.set(...(spec.velocity ?? [0, 0, 0]));
     const B = o.fillBatch ?? 1 << 20;
+    // (a fill takes at most the capacity's particles: a lattice of more than eight times that (a sphere's box is under twice
+    // its volume) is refused, as is one that is not a count, before anything is dispatched)
+    if (!(total <= 8 * NP + B)) throw new Error(`fill: ${total} lattice points, more than eight times the ${NP} particles this liquid may hold (fill a smaller box, or give it a larger capacity)`);
     // (a lattice past what one dispatch fills is filled a block at a time: whole layers of it, or rows of a layer, or runs of
     // a row, each block's corner on the same lattice, so every point is where one fill of the whole would put it)
     const blocks = [];
@@ -889,7 +892,8 @@ export function createLiquid(renderer, o) {
   }
   function emit(spec) {
     // n particles at random in a box ({ centre, half }) or a disc ({ centre, radius, axis, depth }), at a velocity
-    let left = Math.max(0, Math.floor(spec.n ?? 0));
+    // (never more than the capacity's particles in one call: no more slots than that are ever free)
+    let left = Math.min(NP, Math.max(0, Math.floor(spec.n ?? 0)));
     const B = o.emitBatch ?? 1 << 16;
     while (left > 0) {
       const n = Math.min(left, B);

@@ -159,12 +159,12 @@ test("stone holds each stone's mesh to the node's points as it is made, and all 
 
 // ------------------------------------------------------------------ remesh
 test("remesh holds the point attributes it carries over to the node's limits before it makes them", async () => {
-  // (a ball with 48 numbers a point to carry: its 200 points' P and its corners' normals fit these limits, the carried
-  // attributes do not)
-  const ball = g => g.wrangle('attrs', g.sphere('ball', { rows: 6, cols: 12 }), { reads: [], writes: { a: 'f32x16', b: 'f32x16', c: 'f32x16' }, code: () => {} });
-  const e = await refusedFirst(g => { g.remesh('r', ball(g), { edgeLength: 0.25 }); }, 'remesh', { ...ROOMY, values: 12000 });
-  assert.match(e.message, /remesh \(200 points with 3 carried attributes, 396 triangles\) would make 13764 values/, e.message);
+  // (a ball with 96 numbers a point to carry: its 200 points' P and its corners' normals fit these limits, and so does what
+  // the passes hold on the way to them; the carried attributes do not)
+  const ball = g => g.wrangle('attrs', g.sphere('ball', { rows: 6, cols: 12 }), { reads: [], writes: { a: 'f32x16', b: 'f32x16', c: 'f32x16', d: 'f32x16', e: 'f32x16', f: 'f32x16' }, code: () => {} });
+  const e = await refusedFirst(g => { g.remesh('r', ball(g), { edgeLength: 0.25 }); }, 'remesh', { ...ROOMY, values: 23300 });
+  assert.match(e.message, /remesh \(200 points with 6 carried attributes, 396 triangles\) would make 23364 values/, e.message);
   // carried as before, within the limits
   const r = (await cookIt(g => { g.output(g.remesh('even', ball(g), { edgeLength: 0.25 })); })).values.get('even');
-  assert.deepEqual([r.pointCount, r.points.get('a').size, r.points.get('c').size], [200, 16, 16]);
+  assert.deepEqual([r.pointCount, r.points.get('a').size, r.points.get('f').size], [200, 16, 16]);
 });

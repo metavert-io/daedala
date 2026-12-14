@@ -5,7 +5,7 @@ import { Geometry, Field } from '../geo/geometry.js';
 import { fail } from '../errors.js';
 import { meshQuery } from '../geo/query.js';
 import { trapGpuErrors } from '../host/gpu.js';
-import { solidCells, sdfFromSolid } from './obstacles.js';
+import { solidCells, sdfFromSolid, meshTriangles, meshTreeWords } from './obstacles.js';
 import { GEO_LIMITS, nodeMemory, overLimit, plannedFits, plannedWork, workCounter } from '../geo/limits.js';
 import * as SH from './shapes.js';
 
@@ -111,7 +111,7 @@ const checkFills = (v, key, op, node) => v.map((e, k) => {
   const box = e.min !== undefined || e.max !== undefined, ball = e.centre !== undefined || e.radius !== undefined;
   if (box === ball) bad('give a box (min, max) or a sphere (centre, radius).');
   if (box && !(vec(e.min, 3) && vec(e.max, 3) && e.min.every((m, c) => m < e.max[c]))) bad('min and max must be [x, y, z] with min < max.');
-  if (ball && !(vec(e.centre, 3) && e.radius > 0)) bad('centre must be [x, y, z] and radius > 0.');
+  if (ball && !(vec(e.centre, 3) && Number.isFinite(e.radius) && e.radius > 0)) bad('centre must be [x, y, z] and radius a number > 0.');
   if (e.velocity !== undefined && !vec(e.velocity, 3)) bad('velocity must be [x, y, z].');
   return { ...e, velocity: e.velocity ?? [0, 0, 0] };
 });
@@ -120,7 +120,10 @@ const checkJets = (v, key, op, node) => v.map((e, k) => {
   if (!e || typeof e !== 'object') bad('each jet is an object.');
   for (const name of Object.keys(e)) if (!['at', 'velocity', 'radius', 'start', 'stop'].includes(name)) bad(`unknown key '${name}'.`);
   if (!vec(e.at, 3) || !vec(e.velocity, 3) || !(Math.hypot(...e.velocity) > 0)) bad('at and velocity must be [x, y, z], the velocity not zero.');
-  if (!(e.radius > 0)) bad('radius must be > 0 (m).');
+  if (!(Number.isFinite(e.radius) && e.radius > 0)) bad('radius must be a number > 0 (m).');
+  // (start and stop: seconds, a number; stop may also be Infinity, as it is when not given)
+  if (e.start !== undefined && !Number.isFinite(e.start)) bad('start must be a number (s).');
+  if (e.stop !== undefined && e.stop !== Infinity && !Number.isFinite(e.stop)) bad('stop must be a number (s), or Infinity.');
   return { at: e.at, velocity: e.velocity, radius: e.radius, start: e.start ?? 0, stop: e.stop ?? Infinity };
 });
 
@@ -269,12 +272,16 @@ const liquid = {
       if (fillIn.primCount) {
         // (what the GPU holds, before the fill: it stops there)
         gpu = await ctx.gpu(); capGpu = liquidCapacity(gpu.device);
+        // (the mesh's ray tree: what it holds, and its triangles placed in it (each counted as a ray), before it is built)
+        const fillWork = workCounter(ctx.limits, 'liquid', { where: 'liquid', product: 'cell passes (the run, and the rays filling the first input)', ask: `${ask}, or a smaller mesh to fill` });
+        fillWork.add(workBase.units);
+        const nt = meshTriangles(fillIn);
+        fillWork.add(nt * LIQUID_RAY);
+        mem.reserve(meshTreeWords(nt), `the first input's ray tree (${nt} triangles)`);
         const q = meshQuery(fillIn), bb = [[Infinity, Infinity, Infinity], [-Infinity, -Infinity, -Infinity]], P = fillIn.P;
         for (let i = 0; i < fillIn.pointCount; i++) for (let c = 0; c < 3; c++) { bb[0][c] = Math.min(bb[0][c], P[i * 3 + c]); bb[1][c] = Math.max(bb[1][c], P[i * 3 + c]); }
         // (inside: an odd number of the mesh's surfaces above, each ray reaching past its top from anywhere in its bounds;
         // every ray counted with the run's work)
-        const fillWork = workCounter(ctx.limits, 'liquid', { where: 'liquid', product: 'cell passes (the run, and the rays filling the first input)', ask: `${ask}, or a smaller mesh to fill` });
-        fillWork.add(workBase.units);
         const up = 2 * (bb[1][1] - bb[0][1]) + 1;
         const inside = (x, y, z) => { let n = 0, oy = y; for (let t = 0; t < 64; t++) { rays++; fillWork.add(LIQUID_RAY); const h = q.intersect(x, oy, z, 0, up, 0); if (!h) break; n++; oy = h.y + 1e-5; } return n % 2 === 1; };
         // (the lattice laid from the mesh's corner, as it always was, each site jittered by up to a quarter of the spacing;
@@ -335,6 +342,8 @@ const liquid = {
       fillNeed = hard + open * PPC;
     }
     let NP = s.particles || Math.min(16e6, Math.max(4096, Math.ceil(need * 1.25 + 1024)));
+    // (a need that is not a number fits nothing: refused, never let past as NaN > NP would be)
+    if (!(Number.isFinite(need) && Number.isFinite(hard) && Number.isFinite(fillNeed))) ctx.fail('setting_range', `The fills and jets need ${need} particles, not a count.`, { hint: 'Check the fills\' and jets\' sizes, speeds and times.' });
     if ((s.particles ? hard : fillNeed) > NP) ctx.fail('setting_range', `The fills and jets need about ${Math.round(s.particles ? hard : fillNeed)} particles; the capacity is ${NP}.`, { hint: s.particles ? 'Raise particles, or 0 for automatic.' : 'Increase dx, or fill less.' });
     // (an automatic capacity is kept within what the node's values leave beside its grid and whitewater's pool; one given was
     // held to them above, before anything was made)

@@ -335,6 +335,8 @@ const polyps = {
     }
     // (the branches walked twice: counting the polyps first, the places along them and then the polyps held to the node's
     // limits, then making them; the same steps and draws each time)
+    // (every curve's points and lengths along it, kept in plain arrays while the polyps are placed: two numbers a corner)
+    (ctx.alloc ? ctx : nodeMemory(ctx.limits, 'polyps')).reserve(4 * src.vertCount, `the curves' points and lengths along them (plain arrays, ${src.vertCount} corners)`);
     const curves = [];
     for (let p = 0; p < src.primCount; p++) {
       const ids = Array.from(src.vertPoint.subarray(src.primStart[p], src.primStart[p + 1]));

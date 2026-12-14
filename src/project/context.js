@@ -10,6 +10,7 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { randomBytes } from 'node:crypto';
 import { realpathSync } from 'node:fs';
+import { devNull } from 'node:os';
 import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { findProjectRoot } from './manifest.js';
 import { DaedalaError } from '../errors.js';
@@ -129,6 +130,10 @@ export const runBox = () => {
   if (NOTHING_INSIDE.has(call) || NOTHING_INSIDE.has(proc)) return NOTHING_INSIDE.has(call) ? call : proc;
   return within(proc, call) ? call : within(call, proc) ? proc : DISJOINT;
 };
+// The root to check a path against, as the file system names it: the run's own root (runBox) is so already, taken as it is
+// and never resolved again (a folder on its path swapped for a link since cannot move it); a root a caller gives
+// otherwise is resolved, as before.
+export const rootReal = b => (b === null || b === undefined ? b : NOTHING_INSIDE.has(b) || b === runBox() ? b : realish(b));
 // The process's own root from now on, for a process that becomes an MCP server (cli/mcp.js serve): what it does outside any
 // call's context is held to the root too. One way only: a folder inside the root the run is held to now (the call's and
 // the process's, runBox), else 'outside_root', resolved once. Returns it.
@@ -147,8 +152,14 @@ export const underMcp = () => viaMcp() || !!runBox();
 // there), so a Node process the child starts takes the root before any of its own code runs (processBox above).
 const BOX_PRELOAD = `--import=${import.meta.url}`;
 export const boxEnv = (env = process.env) => {
-  const b = runBox();
+  let b = runBox();
   if (!b) return {};
+  // (only a root that is still the folder the file system names: one with a link on its path now is passed on as a root
+  // nothing is inside, never as a path the child would resolve through the link)
+  // (the environment holds no NUL, so a root nothing is inside goes as a path under the null device, which no folder can be
+  // made under: the child resolves it to a root nothing is inside too)
+  if (!NOTHING_INSIDE.has(b)) { let now = null; try { now = realpathSync.native(b); } catch { /* gone */ } if (now !== b) b = UNRESOLVED; }
+  if (NOTHING_INSIDE.has(b)) b = `${devNull}${sep}daedala: no folder is inside this root`;
   const opts = typeof env?.NODE_OPTIONS === 'string' ? env.NODE_OPTIONS : '';
   return { [BOX_ENV]: String(b), NODE_OPTIONS: opts.split(/\s+/).includes(BOX_PRELOAD) ? opts : [opts, BOX_PRELOAD].filter(Boolean).join(' ') };
 };
@@ -167,7 +178,10 @@ export function withRunContext(over, fn) {
   if (over) for (const k of Object.keys(over)) if (k !== 'box' && k !== '__proto__') next[k] = over[k];
   let box = active ?? null;
   if (given !== undefined && given !== null && given !== '' && given !== false) {
-    const named = String(given), at = realish(named);
+    // (as the file system names it now, by the native realpath: a folder that is not there is a root nothing is inside, never
+    // one a link made there later could lead out of)
+    const named = String(given), at = named.includes('\0') ? UNRESOLVED : canonicalBox(resolve(named));
+    if (at === UNRESOLVED) { next.box = UNRESOLVED; return als.run(next, fn); }
     if (active && !within(active, at)) throw new DaedalaError('outside_root', `${named} is outside this MCP server's root (${active}), so nothing runs with it as its root.`, { hint: 'Inside an MCP call (and in the processes it starts) the root only narrows: give a folder inside it.' });
     box = at;
   }

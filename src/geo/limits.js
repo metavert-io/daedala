@@ -113,6 +113,7 @@ export const WORK_LIMITS = Object.freeze({
   roofs: 2 ** 34,           // facade's roofs: corners looked at in their ear clipping, a pass over the corners and each corner tested inside an ear (counted as they go)
   succession: 2 ** 34,      // succession: patch steps, years x (patches x (species + 16 + species^2 / 8) + 8 a plant + each flying species' seed rain transforms)
   corridor: 2 ** 33,        // seracs' corridors: lane segments, every segment of every lane for each place tested against them (sites, blocks' corners) (counted as they go)
+  rimeRays: 2 ** 29,        // rime: ray casts, points x occluders, and four a triangle put in a ray tree
 });
 // The most the cook's own limits.work may multiply them by
 export const WORK_CEILING = 64;

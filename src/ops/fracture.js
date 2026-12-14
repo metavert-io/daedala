@@ -291,10 +291,14 @@ export function seedGrid(Q, n, alloc = nodeMemory(undefined, 'fracture').alloc, 
   // kept (a cell's sort counts its comparisons); the cells' lists closed up over the rest, still in order
   const same = (i, j) => Q[i * 3] === Q[j * 3] && Q[i * 3 + 1] === Q[j * 3 + 1] && Q[i * 3 + 2] === Q[j * 3 + 2];
   const keep = alloc(Uint8Array, n, 'the seed points kept');
+  // (a cell's seeds sorted in a plain array, one cell at a time: as many as the fullest cell holds, counted once)
+  let most = 0; for (let k = 0; k < cells; k++) most = Math.max(most, start[k + 1] - start[k]);
+  const s = alloc(Array, most > 1 ? most : 0, "a cell's seed points, sorted");
   for (let k = 0, m = 0; k < cells; k++) {
     const a = start[k], b = start[k + 1];
     if (b - a > 1) {
-      const s = Array.from(list.subarray(a, b)).sort((i, j) => Q[i * 3] - Q[j * 3] || Q[i * 3 + 1] - Q[j * 3 + 1] || Q[i * 3 + 2] - Q[j * 3 + 2] || i - j);
+      s.length = 0; for (let q = a; q < b; q++) s.push(list[q]);
+      s.sort((i, j) => Q[i * 3] - Q[j * 3] || Q[i * 3 + 1] - Q[j * 3 + 1] || Q[i * 3 + 2] - Q[j * 3 + 2] || i - j);
       tick((b - a) * Math.ceil(Math.log2(b - a) + 1));
       for (let q = 0; q < s.length; q++) if (!q || !same(s[q], s[q - 1])) keep[s[q]] = 1;
     } else if (b > a) keep[list[a]] = 1;

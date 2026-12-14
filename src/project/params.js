@@ -11,7 +11,7 @@ import { DaedalaError } from '../errors.js';
 import { DEFAULTS, findProjectRoot, readManifest } from './manifest.js';
 import { confine, fileIn, inRealFolder, isInside, isStrictlyInside, readPlainFile, realish } from './confine.js';
 import { writeFileExclusive } from '../cache/writer.js';
-import { runBox } from './context.js';
+import { rootReal, runBox } from './context.js';
 import { loadingNow } from './loading.js';
 import { canonicalJSON } from '../hash.js';
 
@@ -55,7 +55,7 @@ export function paramsFileIn(root, name = DEFAULTS.params) {
   confine(root, String(name), { what: 'The params file', code: 'bad_params_file', hint, strict: true });
   const realRoot = realish(root), at = inRealFolder(`${realRoot}${sep}${relative(resolve(root), abs)}`), box = runBox();
   if (!isStrictlyInside(realRoot, at)) throw new DaedalaError('bad_params_file', `The params file ${name} is at ${at}, outside the project ${realRoot}.`, { hint });
-  if (box && !isInside(realish(box), at)) throw new DaedalaError('outside_root', `The params file (${at}) is outside this MCP server's root (${box}), so it is not read or written.`);
+  if (box && !isInside(rootReal(box), at)) throw new DaedalaError('outside_root', `The params file (${at}) is outside this MCP server's root (${box}), so it is not read or written.`);
   return at;
 }
 

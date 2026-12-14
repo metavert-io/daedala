@@ -18,7 +18,7 @@ import { DaedalaError } from '../errors.js';
 import { daedalaHome, ensureHome } from './home.js';
 import { MANIFEST, findProjectRoot, readManifest } from './manifest.js';
 import { confine, fileIn, inRealFolder, isInside, readJsonInOrNull, readPlainFile, readPlainRange, realish } from './confine.js';
-import { runBox } from './context.js';
+import { rootReal, runBox } from './context.js';
 import { ensureTrustMigrated } from './trust.js';
 import { seedExamples } from './examples.js';
 import { writeFileExclusive } from '../cache/writer.js';
@@ -68,7 +68,7 @@ const branchOf = gitDir => { const h = readText(join(gitDir, 'HEAD')); if (!h) r
 // box: an MCP server's root, for what is shown to an agent (a project's branch, its worktrees): a .git file that points
 // outside it is not followed (no file there is read), and the folder is shown as in no repository. Trust (a worktree of a
 // trusted project) asks without one: it shows nothing, and must not depend on who asks.
-const inBox = (box, p) => { try { return isInside(realish(box), realish(p)); } catch { return false; } };
+const inBox = (box, p) => { try { return isInside(rootReal(box), realish(p)); } catch { return false; } };
 export function gitInfo(dir, { box = null } = {}) {
   const start = realDir(dir);
   let d = start;

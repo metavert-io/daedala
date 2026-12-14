@@ -76,6 +76,9 @@ const resample = {
     const attrs = src.points.names().filter(a => src.points.get(a).type === 'f32' && a !== 'P').map(a => src.points.get(a));
     const dim = 3 + attrs.reduce((t, a) => t + a.size, 0);
     const pts = [], polys = [], mem = ctx.alloc ? ctx : nodeMemory(ctx.limits, 'resample');
+    // (a curve's points, copied into a plain array one curve at a time: the most one has, counted once)
+    let most = 0; for (let p = 0; p < src.primCount; p++) most = Math.max(most, src.primStart[p + 1] - src.primStart[p]);
+    mem.reserve(2 * most, `a curve's points (a plain array: ${most}, the most one has)`);
     let planned = 0;
     for (let p = 0; p < src.primCount; p++) {
       const a = src.primStart[p], b = src.primStart[p + 1];

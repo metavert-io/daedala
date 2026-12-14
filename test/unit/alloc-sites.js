@@ -8,17 +8,23 @@
 //   - dynamic: new on a constructor chosen as it runs (new (a ? Int32Array : Float32Array)(n), new a.data.constructor(n),
 //     new C[type](n), or a name the file neither imports nor declares as a class: a parameter or a local, such as new T(n));
 //   - from: Float32Array.from(...) and .of(...) for every typed array type;
-//   - array: new Array(n), Array(n), Array.from({ length: n });
-//   - buffer: new ArrayBuffer(n), new SharedArrayBuffer(n), Buffer.alloc(n) and Buffer.allocUnsafe(n);
+//   - array: new Array(n), Array(n), Array.from(...) (a list of a given length, Array.from({ length: n }), or a copy of
+//     whatever it is given);
+//   - buffer: new ArrayBuffer(n), new SharedArrayBuffer(n), Buffer.alloc(n), Buffer.allocUnsafe(n), Buffer.from(...) and
+//     Buffer.concat(...);
 //   - gpu: three.js's instancedArray(n) and attributeArray(n), new StorageBufferAttribute(...),
 //     StorageInstancedBufferAttribute or IndirectStorageBufferAttribute, and WebGPU's device.createBuffer(...);
 //   - texture: new DataTexture, Data3DTexture, DataArrayTexture, StorageTexture, Storage3DTexture, StorageArrayTexture and
-//     RenderTarget (a GPU texture of the size it is given);
+//     RenderTarget, and WebGPU's device.createTexture(...) (a GPU texture of the size it is given);
 //   - layer: a field and its layers, new Field(...) and field.addLayer(...) (a Float32Array a cell of the dims it is given);
 //   - select: an attribute table's copy for a list of indices, table.select(list) (every attribute, a row an index).
 //
 // The counted calls are found too, as kinds of their own: alloc (ctx.alloc, or alloc on whatever holds the node's account),
-// reserve (the same for reserve) and fits (plannedFits). Not counted as raw: a Geometry's attributes as an op adds them to
+// reserve (the same for reserve), fits (plannedFits) and work (plannedWork and workCounter: a budget for its loops). So
+// are the calls of the helpers that allocate for an op in their own modules, as the kind helper: meshTree and meshQuery (a
+// ray tree over a geometry's polygons), fieldTriangles and triGeo (a height field as triangles, and a geometry of them),
+// triangulate, pointNormals, and .clone() (a copy of a whole geometry); no raw site of the file that calls them, but an
+// op that calls one counts in that file too (security-r14-alloc-inventory.test.js). Not counted as raw: a Geometry's attributes as an op adds them to
 // its output (table.add: the output's counts, which plannedFits and the cook's checkGeometry hold to its limits, times an
 // attribute's size), three.js's BufferAttribute
 // and geometries (they wrap arrays already made), uniformArray (a uniform buffer, at most 64 KiB on any device), and the
@@ -29,7 +35,8 @@
 //
 //   - 'fixed': its arguments are constants: numbers, and names the module binds at its top level to constants (or imports
 //     in capitals, such as GEO_LIMITS.builder), with Math's functions; a new Field, which holds no cells itself (its layers
-//     are made by addLayer, a site of its own, or installed by setLayer from an array made elsewhere);
+//     are made by addLayer, a site of its own, or installed by setLayer from an array made elsewhere); a view on an
+//     array's own buffer (new Uint32Array(a.buffer), Buffer.from(a.buffer, ...)), which makes no new elements;
 //   - 'output': the array it makes goes into the op's output as it is made, and nowhere else first: it is an argument of
 //     an output call (an attribute table's set(name, type, size, data), Geometry.fromPositions, setTopology, setPolys, a
 //     field's setLayer or layers.set, a geometry's fields.set), or the value of a geometry's points, verts, prims,
@@ -47,7 +54,8 @@ export { codeOf };
 
 const TYPED = '(?:Float32|Float64|Int8|Int16|Int32|Uint8|Uint8Clamped|Uint16|Uint32|BigInt64|BigUint64)Array';
 export const RAW = ['typed', 'dynamic', 'from', 'array', 'buffer', 'gpu', 'texture', 'layer', 'select'];
-export const COUNTED = ['alloc', 'reserve', 'fits'];
+export const COUNTED = ['alloc', 'reserve', 'fits', 'work'];
+export const HELPERS = ['meshTree', 'meshQuery', 'fieldTriangles', 'triGeo', 'triangulate', 'pointNormals', 'clone'];
 // built-in classes that are not arrays: new on one of them is no allocation this scan counts
 const BUILTINS = new Set(['Map', 'Set', 'WeakMap', 'WeakSet', 'WeakRef', 'Error', 'TypeError', 'RangeError', 'SyntaxError', 'Promise', 'URL', 'URLSearchParams', 'Worker', 'DataView', 'Date', 'RegExp', 'Proxy', 'Function', 'Object', 'TextEncoder', 'TextDecoder', 'AbortController', 'FinalizationRegistry', 'Intl']);
 const TEXTURES = 'DataTexture|Data3DTexture|DataArrayTexture|StorageTexture|Storage3DTexture|StorageArrayTexture|RenderTarget';
@@ -59,13 +67,14 @@ const PATTERNS = [
   ['typed', new RegExp(`${START}new\\s+${TYPED}\\s*\\(`, 'g')],
   ['from', new RegExp(`${START}${TYPED}\\s*\\.\\s*(?:from|of)\\s*\\(`, 'g')],
   ['array', new RegExp(`${START}(?:new\\s+)?Array\\s*\\(`, 'g')],
-  ['array', new RegExp(`${START}Array\\s*\\.\\s*from\\s*\\(\\s*\\{\\s*length\\b`, 'g')],
+  ['array', new RegExp(`${START}Array\\s*\\.\\s*from\\s*\\(`, 'g')],
   ['buffer', new RegExp(`${START}new\\s+(?:Shared)?ArrayBuffer\\s*\\(`, 'g')],
-  ['buffer', new RegExp(`${START}Buffer\\s*\\.\\s*alloc(?:Unsafe|UnsafeSlow)?\\s*\\(`, 'g')],
+  ['buffer', new RegExp(`${START}Buffer\\s*\\.\\s*(?:alloc(?:Unsafe|UnsafeSlow)?|from|concat)\\s*\\(`, 'g')],
   ['gpu', new RegExp(`${START}(?:instancedArray|attributeArray)\\s*\\(`, 'g')],
   ['gpu', /\.\s*createBuffer\s*\(/g],
   ['gpu', new RegExp(`${START}new\\s+(?:[\\w$]+\\.)?(?:${STORAGE})\\s*\\(`, 'g')],
   ['texture', new RegExp(`${START}new\\s+(?:[\\w$]+\\.)?(?:${TEXTURES})\\s*\\(`, 'g')],
+  ['texture', /\.\s*createTexture\s*\(/g],
   ['layer', new RegExp(`${START}new\\s+Field\\s*\\(`, 'g')],
   ['layer', /\.\s*addLayer\s*\(/g],
   ['select', /\.\s*select\s*\(/g],
@@ -74,6 +83,10 @@ const PATTERNS = [
   ['reserve', /(?<![\w$.])reserve\s*\(/g],
   ['reserve', /(?:[\w$)\]])\s*\.\s*reserve\s*\(/g],
   ['fits', /(?<![\w$])plannedFits\s*\(/g],
+  ['work', /(?<![\w$])(?:plannedWork|workCounter)\s*\(/g],
+  // (a helper called, by name or as a member, not declared: function meshTree(g) is no call)
+  ['helper', new RegExp(`(?<!\\bfunction\\s*\\*?\\s*)(?<![\\w$])(?:${HELPERS.filter(h => h !== 'clone').join('|')})\\s*\\(`, 'g')],
+  ['helper', /\.\s*clone\s*\(/g],
 ];
 
 // the names a module imports, and the classes and functions it declares: new on one of these is a class, not an array
@@ -225,7 +238,7 @@ function sizeOf(r, kind, at, open) {
   // fixed: constant arguments (an array of a given length: that length)
   if (kind === 'layer' && /new\s+Field\s*\($/.test(code.slice(at, open + 1))) return 'fixed';
   // (a view on an array's own buffer makes no new elements)
-  if (kind === 'typed' && /^\s*[\w$.]+\s*\.\s*buffer\s*(?:,|$)/.test(args)) return 'fixed';
+  if ((kind === 'typed' || (kind === 'buffer' && /Buffer\s*\.\s*from\s*\($/.test(code.slice(at, open + 1)))) && /^\s*[\w$.]+\s*\.\s*buffer\s*(?:,|$)/.test(args)) return 'fixed';
   if (kind !== 'select' && kind !== 'layer') {
     const o = code.indexOf('{', open), len = /^\s*\{/.test(args) ? /^\s*length\s*:([\s\S]*)$/.exec(code.slice(o + 1, match[o])) : null;
     if (constant(len ? len[1] : args, r.consts)) return 'fixed';

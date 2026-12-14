@@ -18,7 +18,7 @@ import { fail } from '../errors.js';
 import { GEO_LIMITS, nodeMemory, overLimit, plannedFits, plannedWork, workCounter } from '../geo/limits.js';
 import { MACHINE_LIMITS, checkPiece } from '../solvers/machine-limits.js';
 import { clothArrays, clothWork } from './cloth.js';
-import { LIQUID_READ, liquidMemory, liquidWork } from './liquid.js';
+import { LIQUID_PARTICLE, LIQUID_READ, liquidMemory, liquidWork } from './liquid.js';
 import { mpmBuffers, mpmWork } from './sim.js';
 import * as SH from './shapes.js';
 
@@ -132,6 +132,20 @@ function regionMemory(r, { boxes, fill, cached }) {
 // the values one more box of a region holds (its share of regionMemory), for the boxes a region is given past those counted
 // before the run (contain: what its box meets when it starts)
 const boxValues = type => (type === 'liquid' ? 84 : 64) + 64;
+// What a liquid region's jets emit in a frame of dtf at k substeps, as its solver makes them (each substep, a jet that is on
+// emits pi r^2 v h / Vp particles, what is left of a particle carried, at most the region's np at once, in batches of
+// JET_BATCH): { particles, units } (units: WORK_LIMITS.machineLiquid's, JET_DISPATCH a batch and LIQUID_PARTICLE a
+// particle). jets: [{ radius, v (m/s), on }]
+const JET_BATCH = 1 << 16, JET_DISPATCH = 8192;
+function jetFrame(jets, { dtf, k, Vp, np }) {
+  let particles = 0, units = 0;
+  for (const j of jets) {
+    if (!j.on || !(j.v > 0)) continue;
+    const each = Math.PI * j.radius ** 2 * j.v * dtf / k / Vp, n = Math.min(Math.ceil(each) + 1, np);
+    particles += each * k; units += k * (JET_DISPATCH * Math.ceil(n / JET_BATCH) + LIQUID_PARTICLE * n);
+  }
+  return { particles, units };
+}
 
 const machineOp = {
   name: 'machine', version: 1, category: 'simulate',
@@ -217,6 +231,8 @@ const machineOp = {
       // (every bound the right way round, the region's and each fill box's: a box turned inside out on one axis made its
       // grid's cells a count below zero, which no cap held)
       if (![0, 1, 2].every(c => r.min[c] < r.max[c])) fail('setting_range', `machine ${kind}[${k}] (node '${node}'): its box from ${JSON.stringify(r.min)} to ${JSON.stringify(r.max)} is empty or turned inside out: each of max's coordinates must be above min's.`, { node, op: 'machine', hint: 'Give min, the least corner, then max, the greatest.' });
+      // (a jet's radius above nothing and its direction a direction: every other number of it is held finite by its shape)
+      for (const [j, jet] of (r.jets ?? []).entries()) if ((jet.radius !== undefined && !(jet.radius > 0)) || (jet.dir && !(Math.hypot(...jet.dir) > 0))) fail('setting_range', `machine ${kind}[${k}] (node '${node}'): jets[${j}] needs a radius above 0 and a direction that is not [0, 0, 0].`, { node, op: 'machine' });
       for (const [j, f] of (r.fill ?? []).entries()) if (![0, 1, 2].every(c => f.box[0][c] <= f.box[1][c])) fail('setting_range', `machine ${kind}[${k}] (node '${node}'): fill[${j}].box ${JSON.stringify(f.box)} is turned inside out: its first corner must be the least, its second the greatest.`, { node, op: 'machine', hint: 'Give [x, y, z] of the least corner first.' });
       const cells = regionCells(r, type), pts = fillCount(r), hint = 'A larger dx, or a smaller box or fill.';
       if (!(cells > 0 && cells <= most)) fail('setting_range', `machine ${kind}[${k}] (node '${node}'): its grid would have ${cells} cells, more than ${most}.`, { node, op: 'machine', hint });
@@ -649,7 +665,12 @@ const machineOp = {
       ctx.log?.(`${r.type} '${r.name}': ${maxBodies} boxes at most, ${left} frames left`);
       if (r.type === 'liquid') {
         dims = [0, 1, 2].map(c => Math.max(4, Math.ceil((r.max[c] - r.min[c]) / dx))); particles = r.particles ?? Math.max(20000, pts.length * 2);
+        // (its jets as they start, at the speed the head of each gives: what they emit in a frame within its particles, and
+        // their first frame's work with the grid's least)
+        const jets0 = jetFrame((r.jets ?? []).map(j => { const v = Math.sqrt(2 * s.gravity * Math.max(j.head?.height ?? 0.1, 0)); return { radius: j.radius ?? 0.003, v, on: v > 0.05 && (j.head?.volume === undefined || j.head.volume > 0) }; }), { dtf, k: 1, Vp: dx ** 3 / 8, np: particles });
+        if (!(jets0.particles <= particles)) ctx.fail('over_limit', `The liquid region '${r.name}' would emit ${jets0.particles.toPrecision(3)} particles a frame from its jets, more than the ${particles} it may hold (its particles).`, { hint: 'A smaller jet radius or head, more particles, a coarser dx, or a higher fps.' });
         const least = liquidWork({ cells: dims[0] * dims[1] * dims[2], particles, frames: left, substeps: 1, iterations: r.iterations ?? 16 });
+        least.units += jets0.units;
         plannedWork(ctx.limits, 'machineLiquid', liquidCount.total + least.units, { where: `${where}: its liquid region '${r.name}'`, product: `${least.product} at the least, after the ${liquidCount.total} its regions have taken`, ask: 'A coarser dx, a smaller region box, fewer particles or iterations, or a shorter seconds' });
       } else {
         G = [0, 1, 2].map(c => Math.ceil((r.max[c] - r.min[c]) / dx) + 6); particles = r.particles ?? Math.max(20000, pts.length + 1024);
@@ -694,14 +715,17 @@ const machineOp = {
       // (every cell and particle tries every box, every substep: counted, WORK_LIMITS.machineRegionBodies; a liquid's substeps
       // are its own, counted as one)
       regionWork.add(r.tests * boxes.length * (r.type === 'sand' ? r.substeps : 1));
-      // (a liquid's frame, as many substeps as it takes (as many as step's 'auto' will take now), counted before it runs)
-      if (r.type === 'liquid') liquidCount.add(liquidWork({ cells: r.cells, particles: r.np, frames: 1, substeps: r.sim.substepsFor(dtf), iterations: r.iterations ?? 16 }).units);
       if (r.type === 'liquid') {
         for (const j of r.jetState ?? []) {
           const H = j.spec.head ?? {}, h = (H.height ?? 0.1) - j.out / (H.area ?? 1e9), v = Math.sqrt(2 * s.gravity * Math.max(h, 0));
           j.handle.velocity = vscale(j.d, v); j.handle.on = v > 0.05 && (H.volume === undefined || j.out < H.volume);
           if (j.handle.on) j.out += Math.PI * (j.spec.radius ?? 0.003) ** 2 * v * dtf;
         }
+        // (a liquid's frame, as many substeps as it takes (as many as step's 'auto' will take now), and what its jets emit in
+        // it, within its particles: counted before it runs)
+        const k = r.sim.substepsFor(dtf), jets = jetFrame((r.jetState ?? []).map(j => ({ radius: j.spec.radius ?? 0.003, v: Math.hypot(...j.handle.velocity), on: j.handle.on })), { dtf, k, Vp: r.sim.Vp, np: r.np });
+        if (!(jets.particles <= r.np)) ctx.fail('over_limit', `The liquid region '${r.name}' would emit ${jets.particles.toPrecision(3)} particles in a frame from its jets, more than the ${r.np} it may hold (its particles).`, { hint: 'A smaller jet radius or head, more particles, a coarser dx, or a higher fps.' });
+        liquidCount.add(liquidWork({ cells: r.cells, particles: r.np, frames: 1, substeps: k, iterations: r.iterations ?? 16 }).units + jets.units);
         if (boxes.length) r.sim.setBodies(boxes);
         r.sim.step(dtf, 'auto');
         if (boxes.length) applyForces(r, boxes, await r.sim.readBodyForces(), `liquid:${r.name}`);

@@ -174,6 +174,8 @@ const succession = {
     for (const n of names) { counts[n] = 0; stemsBy[n] = 0; }
     for (let k = 0; k < A.count; k++) { counts[names[A.species[k]]]++; stemsBy[names[A.species[k]]] += A.stems[k]; }
     const H = sim.coverHistory, cover = {}, history = {}, canopy = {};
+    // (the cover history as plain arrays in detail.succession: every region's species and canopy, a number a year, counted first)
+    { let hn = 0; for (const r of REGIONS) for (const v of Object.values(H[r])) hn += v.length; ctx.reserve(2 * hn, `the cover history in detail.succession (plain arrays of ${hn} numbers)`); }
     for (const r of REGIONS) {
       cover[r] = Object.fromEntries(Object.entries(sim.cover(at, r)).map(([k, v]) => [k, round(v)]));
       history[r] = Object.fromEntries(Object.entries(H[r]).map(([k, v]) => [k, Array.from(v, round)]));

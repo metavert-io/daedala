@@ -151,7 +151,9 @@ export class GltfWriter {
     this.mem.reserve(Math.ceil(this.off / 4), "the file's chunks joined");
     const bin = Buffer.concat(this.chunks), json = { ...this.json, buffers: [{ byteLength: bin.length }] };
     for (const k of ['materials', 'skins']) if (json[k] && !json[k].length) delete json[k];
-    const js = pad4(Buffer.from(JSON.stringify(json)), 0x20), head = Buffer.alloc(12), c0 = Buffer.alloc(8), c1 = Buffer.alloc(8);
+    const text = JSON.stringify(json);
+    this.mem.reserve(2 * Math.ceil((Buffer.byteLength(text) + 3) / 4), "the file's JSON chunk (its bytes, and padded to four)");
+    const js = pad4(Buffer.from(text), 0x20), head = Buffer.alloc(12), c0 = Buffer.alloc(8), c1 = Buffer.alloc(8);
     head.writeUInt32LE(0x46546c67, 0); head.writeUInt32LE(2, 4); head.writeUInt32LE(12 + 8 + js.length + 8 + bin.length, 8);
     c0.writeUInt32LE(js.length, 0); c0.writeUInt32LE(0x4e4f534a, 4); c1.writeUInt32LE(bin.length, 0); c1.writeUInt32LE(0x004e4942, 4);
     this.mem.reserve(Math.ceil((28 + js.length + bin.length) / 4), 'the file');

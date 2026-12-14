@@ -2,11 +2,11 @@
 // a signed-distance volume (the sdf op) and marching tetrahedra. Self-contained: this file and the modules it imports.
 import { Geometry } from '../geo/geometry.js';
 import { meshEdges, polyTriangles } from '../geo/edges.js';
-import { isotropic, marchingTets } from '../geo/remesh.js';
+import { isotropic, isotropicHolds, marchingTets } from '../geo/remesh.js';
 import { nearestTo, hausdorff } from '../geo/nearest.js';
 import { smoothMesh } from '../geo/trimesh.js';
 import { cornerNormals } from '../geo/bevel.js';
-import { GEO_LIMITS, nodeMemory, plannedFits, plannedWork } from '../geo/limits.js';
+import { GEO_LIMITS, nodeMemory, overLimit, plannedFits, plannedWork, workCounter } from '../geo/limits.js';
 import sdfOps from './sdf.js';
 
 const sdfOp = sdfOps.find(o => o.name === 'sdf');
@@ -29,47 +29,62 @@ const remesh = {
   writes: ['P', 'triangles', 'vertex N (corner normals, sharp across features)', '(float point attributes, interpolated from the nearest point of the input)', 'detail.remesh'],
   example: "g.remesh('even', part, { edgeLength: 0.02, featureAngle: 40 })  or  g.remesh('solid', [scan], { mode: 'voxel', voxel: 0.01 })",
   pitfalls: [
-    'Isotropic: a target much shorter than the input\'s edges multiplies the triangles (4/3 of the area over edgeLength^2 squared, roughly area / (0.43 edgeLength^2)).',
+    'Isotropic: a target much shorter than the input\'s edges multiplies the triangles (4/3 of the area over edgeLength^2 squared, roughly area / (0.43 edgeLength^2)); so does a long sliver with next to no area, its long sides cut into pieces of about edgeLength. The passes are held to the node\'s work and memory budgets as they go.',
+    'Every point must be finite: one at NaN or an infinity (a division by nought, a scale past what a float holds) is refused.',
     'Voxel: sharp edges come out rounded at about the voxel size; thin walls under two voxels may vanish. Inside and outside are decided by ray parity for each separate piece (up to 32 pieces; overlapping pieces make their union): each piece must be closed.',
     'Vertex and prim attributes are dropped; uv especially: unwrap after remeshing.',
   ],
   cook(ctx, [src], s) {
     const t0 = performance.now();
+    // (a point at NaN or an infinity has no place on any surface, and gives its triangles no area or length to count the
+    // passes by: refused before anything is made)
+    const Pin = src.pointCount ? src.P : [];
+    for (let i = 0; i < Pin.length; i++) if (!Number.isFinite(Pin[i])) { const k = i - i % 3; ctx.fail('bad_input', `Point ${k / 3} is at (${Pin[k]}, ${Pin[k + 1]}, ${Pin[k + 2]}): remesh needs finite coordinates.`, { hint: 'Find where the mesh got it (a division by nought, a scale past what a float holds, a loaded file), or remove the point.' }); }
     const E = meshEdges(src), { tri } = polyTriangles(src, E);
     if (!tri.length) ctx.fail('bad_input', 'remesh needs closed polygons.');
     const limits = ctx.limits ?? GEO_LIMITS, mem = ctx.alloc ? ctx : nodeMemory(ctx.limits, 'remesh');
     // (the input's points and triangles, copied through the node's account)
     const P0 = mem.alloc(Float64Array, src.P.length, "the input's points"), T0 = mem.alloc(Int32Array, tri.length, "the input's triangles");
     P0.set(src.P); for (let k = 0; k < tri.length; k++) T0[k] = src.vertPoint[tri[k]];
-    // the triangles even edges of L make of this surface, held to the node's limits before the passes start: each about an
-    // equilateral triangle of side L, 0.43 L^2 of the area (and half as many points, three corners each with a normal); the
-    // passes themselves stop at the limits (isotropic)
+    // the triangles even edges of L make of this surface: each about an equilateral triangle of side L, 0.43 L^2 of the
+    // area; and at least as many as its triangles' sides make, each cut into pieces no longer than 4/3 L, three to a
+    // triangle (a sliver has next to no area, but its long sides are cut into many pieces). Not a count (nought over
+    // nought: every triangle squeezed to a point, or an edge too short to square) fits nothing
+    const estimate = (P, T, L) => {
+      const area = surfaceArea(P, T), sides = sideLength(P, T), tris = Math.ceil(Math.max(area / (Math.sqrt(3) / 4 * L * L), sides / (4 * L)));
+      if (!Number.isFinite(tris)) overLimit(`remesh cannot count the triangles edges of ${+L.toPrecision(4)} m would make of this surface (${+area.toPrecision(4)} m^2, its triangles' sides ${+sides.toPrecision(4)} m): ${tris}`, "A longer edgeLength, or an input whose triangles are not all squeezed to points.");
+      return tris;
+    };
+    // those triangles, held to the node's limits before the passes start (and half as many points, three corners each with
+    // a normal); the passes themselves stop at the limits (isotropic)
     const planned = (P, T, L) => {
-      const tris = Math.ceil(surfaceArea(P, T) / (Math.sqrt(3) / 4 * L * L));
-      if (tris > 0) plannedFits(limits, { points: tris / 2, prims: tris, vertices: 3 * tris, values: 3 * tris / 2 + 9 * tris }, `remesh (about ${tris} triangles at edges of ${+L.toPrecision(4)} m)`);
+      const tris = estimate(P, T, L);
+      plannedFits(limits, { points: tris / 2, prims: tris, vertices: 3 * tris, values: 3 * tris / 2 + 9 * tris }, `remesh (about ${tris} triangles at edges of ${+L.toPrecision(4)} m)`);
     };
     // the work, before any of it is done (WORK_LIMITS.remesh): each pass over the larger of the mesh and what it becomes,
     // four more for what is set up and made of it, eight for each triangle the splits add, one for the distance measured;
-    // and a sixteenth for each point of each smoothing pass (voxel)
+    // and a sixteenth for each point of each smoothing pass (voxel). The same work is counted again as it is done (done:
+    // the passes count theirs as they go, isotropic), so an input whose splitting outruns its estimate stops at the budget
+    const ask = 'A longer edgeLength, fewer iterations or smoothing passes, or a larger voxel';
     const work = (P, T, L, smoothing) => {
-      const n = T.length / 3, est = s.iterations > 0 ? Math.ceil(surfaceArea(P, T) / (Math.sqrt(3) / 4 * L * L)) : n, tris = est > 0 ? est : 0, most = Math.max(n, tris);
-      plannedWork(limits, 'remesh', (s.iterations + 4 + (s.measure ? 1 : 0)) * most + 8 * Math.max(0, tris - n) + smoothing / 16, { where: 'remesh', product: `triangle passes (${s.iterations} passes over about ${most} triangles${smoothing ? `, ${s.smooth} smoothing passes over ${smoothing / s.smooth} points` : ''})`, ask: 'A longer edgeLength, fewer iterations or smoothing passes, or a larger voxel' });
+      const n = T.length / 3, tris = s.iterations > 0 ? estimate(P, T, L) : n, most = Math.max(n, tris);
+      plannedWork(limits, 'remesh', (s.iterations + 4 + (s.measure ? 1 : 0)) * most + 8 * Math.max(0, tris - n) + smoothing / 16, { where: 'remesh', product: `triangle passes (${s.iterations} passes over about ${most} triangles${smoothing ? `, ${s.smooth} smoothing passes over ${smoothing / s.smooth} points` : ''})`, ask });
       return most;
     };
-    // what the passes hold (geo/remesh.js isotropic), counted before they start, for each triangle of the larger of the mesh
-    // and what it becomes (half a point each): its points and triangles as they grow (by doubling) with the points' flags,
-    // each point's list of triangles (plain arrays), a pass's hash and list of edges, the relaxation's arrays; and, for each
-    // of the input's triangles, its copy and the nearest-point tree that puts points back on it (kept; the tree's building
-    // and the feature lines' smaller tree are made and dropped inside the passes, not counted)
+    const done = workCounter(limits, 'remesh', { where: 'remesh', product: 'triangle passes', ask });
+    // what the passes hold (geo/remesh.js isotropicHolds), counted before they start, for each triangle of the larger of the
+    // mesh and what it becomes, and for each of the input's triangles; past that, the passes count what more they hold as
+    // they grow (isotropic, given the account and how many triangles were counted here)
     const holds = (most, n) => {
-      for (const [v, what] of [[13 * most, 'the points and triangles as they grow'], [14 * most, "each point's triangles (plain arrays)"], [24 * most, "a pass's hash of edges"], [6 * most, "a pass's edges (plain arrays)"], [13 * most, "the relaxation's arrays"], [12 * n, "the input's copy for its nearest-point tree"], [11 * n, "the input's nearest-point tree"]]) mem.reserve(v, `remesh's passes (about ${most} triangles): ${what}`);
+      for (const [v, what] of isotropicHolds(most, n)) mem.reserve(v, `remesh's passes (about ${most} triangles): ${what}`);
     };
-    let res, L, voxel = null;
+    let res, L, voxel = null, trisIn = T0.length / 3;
     if (s.mode === 'isotropic') {
       L = s.edgeLength > 0 ? s.edgeLength : meanEdge(P0, T0);
       if (s.iterations > 0) planned(P0, T0, L);
-      holds(work(P0, T0, L, 0), T0.length / 3);
-      res = isotropic(P0, T0, { L, iterations: s.iterations, featureAngle: s.featureAngle, limits });
+      const most = work(P0, T0, L, 0);
+      holds(most, T0.length / 3);
+      res = isotropic(P0, T0, { L, iterations: s.iterations, featureAngle: s.featureAngle, limits, work: done, mem, held: most });
     } else {
       let mn = [Infinity, Infinity, Infinity], mx = [-Infinity, -Infinity, -Infinity];
       for (let i = 0; i < P0.length; i += 3) for (let c = 0; c < 3; c++) { mn[c] = Math.min(mn[c], P0[i + c]); mx[c] = Math.max(mx[c], P0[i + c]); }
@@ -81,22 +96,26 @@ const remesh = {
       const vol = sdfOp.cook(ctx, pieces, { dx, box: [mn.map(v => v - pad), mx.map(v => v + pad)], padding: -1, band: 2, sweeps: 1, sign: 'parity', normalsBand: -1, resample: 0.5, name: 'sdf' });
       const mt = marchingTets(vol.fields.get('sdf'), 'sdf', s.offset, limits);
       if (!mt.T.length) ctx.fail('empty_surface', 'The volume has no surface (nothing inside, or the offset shrank it away).', { hint: 'Check the input is closed, or use a smaller negative offset.' });
-      L = s.edgeLength > 0 ? s.edgeLength : dx;
+      L = s.edgeLength > 0 ? s.edgeLength : dx; trisIn = mt.T.length / 3;
       const most = work(mt.P, mt.T, L, s.smooth * mt.P.length / 3);
       // (the raw surface's points and triangles in plain arrays for the smoothing, with its neighbour lists and its copy of
       // the points, counted before they are made; then the smoothed points through the node's account)
       for (const [v, what] of [[2 * mt.P.length, 'points (plain arrays)'], [2 * mt.T.length, 'triangles (plain arrays)'], [2 * mt.P.length, "points' copy"], [7 * mt.P.length / 3 + 1, "points' neighbour lists"]]) mem.reserve(v, `the raw surface's smoothing: its ${what}`);
       const Pm = Array.from(mt.P);
+      done.add(s.smooth * mt.P.length / 3 / 16);
       smoothMesh(Pm, Array.from(mt.T), s.smooth, 0.5);
       if (s.iterations > 0) planned(Pm, mt.T, L);
       const Ps = mem.alloc(Float64Array, Pm.length, "the smoothed surface's points"); Ps.set(Pm);
       if (s.iterations > 0) holds(most, mt.T.length / 3);
-      res = s.iterations > 0 ? isotropic(Ps, mt.T, { L, iterations: s.iterations, featureAngle: 180, limits }) : { P: Ps, T: mt.T, features: new Int32Array(0), stats: {} };
+      res = s.iterations > 0 ? isotropic(Ps, mt.T, { L, iterations: s.iterations, featureAngle: 180, limits, work: done, mem, held: most }) : { P: Ps, T: mt.T, features: new Int32Array(0), stats: {} };
       voxel = { size: dx, cells: vol.fields.get('sdf').dims, rawTriangles: mt.T.length / 3 };
     }
     // the geometry, with float point attributes from the input's nearest point: its points' P and every carried attribute's
     // components, and its corners' normals, held to the node's limits before any of it is made
     const n = res.P.length / 3, nt = res.T.length / 3;
+    // (what is made of the result and measured of it, counted as the estimate counted it: the larger of the passes' input
+    // and the result)
+    done.add((4 + (s.measure ? 1 : 0)) * Math.max(trisIn, nt));
     const carry = [...src.points.map.values()].filter(a => a.type === 'f32' && a.name !== 'P' && a.name !== 'N');
     plannedFits(limits, { points: n, prims: nt, vertices: 3 * nt, values: n * (3 + carry.reduce((t, a) => t + a.size, 0)) + 9 * nt }, `remesh (${n} points with ${carry.length} carried attributes, ${nt} triangles)`);
     const g = Geometry.fromPositions(Float32Array.from(res.P));
@@ -168,6 +187,12 @@ function surfaceArea(P, T) {
     a += Math.hypot(uy * wz - uz * wy, uz * wx - ux * wz, ux * wy - uy * wx) / 2;
   }
   return a;
+}
+// the length of a triangle mesh's triangles' sides (an edge two triangles share counted twice)
+function sideLength(P, T) {
+  let s = 0;
+  for (let t = 0; t < T.length; t += 3) for (let k = 0; k < 3; k++) { const a = T[t + k] * 3, b = T[t + (k + 1) % 3] * 3; s += Math.hypot(P[a] - P[b], P[a + 1] - P[b + 1], P[a + 2] - P[b + 2]); }
+  return s;
 }
 function meanEdge(P, T) {
   let s = 0, n = 0;

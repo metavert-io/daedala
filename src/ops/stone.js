@@ -448,7 +448,7 @@ const stone = {
       // points out: split along sharp edges (each corner its own normal), or welded with the corner normals as a vertex attribute
       let OP = P, OT = T, ON, src, sp2;
       if (s.split_points) { sp2 = M.splitByNormals(P, T, s.cusp); OP = sp2.P; OT = sp2.T; ON = sp2.N; src = sp2.from; }
-      else { ON = Array.from(M.vertexNormals(P, T)); src = scratch.alloc(Array, P.length / 3, "the points' sources"); for (let v = 0; v < src.length; v++) src[v] = v; sp2 = M.splitByNormals(P, T, s.cusp); }
+      else { ON = M.vertexNormals(P, T); src = scratch.alloc(Array, P.length / 3, "the points' sources"); for (let v = 0; v < src.length; v++) src[v] = v; sp2 = M.splitByNormals(P, T, s.cusp); }
       const base = outP.length / 3, np = base + src.length, nt = (outT.length + OT.length) / 3;
       for (const a of strs) for (let c = 0; c < a.size; c++) chars += src.length * (typeof a.data[i * a.size + c] === 'string' ? a.data[i * a.size + c].length : 0);
       plannedFits(ctx.limits, { points: np, prims: nt, vertices: 3 * nt, values: perPoint * np + (s.split_points ? 0 : 9 * nt), chars }, `stone (stones 0 to ${i}: ${np} points, ${nt} triangles)`);
@@ -499,6 +499,10 @@ const reduce = {
   example: "g.reduce('lighter', rock, { keep: 0.2 })",
   pitfalls: ['Pieces that share no points are thinned separately but in one queue: the flattest go first, wherever they are.', 'Vertex and prim attributes are dropped.'],
   cook(ctx, [src], s) {
+    // (the polygons as triangles, and their corners and the points copied into plain arrays for the reduction, before they
+    // are made)
+    let nt0 = 0; for (let p = 0; p < src.primCount; p++) if (src.primClosed[p]) nt0 += Math.max(0, src.primStart[p + 1] - src.primStart[p] - 2);
+    (ctx.alloc ? ctx : nodeMemory(ctx.limits, 'reduce')).reserve(4 * nt0 + 2 * (3 * nt0 + src.P.length), `the mesh as triangles (${nt0}), their corners and its points in plain arrays`);
     const { tri } = triangulate(src), T = Array.from(tri, v => src.vertPoint[v]), P = Array.from(src.P);
     const target = s.triangles > 0 ? s.triangles : Math.round(s.keep * T.length / 3);
     const r = M.reduceMesh(P, T, { target, maxError: s.maxError > 0 ? s.maxError : Infinity });

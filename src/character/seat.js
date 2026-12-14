@@ -61,12 +61,16 @@ function stepFoot(A, B, u, u0, u1, lift = 0.04) {
 function shiftOver(s, foot, other, w, k = 0.22) { if (!other) return; const d = sub(other.pos, foot.pos); s.pelvis = add(s.pelvis, scale([d[0], 0, d[2]], k * w)); }
 
 // standing up from a prepared seat: from (a prepared sit) to (a stand over the drawn-back feet)
+// the stand's lean at its most (degrees): the pelvis tipped forward and the spine bent on it
+export const RISE_PITCH = 30, RISE_FLEX = 10;
 export function riseState(from, to, u, dims) {
   const s = clone(to);
   s.kind = u < SEAT_OFF ? 'sit' : 'stand';
-  // the trunk: forward until the nose is over the toes, held through the lift-off, upright behind the legs
-  s.pelvisPitch = (-2 + 40 * smooth(u / 0.32) - 38 * smooth((u - 0.4) / 0.45)) * D2R;
-  s.spine = { flex: (6 + 16 * smooth(u / 0.3) - 22 * smooth((u - 0.42) / 0.45)) * D2R, twist: 0, side: 0 };
+  // the trunk: forward until the nose is over the toes, held through the lift-off, upright behind the legs (about 45
+  // degrees from upright at its most, hips and back together: Schenkman et al. 1990; more folds the chest onto the thighs
+  // and reads as a struggle; the feet drawn back and the momentum do the rest)
+  s.pelvisPitch = (-2 + RISE_PITCH * smooth(u / 0.32) - (RISE_PITCH - 2) * smooth((u - 0.4) / 0.45)) * D2R;
+  s.spine = { flex: (6 + RISE_FLEX * smooth(u / 0.3) - (RISE_FLEX + 6) * smooth((u - 0.42) / 0.45)) * D2R, twist: 0, side: 0 };
   s.neckFlex = -0.35 * (s.pelvisPitch + s.spine.flex) + 2 * D2R * (1 - u);
   // the hips: a little forward on the seat, then forward over the feet as the seat is left, then up
   const hx = 0.16 * smooth(u / SEAT_OFF) + 0.84 * smoother((u - SEAT_OFF + 0.04) / 0.28);
@@ -92,9 +96,11 @@ export function sitState(from, to, u, dims, prepared) {
     if (u < SEAT_ON) s.feet[h] = stepFoot(from.feet[h], prepared.feet[h], u, STEP[h][0], STEP[h][1]);
     else s.feet[h] = stepFoot(prepared.feet[h], to.feet[h], u, 0.8 + (h === 'L' ? 0 : 0.08), 0.92 + (h === 'L' ? 0 : 0.08), 0.025);
   }
-  // the trunk forward to keep the weight over the feet while the hips go back and down, then back into the chair
-  s.pelvisPitch = (38 * smooth((u - 0.1) / 0.4) - 52 * smooth((u - SEAT_ON) / 0.26)) * D2R;
-  s.spine = { flex: (20 * smooth((u - 0.12) / 0.38) - 16 * smooth((u - SEAT_ON) / 0.26)) * D2R, twist: 0, side: 0 };
+  // the trunk forward to keep the weight over the feet while the hips go back and down, then back into the chair (not
+  // while a foot is stepping back: on one foot, turned out the old way, a lean along the new facing goes off its edge)
+  const lean0 = STEP.R[1] - 0.04;
+  s.pelvisPitch = (38 * smooth((u - lean0) / (0.5 - lean0)) - 52 * smooth((u - SEAT_ON) / 0.26)) * D2R;
+  s.spine = { flex: (20 * smooth((u - lean0) / (0.5 - lean0)) - 16 * smooth((u - SEAT_ON) / 0.26)) * D2R, twist: 0, side: 0 };
   s.neckFlex = -0.35 * (s.pelvisPitch + s.spine.flex) + 6 * D2R * smooth((u - 0.85) / 0.15);
   // the hips: back and down onto the front of the seat (the descent slowing near it: eased), then back into the chair
   const hx = smoother((u - 0.26) / (SEAT_ON - 0.26)), hy = smoother((u - 0.27) / (SEAT_ON - 0.27));
@@ -116,7 +122,8 @@ export function sitState(from, to, u, dims, prepared) {
     // (most of the way over the standing foot: backing in and turning as it steps, there is little margin)
     if (w > 0) shiftOver(s, from.feet[k], k === 'L' ? from.feet[o] : prepared.feet[o], w, 0.5);
   }
-  s.base = lerp(from.base, to.base, hx); s.yaw = lerpAng(from.yaw, to.yaw, smooth(u / 0.3));
+  // (the body turns round with the feet as they step, done as the second lands)
+  s.base = lerp(from.base, to.base, hx); s.yaw = lerpAng(from.yaw, to.yaw, smooth(u / STEP.R[1]));
   s.kind = u < SEAT_ON ? 'stand' : 'sit';
   s.phase = u < 0.12 ? 'step back' : u < SEAT_ON ? 'lowering' : u < 0.9 ? 'settling back' : 'seated';
   s.seated = u >= SEAT_ON;

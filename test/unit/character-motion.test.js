@@ -191,3 +191,22 @@ test('motion: squatting and gathering sticks into one hand under a wide brim: th
   assert.ok(palmDown > 0.6, `the right palm faced down by only ${palmDown.toFixed(2)} taking a stick`);
   assert.ok(kneeOff < 0.16, `the bundle ${(kneeOff * 100).toFixed(1)} cm from the left knee while the other hand reaches`);
 });
+
+test('motion: up from a squat in under a second, hips first: an even rise (peak speed about one and a half times the mean), the trunk over the feet until the legs finish', () => {
+  const P = createPerformer(rig, { actions: [
+    { t0: 0, t1: 0.9, kind: 'crouch', target: { at: [0, 0], facing: [0, 1] } },
+    { t0: 0.9, t1: 2.0, kind: 'wait', target: {} },
+    { t0: 2.0, t1: 2.9, kind: 'stand', target: {} },
+  ], objects: {}, start: { pos: [0, 0], facing: [0, 1] }, seed: 6, idle: false });
+  const ys = [], trunk = [];
+  P.run({ t0: 0, t1: 2.9, fps: 60, onFrame: (t, pose, info) => {
+    if (t < 2.0 - 1e-9) return;
+    const p = info.world.pos[rig.roles.pelvis], n = info.world.pos[rig.roles.neck[0] >= 0 ? rig.roles.neck[0] : rig.roles.head];
+    ys.push([t, p[1]]); trunk.push([t, Math.atan2(Math.hypot(n[0] - p[0], n[2] - p[2]), n[1] - p[1])]);
+  } });
+  let peak = 0; for (let i = 1; i < ys.length; i++) peak = Math.max(peak, (ys[i][1] - ys[i - 1][1]) / (ys[i][0] - ys[i - 1][0]));
+  const mean = (ys[ys.length - 1][1] - ys[0][1]) / (ys[ys.length - 1][0] - ys[0][0]);
+  assert.ok(peak < 1.65 * mean, `the hips' peak rise ${(peak / mean).toFixed(2)} times their mean`);
+  const at = u => trunk.reduce((b, x) => (Math.abs(x[0] - (2.0 + 0.9 * u)) < Math.abs(b[0] - (2.0 + 0.9 * u)) ? x : b));
+  assert.ok(at(0.5)[1] > 0.6 * at(0)[1], `half way up the trunk had straightened to ${(at(0.5)[1] * 57.3).toFixed(0)} of ${(at(0)[1] * 57.3).toFixed(0)} degrees`);
+});

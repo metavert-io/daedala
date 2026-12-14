@@ -109,9 +109,11 @@ test('seat: into a chair and out of it, the weight over the feet while the seat 
     { t0: 2.1, t1: 4.1, kind: 'sit', target: {} },
     { t0: 4.1, t1: 5.7, kind: 'stand', target: { from: 'sit' } },
   ], start: { pos: [0, 0.42], facing: [0, -1] }, seed: 4 });
-  let worst = Infinity, phases = [], seatOff = null, contact = null;
+  let worst = Infinity, phases = [], seatOff = null, contact = null, lean = 0;
   P.run({ t0: 0, t1: 5.7, fps: 30, onFrame: (t, pose, info) => {
     const a = info.seg.a.kind, st = info.state;
+    // (standing up: the trunk, from the pelvis to the neck, leans forward from upright no further than about 50 degrees)
+    if (a === 'stand') { const p = info.world.pos[rig.roles.pelvis], n = info.world.pos[rig.roles.neck[0] >= 0 ? rig.roles.neck[0] : rig.roles.head], d = [n[0] - p[0], n[1] - p[1], n[2] - p[2]]; lean = Math.max(lean, Math.acos(d[1] / Math.hypot(...d)) * 180 / Math.PI); }
     if (st.phase && phases[phases.length - 1] !== st.phase) phases.push(st.phase);
     if (a === 'stand' && !st.seated && seatOff == null) seatOff = (t - 4.1) / 1.6;
     if (a === 'sit' && info.seg.chair && st.seated && contact == null) contact = (t - 0.6) / 1.5;
@@ -125,6 +127,7 @@ test('seat: into a chair and out of it, the weight over the feet while the seat 
     ['step back', 'lowering', 'settling back', 'seated', 'flexion', 'momentum transfer', 'extension', 'stabilisation']);
   assert.ok(Math.abs(seatOff - SEAT_OFF) < 0.05 && Math.abs(contact - SEAT_ON) < 0.05, `seat off at ${seatOff}, taken at ${contact}`);
   assert.ok(worst > -0.04, `the centre of mass ${(-worst * 100).toFixed(1)} cm outside the support`);
+  assert.ok(lean < 50, `standing up, the trunk leaned ${lean.toFixed(0)} degrees from upright (folded over)`);
 });
 
 test('idle: breathing at a rest rate, a sway, fidgets that vary and never repeat back to back, all functions of t', () => {

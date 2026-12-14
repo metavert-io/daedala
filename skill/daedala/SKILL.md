@@ -372,7 +372,9 @@ with `daedala guide 5`). This skill is the short version; where they differ, the
   (released at 72% of the action; a piece carried in that hand is turned in the fingers to its setting grip on the
   way, and `info.holds`' offset changes with it, so record each hold's offset per frame or as a blend; the last of the
   way in it pivots in the fingers about the grip until it lies exactly as it is let go: `info.hands[h].target.settle`
-  gives that stage's window (`u0`, `u1` of the action), a second blend for a page to replay), give | take
+  gives that stage's window (`u0`, `u1` of the action), a second blend for a page to replay; every change of hold, a
+  place's turn, a pick's slide down a fork, an eat's slide up it and back, carries its `u0`, `u1`: record them as stages
+  and blend them in turn), give | take
   { item } (to: 'dog': held out low at `extra.meet`), strike, shield { point }, blow { point }, stretch (both arms up over the head and down), look-at. Bake with
   `character/clip` (`clipRecorder`, `finish({ tolerance })`, `packClip`; pages `unpackClip` + `createSampler`: any time,
   any order, so a page can jump). A planted foot whose target cannot be kept is the usual sign of a posture asking too

@@ -207,6 +207,17 @@ may change the stable interface described in the README, and a patch version (0.
   itself). A toss from standing is let go from a standing reach at about hip height; one from further than 0.45 m is held
   pointing at the fire, the end it is held by toward oneself, and turns to how it lies in its flight. `hazard.mode`
   `'drop'` sets the piece down on its place by hand (it was let go 5 cm over it, through the pieces it leans on).
+- `character/seat`: standing up, the trunk leans to about 45 degrees from upright at its most (`RISE_PITCH`, `RISE_FLEX`;
+  it folded to 60 and more, the chest onto the thighs); sitting down, the lean starts once the feet have stepped back and
+  the body turns round with them as they step (on one foot, turned out the old way, a lean along the new facing went off
+  its edge).
+- `character/motion`: up from a squat or a knee hips first, on an even rise (a cubic ease: its peak speed half again the
+  mean, not nearly twice), the trunk over the feet until the legs finish. A hand's target may say where its elbow goes
+  (`pole`); scratching the nape or the temple the wrist is a hand's length off it and the elbow goes up and out (the
+  forearm crossed the chest). Eating off a fork longer than 0.8 m, the hand slides up its shaft while the hot dog is
+  taken off and back down to the handle once the fork is laid to rest; `frame.gripAlong(id)` says where along a held
+  thing the hand is, and every change of hold (`regrip`, `settle`) carries its window (`u0`, `u1`) for a page to replay
+  in turn.
 - `character/motion`, keeping limbs out of the body: a turn of the elbow or knee costs what it travels in the frame and
   an overlap under 3 mm is let be (a millimetre bought a 0.2 rad flick of the elbow, chasing a pinned hand's contact
   with the head from frame to frame); a precise hand's elbow turn goes on from the last frame's, a change paying for the

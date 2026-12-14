@@ -8,7 +8,8 @@ import assert from 'node:assert/strict';
 import { mkdirSync, writeFileSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import * as daedala from '../../src/index.js';
-import { graph, cook, clearMemo, loadGraph, getGpu, activeSet, setParamOverrides } from '../../src/index.js';
+import { graph, cook, clearMemo, loadGraph, getGpu, activeSet, setParamOverrides, usePlugins } from '../../src/index.js';
+import { setActiveSet } from '../../src/plugins/set.js';
 import { editionAt, withEdition } from '../../src/project/edition.js';
 import { checkOp } from '../../src/plugins/define.js';
 import { capture } from '../../src/cli/main.js';
@@ -240,4 +241,89 @@ export default definePlugin({ name: 'marks', version: '1.0.0', description: 'a t
   assert.equal(p.nodes.get('m').settings.y, 0.5, 'its page module, from its own project');
   assert.equal(q.plugins.plugin('marks'), null, 'the other project never sees it');
   assert.equal(activeSet(), before, 'loads leave the plugins a script chose alone');
+});
+
+// ---------------------------------------------------------------- what a graph cooks in
+// A graph cooks in its own load: its file, edition, plugins and --set values. An op that imports or resolves a
+// daedala:<plugin>/... module as it cooks, or builds a graph, gets its graph's, whoever cooks it and whatever plugins the
+// script chose meanwhile.
+// a plugin 'marks' with a page module (tint) and two ops: one reads the page module as it cooks, the other builds a graph
+const cookPlugin = tint => ({
+  'plugins/marks/index.js': `import { definePlugin, Geometry, graph, resolvePluginModule } from 'daedala';
+const point = () => Geometry.fromPositions(new Float32Array([0, 0, 0]));
+export default definePlugin({ name: 'marks', version: '1.0.0', description: 'a test plugin', nodes: { tint: './tint.js' }, ops: [
+  { name: 'late', version: 1, category: 'make', summary: 'A point; reads its page module as it cooks (a test op).', settings: {}, example: "g.late('l', {})",
+    async cook() { const { tint } = await import('daedala:marks/nodes/tint'); globalThis.__late = { tint, file: resolvePluginModule('daedala:marks/nodes/tint') }; return point(); } },
+  { name: 'sub', version: 1, category: 'make', summary: 'A point; builds a graph as it cooks (a test op).', settings: {}, example: "g.sub('s', {})",
+    cook() { globalThis.__sub = graph('sub', s => { const size = s.param('size', { type: 'number', default: 1, min: 1 }); s.box('b', { size: [size, 1, 1] }); }); return point(); } },
+] });\n`,
+  'plugins/marks/tint.js': `export const tint = ${tint};\n`,
+});
+const cookScene = body => `import { graph } from 'daedala';\nexport default graph('c', g => { ${body} });\n`;
+const tintFile = dir => join(dir, 'plugins', 'marks', 'tint.js');
+// the plugins a script chose (process-wide), put back after fn
+async function keepingScriptPlugins(fn) { const before = setActiveSet(null); setActiveSet(before); try { return await fn(); } finally { setActiveSet(before); } }
+
+test('a loaded scene cooks in its own load: an op that imports or resolves a daedala: module as it cooks gets its project\'s', async () => {
+  const dir = editionProject(2, 5, { files: { ...cookPlugin(0.5), 'scenes/c.ts': cookScene("g.late('l', {});") } });
+  const g = await loadGraph(scene(dir, 'c'));
+  await cook(g, { force: true });
+  assert.deepEqual(globalThis.__late, { tint: 0.5, file: tintFile(dir) });
+});
+
+test('a scene cooks against its own project\'s plugins, whatever plugins the script chose with usePlugins', async () => {
+  await keepingScriptPlugins(async () => {
+    const a = editionProject(1, 3, { files: { ...cookPlugin(0.25), 'scenes/c.ts': cookScene("g.late('l', {});") } });
+    const b = editionProject(1, 4, { files: { ...cookPlugin(0.75), 'scenes/c.ts': cookScene("g.late('l', {});") } });
+    await usePlugins(a);
+    const g = await loadGraph(scene(b, 'c'));
+    await cook(g, { force: true });
+    assert.deepEqual(globalThis.__late, { tint: 0.75, file: tintFile(b) }, "B's scene, B's module");
+    // and the other way round: the script chose B after loading A's scene
+    const ga = await loadGraph(scene(a, 'c'));
+    await usePlugins(b);
+    await cook(ga, { force: true });
+    assert.deepEqual(globalThis.__late, { tint: 0.25, file: tintFile(a) }, "A's scene, A's module");
+    // a graph built in code cooks against the plugins it was built against
+    await usePlugins(a);
+    const inCodeGraph = graph('in_code', g => { g.late('l', {}); });
+    await usePlugins(b);
+    await cook(inCodeGraph, { force: true });
+    assert.deepEqual(globalThis.__late, { tint: 0.25, file: tintFile(a) }, 'a graph built in code: its own plugins');
+  });
+});
+
+test('a graph an op builds as it cooks takes its graph\'s edition, plugins, params file and --set values', async () => {
+  const dir = editionProject(2, 5, { files: { ...cookPlugin(0.5), 'scenes/c.ts': cookScene("g.sub('s', {});") } });
+  setParamOverrides({ size: 9 });
+  let g;
+  try { g = await loadGraph(scene(dir, 'c')); } finally { setParamOverrides({}); }
+  await cook(g, { force: true });
+  const sub = globalThis.__sub, what = h => ({ edition: h.edition, plugins: h.plugins === g.plugins, size: h.params.get('size').value, overrides: h.overrides });
+  assert.deepEqual(what(sub), { edition: 2, plugins: true, size: 9, overrides: { size: 9 } }, 'the --set values its load was given');
+  // without --set values: its project's params file
+  const g2 = await loadGraph(scene(dir, 'c'));
+  await cook(g2, { force: true });
+  assert.deepEqual({ ...what(globalThis.__sub), plugins: globalThis.__sub.plugins === g2.plugins }, { edition: 2, plugins: true, size: 5, overrides: {} });
+  // and a graph built in code after the cook is the script's own again
+  assert.deepEqual(builtWith(inCode()), IN_CODE);
+});
+
+// ---------------------------------------------------------------- a scene that loads another
+test('a scene that loads another project\'s scene lends that project\'s plugins nothing of its own as they load', async () => {
+  // B's plugin builds a graph as it loads, and asks which plugins are active: outside every load, the process's
+  const b = editionProject(1, 2, { files: {
+    'plugins/probe/index.js': `import { definePlugin, Geometry, graph, activeSet } from 'daedala';
+globalThis.__probe = { set: activeSet(), g: graph('probe', g => { const size = g.param('size', { type: 'number', default: 1, min: 1 }); ${machineBody} }) };
+export default definePlugin({ name: 'probe', version: '1.0.0', description: 'a test plugin', ops: [{ name: 'probed', version: 1, category: 'make', summary: 'A point (a test op).', settings: {}, example: "g.probed('p', {})", cook: () => Geometry.fromPositions(new Float32Array([0, 0, 0])) }] });\n`,
+  } });
+  const a = editionProject(2, 5, { files: {
+    ...cookPlugin(0.5),
+    'scenes/outer.ts': `import { graph, loadGraph } from 'daedala';\nglobalThis.__inner = await loadGraph(${JSON.stringify(scene(b))});\nexport default graph('outer', g => { const size = g.param('size', { type: 'number', default: 1, min: 1 }); ${machineBody} });\n`,
+  } });
+  const outer = await loadGraph(scene(a, 'outer')), inner = globalThis.__inner;
+  assert.deepEqual({ outer: builtWith(outer), inner: builtWith(inner), probe: builtWith(globalThis.__probe.g) }, { outer: own(2, 5), inner: own(1, 2), probe: IN_CODE });
+  assert.equal(globalThis.__probe.set, activeSet(), "B's plugin loaded with the process's plugins, never A's");
+  assert.ok(inner.plugins.plugin('probe') && !inner.plugins.plugin('marks'), "B's scene: B's plugins");
+  assert.ok(outer.plugins.plugin('marks') && !outer.plugins.plugin('probe'), "A's scene: A's plugins");
 });

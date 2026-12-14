@@ -130,8 +130,8 @@ function collision(what, n, plugin, other, qualified) {
 // ------------------------------------------------------------------ the active set
 // The set graphs are built against. Inside a load, its scene's project's: loadGraph holds it with the rest of that load
 // (project/loading.js), for that load's scene, the modules it imports and the daedala:<plugin>/... modules they name, and
-// never makes it the process's. Outside every load, the set a script chose with usePlugins() (the process's); until then
-// the core alone.
+// never makes it the process's; while a graph cooks, that graph's own (graph/cook.js). Outside every load, the set a
+// script chose with usePlugins() (the process's); until then the core alone.
 let coreSet = null, active = null;
 export function setCoreSet(s) { coreSet = s; return s; }
 export const getCoreSet = () => coreSet;

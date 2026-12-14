@@ -253,9 +253,13 @@ may change the stable interface described in the README, and a patch version (0.
   params, and a later load of the scene itself returned it: a sibling of a scene loaded with `{ edition }`, or a scene first
   imported before its project moved to another edition, came back at the wrong one. Each load's file, edition, plugins and
   `--set` values are now held for that load only, in an async-local store the scene's modules and the module loader's hooks
-  see and nothing else does, and the scene is always imported under a URL of its own. `loadGraph` no longer changes the
-  plugins of graphs built in code: those are the working folder's project's, or the ones `usePlugins()` chose, as documented.
-  For existing projects: a scene loaded on its own is built as before.
+  see and nothing else does, and the scene is always imported under a URL of its own. A graph keeps them, and `cook` runs
+  in them: an op that imports or resolves a `daedala:<plugin>/...` module, or builds a graph, as it cooks gets its own
+  graph's project, edition, params and `--set` values, whatever plugins the script chose meanwhile. A project's plugins
+  load outside every load, so a scene that loads another project's scene lends that project's plugins nothing of its own.
+  `loadGraph` no longer changes the plugins of graphs built in code: those are the working folder's project's, or the ones
+  `usePlugins()` chose, as documented (and such a graph cooks against the plugins it was built against).
+  For existing projects: a scene loaded on its own is built and cooked as before.
 
 ### Security
 

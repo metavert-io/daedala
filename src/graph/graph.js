@@ -23,6 +23,7 @@ import { dirname, join } from 'node:path';
 import { paramsFileFor, readParamsFile, paramOverrides, loadingFileNow } from '../project/params.js';
 import { editionAt, editionDefault, editionOverride, isEdition, LATEST_EDITION } from '../project/edition.js';
 import { openPlainFile } from '../project/confine.js';
+import { loadingNow } from '../project/loading.js';
 
 export const ENGINE_VERSION = 1;   // bump when cooking semantics change in a way that invalidates every cache entry
 
@@ -85,6 +86,9 @@ export class Graph {
     // project's, as it is built
     this.edition = edition ?? sceneEdition();
     this.ops = this.plugins.ops;
+    // the --set values of the load it was built in (project/loading.js), null for a graph built in code outside every load;
+    // with its file, edition and plugins, what it cooks in (graph/cook.js)
+    this.overrides = loadingNow()?.overrides ?? null;
   }
   node(name) {
     const n = this.nodes.get(name);
@@ -248,9 +252,9 @@ function mergeSettings(base, over) {
 // ------------------------------------------------------------------ settings
 const isVec = (v, n) => Array.isArray(v) && v.length === n && v.every(x => typeof x === 'number' && Number.isFinite(x));
 
-// The edition a graph built now takes: the one loadGraph was asked for (loadGraph(file, { edition }), held for that load
-// only); the project of the scene being loaded; for a graph built in code, the running script's project, else the working
-// folder's (as the params file is found); a loose file, the newest.
+// The edition a graph built now takes: that of the load it is built in (project/loading.js: the one loadGraph was asked
+// for, else its scene's project's; while a graph cooks, that graph's); for a graph built in code, the running script's
+// project, else the working folder's (as the params file is found); a loose file, the newest.
 function sceneEdition() {
   const asked = editionOverride();
   if (asked !== null) return asked;

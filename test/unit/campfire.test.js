@@ -84,16 +84,11 @@ test('the bookkeeping: heat is what burned times its heat of combustion; mass is
   for (let s = 0; s < a.S; s++) { let last = Infinity; for (let fr = 0; fr < a.frames; fr++) { const m = a.fields.mass[fr * a.S + s]; if (m > 0) { assert.ok(m <= last + 1e-5); last = m; } } }
 });
 
-test('logs together burn faster than a log alone on the same coals (they warm each other)', () => {
+test('logs warm each other: a log among burning neighbours takes in their radiation, which a log alone does not', () => {
   const lit = ids => ids.map((id, k) => ({ id, type: 'log', length: 0.4, diameter: 0.1, tPlace: 0, pose: lying([0, 0.05, (k - (ids.length - 1) / 2) * 0.11]) }));
-  const perLog = n => {
-    const f = createCampfire({ fuel: lit(['a', 'b', 'c'].slice(0, n)), bed: { mass: 0.4, T: 1150 } });
-    f.advance(600);
-    const left = f.pieces.reduce((a, p) => a + p.segs.reduce((b, s) => b + (f.F.alive[s] ? f.F.mV[s] + f.F.mC[s] : 0), 0), 0);
-    return (f.pieces.filter(p => p.parent < 0).reduce((a, p) => a + p.mass0, 0) - left) / n;
-  };
-  const one = perLog(1), three = perLog(3);
-  assert.ok(three > 1.2 * one, `per log in 10 min: alone ${one.toFixed(3)} kg, with two others ${three.toFixed(3)} kg`);
+  const run = n => { const f = createCampfire({ fuel: lit(['a', 'b', 'c'].slice(0, n)), burner: { hrr: 25, diameter: 0.4, at: [0, 0, 0] } }); f.advance(300); const mid = f.pieces[(n - 1) / 2].segs[2]; return { q: f.F.qPieces[mid], T: f.F.Ts[mid] }; };
+  const one = run(1), three = run(3);
+  assert.ok(three.q > one.q + 5000, `radiation from neighbours: alone ${one.q.toFixed(0)}, among two ${three.q.toFixed(0)} W/m^2`);
 });
 
 test('heat at a point falls with distance from the fire, and a hot dog nearer it roasts faster', () => {

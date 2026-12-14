@@ -30,6 +30,17 @@ may change the stable interface described in the README, and a patch version (0.
   `nearestNeighbour` gives Clark and Evans' ratio.
 - `twig` presets `creosote`, `paloverde`, `mesquite`, `brittlebush`, `ocotillo`: the desert sprays, one 20 cm cell each,
   drawn at the scale their cards show them (the desertplant op's atlas).
+- `campfire` and `daedala/solvers/campfire`: a campfire at the scale of its pieces, from tinder to logs laid by hand over
+  time. Each piece is cut into segments that heat by radiation (view factors between cylinders, the flames, the bed of
+  coals) and convection, dry at the boil, char inward behind a char front (0.5 to 1 mm/min in burning wood, no faster
+  than a few times the crib burning rate for its thickness), give off gas that flames above the critical mass flux with a
+  pilot, and glow where their char meets air (oxidation limited by kinetics and diffusion, slowed by ash). The flames are
+  McCaffrey's plume from each flaming segment and the fire's merged flame zone from Heskestad's virtual origin, leaning
+  with the wind (the AGA tilt); the draft limits what burns inside; pieces break where they have burned through, fall
+  onto what is under them and crumble into a bed of coals and ash. Smoke rate and colour, sparks (pops and showers), the
+  fire's light (lumens and colour temperature) and `heatAt(point)`; `roastHotdog` browns a hot dog along a path (Maillard
+  kinetics). `runCampfire` records a run frame by frame for a page; `lay()` adds fuel while it burns.
+  `blackbody`/`blackbodyTable` give the colour of glowing things from Planck's law and the CIE 1931 observer.
 
 ## [0.1.1] - 2026-12-13
 

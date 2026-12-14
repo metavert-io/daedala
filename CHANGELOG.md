@@ -140,6 +140,19 @@ may change the stable interface described in the README, and a patch version (0.
   edges shared by four triangles once the bevel op's stones had points in one place. For existing projects: pieces cut
   without any such sliver are unchanged; the rest have the same shapes and volumes in fewer, cleaner triangles (the
   destruction example's cut, 971 k triangles where it was 1.59 M), so a rigid run of them comes out differently.
+- `fracture` keeps thin parts and parts far from the origin. The tolerance for a point on a plane (four float32 steps at
+  the part's distance from the origin) was more than the thickness of a part only a few such steps thick: a 2 mm pane
+  at 10 km was welded flat and every piece of it lost, a 4 mm cube there gained a third of its volume. The tolerance is
+  now also at most a thousandth of the part's own thickness (its volume over its area), and a mended part is used only if
+  it still holds something and keeps its volume within a thousandth (else it is cut as it came). Where the cap's loops
+  touch at a point and the turn rule could not chain them, the fallback could drop every cap of that plane (open pieces);
+  it now closes each loop on its own first segment, and only a path that cannot close (a mesh not closed itself) is left
+  out. A part of more than about 125 000 points no longer overflows the stack. For existing projects: parts thicker than
+  that tolerance are cut exactly as before (the destruction example's cut, point for point).
+- The liquid at sea keeps its free list true when the sea's inflow runs it out: the particles the zone then removed were
+  written outside the list and their slots lost for good (175 of 100 000 in a short run at capacity), and the count of
+  particles alive went on counting them. A coupling's passes that take slots are now followed by `passes.fixTop` before
+  any that remove particles (the helpers say so).
 - The liquid at sea (`sea` in the liquid op, `coupleOcean`) comes out the same every time it runs. Two passes depended on
   the order the GPU ran their work in: the relaxation zone's side faces above the sea read the face next to them while
   that face was being written in the same pass, and the cells over the sea's level drew which particles to remove by the
@@ -160,6 +173,22 @@ may change the stable interface described in the README, and a patch version (0.
 
 ### Security
 
+- `fracture`'s inputs and work are bounded: a NaN or an infinity in the points or the seeds is refused (`bad_input`; it
+  dropped the mesh without a word), at most 5000 seed points inside a part (`too_big`), the mending's splits, a polygon's
+  fan search, one cap's ear clipping (`EAR_WORK`, then the rest of that cap is a fan, still closed and of the same volume)
+  and the whole cut (`FRACTURE_WORK`, `over_limit`; the destruction example uses a thirtieth of it) have bounds, where a
+  mesh made to be slow ran for minutes or hours or until memory ran out; where thousands of the cut's segments leave one
+  point their order is found by a sort. The pieces are held to the node's limits as each is added.
+- The liquid op's capacity is held to what the GPU holds before anything is allocated (`liquidCapacity`: one storage
+  buffer, 48 bytes a particle and 16 a face; 2.8 million particles on WebGPU's default 128 MiB): a capacity given past it,
+  or a grid of more faces than one buffer holds, is refused with `too_big` (16 million particles took 2.7 GB of memory
+  before the GPU refused them, 100 million crashed the process), and the automatic capacity is held to it. `createLiquid`
+  refuses them as well, and `biggestSets` more than `BIGGEST_SAMPLES` (4 M) samples of the sea's height.
+- The wind example's `windslices` op bounds what one run may ask for when the graph is built (`WIND_LIMITS`): spinup,
+  measure and every at most 3600 s, 100 000 steps, 256 probes and 8 M probe records, the spectra's work, and 16 M cells in
+  the grid the slices are resampled onto. A record of fewer than four steps after the spin-up looped without end in its
+  shedding spectrum until memory ran out; a record too short for a spectrum now gives a shedding (and a probe's frequency)
+  of null.
 - `machine`'s `out`, the liquid op's `cache.dir` and the cache op's `dir` are confined: inside the scene's project (links
   followed) and, through MCP, inside the server's root. A liquid's or sand's name must be one plain name (it names its
   cache folder). `createCacheWriter` needs a `root` to stay in and removes only a cache's own files from its folder (never

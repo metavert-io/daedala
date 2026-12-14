@@ -26,6 +26,8 @@
 //   kept above), maxBodies, cfl })
 // -> { step(dt, substeps), fill(spec), emit(spec), setBodies(list), readBodyForces(), readback(), readGrid(), stats(),
 //      velocityNode(p), densityNode(p), buffers, U, hooks, tsl helpers for coupling (spawn, kill, cell, face, particleId) }
+//   (refused before anything is allocated: more particles or faces than one storage buffer of the device holds)
+// liquidCapacity(device) -> { particles, faces, bytes }: the most one liquid may hold on that device
 import * as THREE from 'three/webgpu';
 import {
   Fn, If, Loop, float, int, vec2, vec3, vec4, ivec3, instancedArray, instanceIndex, uniform, uniformArray, atomicAdd, atomicSub, atomicLoad,

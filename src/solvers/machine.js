@@ -767,12 +767,14 @@ export function createMachine(R, spec, opts = {}) {
     return best;
   };
   const rbInvMass = rb => (rb && rb.isDynamic() ? rb.invMass() : 0);
-  const separate = (A, B, depth, n) => {
-    const wA = rbInvMass(A), wB = rbInvMass(B), W = wA + wB; if (W <= 0) return;
+  // (moveB false: only A, a piece, is moved; B, a body of the machine's own that may hang on a joint or ride a guide with its
+  // other axes locked, is left to its contacts, its closing speed still counted)
+  const separate = (A, B, depth, n, moveB = true) => {
+    const wA = rbInvMass(A), wB = moveB ? rbInvMass(B) : 0, W = wA + wB; if (W <= 0) return;
     const k = depth / W;
     if (wA) A.setTranslation(RV(vadd(V(A.translation()), vscale(n, k * wA))), true);
     if (wB) B.setTranslation(RV(vsub(V(B.translation()), vscale(n, k * wB))), true);
-    const vA = V(A.linvel()), vB = wB ? V(B.linvel()) : [0, 0, 0], vn = vdot(vsub(vA, vB), n);
+    const vA = V(A.linvel()), vB = B && B.isDynamic() ? V(B.linvel()) : [0, 0, 0], vn = vdot(vsub(vA, vB), n);
     if (vn < 0) { const j = -vn / W; if (wA) A.setLinvel(RV(vadd(vA, vscale(n, j * wA))), true); if (wB) B.setLinvel(RV(vsub(vB, vscale(n, j * wB))), true); }
   };
   function pieceUnits() {
@@ -834,7 +836,7 @@ export function createMachine(R, spec, opts = {}) {
         A.rb.setTranslation(RV(vadd(V(A.rb.translation()), vscale(t, Math.max(h1.depth, h2.depth)))), true);
         const v = V(A.rb.linvel()); A.rb.setLinvel(RV(vsub(v, vscale(n, vdot(v, n)))), true);
         moved = true;
-      } else for (const h of hits) { separate(A.rb, h.rb, h.depth, h.n); moved = true; }
+      } else for (const h of hits) { separate(A.rb, h.rb, h.depth, h.n, false); moved = true; }
     }
     return moved;
   }

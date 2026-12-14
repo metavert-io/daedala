@@ -287,7 +287,8 @@ export function decomposeMesh(vertices, indices, o = {}) {
   const V = []; for (let i = 0; i < vertices.length; i += 3) V.push([vertices[i], vertices[i + 1], vertices[i + 2]]);
   const T = []; for (let i = 0; i < indices.length; i += 3) T.push([V[indices[i]], V[indices[i + 1]], V[indices[i + 2]]]);
   const vol = (tris, o3) => { let s = 0; for (const [a, b, c] of tris) { const A = [a[0] - o3[0], a[1] - o3[1], a[2] - o3[2]], B = [b[0] - o3[0], b[1] - o3[1], b[2] - o3[2]], C = [c[0] - o3[0], c[1] - o3[1], c[2] - o3[2]]; s += A[0] * (B[1] * C[2] - B[2] * C[1]) - A[1] * (B[0] * C[2] - B[2] * C[0]) + A[2] * (B[0] * C[1] - B[1] * C[0]); } return s / 6; };
-  const pointsOf = tris => { const out = []; for (const t of tris) out.push(...t); return out; };
+  // (a part's points, each once: its triangles share their corners)
+  const pointsOf = tris => { const out = [], seen = new Set(); for (const t of tris) for (const v of t) { const k = v[0] * 73856093 + v[1] * 19349663 + v[2] * 83492791; if (!seen.has(k)) { seen.add(k); out.push(v); } } return out; };
   const clip = (tris, ax, at, side) => {
     const out = [], inside = v => (v[ax] - at) * side >= 0;
     const cut = (p, q) => { const t = (at - p[ax]) / (q[ax] - p[ax]); return [p[0] + (q[0] - p[0]) * t, p[1] + (q[1] - p[1]) * t, p[2] + (q[2] - p[2]) * t]; };
@@ -329,7 +330,15 @@ export function decomposeMesh(vertices, indices, o = {}) {
     if (!best || best.cost > p.h * 0.98) break;
     parts = [best.pa, best.pb, ...parts.slice(1)];
   }
-  return parts.map(p => pointsOf(p.tris));
+  // (each part as its hull's own corners: a part's triangles repeat their corners, and a fine mesh's flat runs add points
+  // inside the hull's faces that neither its shape nor a collider needs)
+  return parts.map(p => hullCorners(pointsOf(p.tris)));
+}
+function hullCorners(pts) {
+  const faces = convexHullFaces(pts); if (!faces) return pts;
+  const seen = new Set(), out = [];
+  for (const f of faces) for (const v of f) { const k = v.map(x => Math.round(x * 1e7)).join(); if (!seen.has(k)) { seen.add(k); out.push(v); } }
+  return out;
 }
 // a convex hull's volume (quickhull in three.js's addons would do; a small gift-wrap-free bound: the tetrahedra from the
 // centroid to every face of the points' hull, by incremental hull)

@@ -84,7 +84,7 @@ test('liquid fills a mesh within the limits, and counts what it makes and what i
   // billion values, past the four times 268 million a node may hold while it cooks)
   const grid = cookChild("g => { g.liquid('l', [], { min: [0, 0, 0], max: [2, 1, 0.5], dx: 0.005 }); }");
   assert.equal(grid.code, 'over_limit', JSON.stringify(grid));
-  assert.match(grid.message, /would hold/, grid.message);
+  assert.match(grid.message, /would (hold|make)/, grid.message);   // (the memory account, or the particles-and-grid count before it)
   // a dam break and a mesh filled as scenes give them: as before
   for (const build of [
     g => { g.liquid('dam', [], { min: [0, 0, 0], max: [1.6, 1.8, 0.4], dx: 0.05, seconds: 0.1, fills: [{ min: [0, 0, 0], max: [0.4, 0.6, 0.4] }], track: true }); },

@@ -219,3 +219,67 @@ test('relocate moves a region (its obstacles found again there) and clears it', 
   for (let i = 0; i < sim.NP; i++) if (pos[i * 4 + 3] > 0.5) { n++; if (pos[i * 4] < 1.5 || pos[i * 4 + 1] < 0.3) out++; }
   assert.ok(n > 100 && out === 0, `${n} particles in the moved region, ${out} outside it or under the ground`);
 });
+
+test('a capacity past what the GPU holds is refused before it is allocated, not after (16 M particles took 2.7 GB, 100 M crashed)', { skip: gpuReason ?? false }, async () => {
+  const gpu = await getGpu();
+  const { liquidCapacity, createLiquid } = await import('../../src/solvers/liquid.js');
+  const cap = liquidCapacity(gpu.device);
+  assert.ok(cap.particles >= 2796202, `${cap.particles}: at least what 128 MiB holds`);
+  const rss0 = process.memoryUsage().rss;
+  // (up to 16 M particles, as many as the capacity setting is meant to ask for)
+  const err = await rejectsWith('too_big', () => run(g => g.liquid('l', [], { ...box, seconds: 0.05, particles: cap.particles + 1, fills: [{ min: [0, 0, 0], max: [0.3, 0.2, 0.4] }] })));
+  assert.match(err.message, /more than this GPU holds/);
+  // (16 M: more than the node's values too, refused for that first)
+  await rejectsWith('over_limit', () => run(g => g.liquid('l', [], { ...box, seconds: 0.05, particles: 16e6, fills: [{ min: [0, 0, 0], max: [0.3, 0.2, 0.4] }] })));
+  assert.ok(process.memoryUsage().rss - rss0 < 500e6, 'nothing large was allocated');
+  // the solver itself, called directly, refuses as well; and a grid of more faces than one buffer holds
+  assert.throws(() => createLiquid(gpu.renderer, { nx: 8, ny: 8, nz: 8, dx: 0.1, particles: cap.particles + 1 }), /this device holds at most/);
+  assert.throws(() => createLiquid(gpu.renderer, { nx: 200, ny: 200, nz: 200, dx: 0.1, particles: 1000 }), /faces; this device holds at most/);
+  await rejectsWith('too_big', () => run(g => g.liquid('l', [], { min: [0, 0, 0], max: [10, 10, 10], dx: 0.05, seconds: 0, particles: 1000 })));
+  // within it, a capacity given works as before
+  const { values } = await run(g => g.liquid('l', [], { ...box, seconds: 0.05, particles: 200000, fills: [{ min: [0, 0, 0], max: [0.3, 0.2, 0.4] }] }));
+  assert.ok(values.get('l').pointCount > 1000);
+});
+
+// ---------------------------------------------------------------- round two
+test('a mesh to fill far larger than the box tests only the lattice inside the box, and holds its points compactly', { skip: gpuReason ?? false, timeout: 180000 }, async () => {
+  const { spawnSync } = await import('node:child_process');
+  const INDEX = new URL('../../src/index.js', import.meta.url).pathname;
+  // (before: a 10 m box of water for a 0.6 m box at 4 cm cells ray-tested 125 M sites and pushed 375 M numbers into a list)
+  const r = spawnSync(process.execPath, ['--max-old-space-size=2048', '--input-type=module', '-e', `import { graph, cook, closeGpu } from ${JSON.stringify(INDEX)};
+let code = 'cooked', n = 0;
+try { const r = await cook(graph('l', g => g.liquid('l', g.box('big', { size: [10, 10, 10], center: [5, 5, 5] }), { min: [0, 0, 0], max: [0.6, 0.6, 0.4], dx: 0.04, seconds: 0 })), { cacheDir: process.argv[1] }); n = r.values.get('l').pointCount; } catch (e) { code = e.code ?? String(e); }
+console.log(JSON.stringify({ code, n })); await closeGpu();`, tempDir()], { encoding: 'utf8', timeout: 120000 });
+  assert.equal(r.status, 0, `stopped (${r.signal ?? r.status}) ${r.stderr.slice(-300)}`);
+  const out = JSON.parse(r.stdout.trim().split('\n').pop());
+  assert.equal(out.code, 'cooked');
+  assert.ok(out.n > 15000 && out.n < 20000, `${out.n} particles: the box's lattice`);
+});
+
+test('the automatic capacity at sea is what the sea fills the box with and room to spare, held to the GPU, not a fixed 2.7 M', { skip: gpuReason ?? false, timeout: 300000 }, async () => {
+  // (before: the room to spare alone, 1.3 times the open cells, was checked against 2.7 M and a box the sea fills with 1.8 M
+  // particles was refused, with the hint to give 0 for automatic, which it was)
+  const { values } = await run(g => g.liquid('sea', [], { min: [0, -2, 0], max: [11, 2, 10], dx: 0.1, seconds: 0.05, pressure: 'multigrid', cycles: 2, sea: { waves: { height: 0.5, period: 4 }, level: 0 } }));
+  const d = values.get('sea').detail.liquid;
+  assert.ok(values.get('sea').pointCount > 1.5e6, `${values.get('sea').pointCount} particles`);
+  assert.ok(d.capacity === undefined || d.capacity >= values.get('sea').pointCount);
+});
+
+test('what the particles and the grid hold together is held to the node\'s limits before anything is allocated', { skip: gpuReason ?? false }, async () => {
+  const gpu = await getGpu();
+  const { createLiquid, liquidValues } = await import('../../src/solvers/liquid.js');
+  // (one buffer within the device's limit is not enough on a device that allows large buffers: 16 M particles and a 250^3
+  // grid are some 9 GB in all)
+  assert.ok(liquidValues({ particles: 16e6, nx: 250, ny: 250, nz: 250 }) > 2 ** 28);
+  assert.throws(() => createLiquid(gpu.renderer, { nx: 40, ny: 40, nz: 40, dx: 0.05, particles: 200000, maxValues: 1e6 }), /values/);
+  const err = await rejectsWith('over_limit', () => cook(graph('t', g => g.liquid('l', [], { ...box, seconds: 0.05, fills: [{ min: [0, 0, 0], max: [0.3, 0.2, 0.4] }] })), { cacheDir: tempDir(), limits: { values: 100000 } }));
+  assert.match(err.message, /liquid's particles and grid/);
+});
+
+test('a region at sea that ends before it settles reports its flux from its start: every particle accounted for', { skip: gpuReason ?? false, timeout: 120000 }, async () => {
+  // (the default two seconds are shorter than two periods of a 4 s wave: no flux was read when measuring began, and the start
+  // was taken as no particles at all, an imbalance of every particle the sea filled the box with)
+  const { values } = await run(g => g.liquid('sea', [], { min: [0, -1, 0], max: [2, 1, 2], dx: 0.1, sea: { waves: { height: 0.3, period: 4 }, level: 0 } }));
+  const f = values.get('sea').detail.liquid.sea.flux;
+  assert.equal(f.imbalance, 0, JSON.stringify(f));
+});

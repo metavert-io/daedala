@@ -319,15 +319,15 @@ const machineOp = {
       for (const name of [...new Set([...(r.walls ?? []), ...(r.autoWalls ?? [])])]) {
         const e = M.body(name), bp = M.pose(name);
         e.spec.shapes.forEach((sh, si) => {
-          // (contain: a body's shapes that do not come within two cells of the region's box are left out: the region never sees
-          // them, and a turned urn has hundreds)
-          if (s.contain && r.autoWalls?.includes(name)) { const c0 = vadd(qrot(bp.q, sh.hull || sh.mesh ? [0, 0, 0] : (sh.at ?? [0, 0, 0])), bp.p), rr = reach({ ...sh, at: undefined }) + 2 * (r.dx ?? 0.006); if (c0[0] + rr < r.min[0] || c0[0] - rr > r.max[0] || c0[1] + rr < r.min[1] || c0[1] - rr > r.max[1] || c0[2] + rr < r.min[2] || c0[2] - rr > r.max[2]) return; }
           // (a breakable body's pieces, once broken off, are where they are, not where the body was)
           const pc = e.pieces ? (e.pieces.find(x => x.idx?.includes(si)) ?? e.pieces[si]) : null, { p, q } = pc?.free ? { p: [pc.rb.translation().x, pc.rb.translation().y, pc.rb.translation().z], q: [pc.rb.rotation().x, pc.rb.rotation().y, pc.rb.rotation().z, pc.rb.rotation().w] } : bp;
+          // (contain: a body's shapes that do not come within two cells of the region's box are left out: the region never sees
+          // them, and a turned urn has hundreds)
+          if (s.contain && r.autoWalls?.includes(name)) { const c0 = vadd(qrot(q, sh.hull || sh.mesh ? [0, 0, 0] : (sh.at ?? [0, 0, 0])), p), rr = reach({ ...sh, at: undefined }) + 2 * (r.dx ?? 0.006); if (c0[0] + rr < r.min[0] || c0[0] - rr > r.max[0] || c0[1] + rr < r.min[1] || c0[1] - rr > r.max[1] || c0[2] + rr < r.min[2] || c0[2] - rr > r.max[2]) return; }
           if ((sh.hull || sh.cone) && boxOfPoints) {
             const b = hullBox(sh); if (!b) return;
-            const c = vadd(qrot(q, b.centre), p), w = e.rb.angvel();
-            out.push({ body: name, position: c, quaternion: qmul(q, b.quat), halfExtents: b.half, radius: 0, velocity: M.velAt(name, c), angular: [w.x, w.y, w.z] });
+            const c = vadd(qrot(q, b.centre), p), rb = pc?.free ? pc.rb : e.rb, w = rb.angvel(), v = rb.linvel(), m = rb.worldCom(), vel = [v.x + w.y * (c[2] - m.z) - w.z * (c[1] - m.y), v.y + w.z * (c[0] - m.x) - w.x * (c[2] - m.z), v.z + w.x * (c[1] - m.y) - w.y * (c[0] - m.x)];
+            out.push({ body: name, position: c, quaternion: qmul(q, b.quat), halfExtents: b.half, radius: 0, velocity: vel, angular: [w.x, w.y, w.z] });
             return;
           }
           // (boxes as they are; a cylinder (a cup's floor, a disc) as the rounded box that fits it: flat sides at its radius,

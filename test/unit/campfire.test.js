@@ -102,3 +102,32 @@ test('heat at a point falls with distance from the fire, and a hot dog nearer it
   assert.ok(end(near)[1] > end(far)[1] + 10 && end(near)[3] >= end(far)[3], `skin ${end(near)[1]} vs ${end(far)[1]} K, browning ${end(near)[3]} vs ${end(far)[3]}`);
   assert.ok(near.some(r => Math.abs(r[1] - 373) < 1 && r[0] > 5), 'its wet skin holds at the boil a while');
 });
+
+test('solids: a piece that falls against one rests on it and against its edge, not in it; without it the piece goes through; solids nowhere near change nothing', () => {
+  // a block standing on flat ground: 6 cm tall, its near face at x = 0.2; a stick held in the air, a third of it over the
+  // block, let go (nothing under it: it falls at once)
+  const H = 0.06, X0 = 0.2, r = 0.01;
+  const block = (x, z) => (x >= X0 && x <= 0.6 && Math.abs(z) <= 0.3 ? H : -Infinity);
+  const stick = () => [{ id: 's', type: 'stick', length: 0.3, diameter: 2 * r, tPlace: 0, pose: lying([0.12, 0.3, 0]) }];
+  const axisOf = f => { const p = f.pieces[0], q = p.quat, h = (p.y1 - p.y0) / 2, [x, y, z, w] = q;
+    const a = [2 * (x * y - w * z), 1 - 2 * (x * x + z * z), 2 * (y * z + w * x)];
+    return Array.from({ length: 101 }, (_, i) => { const u = (i / 100 - 0.5) * 2 * h; return [p.pos[0] + a[0] * u, p.pos[1] + a[1] * u, p.pos[2] + a[2] * u]; }); };
+  // (how far a point on the axis is from the block: outside it, positive)
+  const clear = ([x, y, z]) => { const dx = Math.max(X0 - x, 0, x - 0.6), dy = Math.max(y - H, 0), dz = Math.max(Math.abs(z) - 0.3, 0); const out = Math.hypot(dx, dy, dz); return out > 0 ? out : -Math.min(x - X0, H - y); };
+  const run = solids => { const f = createCampfire({ fuel: stick(), seed: 3, ...(solids ? { solids } : {}) }); f.advance(6); return f; };
+  const free = run(null), held = run(block);
+  assert.ok(free.pieces[0].poses.length > 1 && held.pieces[0].poses.length > 1, 'both fell');
+  // (without the block's solid the stick lies flat on the ground, through the block)
+  assert.ok(Math.min(...axisOf(free).map(clear)) < -0.03, `went through: ${Math.min(...axisOf(free).map(clear))}`);
+  // (with it: nowhere closer to the block than its own radius, less a millimetre and a half for the sampled ball)
+  const pts = axisOf(held), cl = Math.min(...pts.map(clear));
+  assert.ok(cl >= r - 0.0015, `clear of the block by ${cl}`);
+  // (and resting, not hanging: it touches the block, and its other end lies on the ground)
+  assert.ok(cl <= r + 0.004, `touches the block: ${cl}`);
+  const low = pts.reduce((a, p) => (p[1] < a[1] ? p : a));
+  assert.ok(low[1] <= r + 0.003 && low[0] < X0, `its low end on the ground: ${low}`);
+  // a solid nowhere near the fire changes nothing
+  const far = run((x, z) => (x > 5 ? 1 : -Infinity));
+  assert.deepEqual(far.pieces[0].poses, free.pieces[0].poses);
+  assert.throws(() => createCampfire({ fuel: stick(), solids: 3 }), /solids must be a function/);
+});

@@ -662,13 +662,13 @@ export function createPerformer(rig, { actor = 'actor', actions, ground = () => 
       let prev = 0;
       if (recent) { const pw = qrot(world.rot[ref], mem.pole), pp = sub(pw, scale(axis0, dot(pw, axis0))), L = length(pp); if (L > 1e-3) { const pn = scale(pp, 1 / L); prev = Math.atan2(dot(cross(pole0, pn), axis0), dot(pole0, pn)); } }
       // (the hand moved off its target to get the arm clear is kept from frame to frame too: easing back to none, changing
-      // by at most 2.5 cm a frame)
+      // by at most 4 cm a frame)
       const push0 = recent && mem.push ? mem.push : [0, 0, 0];
       const remember = (w, active, push = [0, 0, 0]) => { swivel[key] = { pole: qrot(qconj(w.rot[ref]), poleOf(w, root, mid, end)), t: tNow, active, push }; };
       const pen = limbPen(ids, world);
       // (clear, and either easing back already done or the solve's own elbow still where it was: nothing to do)
       if (pen.depth < 0.002 && (recent && mem.active ? Math.abs(prev) < 0.01 && length(push0) < 0.004 : !recent || Math.abs(prev) < 0.25)) { remember(world, false); continue; }
-      const Tbase = T.pos.slice(), PUSH = 0.025;
+      const Tbase = T.pos.slice(), PUSH = 0.04;
       const pushTo = (p) => { const dp = sub(p, push0), L = length(dp); return L > PUSH ? add(push0, scale(dp, PUSH / L)) : p; };
       if (kind === 'arm') T.pos = add(Tbase, pushTo(scale(push0, 0.9)));
       const maxStep = 0.2, base = prev * 0.93, lim = Math.max(kind === 'arm' ? 1.6 : 0.6, Math.abs(prev));

@@ -194,6 +194,23 @@ may change the stable interface described in the README, and a patch version (0.
 - `character/rig`: the hip's extension limit is 30 degrees (was 25): a trailing leg at a sharp turn reaches its foot.
 - `character/motion`: `run`'s `extraAt` may return `trunk: { pitch, flex }` (a lean from outside: back from a fire's
   heat, say), `face` cues for `character/face`, and `fire` for the idle life's warming hands.
+- `character/ik`: `solveDLS` holds a variable that its step would take past a bound at that bound and solves the step
+  again for the rest. Clamping the whole step afterwards left it no longer downhill: every step was refused and a reach
+  stalled at the first bound it met (a standing toss 0.4 m short).
+- `character/motion`, reaching and setting down: the belly folding onto a thigh is measured against the thigh beyond the
+  hip (from 40% of the way to the knee): the hip's own flesh counted as the trunk in the thigh and held every kneeling or
+  squatting reach 15-20 cm short. A piece's grip is chosen with the shoulder where the reach will bring it, a stick not yet
+  in the placing hand may be taken end for end, and the last of the way in the piece pivots in the fingers about where
+  they hold it (at most 35 degrees; the hand's target carries `settle: { id, pose, w, u0, u1 }`) while the wrist is
+  brought to where the fingers then hold that point at its place: it is let go exactly where it goes, nothing left to
+  slide. A thing carried in a hand no longer drives the trunk's reach (its place follows the body, so the bend fed
+  itself). A toss from standing is let go from a standing reach at about hip height; one from further than 0.45 m is held
+  pointing at the fire, the end it is held by toward oneself, and turns to how it lies in its flight. `hazard.mode`
+  `'drop'` sets the piece down on its place by hand (it was let go 5 cm over it, through the pieces it leans on).
+- `character/motion`, keeping limbs out of the body: a turn of the elbow or knee costs what it travels in the frame and
+  an overlap under 3 mm is let be (a millimetre bought a 0.2 rad flick of the elbow, chasing a pinned hand's contact
+  with the head from frame to frame); a precise hand's elbow turn goes on from the last frame's, a change paying for the
+  elbow's travel (chosen afresh each frame it flipped between two near-equal turns, several centimetres at the elbow).
 
 - MPM sand packs: below its contact density (the gathered density over the nodes it is at, 0.62 of packed) a grain carries no
   pressure, and from there it stiffens as it packs (fully at packed). A loose cloud dropped into a box settles to its packed

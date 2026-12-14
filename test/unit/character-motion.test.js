@@ -162,7 +162,7 @@ test('motion: squatting and gathering sticks into one hand under a wide brim: th
   ];
   const P = createPerformer(rig, { actions: acts, objects, start: { pos: [0, -0.1], facing: [0, 1] }, seed: 4, capsules: C });
   const headish = new Set(C.caps.map((c, i) => (c.group === 'head' || c.group === 'worn' ? i : -1)).filter(i => i >= 0));
-  let headArm = 0, pop = 0, palmDown = Infinity, kneeOff = 0, lastElbow = null, lastTarget = null;
+  let headArm = 0, pop = 0, turn = 0, palmDown = Infinity, kneeOff = 0, lastElbow = null, lastTarget = null, lastPole = null;
   const Fr = handFrame(rig, 'R');
   P.run({
     t0: 0, t1: 8.25, fps: 30,
@@ -172,7 +172,10 @@ test('motion: squatting and gathering sticks into one hand under a wide brim: th
       // (the left elbow, while its hand's target holds still, moves no more than a body moves it)
       const el = w.pos[S.L.forearm], tg = info.hands.L.target.pos;
       if (lastElbow && lastTarget && dist(tg, lastTarget) < 1e-4) pop = Math.max(pop, dist(el, lastElbow));
-      lastElbow = el; lastTarget = tg;
+      // (and its turn about the line from the shoulder to the hand: how far round it the elbow travels in a frame)
+      const sh = w.pos[S.L.upperarm], ax = normalize(sub(w.pos[S.L.hand], sh)), e0 = sub(el, sh), pl = sub(e0, ax.map(v => v * dot(e0, ax)));
+      if (lastPole && lastTarget && dist(tg, lastTarget) < 1e-4) { const r = Math.min(Math.hypot(...pl), Math.hypot(...lastPole)), c = dot(pl, lastPole) / (Math.hypot(...pl) * Math.hypot(...lastPole) || 1); turn = Math.max(turn, r * Math.acos(Math.max(-1, Math.min(1, c)))); }
+      lastElbow = el; lastTarget = tg; lastPole = pl;
       const a = info.seg.a, u = (t - a.t0) / (a.t1 - a.t0);
       if (a.kind === 'pick') {
         // (taking each stick: the right palm faces down)
@@ -184,6 +187,7 @@ test('motion: squatting and gathering sticks into one hand under a wide brim: th
   });
   assert.ok(headArm < 0.005, `the head, the brim or the neck ${(headArm * 100).toFixed(1)} cm into an arm`);
   assert.ok(pop < 0.04, `the left elbow moved ${(pop * 100).toFixed(1)} cm in a frame with its hand held still`);
+  assert.ok(turn < 0.025, `the left elbow swung ${(turn * 100).toFixed(1)} cm round the arm's line in a frame with its hand held still`);
   assert.ok(palmDown > 0.6, `the right palm faced down by only ${palmDown.toFixed(2)} taking a stick`);
   assert.ok(kneeOff < 0.16, `the bundle ${(kneeOff * 100).toFixed(1)} cm from the left knee while the other hand reaches`);
 });

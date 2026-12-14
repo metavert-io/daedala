@@ -134,3 +134,11 @@ test('hand: an open hand lies flat: the fingers not spread past their rest and a
     }
   }
 });
+
+test('ik: damped least squares holds a variable at its bound when the step would push it out, and solves the rest', async () => {
+  const { solveDLS } = await import('../../src/character/ik.js');
+  // (a stiff valley x0 = x1 and a wish x0 + x1 = 4, with x1 at most 0.5: the bound's answer is x0 = 53.5/101)
+  const r = x => [10 * (x[0] - x[1]), x[0] + x[1] - 4];
+  const x = solveDLS([0.3, 0.5], r, { iters: 4, lo: [-10, -10], hi: [10, 0.5] });
+  assert.ok(Math.abs(x[1] - 0.5) < 1e-9 && Math.abs(x[0] - 53.5 / 101) < 0.01, `stalled at ${x.map(v => v.toFixed(3))}`);
+});

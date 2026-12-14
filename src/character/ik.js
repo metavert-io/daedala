@@ -175,13 +175,30 @@ export function solveDLS(x0, residuals, { iters = 12, lambda = 1e-3, lo = null, 
     // (J^T J + lambda I) dx = -J^T r
     const A = Array.from({ length: n }, () => new Float64Array(n)), g = new Float64Array(n);
     for (let a = 0; a < n; a++) { for (let b = 0; b < n; b++) { let s = 0; for (let k = 0; k < m; k++) s += Jm[k][a] * Jm[k][b]; A[a][b] = s + (a === b ? lambda : 0); } let s = 0; for (let k = 0; k < m; k++) s += Jm[k][a] * r[k]; g[a] = -s; }
-    const dx = gauss(A, g);
+    // (a variable the step would take past its bound is held at the bound and the step solved again for the rest:
+    // clamping the whole step afterwards leaves it no longer downhill, every step is refused and the solve stalls)
+    const dx = boundedStep(A, g, x, lo, hi);
     const xn = clampX(x.map((v, i) => v + dx[i])), rn = residuals(xn);
     const e0 = r.reduce((s, v) => s + v * v, 0), e1 = rn.reduce((s, v) => s + v * v, 0);
     if (e1 < e0) { x = xn; r = rn; lambda *= 0.5; } else lambda *= 4;
     if (e1 < 1e-10) break;
   }
   return x;
+}
+function boundedStep(A, g, x, lo, hi) {
+  const n = g.length, held = new Map();
+  for (let pass = 0; pass <= n; pass++) {
+    const free = [...Array(n).keys()].filter(i => !held.has(i));
+    const Af = free.map(a => free.map(b => A[a][b])), gf = free.map(a => { let s = g[a]; for (const [i, d] of held) s -= A[a][i] * d; return s; });
+    const df = free.length ? gauss(Af, gf) : [], dx = new Array(n).fill(0);
+    free.forEach((a, k) => { dx[a] = df[k]; }); for (const [i, d] of held) dx[i] = d;
+    let more = false;
+    for (const i of free) {
+      if (hi && x[i] + dx[i] > hi[i]) { held.set(i, hi[i] - x[i]); more = true; } else if (lo && x[i] + dx[i] < lo[i]) { held.set(i, lo[i] - x[i]); more = true; }
+    }
+    if (!more) return dx;
+  }
+  return g.map(() => 0);
 }
 function gauss(A, b) {
   const n = b.length, M = A.map((row, i) => [...row, b[i]]);

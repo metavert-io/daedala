@@ -370,7 +370,9 @@ with `daedala guide 5`). This skill is the short version; where they differ, the
   walk { path }, turn { facing }, crouch, kneel { knee }, sit { at, facing }, stand, pick { pieces | prop, hand 'L' |
   'R' | 'both', hold 'one-hand' (gathered into the left hand) | 'armful' | 'two-hands' }, place { piece, hand, pose }
   (released at 72% of the action; a piece carried in that hand is turned in the fingers to its setting grip on the
-  way, and `info.holds`' offset changes with it, so record each hold's offset per frame or as a blend), give | take
+  way, and `info.holds`' offset changes with it, so record each hold's offset per frame or as a blend; the last of the
+  way in it pivots in the fingers about the grip until it lies exactly as it is let go: `info.hands[h].target.settle`
+  gives that stage's window (`u0`, `u1` of the action), a second blend for a page to replay), give | take
   { item } (to: 'dog': held out low at `extra.meet`), strike, shield { point }, blow { point }, stretch (both arms up over the head and down), look-at. Bake with
   `character/clip` (`clipRecorder`, `finish({ tolerance })`, `packClip`; pages `unpackClip` + `createSampler`: any time,
   any order, so a page can jump). A planted foot whose target cannot be kept is the usual sign of a posture asking too
@@ -406,7 +408,9 @@ with `daedala guide 5`). This skill is the short version; where they differ, the
   field (e.g. kW/m^2), passed as `hazard: { at, hot, limit, rest, centre, reach }`: pieces placed into the hot zone are
   held by the far end (`farEndGrip`), brought in low from outside, let go from where the hand is under the limit
   (`safeRelease`) before tPlace and tossed the rest of the way (draw the toss yourself from the release pose: the
-  hand's offset at release), the hand snatched back; resting hands and bundles kept back from it. Check exposure with
+  hand's offset at release; one from further than 0.45 m is let go pointing at the fire, so turn it to its final pose
+  over the flight), the hand snatched back; resting hands and bundles kept back from it. Standing, the toss is let go
+  from a standing reach at about hip height; `mode(piece)` `'drop'` sets a piece down by hand where the heat allows. Check exposure with
   `exposure(samples, { peak, peakFor, sustained, window })` (peak, longest over the peak, the windowed average, the
   thermal dose). Keep where a person kneels sensible yourself: close only while a fire is small.
 - **Faces and clothes close up (0.5 to 1 m):** `skinMaterial({ map, face, age, male })` with `face` from

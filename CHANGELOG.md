@@ -41,7 +41,8 @@ may change the stable interface described in the README, and a patch version (0.
   straightens or turns off a hand or a working arm its bowed head would be on). Squatting, a bundle held in one hand
   rests past that hand's knee; a round stick lying on the ground is taken from above, palm down. Changing posture, the
   hands' rest and what they carry go from the one posture's place to the other's with the body, and a resting or
-  carrying hand follows a jump in its place no faster than a hand moves. `ik.lookAt` takes an `eyePoint`.
+  carrying hand follows a jump in its place no faster than a hand moves; reaching low, the trunk may fold onto the thighs
+  as far as the belly's soft fold. `ik.lookAt` takes an `eyePoint`.
 - `character/face`: a face that lives, as seeded functions of time: blinks (about fifteen a minute, a fast close and a
   slower open, some double, some half), speech in syllables (open, wide, round and closed shapes at about four and a half
   a second, in phrases), smiles and brow raises while talking or listening, squints against light, smoke or heat, yawns,

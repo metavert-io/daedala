@@ -27,7 +27,12 @@
 //   the height of the water as drawn),
 //   mask (W => TSL 0 to 1: where the region shows at all, dithered out elsewhere),
 //   sink ('auto' or m: the surface drawn lower by how far the particles' spheres stand proud of their water, from the
-//   camera's angle), dropScale, dropDensity, iterations, foamColor })
+//   camera's angle), dropScale, dropDensity, iterations, foamColor,
+//   stretch (s: each particle drawn out along its velocity as seen from the camera, |v| times this long, as a stream's
+//   particles stand for the water between them: a pour reads as one glassy rope, not a string of beads; needs the source's
+//   buffers.vel; 0, the default: round), stretchMax (m, the longest a particle is drawn out, 4 radii), thin: [from, to, scale]
+//   (m/s: particles moving faster than `from` drawn narrower, down to `scale` of the radius at `to`, as a falling stream is
+//   narrower than the body of water it left; none by default) })
 // -> { mesh (add it to the scene), update(camera) (before rendering), targets, U, setSize(w, h) }
 import * as THREE from 'three/webgpu';
 import {
@@ -54,10 +59,21 @@ export function createLiquidSurface(renderer, liquid, o = {}) {
 
   // ---- particles as camera-facing spheres (every region given: one surface for them all)
   const sources = Array.isArray(liquid) ? liquid : [liquid];
-  const sprite = (posAttr, radius) => Fn(() => {
+  // (o.stretch: drawn out along the velocity seen from the camera: an ellipse whose short half-axis is the radius and whose
+  // long one is the radius plus half of |v| stretch, at most stretchMax; its depth and chord are a cylinder's of that radius)
+  const shape = (velAttr, radius) => {
+    if (!velAttr || !o.stretch) return null;
+    const vv = cameraViewMatrix.mul(vec4(velAttr.xyz, 0)).xy, sp = length(vv);
+    // (normalized with a hair added along y: a particle at rest, or moving straight at the camera, is drawn round)
+    const dir = normalize(vv.add(vec2(0, 1e-7)));
+    const along = min(sp.mul(o.stretch * 0.5), float(o.stretchMax ?? 4 * R)).add(radius);
+    // (side: dir turned a quarter clockwise, so (side, dir) keeps the quad's winding and it faces the camera)
+    return { dir, side: vec2(dir.y, dir.x.negate()), along };
+  };
+  const sprite = (posAttr, radius, velAttr = null) => Fn(() => {
     const c = posAttr.xyz, alive = posAttr.w.greaterThan(0.5);
-    const vc = cameraViewMatrix.mul(vec4(c, 1)).xyz, q = uv().mul(2).sub(1);
-    const vp = vc.add(vec3(q.mul(radius), 0));
+    const vc = cameraViewMatrix.mul(vec4(c, 1)).xyz, q = uv().mul(2).sub(1), sh = shape(velAttr, radius);
+    const vp = sh ? vc.add(vec3(sh.side.mul(q.x.mul(radius)).add(sh.dir.mul(q.y.mul(sh.along))), 0)) : vc.add(vec3(q.mul(radius), 0));
     return select(alive, cameraProjectionMatrix.mul(vec4(vp, 1)), vec4(0, 0, -2, 1));
   })();
   // the sphere's front at this pixel: view z, and the chord through it
@@ -72,22 +88,25 @@ export function createLiquidSurface(renderer, liquid, o = {}) {
   const preScene = new THREE.Scene(), thickScene = new THREE.Scene();
   const radii = sources.map(src => uniform(o.radius ?? R * (src.dx / dx)));
   sources.forEach((src, si) => {
-    const pos = src.buffers.pos.toAttribute();
+    const pos = src.buffers.pos.toAttribute(), vel = (o.stretch || o.thin) && src.buffers.vel ? src.buffers.vel.toAttribute() : null;
     // a lone drop (the liquid thin round it) is drawn small, not as a sphere a cell across
     let rad = radii[si];
+    // (o.thin: fast particles, a falling stream's, drawn narrower)
+    if (vel && o.thin) rad = rad.mul(mix(float(1), float(o.thin[2]), smoothstep(o.thin[0], o.thin[1], length(vel.xyz))));
+    const velS = o.stretch ? vel : null;
     if (src.buffers.cells && src.NX) {
       const cells = storage(src.buffers.cells.value, 'vec4', src.NX * src.NY * src.NZ).toReadOnly(), org = src.U?.origin ?? vec3(...src.origin), d = src.dx;
       const idx = p => { const q = p.sub(org).div(d).floor(); return int(q.x).clamp(0, src.NX - 1).add(int(q.y).clamp(0, src.NY - 1).mul(src.NX)).add(int(q.z).clamp(0, src.NZ - 1).mul(src.NX * src.NY)); };
-      rad = radii[si].mul(mix(float(o.dropScale ?? 0.35), float(1), smoothstep((o.dropDensity ?? [0.15, 0.55])[0], (o.dropDensity ?? [0.15, 0.55])[1], cells.element(idx(pos.xyz)).x)));   // (dropScale 0: lone drops not drawn at all)
+      rad = rad.mul(mix(float(o.dropScale ?? 0.35), float(1), smoothstep((o.dropDensity ?? [0.15, 0.55])[0], (o.dropDensity ?? [0.15, 0.55])[1], cells.element(idx(pos.xyz)).x)));   // (dropScale 0: lone drops not drawn at all)
     }
     const depthMat = new THREE.MeshBasicNodeMaterial();
-    depthMat.vertexNode = sprite(pos, rad);
+    depthMat.vertexNode = sprite(pos, rad, velS);
     const s1 = sphereAt(pos, rad);
     depthMat.colorNode = Fn(() => { If(s1.r2.greaterThan(1), () => { Discard(); }); return vec4(s1.z.negate(), 0, 0, 1); })();
     depthMat.depthNode = viewZToPerspectiveDepth(s1.z, cameraNear, cameraFar);
     const depthMesh = new THREE.Mesh(geo, depthMat); depthMesh.count = src.NP; depthMesh.frustumCulled = false;
     const thickMat = new THREE.MeshBasicNodeMaterial({ transparent: true, depthTest: false, depthWrite: false, blending: THREE.AdditiveBlending });
-    thickMat.vertexNode = sprite(pos, rad);
+    thickMat.vertexNode = sprite(pos, rad, velS);
     const s2 = sphereAt(pos, rad);
     thickMat.colorNode = Fn(() => { If(s2.r2.greaterThan(1), () => { Discard(); }); return vec4(s2.chord, 0, 0, 1); })();
     const thickMesh = new THREE.Mesh(geo, thickMat); thickMesh.count = src.NP; thickMesh.frustumCulled = false;

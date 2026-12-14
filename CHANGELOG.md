@@ -280,6 +280,9 @@ may change the stable interface described in the README, and a patch version (0.
   text: a link inside the root that leads to `/` widened it once resolved, and an empty or relative path cleared it or tied
   it to the working folder. It now resolves what it is given by the native realpath, keeps only a folder as the file
   system names it (or a root nothing is inside, which nothing changes after), and refuses anything but an absolute path.
+  The checks take the run's root as it was resolved, never resolving it again (a folder it was narrowed to, swapped for a
+  link to `/` afterwards, led them out); a run's root that is not there yet is a root nothing is inside; and a child
+  process is given the root only while it is still the folder the file system names.
 - **A setting could make a cook run for hours or days (affects 0.1.1).** Every loop a setting (or a setting times the
   input) can make long now counts its work from the settings and input, before it starts or as it goes, and is held to a
   budget in `WORK_LIMITS` (`src/geo/limits.js`; the table in docs/reference.md): the snow ops and drift (and snowcover on a
@@ -305,7 +308,19 @@ may change the stable interface described in the README, and a patch version (0.
   10^11 cell passes, about eleven times the largest real run (liquid-lab's notch); before, a run ten times past that notch
   at the most substeps could run some 15 to 20 minutes, now some 4 to 11. A liquid's sea is held as the ocean op holds its
   own (`ocean.components` 4 to 512, `swellComponents` at most 64, known keys only), each sea side named once, and the search
-  for the biggest sets is counted with the run.
+  for the biggest sets is counted with the run. A jet's `start`, `stop` and `radius` and a fill's `radius` must be numbers
+  (a jet that started at a word made the run's need NaN, which no capacity check refused, so a fill of any size or a jet
+  of any flow ran on a capacity of 4,096), a need that is not a count fails closed, and the solver emits at most its
+  capacity in one call and refuses a fill of more than eight times it. The mesh a liquid fills has its ray tree counted
+  first. The machine's liquid regions count their jets' emission, each frame before it is run, against their particles
+  and their work budget, and a machine jet's radius must be above 0 and its dir not zero.
+- **remesh counted a mesh with a point that is not a number, or long slivers, as a few triangles (affects 0.1.1).** A point
+  that is not finite is refused (`bad_input`); the estimate is at least the triangles' sides over the edge length; one
+  that is not a count fails closed; and the isotropic passes count their splits as they happen, against the work budget
+  and the node's account. **rime** had no budget and no account: its rays (`WORK_LIMITS.rimeRays`), its trees and what it
+  adds are counted first, and its height fields cut to where a ray can reach (the same results). The allocation scan finds
+  `Array.from`, `Buffer.from` and `concat` and `createTexture`, and an op that calls an allocating helper (a ray tree, a
+  field's triangles, a clone...) must count it.
 - **Ops allocated what their settings or inputs asked before checking it (affects 0.1.1).** Every op and solver, the
   machine and its regions included, now counts what it will hold in its node's account before it is made:
   `ctx.alloc(Type, n, what)` makes a typed array once it fits, `ctx.reserve(n, what)` counts what a solver or the GPU is

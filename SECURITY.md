@@ -105,9 +105,10 @@ Daedala runs on your machine with your permissions. Its security model, in plain
   an MCP server it starts, or removing `DAEDALA_BOX` before it imports another copy of Daedala); a run is held to the
   narrowest of its call's root and its process's; and the root kept is the folder it named when it was given, resolved
   then (by the native realpath, so a link inside the root that leads out, an empty path or a relative one cannot widen
-  or clear it: anything but an absolute path is refused, and a root nothing is inside stays so). A root that was a plain
-  folder when it was given and has since had a folder on its path replaced by a link is followed where the link now
-  leads by what reads it (making that link needs write access above the root). Bakes, page builds and page shots start with Daedala's preload, so they take the root before any of their own
+  or clear it: anything but an absolute path is refused, and a root nothing is inside stays so). Every check takes that
+  root as it was resolved, never resolving it again, so a folder inside the root narrowed to and later swapped for a link
+  cannot lead the checks out; a run's root that is not there yet is a root nothing is inside; and a process the run
+  starts is given the root only while it is still the folder the file system names (else a root nothing is inside). Bakes, page builds and page shots start with Daedala's preload, so they take the root before any of their own
   code runs. What that process's own code does with the file system directly, or before any copy of Daedala loads in it
   (a command that starts a process without the preload or the root, a preload of its own that runs first, a change to
   JavaScript's built-ins, or a copy of Daedala older than this version), is the project's code, which runs only once you

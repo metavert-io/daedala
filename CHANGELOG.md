@@ -239,9 +239,9 @@ may change the stable interface described in the README, and a patch version (0.
 
   | breed | withers | trunk | chest | head | skull : muzzle | ears | tail |
   |---|---|---|---|---|---|---|---|
-  | german-shepherd | 0.60 m | 1.13 | 0.48 | 0.43 | 0.99 | erect | hanging |
-  | labrador | 0.57 m | 1.11 | 0.52 | 0.38 | 1.14 | dropped | otter, held out |
-  | border-collie | 0.52 m | 1.15 | 0.47 | 0.42 | 1.07 | semi-erect | low, swirling up |
+  | german-shepherd | 0.59 m | 1.14 | 0.48 | 0.43 | 0.99 | erect | hanging |
+  | labrador | 0.56 m | 1.09 | 0.46 | 0.44 | 1.1 | dropped | otter, held out |
+  | border-collie | 0.52 m | 1.15 | 0.47 | 0.43 | 1.03 | semi-erect | low, swirling up |
   | husky | 0.56 m | 1.13 | 0.51 | 0.42 | 1.0 | erect | curled over the back |
 
   (trunk, chest and head as shares of the withers.) New proportions, each the reference's own by default: `chest` (depth),

@@ -242,10 +242,10 @@ export const DOG_BREEDS = {
   },
   labrador: {
     name: 'Labrador Retriever', standard: 'FCI 122',
-    proportions: { height: 0.52, length: 0.75, legs: 1.04, girth: 1.06, bone: 1.12, chest: 0.84, head: 1.07, muzzle: 0.9, skull: 1.3, muzzleWidth: 1.24, muzzleDepth: 1.22, stop: 1.25, neck: { length: 0.92, carriage: 42, girth: 1.1 }, eyes: { angle: 21 }, ears: { length: 1, width: 1.28, fold: 1 }, tail: { length: 0.9, girth: 1.8, carriage: 45, curl: 60 } },
+    proportions: { height: 0.52, length: 0.75, legs: 1.05, girth: 1.0, bone: 1.1, chest: 0.86, head: 1.12, muzzle: 0.9, skull: 1.3, muzzleWidth: 1.24, muzzleDepth: 1.22, stop: 1.25, neck: { length: 0.92, carriage: 42, girth: 1.1 }, eyes: { angle: 21 }, ears: { length: 1, width: 1.28, fold: 1 }, tail: { length: 0.9, girth: 1.8, carriage: 45, curl: 60 } },
     hair: 0.4,
     coat: { base: lin(205, 160, 100), under: { color: lin(232, 208, 165), amount: 0.8 }, legsInside: { color: lin(225, 195, 145), amount: 0.6 }, ears: { color: lin(160, 110, 62), amount: 0.3 }, tips: { lighten: 0.1 } },
-    targets: { withers: [0.56, 0.03], trunk: [1.07, 0.05], chest: [0.5, 0.04], head: [0.4, 0.03], skullMuzzle: [1.05, 0.12], skullWidth: [1.15, 0.15], eyeAngle: [21, 2], neckCarriage: [42, 3], earTip: [-0.6, 0.35], tailTip: [-0.15, 0.15] },
+    targets: { withers: [0.56, 0.03], trunk: [1.07, 0.05], chest: [0.5, 0.04], head: [0.43, 0.03], skullMuzzle: [1.05, 0.12], skullWidth: [1.15, 0.15], eyeAngle: [21, 2], neckCarriage: [42, 3], earTip: [-0.6, 0.35], tailTip: [-0.15, 0.15] },
   },
   'border-collie': {
     name: 'Border Collie', standard: 'FCI 297',

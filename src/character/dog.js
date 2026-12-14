@@ -874,7 +874,7 @@ export function dogBody(skel = dogSkeleton(), { coat = dogCoatPlain, hair = 1, d
     pieces.push({ name, positions: B.positions, normals: B.normals, indices: B.indices, skinIndex: Uint16Array.from(B.skinIndex), skinWeight: Float32Array.from(B.skinWeight), tag, color, groom, lift, density, breath, ao: new Float32Array(n).fill(1), thin: new Float32Array(n), count: n, field: B.field ?? null });
   };
   // the trunk, neck, legs and tail
-  finish('body', buildBody({ parts: S.body, cell: 0.0062 * fine, blend: 0.016 + 0.007 * (1 - smoothCoat), skinBlend: 0.03 }));
+  finish('body', buildBody({ parts: S.body, cell: 0.0062 * fine, blend: 0.016 + 0.004 * (1 - smoothCoat), skinBlend: 0.03 }));
   // the head, finer, the mouth cut; its weights: the jaw's below the lips' line ahead of the corners, the head's above
   const H = buildBody({ parts: S.head, cell: 0.0028 * fine, blend: 0.0062, skinBlend: 0.012, cuts: S.cuts });
   const jaw = bi('jaw'), head = bi('head'), neck1 = bi('neck1'), lipLb = bi('lipL'), lipRb = bi('lipR');

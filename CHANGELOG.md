@@ -15,7 +15,8 @@ may change the stable interface described in the README, and a patch version (0.
   height from the standing knee's curve, the thorax counter-rotating, the arms swinging (`gaitAt`); a walk measured as a
   laboratory would (`gaitAngles`, `compareGait`).
 - `character/seat`: sitting down into a chair and standing up out of it in phases (Schenkman et al.), with or without
-  armrests (`chairOf`, `prepareRise`, `sitState`, `riseState`, `hands`).
+  armrests (`chairOf`, `prepareRise`, `sitState`, `riseState`, `hands`); backing in, each foot lifts only once the
+  weight is over the other, and the hips follow a foot once it has landed.
 - `character/idle`: breathing at 12-16 breaths a minute that varies, an aperiodic sway, and a seeded library of fidgets and
   shifts that never repeat back to back, all functions of time (`breathAt`, `swayAt`, `idlePlan`, `idleAt`, `FIDGETS`).
 - `character/collide`: body capsules fitted to a clothed mesh (`bodyCapsules`, `posed`, `segSeg`), self-penetration in a

@@ -6,6 +6,12 @@ import { pickField } from './code.js';
 import { meshQuery } from '../geo/query.js';
 import { trapGpuErrors } from '../host/gpu.js';
 import { heightSampler, shelterSx, subgridShape } from '../solvers/wind.js';
+import { plannedFits } from '../geo/limits.js';
+
+// the most cells the wind's box (what it solves, at dx across and dy up) and its volume (what it writes, at dx every way)
+// may have: some 400 MB of the box's velocity read back, and as much again for the volume's four layers
+const WIND_MAX_CELLS = 24e6;
+const cellsText = n => n < 1e12 ? `${(n / 1e6).toFixed(1)} million` : n.toPrecision(3);
 
 // cells of the wind's box inside the obstacles (closed meshes, an sdf volume), with their own vertical spacing
 async function meshSolids(obstacles, dims, org, dx, dy) {
@@ -68,7 +74,14 @@ const windOp = {
     let hmin = Infinity, hmax = -Infinity; for (const v of h) { if (v < hmin) hmin = v; if (v > hmax) hmax = v; }
     const top = hmax + (s.top > 0 ? s.top : Math.max(400, 0.6 * (hmax - hmin)));
     const bottom = hmin - dy, NY = even8((top - bottom) / dy);
-    if (NX * NY * NZ > 24e6) ctx.fail('too_big', `The wind's box would have ${(NX * NY * NZ / 1e6).toFixed(1)} million cells.`, { hint: 'Give a larger dx (and dy).' });
+    // the volume it writes, at dx up the column too (resampled from dy when they differ): counted with the box it solves,
+    // before anything is made or the GPU is asked for (a fine dx under a coarse dy is a small box and a vast volume)
+    const NYo = dy === dx ? NY : Math.max(2, Math.round(NY * dy / dx)), cells = NX * NY * NZ, volCells = NX * NYo * NZ;
+    if (!(cells <= WIND_MAX_CELLS)) ctx.fail('too_big', `The wind's box would have ${cellsText(cells)} cells (${NX} x ${NY} x ${NZ}), more than ${WIND_MAX_CELLS / 1e6} million.`, { hint: 'Give a larger dx (and dy).' });
+    if (!(volCells <= WIND_MAX_CELLS)) ctx.fail('too_big', `The wind's volume, written at dx (${dx} m) up the column as well as across, would have ${cellsText(volCells)} cells (${NX} x ${NYo} x ${NZ}), more than ${WIND_MAX_CELLS / 1e6} million.`, { hint: 'Give a dy nearer dx (the volume is resampled from dy to dx), or a larger dx.' });
+    // (and what the node comes out with: the field's layers, the ones it has and the six the wind adds, and the volume's four)
+    const adds = ['windX', 'windY', 'windZ', 'speedup', 'shelter', 'sep'].filter(k => !f.layers.has(k)).length;
+    plannedFits(ctx.limits, { values: (f.layers.size + adds) * hx * hz + 4 * volCells }, `wind (${f.layers.size + adds} layers of ${hx} x ${hz} cells, and a volume of ${NX} x ${NYo} x ${NZ} cells with four layers)`);
     const org = [ho[0] + W / 2 - NX * dx / 2, bottom, ho[2] + D / 2 - NZ * dx / 2];
     // the ground per column: the mean of the field over the column's square (3 x 3 samples)
     const at = heightSampler(h, hx, hz, hdx, ho[0], ho[2]), ground = new Float32Array(NX * NZ);
@@ -107,8 +120,7 @@ const windOp = {
     f.setLayer('windX', wx); f.setLayer('windY', wy); f.setLayer('windZ', wz); f.setLayer('speedup', sup); f.setLayer('sep', sep);
     f.setLayer('shelter', shelterSx(h, hx, hz, hdx, ho[0], ho[2], s.toward, s.shelterReach));
 
-    // the volume, at dx in every direction (resampled up the column when dy differs)
-    const NYo = dy === dx ? NY : Math.max(2, Math.round(NY * dy / dx));
+    // the volume, at dx in every direction (resampled up the column when dy differs; NYo counted above)
     const vol = new Field({ kind: 'volume', dims: [NX, NYo, NZ], origin: org, dx });
     const U = new Float32Array(NX * NYo * NZ), Vv = new Float32Array(NX * NYo * NZ), Wv = new Float32Array(NX * NYo * NZ), Fl = new Float32Array(NX * NYo * NZ);
     let bubble = 0;

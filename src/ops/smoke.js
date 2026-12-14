@@ -4,6 +4,7 @@ import { parse, compileElement } from '../expr.js';
 import { fail } from '../errors.js';
 import { solidCells } from './obstacles.js';
 import { trapGpuErrors } from '../host/gpu.js';
+import { plannedFits } from '../geo/limits.js';
 import * as SH from './shapes.js';
 
 const smoke = {
@@ -55,7 +56,11 @@ const smoke = {
     const dims = s.max.map((v, c) => Math.round((v - s.min[c]) / s.dx));
     if (dims.some(d => d < 2)) ctx.fail('setting_range', 'The box must be at least two cells along each axis.');
     const [NX, NY, NZ] = dims, NC = NX * NY * NZ;
-    if (NC > 16e6) ctx.fail('too_big', `The grid would have ${(NC / 1e6).toFixed(1)} million cells.`, { hint: 'Increase dx or shrink the box.' });
+    if (!(NC <= 16e6)) ctx.fail('too_big', `The grid would have ${(NC / 1e6).toFixed(1)} million cells.`, { hint: 'Increase dx or shrink the box.' });
+    // what it makes, held to the node's limits before anything is made or the GPU is asked for: the field's eight layers
+    // (nine with deposit), and the probes' record, every probe's velocity every frame (on the GPU, then in detail.smoke)
+    const layers = 8 + (s.deposit ? 1 : 0), NPR = s.probes.length, frames = Math.round(s.seconds * s.fps);
+    plannedFits(ctx.limits, { values: layers * NC + 4 * NPR * frames }, `smoke (${layers} layers of ${NX} x ${NY} x ${NZ} cells${NPR ? `, and ${NPR} probes recorded over ${frames} frames` : ''})`);
     const o = s.min, dx = s.dx, cell = (i, j, k) => [o[0] + (i + 0.5) * dx, o[1] + (j + 0.5) * dx, o[2] + (k + 0.5) * dx];
     // solids: cells under a height field's ground, and cells inside closed meshes (ray parity)
     const vf = obstacles ? [...obstacles.fields.values()].find(f => f.kind === 'volume' && f.layers.has('sdf')) : null;

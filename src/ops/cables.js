@@ -2,7 +2,7 @@
 import { Geometry } from '../geo/geometry.js';
 import { perlin3 } from '../rand.js';
 import { createCables } from '../solvers/cables.js';
-import { plannedFits } from '../geo/limits.js';
+import { GEO_LIMITS, overLimit, plannedFits } from '../geo/limits.js';
 
 const cables = {
   name: 'cables', version: 1, category: 'simulate',
@@ -33,6 +33,14 @@ const cables = {
   cook(ctx, [src], s) {
     if (s.bakeFps && s.fps % s.bakeFps) ctx.fail('setting_range', `bakeFps (${s.bakeFps}) must divide fps (${s.fps}).`);
     const SP = src.P, pinA = !s.segments && src.points.has('pin') ? src.points.data('pin') : null, massA = !s.segments && src.points.has('mass') ? src.points.data('mass') : null;
+    // what it makes, counted from the input and the settings before a node is made: every cable's nodes (its drawn points,
+    // or segments + 1), each with P, v and pin, and the frames it records, every node's position in each; to the node's
+    // limits, and, since the nodes are built in plain arrays first, to the builder's
+    let total = 0, cablesN = 0;
+    for (let p = 0; p < src.primCount; p++) { const m = src.primStart[p + 1] - src.primStart[p]; if (m >= 2) { cablesN++; total += s.segments ? s.segments + 1 : m; } }
+    const steps = Math.round(s.seconds * s.fps), every = s.bakeFps ? s.fps / s.bakeFps : 0, nf = every ? Math.floor(steps / every) + 1 : 0;
+    plannedFits(ctx.limits, { points: total, prims: cablesN, vertices: total, values: 7 * total + nf * total * 3 + nf }, `cables (${cablesN} cables of ${total} nodes in all${nf ? `, ${nf} frames of them` : ''})`);
+    if (!(total <= GEO_LIMITS.builder)) overLimit(`cables: ${total} nodes, more than GEO_LIMITS.builder (${GEO_LIMITS.builder}) built in plain arrays`, 'Fewer segments, or fewer cables.');
     const P = [], pinned = [], extra = [], links = [], rest = [], polys = [];
     let count = 0;
     for (let p = 0; p < src.primCount; p++) {
@@ -67,9 +75,7 @@ const cables = {
     const invMass = Float32Array.from({ length: count }, (_, i) => pinned[i] ? 0 : 1 / (mass[i] + extra[i]));
     const sim = createCables({ P: Float32Array.from(P), invMass, links: Int32Array.from(links), rest: Float32Array.from(rest), compliance: s.compliance, damping: s.damping, drag: s.drag, gravity: s.gravity, iterations: s.iterations });
     const wind = s.drag > 0 ? (s.gust > 0 ? (x, y, z, t) => { const k = 1 + s.gust * perlin3(x * 0.15 + t * s.gustFreq, y * 0.15, z * 0.15, s.seed); return s.wind.map(v => v * k); } : s.wind) : null;
-    const steps = Math.round(s.seconds * s.fps), every = s.bakeFps ? s.fps / s.bakeFps : 0;
-    // (the frames it records, every node's position in each, held to the node's limits before the run)
-    if (every) { const nf = Math.floor(steps / every) + 1; plannedFits(ctx.limits, { values: nf * count * 3 + nf }, `cables (${nf} frames of ${count} nodes)`); }
+    // (steps, every and the frames it records: counted with the nodes, above)
     const frames = every ? [Float32Array.from(sim.P)] : [], times = every ? [0] : [];
     for (let k = 1; k <= steps; k++) {
       sim.step(1 / s.fps, s.substeps, wind, (k - 1) / s.fps);

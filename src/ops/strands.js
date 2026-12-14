@@ -3,6 +3,7 @@
 import { Geometry } from '../geo/geometry.js';
 import { fail } from '../errors.js';
 import { trapGpuErrors } from '../host/gpu.js';
+import { plannedFits } from '../geo/limits.js';
 
 const strands = {
   name: 'strands', version: 2, category: 'simulate',
@@ -44,6 +45,10 @@ const strands = {
   pitfalls: ['Pages drive the solver live with level, flow and ground as TSL functions (daedala/solvers/strands).'],
   cook: async (ctx, [src, groundGeo, solid], s) => {
     const n = src.pointCount; if (!n) ctx.fail('nothing_to_simulate', 'No root points.');
+    // what it makes, counted before anything is made or the GPU is asked for: a chain of `nodes` from every root (P and
+    // strand each, one polyline a root). (record's series, the tips' mean every frame, is at most seconds x fps: 3.6 million.)
+    const M = s.nodes, steps = Math.round(s.seconds * s.fps);
+    plannedFits(ctx.limits, { points: n * M, prims: n, vertices: n * M, values: 4 * n * M }, `strands (${n} roots of ${M} nodes)`);
     const P = src.P, dirA = src.points.has('dir') ? src.points.data('dir') : null, lenA = src.points.has('length') ? src.points.data('length') : null;
     const dirs = new Float32Array(n * 3), lengths = new Float32Array(n);
     for (let i = 0; i < n; i++) { if (dirA) dirs.set([dirA[i * 3], dirA[i * 3 + 1], dirA[i * 3 + 2]], i * 3); else dirs[i * 3 + 1] = 1; lengths[i] = lenA ? lenA[i] : s.length; }
@@ -69,7 +74,7 @@ const strands = {
     const sim = createStrands(gpu.renderer, { roots: Float32Array.from(P), dirs, lengths, nodes: s.nodes, gravity: s.gravity, buoyancy: s.buoyancy, drag: s.drag, airDrag: s.airDrag, stiffness: s.stiffness, friction: s.friction, wetBand: s.wetBand,
       restore: s.restore, radius: s.radius, sdf, surge: { amplitude: s.surge.slice(0, 3), period: s.surge[3], wavelength: s.surgeLength },
       level: () => lv, flow: () => T.vec3(...s.flow), wind: () => T.vec3(...s.wind), ground });
-    const steps = Math.round(s.seconds * s.fps), h = 1 / (s.fps * s.substeps);
+    const h = 1 / (s.fps * s.substeps);
     let out, speed = 0, accel = 0;
     const series = [];
     await trapGpuErrors(gpu, 'the strand solver', async () => {
@@ -86,7 +91,7 @@ const strands = {
       for (let i = 0; i < out.length; i += 4) { speed += Math.hypot(b[i] - out[i], b[i + 1] - out[i + 1], b[i + 2] - out[i + 2]) / h; accel += Math.hypot(c[i] - 2 * b[i] + out[i], c[i + 1] - 2 * b[i + 1] + out[i + 1], c[i + 2] - 2 * b[i + 2] + out[i + 2]) / (h * h); }
       speed /= out.length / 4; accel /= out.length / 4;
     });
-    const M = s.nodes, pts = new Float32Array(n * M * 3), strand = new Int32Array(n * M), polys = [];
+    const pts = new Float32Array(n * M * 3), strand = new Int32Array(n * M), polys = [];
     for (let i = 0; i < n * M; i++) { pts.set([out[i * 4], out[i * 4 + 1], out[i * 4 + 2]], i * 3); strand[i] = Math.floor(i / M); }
     for (let i = 0; i < n; i++) polys.push(Array.from({ length: M }, (_, k) => i * M + k));
     const g = Geometry.fromPositions(pts); g.setPolys(polys, false); g.points.set('strand', 'i32', 1, strand);

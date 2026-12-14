@@ -10,6 +10,7 @@
 import { Geometry, Field, triangulate } from '../geo/geometry.js';
 import { fail } from '../errors.js';
 import { sampler as fieldSampler } from './code.js';
+import { plannedFits } from '../geo/limits.js';
 
 // the point of triangle abc nearest p (Ericson, Real-Time Collision Detection 5.1.5): the squared distance
 function triDist2(px, py, pz, T, t) {
@@ -132,7 +133,9 @@ const sdf = {
     const lo = s.box.length ? s.box[0] : bmin.map(v => v - pad), hi = s.box.length ? s.box[1] : bmax.map(v => v + pad);
     const dx = s.dx, dims = [0, 1, 2].map(c => Math.max(2, Math.ceil((hi[c] - lo[c]) / dx - 1e-9)));
     const [NX, NY, NZ] = dims, N = NX * NY * NZ;
-    if (N > 32e6) ctx.fail('too_big', `The volume would have ${(N / 1e6).toFixed(1)} million cells.`, { hint: 'Increase dx or give a smaller box.' });
+    if (!(N <= 32e6)) ctx.fail('too_big', `The volume would have ${(N / 1e6).toFixed(1)} million cells.`, { hint: 'Increase dx or give a smaller box.' });
+    // (the volume it makes, one number a cell, held to the node's limits before it and the working arrays are allocated)
+    plannedFits(ctx.limits, { values: N }, `sdf (a volume of ${NX} x ${NY} x ${NZ} cells)`);
     const cxAt = i => lo[0] + (i + 0.5) * dx, cyAt = j => lo[1] + (j + 0.5) * dx, czAt = k => lo[2] + (k + 0.5) * dx;
     // each input on its own (its triangles, its inside), then their union: the least distance (so a point inside one solid is
     // inside, however near another's surface)

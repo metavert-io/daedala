@@ -2,8 +2,12 @@
 import { pickField } from './fields.js';
 import { fail } from '../errors.js';
 import { settle, trapGpuErrors } from '../host/gpu.js';
+import { plannedFits } from '../geo/limits.js';
 
 const G = 9.81, VMAX = 22;   // the solver's gravity and speed cap
+// the most substeps a frame: what a person may give, and what the automatic choice may pick (each is a GPU dispatch, five
+// at order 2); and how many may be queued for the GPU before the run waits for it to catch up
+const SUBSTEPS_MAX = 100000, SETTLE_SUBSTEPS = 2048;
 
 const shallow = {
   name: 'shallow', version: 8, category: 'simulate',
@@ -13,7 +17,7 @@ const shallow = {
     field: { type: 'string', default: '', doc: 'Which field (default: the only one).' },
     seconds: { type: 'number', max: 86400, default: 2, min: 0 },
     fps: { type: 'int', default: 60, min: 1, max: 1000, doc: 'Steps per second (each split into substeps).' },
-    substeps: { type: 'int', default: 0, min: 0, max: 100000, doc: '0 picks enough for stability (from the deepest water and the largest drop in the ground). With order 1 it must be even.' },
+    substeps: { type: 'int', default: 0, min: 0, max: SUBSTEPS_MAX, doc: '0 picks enough for stability (from the deepest water and the largest drop in the ground). With order 1 it must be even.' },
     record: { type: 'bool', default: false, doc: "Record, per cell, how long it was wet (layer 'wetTime', s) and how far water ran over it while wet ('runLength', m: speed x time): where water stands, where it runs, where it only passes. For stains, silt and grime." },
     sources: {
       type: 'array', default: [], doc: 'Water flowing in, spread evenly over a disc: [{ at: [x, z], radius, flow }] with flow in m^3/s (a spring, a pipe, rain over an area).',
@@ -98,6 +102,10 @@ const shallow = {
     if (!f.layers.has('height')) ctx.fail('missing_layer', "shallow needs the field's 'height' layer (the ground).", { hint: `Layers here: ${[...f.layers.keys()].join(', ')}. Add it in g.heightfield(..., { layers: { height: ... } }).` });
     if (!f.layers.has('water')) f.addLayer('water');   // no water layer: the ground starts dry
     const [nx, nz] = f.dims, n = nx * nz, dx = f.dx, h0 = f.layer('water');
+    // (what the field comes out with, the layers it has and the ones the run adds, one number a cell each: held to the node's
+    // limits before anything is made or the GPU is asked for)
+    const adds = ['u', 'v', 'speed', ...(Object.keys(s.foam).length ? ['foam'] : []), ...(s.record ? ['wetTime', 'runLength'] : [])].filter(k => !f.layers.has(k)).length;
+    plannedFits(ctx.limits, { values: (f.layers.size + adds) * n }, `shallow (${f.layers.size + adds} layers of ${nx} x ${nz} cells)`);
     // obstacles (buildings, walls, embankments): their height above the ground is added to the bed, so the water goes round
     // them and piles against them (a cell's obstacle should be the most that stands on it: a thin wall still blocks)
     let bed = f.layer('height');
@@ -123,7 +131,12 @@ const shallow = {
     const limit = s.order === 2 ? 0.25 : 0.4;
     let sub = s.substeps;
     const even = s.order === 1;
-    if (sub === 0) { sub = Math.max(even ? 2 : 1, Math.ceil(c / (limit * dx * s.fps))); if (even) sub += sub % 2; }
+    if (sub === 0) {
+      // (no more than a person may give: cells far finer than the drop or the depth would ask for billions a frame)
+      const need = Math.ceil(c / (limit * dx * s.fps));
+      if (!(need <= SUBSTEPS_MAX)) ctx.fail('too_big', `shallow would need ${Number.isFinite(need) ? need : 'endless'} substeps a frame at fps ${s.fps} for cells of ${dx} m (water ${+hmax.toPrecision(4)} m deep, ground falling ${+(bmax - bmin).toPrecision(4)} m: it could move ${+c.toPrecision(4)} m/s), more than the ${SUBSTEPS_MAX} a frame may have.`, { hint: 'Larger cells (dx), a higher fps, or ground and water with a smaller drop and depth.', details: { substepsNeeded: Number.isFinite(need) ? need : null, waveSpeed: Number.isFinite(c) ? +c.toPrecision(4) : null } });
+      sub = Math.max(even ? 2 : 1, need); if (even) sub += sub % 2;
+    }
     else if (even && sub % 2) ctx.fail('setting_range', `with order 1, substeps must be even (the solver alternates two buffers), got ${sub}.`, { hint: `Use ${sub + 1}, or 0 to choose automatically.` });
     const courant = c / (s.fps * sub * dx);
     if (courant > limit + 1e-9) {
@@ -189,11 +202,14 @@ const shallow = {
       const q = k => (u0 || v0) ? Float32Array.from({ length: n }, (_, i) => (k === 0 ? u0?.[i] ?? 0 : v0?.[i] ?? 0) * h0[i]) : null;
       const sim = createSWE(gpu.renderer, { nx, nz, dx, bed, water: h0, hu: q(0), hv: q(1), manning: s.manning, dry: s.dry, order: s.order, source, hold, record: s.record, sea, origin: [f.origin[0], f.origin[2]], foam: foamOn ? s.foam : null });
       await trapGpuErrors(gpu, 'the shallow-water solver', async () => {
+        // (the run waits for the GPU every 30 frames, and sooner when the substeps queued for it add up)
+        let queued = 0;
         for (let k = 0; k < steps; k++) {
           if (hold && k === steps - s.fps) drainedBefore = await sim.drainedTotal();   // one second before the end
           if (sea) sim.U.seaLevel.value = seaLevelAt(k / s.fps);
           sim.step(1 / s.fps, sub);
-          if (k % 30 === 29) await settle(gpu);
+          queued += sub;
+          if (k % 30 === 29 || queued >= SETTLE_SUBSTEPS) { await settle(gpu); queued = 0; }
         }
         ({ h, hu, hv, foam = null } = await sim.readback());
         if (hold) drained = await sim.drainedTotal();

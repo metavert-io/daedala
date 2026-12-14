@@ -748,10 +748,18 @@ export class HairNodeMaterial extends MeshPhysicalNodeMaterial {
 // atlas from its strandAtlas: red each hair's shade, green root to tip, blue each hair's number, alpha the hairs) the
 // hair is lit along its strands (HairNodeMaterial), darker at the roots (`along`: a node 0 root .. 1 tip, else the
 // atlas's green), each hair its own shade and its highlights a little shifted from its neighbours'; soft: the blended
-// pass for the cards' soft edges (drawn after a cut-out pass of the same cards: no sorting needed, the fringe smooth)
-export function hairMaterial({ map, tint = [0.3, 0.22, 0.15], alphaTest = 0.45, strands = true, tangents = false, along = null, soft = false, highlight = 1 } = {}) {
+// pass for the cards' soft edges (drawn after a cut-out pass of the same cards: no sorting needed, the fringe smooth).
+// hang: { tie, axis, angle, sway } (uniforms, in the mesh's space after skinning): a ponytail turned about its tie by
+// angle round axis, the turn growing over the first third from the tie (the tie holds the root), and swayed by sway
+// (m) toward its tip: set each frame from where gravity and the head's motion take it (the page's own spring)
+export function hairMaterial({ map, tint = [0.3, 0.22, 0.15], alphaTest = 0.45, strands = true, tangents = false, along = null, soft = false, highlight = 1, hang = null } = {}) {
   if (tangents) {
     const m = new HairNodeMaterial({ side: DoubleSide });
+    if (hang && along) {
+      const ramp = smoothstep(0, 0.35, along), p0 = positionLocal.sub(hang.tie), k = hang.axis, a = hang.angle.mul(ramp), c = cos(a), sn = sin(a);
+      const rot = p0.mul(c).add(k.cross(p0).mul(sn)).add(k.mul(k.dot(p0)).mul(float(1).sub(c)));
+      m.positionNode = hang.tie.add(rot).add(hang.sway.mul(pow(along, 1.5)));
+    }
     const uvn = uv(), t = texture(map, uvn), root = along ?? t.g;
     const c = vec3(...tint).mul(float(0.72).add(t.r.sub(0.5).mul(0.7))).mul(mix(float(0.5), float(1.08), smoothstep(0, 0.45, root)));
     // (thin hairs fade as the texture's mips average them away: their cover kept up where a texel is finer than a pixel)

@@ -111,7 +111,7 @@ export function capMesh(band, {
   const B = { width: 0.072, span: 2.5, curve: 0.024, pitch: 0.16, thickness: 0.0032, ...bill };
   const O = { width: 0.078, height: 0.052, strap: 0.02, ...opening };
   const b = builder(), H = height, seamAng = TAU / panels;
-  const pExp = th => 2.3 + 0.6 * Math.max(0, Math.cos(th));        // the front panels stand up straighter
+  const pExp = th => 2.05 + 0.6 * Math.max(0, Math.cos(th));       // the front panels stand up straighter, the back rounder
   const prof = (th, s) => { const p = pExp(th), ph = s * Math.PI / 2, c = Math.cos(ph), si = Math.sin(ph); return { r: Math.pow(Math.max(0, c), 2 / p), h: H * Math.pow(Math.max(0, si), 2 / p) }; };
   const R = band.radius;
   // (the opening at the back: an arch over the strap; in metres round the band from the back's middle and up from it)

@@ -235,7 +235,11 @@ test('a capacity past what the GPU holds is refused before it is allocated, not 
   // the solver itself, called directly, refuses as well; and a grid of more faces than one buffer holds
   assert.throws(() => createLiquid(gpu.renderer, { nx: 8, ny: 8, nz: 8, dx: 0.1, particles: cap.particles + 1 }), /this device holds at most/);
   assert.throws(() => createLiquid(gpu.renderer, { nx: 200, ny: 200, nz: 200, dx: 0.1, particles: 1000 }), /faces; this device holds at most/);
-  await rejectsWith('too_big', () => run(g => g.liquid('l', [], { min: [0, 0, 0], max: [10, 10, 10], dx: 0.05, seconds: 0, particles: 1000 })));
+  // (through the op, that grid is past the node's values as well, which are checked first, before anything is made:
+  // either refusal comes before a byte is allocated)
+  let gridErr = null;
+  try { await run(g => g.liquid('l', [], { min: [0, 0, 0], max: [10, 10, 10], dx: 0.05, seconds: 0, particles: 1000 })); } catch (e) { gridErr = e; }
+  assert.ok(['too_big', 'over_limit'].includes(gridErr?.code), String(gridErr?.message));
   // within it, a capacity given works as before
   const { values } = await run(g => g.liquid('l', [], { ...box, seconds: 0.05, particles: 200000, fills: [{ min: [0, 0, 0], max: [0.3, 0.2, 0.4] }] }));
   assert.ok(values.get('l').pointCount > 1000);

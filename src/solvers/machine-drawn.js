@@ -81,6 +81,7 @@ function copyGeometry(src) {
   const g = new THREE.BufferGeometry();
   for (const name of ['position', 'normal', 'uv']) { const a = src.getAttribute(name); if (a) g.setAttribute(name, new THREE.BufferAttribute(Float32Array.from(a.array), a.itemSize)); }
   if (src.index) g.setIndex(Array.from(src.index.array));
+  for (const gr of src.groups ?? []) g.addGroup(gr.start, gr.count, gr.materialIndex);   // (a box's faces, for a material each)
   return g;
 }
 // a tube's centre line: the curve the drawing follows, and the points along it the drawing's rings stand at

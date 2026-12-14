@@ -125,6 +125,7 @@
     "./cache/format": "./src/cache/format.js",
     "./solvers/machine": "./src/solvers/machine.js",
     "./solvers/mpm-bodies": "./src/solvers/mpm-bodies.js",
+    "./solvers/machine-drawn": "./src/solvers/machine-drawn.js",
     "./tracks": "./src/tracks/player.js",
     "./tracks/format": "./src/tracks/format.js",
     "./tracks/writer": "./src/tracks/writer.js",

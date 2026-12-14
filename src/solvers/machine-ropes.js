@@ -46,7 +46,8 @@ export function createRopeChains(M, o = {}) {
   function nearOf(c) {
     const lo = [Infinity, Infinity, Infinity], hi = [-Infinity, -Infinity, -Infinity];
     for (let i = 0; i < c.n; i++) for (let q = 0; q < 3; q++) { lo[q] = Math.min(lo[q], c.P[i * 3 + q]); hi[q] = Math.max(hi[q], c.P[i * 3 + q]); }
-    const m = 0.05 + c.radius;
+    // (a margin a fast swing does not outrun in a frame: 3 m/s for a sixtieth of a second, twice over)
+    const m = 0.1 + c.radius;
     return M.near(lo.map(v => v - m), hi.map(v => v + m), c.exclude);
   }
   function contacts(c, i, h) {
@@ -96,7 +97,8 @@ export function createRopeChains(M, o = {}) {
         P[i * 3 + 3] -= wb * dx * k; P[i * 3 + 4] -= wb * dy * k; P[i * 3 + 5] -= wb * dz * k;
       };
       if (it % 2) for (let i = n - 2; i >= 0; i--) pass(i); else for (let i = 0; i < n - 1; i++) pass(i);
-      if (o.contacts !== false && it === iters - 1) for (let i = 1; i < n - 1; i++) contacts(c, i, h);
+      // (every bead but those an end holds: a rope let go at its far end lies on what it falls on, its last bead too)
+      if (o.contacts !== false && it === iters - 1) for (let i = 1; i < (c.cut === n - 1 ? n : n - 1); i++) contacts(c, i, h);
     }
     pin(0, 0); pin(1, n - 1);
   }

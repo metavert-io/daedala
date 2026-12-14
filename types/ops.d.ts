@@ -1413,6 +1413,20 @@ export interface MachineSettings {
   couple?: boolean;
   /** A folder (relative to the scene file) to write the run into: tracks/ (every part, cloth and rope, daedala/tracks), machine.json (bodies, stages, hits, events, couplings), liquid/<name>/ and sand/<name>/ (daedala/cache). Written when the node cooks. Default: "". */
   out?: string;
+  /** A body with `draw` (what it looks like: pieces in its frame, see daedala/solvers/machine-drawn) collides as it is drawn: its colliders are made from those pieces (primitives exactly, rings and tubes as capsules, lathes and meshes as convex pieces), so what is seen is what collides. A piece with collide: false is drawn only; a body may not give both draw and shapes. Edition 2: true; edition 1: a body's shapes are its colliders, and draw is only drawn. */
+  collideAsDrawn?: boolean;
+  /** Cloth collides with the bodies (all but those it is pinned to), both ways: its points are kept its thickness off every collider, sliding with friction, and the bodies take the push. Edition 2: true. */
+  clothContacts?: boolean;
+  /** Ropes hang as chains of beads as long as the rope: straight when taut, sagging when slack, wrapping their pulleys' wheels and going round what lies in their way (pushing on it); after a cut, their halves fall and dangle. tracks' rope:<name> points are the beads. Edition 2: true; edition 1: a rope's points are its ends and pulleys. */
+  ropeContacts?: boolean;
+  /** Liquid and sand are kept out of every body whose bounds meet their region's box at its start, not only the walls listed. Edition 2: true. */
+  contain?: boolean;
+  /** Continuous collision: 'listed', the bodies that say ccd: true; 'auto', those and every small dynamic body (its colliders within 15 mm of its centre), which can move further than its own size in a step. Edition 2: 'auto'. */
+  ccd?: "listed" | "auto";
+  /** The interpenetration audit, reported as detail.machine.penetration and checked with the scene's checks: over every frame and halfway between, every part against every other (their colliders: with collideAsDrawn, what is drawn), cloth and ropes against the bodies, and the liquid's and sand's particles inside bodies. { limit (m: deeper fails, 0.003), impact: [m, frames] (a hard strike may dent this deep for at most this many frames, [0.004, 3]), particles (true), every (frames between particle checks, 3) }. Pairs made to touch are left out: those in `joined`, two bodies a joint joins, and gears and racks in mesh. Edition 2: { limit: 0.003 }. */
+  audit?: SettingsObject;
+  /** Pairs of bodies made to touch: they never collide with each other, and the audit leaves them out: [[a, b], ...] or [{ a, b, why }] (a pin in its bracket, a lever hinged in a tap, wheels in mesh). Name a body and every piece of it is meant. */
+  joined?: readonly unknown[];
 }
 
 /** Settings of the `medium` op (fields): Water's optics: absorption and scattering by wavelength (pure water, chlorophyll, dissolved organic matter, particles) turned into colours: what a line of sight keeps over a distance (beam), what daylight keeps going down (down), the water's own colour at a depth (body), the visibility. Outputs an atlas field with the three as rows over distance (pages use daedala/solvers/medium for the same as TSL nodes) and detail.medium. */

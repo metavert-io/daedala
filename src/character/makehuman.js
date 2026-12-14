@@ -1,0 +1,262 @@
+// Readers for MakeHuman's assets (its base mesh hm08, modelling targets, skeleton and weights, and the proxies fitted
+// over the body: clothes, hair, eyebrows, eyelashes, eyes, teeth), and the fitting that makes one person from them: the
+// macro targets mixed by gender, age, muscle, weight, height and proportions, any number of detail targets (a nose, a
+// jaw), the skeleton's joints found on the shaped mesh, and each proxy fitted over it and weighted to the bones. Plain
+// JavaScript, browser-safe: every function takes the files' text and returns arrays; the caller reads the files.
+// MakeHuman's own assets (the base mesh, targets, skeleton and weights, and its system clothes, hair and skins) are CC0;
+// check each asset's licence line before using it.
+//
+// parseObj(text) -> { positions (Float32Array xyz), uvs (Float32Array uv), faces: { v, t (Int32Array, per corner),
+//   start (Int32Array per face, plus the end), group (Int32Array per face) }, groups: [names] }
+// parseTarget(text) -> { index (Uint32Array), delta (Float32Array xyz) }
+// macroTargets({ gender, age, muscle, weight, height, proportions, african, asian, caucasian }) -> [{ file, weight }]:
+//   the macro targets (paths under targets/macrodetails/) and how much of each, 0..1 sliders as MakeHuman has them
+//   (gender 0 female .. 1 male; age 0 one year, 0.1875 eleven, 0.5 twenty-five, 1 ninety)
+// applyTargets(positions, [{ target, weight }]) -> a new Float32Array
+// parseSkeleton(json) / fitSkeleton(skel, positions, { scale }) -> { bones: [{ name, parent, head, tail, normal }] }:
+//   each bone's head and tail at the mean of its joint's vertices, the normal of its rotation plane (its roll)
+// parseWeights(json, boneNames, count, { max }) -> { index (Uint16Array x max), weight (Float32Array x max) }
+// parseProxy(text) -> { name, obj, material, refs (Int32Array x3), w (Float32Array x3), d (Float32Array x3),
+//   scale: { x, y, z: [a, b, ref] | null }, deleteVerts (Uint8Array mask, length of the base mesh, or null), zDepth,
+//   weights (its own weights file's name, when it has one: read it with parseWeights) }
+// fitProxy(proxy, basePositions) -> Float32Array xyz: each proxy vertex on its three base vertices plus its offset,
+//   scaled as the body is
+// proxyWeights(proxy, baseWeights) -> { index, weight } for the proxy's vertices, from its reference vertices'
+// parseMaterial(text) -> { key: value } of an .mhmat (textures, colours)
+
+const num = Number;
+
+export function parseObj(text) {
+  const P = [], T = [], fv = [], ft = [], start = [0], group = [], groups = [];
+  let g = -1;
+  const lines = text.split('\n');
+  for (let li = 0; li < lines.length; li++) {
+    const l = lines[li];
+    if (l.length < 2) continue;
+    const c0 = l.charCodeAt(0), c1 = l.charCodeAt(1);
+    if (c0 === 118 && c1 === 32) { const s = l.trim().split(/\s+/); P.push(num(s[1]), num(s[2]), num(s[3])); }                 // v
+    else if (c0 === 118 && c1 === 116) { const s = l.trim().split(/\s+/); T.push(num(s[1]), num(s[2])); }                        // vt
+    else if (c0 === 102 && c1 === 32) {                                                                                         // f
+      const s = l.trim().split(/\s+/);
+      for (let k = 1; k < s.length; k++) { const p = s[k].split('/'); fv.push(num(p[0]) - 1); ft.push(p[1] ? num(p[1]) - 1 : -1); }
+      start.push(fv.length); group.push(g < 0 ? 0 : g);
+    } else if (c0 === 103 && c1 === 32) { const name = l.slice(2).trim(); g = groups.indexOf(name); if (g < 0) { groups.push(name); g = groups.length - 1; } } // g
+  }
+  if (!groups.length) groups.push('default');
+  return { positions: Float32Array.from(P), uvs: Float32Array.from(T), faces: { v: Int32Array.from(fv), t: Int32Array.from(ft), start: Int32Array.from(start), group: Int32Array.from(group) }, groups };
+}
+
+export function parseTarget(text) {
+  const idx = [], d = [];
+  for (const l of text.split('\n')) {
+    if (!l || l[0] === '#') continue;
+    const s = l.trim().split(/\s+/); if (s.length < 4) continue;
+    idx.push(num(s[0])); d.push(num(s[1]), num(s[2]), num(s[3]));
+  }
+  return { index: Uint32Array.from(idx), delta: Float32Array.from(d) };
+}
+
+// the weights of a slider's two or three anchor targets: below the middle it runs from min to average, above from
+// average to max
+function triple(v, names) {
+  if (v < 0.5) return [[names[0], 1 - v / 0.5], [names[1], v / 0.5]];
+  return [[names[1], 1 - (v - 0.5) / 0.5], [names[2], (v - 0.5) / 0.5]];
+}
+function ageWeights(a) {
+  // MakeHuman's age slider: 0 = 1 year, 0.1875 = 11 years, 0.5 = 25 years, 1 = 90 years
+  if (a < 0.1875) return [['baby', 1 - a / 0.1875], ['child', a / 0.1875]];
+  if (a < 0.5) return [['child', 1 - (a - 0.1875) / 0.3125], ['young', (a - 0.1875) / 0.3125]];
+  return [['young', 1 - (a - 0.5) / 0.5], ['old', (a - 0.5) / 0.5]];
+}
+export function macroTargets({ gender = 0.5, age = 0.5, muscle = 0.5, weight = 0.5, height = 0.5, proportions = 0.5, african = 1 / 3, asian = 1 / 3, caucasian = 1 / 3 } = {}) {
+  const out = [];
+  const G = [['female', 1 - gender], ['male', gender]], A = ageWeights(age);
+  const M = triple(muscle, ['minmuscle', 'averagemuscle', 'maxmuscle']), W = triple(weight, ['minweight', 'averageweight', 'maxweight']);
+  const es = african + asian + caucasian || 1, E = [['african', african / es], ['asian', asian / es], ['caucasian', caucasian / es]];
+  const add = (file, w) => { if (w > 1e-4) out.push({ file, weight: w }); };
+  for (const [e, ew] of E) for (const [g, gw] of G) for (const [a, aw] of A) add(`macrodetails/${e}-${g}-${a}.target`, ew * gw * aw);
+  for (const [g, gw] of G) for (const [a, aw] of A) for (const [m, mw] of M) for (const [w, ww] of W) {
+    const base = gw * aw * mw * ww;
+    add(`macrodetails/universal-${g}-${a}-${m}-${w}.target`, base);
+    if (height > 0.5) add(`macrodetails/height/${g}-${a}-${m}-${w}-maxheight.target`, base * (height - 0.5) * 2);
+    if (height < 0.5) add(`macrodetails/height/${g}-${a}-${m}-${w}-minheight.target`, base * (0.5 - height) * 2);
+    if (proportions > 0.5) add(`macrodetails/proportions/${g}-${a}-${m}-${w}-idealproportions.target`, base * (proportions - 0.5) * 2);
+    if (proportions < 0.5) add(`macrodetails/proportions/${g}-${a}-${m}-${w}-uncommonproportions.target`, base * (0.5 - proportions) * 2);
+  }
+  return out;
+}
+
+export function applyTargets(positions, list) {
+  const out = Float32Array.from(positions);
+  for (const { target, weight } of list) {
+    if (!target || !weight) continue;
+    const { index, delta } = target;
+    for (let k = 0; k < index.length; k++) { const i = index[k] * 3; if (i + 2 >= out.length) continue; out[i] += delta[k * 3] * weight; out[i + 1] += delta[k * 3 + 1] * weight; out[i + 2] += delta[k * 3 + 2] * weight; }
+  }
+  return out;
+}
+
+export const parseSkeleton = json => (typeof json === 'string' ? JSON.parse(json) : json);
+
+const meanOf = (P, ids) => { let x = 0, y = 0, z = 0; for (const i of ids) { x += P[i * 3]; y += P[i * 3 + 1]; z += P[i * 3 + 2]; } const n = ids.length || 1; return [x / n, y / n, z / n]; };
+const vsub = (a, b) => [a[0] - b[0], a[1] - b[1], a[2] - b[2]], vcross = (a, b) => [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]];
+const vnorm = a => { const l = Math.hypot(a[0], a[1], a[2]) || 1; return [a[0] / l, a[1] / l, a[2] / l]; };
+
+// the bones in parents-first order, each at its joints on the shaped mesh; `scale` (MakeHuman's decimetres to metres
+// is 0.1) and `offset` (added after scaling) put it in the world's units
+export function fitSkeleton(skel, positions, { scale = 1, offset = [0, 0, 0] } = {}) {
+  const S = parseSkeleton(skel), joints = S.joints;
+  const P = scale === 1 && !offset.some(Boolean) ? positions : positions.map((v, i) => v * scale + offset[i % 3]);
+  const jointAt = name => { const ids = joints[name]; if (!ids) throw new Error(`skeleton: no joint ${name}`); return meanOf(P, ids); };
+  const names = Object.keys(S.bones), order = [], seen = new Set();
+  const visit = n => { if (seen.has(n)) return; const p = S.bones[n].parent; if (p) visit(p); seen.add(n); order.push(n); };
+  names.sort().forEach(visit);
+  const index = new Map(order.map((n, i) => [n, i]));
+  const bones = order.map(name => {
+    const b = S.bones[name], head = jointAt(b.head), tail = jointAt(b.tail);
+    let normal = [1, 0, 0];
+    const pl = S.planes?.[b.rotation_plane];
+    if (pl) { const [a, c, d] = pl.map(jointAt); const n = vcross(vsub(d, c), vsub(c, a)); if (Math.hypot(...n) > 1e-9) normal = vnorm(n); }
+    return { name, parent: b.parent ? index.get(b.parent) : -1, head, tail, normal };
+  });
+  return { bones, index };
+}
+
+export function parseWeights(json, boneNames, count, { max = 4 } = {}) {
+  const W = (typeof json === 'string' ? JSON.parse(json) : json).weights;
+  const lists = Array.from({ length: count }, () => []);
+  const bi = new Map(boneNames.map((n, i) => [n, i]));
+  for (const [bone, pairs] of Object.entries(W)) {
+    const b = bi.get(bone); if (b == null) continue;
+    for (const [v, w] of pairs) if (v < count && w > 0) lists[v].push([b, w]);
+  }
+  const index = new Uint16Array(count * max), weight = new Float32Array(count * max);
+  for (let v = 0; v < count; v++) {
+    const l = lists[v].sort((a, b) => b[1] - a[1]).slice(0, max), s = l.reduce((a, e) => a + e[1], 0);
+    if (!l.length) { weight[v * max] = 1; continue; }
+    l.forEach(([b, w], k) => { index[v * max + k] = b; weight[v * max + k] = w / s; });
+  }
+  return { index, weight, max };
+}
+
+export function parseProxy(text) {
+  const out = { name: '', obj: '', material: '', refs: null, w: null, d: null, scale: { x: null, y: null, z: null }, deleteVerts: null, zDepth: 50, license: null, tags: [] };
+  const refs = [], w = [], d = [];
+  let mode = '';
+  const del = [];
+  for (const raw of text.split('\n')) {
+    const l = raw.trim();
+    if (!l) continue;
+    if (l[0] === '#') { if (/CC0/.test(l)) out.license = out.license ?? 'CC0'; continue; }
+    const s = l.split(/\s+/);
+    if (mode === 'verts' && /^-?\d/.test(s[0])) {
+      if (s.length >= 9) { refs.push(num(s[0]), num(s[1]), num(s[2])); w.push(num(s[3]), num(s[4]), num(s[5])); d.push(num(s[6]), num(s[7]), num(s[8])); }
+      else { const v = num(s[0]); refs.push(v, v, v); w.push(1, 0, 0); d.push(0, 0, 0); }
+      continue;
+    }
+    if (mode === 'delete' && /^\d/.test(s[0])) {
+      for (let k = 0; k < s.length; k++) { if (s[k + 1] === '-') { const a = num(s[k]), b = num(s[k + 2]); for (let v = a; v <= b; v++) del.push(v); k += 2; } else del.push(num(s[k])); }
+      continue;
+    }
+    // (a keyword inside the vertex list, as some files put their material there, keeps the list going)
+    if (mode !== 'verts' || s[0] === 'delete_verts') mode = '';
+    switch (s[0]) {
+      case 'name': out.name = s[1]; break;
+      case 'obj_file': out.obj = s[1]; break;
+      case 'material': out.material = s[1]; break;
+      case 'x_scale': case 'y_scale': case 'z_scale': out.scale[s[0][0]] = [num(s[1]), num(s[2]), num(s[3])]; break;
+      case 'z_depth': out.zDepth = num(s[1]); break;
+      case 'license': out.license = s.slice(1).join(' '); break;
+      case 'vertexboneweights_file': out.weights = s[1]; break;
+      case 'tag': out.tags.push(s.slice(1).join(' ')); break;
+      case 'verts': mode = 'verts'; break;
+      case 'delete_verts': mode = 'delete'; break;
+    }
+  }
+  out.refs = Int32Array.from(refs); out.w = Float32Array.from(w); out.d = Float32Array.from(d);
+  if (del.length) { const m = new Uint8Array(Math.max(...del) + 1); for (const v of del) m[v] = 1; out.deleteVerts = m; }
+  return out;
+}
+
+export function fitProxy(proxy, base) {
+  const n = proxy.refs.length / 3, out = new Float32Array(n * 3);
+  const sc = a => (proxy.scale[a] ? Math.abs(base[proxy.scale[a][0] * 3 + 'xyz'.indexOf(a)] - base[proxy.scale[a][1] * 3 + 'xyz'.indexOf(a)]) / proxy.scale[a][2] : 1);
+  const s = [sc('x'), sc('y'), sc('z')];
+  for (let i = 0; i < n; i++) {
+    for (let a = 0; a < 3; a++) {
+      let v = 0;
+      for (let k = 0; k < 3; k++) v += base[proxy.refs[i * 3 + k] * 3 + a] * proxy.w[i * 3 + k];
+      out[i * 3 + a] = v + proxy.d[i * 3 + a] * s[a];
+    }
+  }
+  return out;
+}
+
+export function proxyWeights(proxy, bw) {
+  const n = proxy.refs.length / 3, max = bw.max ?? 4, index = new Uint16Array(n * max), weight = new Float32Array(n * max);
+  const acc = new Map();
+  for (let i = 0; i < n; i++) {
+    acc.clear();
+    for (let k = 0; k < 3; k++) {
+      const r = proxy.refs[i * 3 + k], wr = proxy.w[i * 3 + k]; if (wr <= 0) continue;
+      for (let j = 0; j < max; j++) { const w = bw.weight[r * max + j]; if (w > 0) { const b = bw.index[r * max + j]; acc.set(b, (acc.get(b) ?? 0) + w * wr); } }
+    }
+    const l = [...acc.entries()].sort((a, b) => b[1] - a[1]).slice(0, max), s = l.reduce((a, e) => a + e[1], 0) || 1;
+    if (!l.length) weight[i * max] = 1;
+    l.forEach(([b, w], k) => { index[i * max + k] = b; weight[i * max + k] = w / s; });
+  }
+  return { index, weight, max };
+}
+
+export function parseMaterial(text) {
+  const out = {};
+  for (const raw of text.split('\n')) {
+    const l = raw.trim(); if (!l || l[0] === '#') continue;
+    const k = l.indexOf(' '); if (k < 0) continue;
+    const key = l.slice(0, k), val = l.slice(k + 1).trim();
+    out[key] = /^[-\d.]+(\s+[-\d.]+)*$/.test(val) ? (val.includes(' ') ? val.split(/\s+/).map(num) : num(val)) : val;
+  }
+  return out;
+}
+
+// a mesh's faces as triangles with one vertex per distinct (position, uv) corner: what a GPU draws. `keep(face)` picks
+// faces (by group, by deleted vertices); returns { positions, uvs, index, source (the original vertex of each) }
+export function renderMesh(obj, positions = obj.positions, keep = () => true) {
+  const { v, t, start } = obj.faces, map = new Map(), src = [], uv = [], idx = [];
+  const corner = (vi, ti) => {
+    const key = vi * 1048576 + (ti + 1);
+    let k = map.get(key);
+    if (k == null) { k = src.length; map.set(key, k); src.push(vi); uv.push(ti >= 0 ? obj.uvs[ti * 2] : 0, ti >= 0 ? obj.uvs[ti * 2 + 1] : 0); }
+    return k;
+  };
+  for (let f = 0; f < start.length - 1; f++) {
+    if (!keep(f)) continue;
+    const a = start[f], n = start[f + 1] - a;
+    const c = []; for (let k = 0; k < n; k++) c.push(corner(v[a + k], t[a + k]));
+    // quads split along their shorter diagonal
+    if (n === 4) {
+      const p = i => [positions[src[c[i]] * 3], positions[src[c[i]] * 3 + 1], positions[src[c[i]] * 3 + 2]];
+      const d02 = Math.hypot(...vsub(p(0), p(2))), d13 = Math.hypot(...vsub(p(1), p(3)));
+      if (d02 <= d13) idx.push(c[0], c[1], c[2], c[0], c[2], c[3]); else idx.push(c[0], c[1], c[3], c[1], c[2], c[3]);
+    } else for (let k = 1; k < n - 1; k++) idx.push(c[0], c[k], c[k + 1]);
+  }
+  const P = new Float32Array(src.length * 3);
+  src.forEach((s, i) => { P[i * 3] = positions[s * 3]; P[i * 3 + 1] = positions[s * 3 + 1]; P[i * 3 + 2] = positions[s * 3 + 2]; });
+  return { positions: P, uvs: Float32Array.from(uv), index: Uint32Array.from(idx), source: Int32Array.from(src) };
+}
+
+// smooth vertex normals of an indexed triangle mesh, shared across uv seams (by `source`, the original vertex)
+export function vertexNormals(positions, index, source = null) {
+  const n = positions.length / 3, key = source ?? Int32Array.from({ length: n }, (_, i) => i);
+  const m = Math.max(...key) + 1, acc = new Float32Array(m * 3);
+  for (let i = 0; i < index.length; i += 3) {
+    const a = index[i], b = index[i + 1], c = index[i + 2];
+    const ax = positions[a * 3], ay = positions[a * 3 + 1], az = positions[a * 3 + 2];
+    const e1 = [positions[b * 3] - ax, positions[b * 3 + 1] - ay, positions[b * 3 + 2] - az], e2 = [positions[c * 3] - ax, positions[c * 3 + 1] - ay, positions[c * 3 + 2] - az];
+    const fn = vcross(e1, e2);   // (area-weighted)
+    for (const v of [a, b, c]) { const k = key[v] * 3; acc[k] += fn[0]; acc[k + 1] += fn[1]; acc[k + 2] += fn[2]; }
+  }
+  const out = new Float32Array(n * 3);
+  for (let i = 0; i < n; i++) { const k = key[i] * 3, l = Math.hypot(acc[k], acc[k + 1], acc[k + 2]) || 1; out[i * 3] = acc[k] / l; out[i * 3 + 1] = acc[k + 1] / l; out[i * 3 + 2] = acc[k + 2] / l; }
+  return out;
+}

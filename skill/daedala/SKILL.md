@@ -357,6 +357,27 @@ with `daedala guide 5`). This skill is the short version; where they differ, the
   `bakeWalk(figure, { cell, frames, speed })` makes the body (body) and bakes one walk cycle from gait (feet planted, hips
   dipping at double support, arms swinging against the legs) into frames of skinned positions and normals, plus a standing
   pose; a page draws instances and plays frame = fract(distance / cycle) x frames.
+- **People and animals that use their hands:** `daedala/character/*`. A body from MakeHuman's CC0 assets
+  (`character/makehuman`: `parseObj`, `macroTargets({ gender, age, muscle, weight, height })` + `applyTargets`,
+  `fitSkeleton`, `parseWeights`, `parseProxy` + `fitProxy` + `proxyWeights` for clothes, hair, eyes, brows, teeth;
+  `renderMesh` for the GPU; check each asset's licence line) or `humanoidSkeleton({ height })`; then
+  `createRig(skeleton, { roles: ROLES_MAKEHUMAN })` (`fk`, `localQuats` for three.js bones, `limitJoint`). Pose it with
+  `character/ik` (`solveLimb(rig, pose, 'L', 'arm', { pos, rot, pole })` is exact within the limits; `lookAt`) and
+  `character/hand` (`gripOffset` is where a thing sits in the hand: hand target = thing's pose x offset^-1;
+  `gripPose` closes the fingers until they touch). For a whole performance, `character/motion`'s
+  `createPerformer(rig, { actions: [{ t0, t1, kind, target }], objects, ground, start })` and `run({ t0, t1, fps,
+  onFrame(t, pose, info) })` (info.holds: item, hand, offset: an item's pose is the hand bone's pose x offset). Kinds:
+  walk { path }, turn { facing }, crouch, kneel { knee }, sit { at, facing }, stand, pick { pieces | prop, hand 'L' |
+  'R' | 'both', hold 'one-hand' (gathered into the left hand) | 'armful' | 'two-hands' }, place { piece, hand, pose }
+  (released at 72% of the action; a piece carried in that hand is turned in the fingers to its setting grip on the
+  way, and `info.holds`' offset changes with it, so record each hold's offset per frame or as a blend), give | take
+  { item } (to: 'dog': held out low at `extra.meet`), strike, shield { point }, blow { point }, stretch (both arms up over the head and down), look-at. Bake with
+  `character/clip` (`clipRecorder`, `finish({ tolerance })`, `packClip`; pages `unpackClip` + `createSampler`: any time,
+  any order, so a page can jump). A planted foot whose target cannot be kept is the usual sign of a posture asking too
+  much: kneel nearer, or give the reach a hip hinge. Dogs: `character/dog` (`dogSkeleton`, `dogParts` for `buildBody`,
+  `dogJoints({ posture, look, pant, wag, t })`, `poseFromJoints`). Shading: `daedala/nodes/human` (`skinMaterial`,
+  `clothMaterial({ looks: [{ look: 'canvas' | 'flannel' | 'denim' | 'leather' | 'felt' | 'twill', tint, pattern }],
+  garment, uvScale })`, `hairMaterial`, `eyeMaterial`, `cardMaterial`, `teethMaterial`).
 - **Buildings close up:** `daedala/city` `detailBuildings(mb)` after `buildBuildings(list, { mb: new MeshBuilder({ record: true,
   centredU: true, face: true }) })`: every wall with real openings (reveals, glass set back, frames and glazing bars by period,
   doors with steps, shopfronts with fascias, cornices, quoins, timber framing, balconies) and roofs with ridges, gutters,
@@ -415,6 +436,16 @@ with `daedala guide 5`). This skill is the short version; where they differ, the
   (events: surface, torch, crown, spot, out), `firebrands()` to animate embers and `spot(x, z, t)` where they land,
   `setWind`, `setMoisture`, `removeFuel(polyline, width)`, `suppress(coverage, t)` (retardant in L/m^2 per cell: holds where
   it reaches `retardantCoverage(model)`, puts out the flames it covers). `rothermel(model, env)` gives one fire's rates and intensity.
+- **A campfire:** `campfire` burns fuel laid by hand, piece by piece: `fuel: [{ id, type: tinder|kindling|stick|split|log,
+  length, diameter, tPlace, pose: { pos, quat } }]` (the long axis is local +Y; a split is a quarter round of a log of
+  `diameter`, its bark arc toward local +Z), `ignition: { t, point }`, `blow`, `wind`. Assert on `detail.campfire`
+  (`peak`, `flameHeight`, `plumeFlameHeight`, `heatOfCombustion`, `accounting`, `massBalance`, `charRate` with
+  `exposure: { flux }`, `bed`). Bakes and pages use `daedala/solvers/campfire`: `runCampfire(opts, { until, every,
+  onFrame })` records every segment's surface temperature, char, mass, radius, flame height and ash per frame, the
+  pieces' poses (falls, breaks), events (catch, break, fall, merge, sparks, pops) and the fire as a whole (heat release,
+  flame height and lean, smoke rate and colour, lumens and colour temperature, the bed); `fire.heatAt(p)` for anything held
+  near the fire, `roastHotdog` for food, `fire.lay(pieces)` for a fire tended as it burns. Lay sticks while the kindling
+  blazes, splits once the sticks do, logs on a bed of coals: a big piece on a small fire smothers it.
 - **Fire in a town:** `daedala/solvers/urbanfire` spreads fire building to building over a graph of footprints (`poly`,
   `height`, `storeys`, `wall`: timber | board | brick | stone | metal | concrete | glass, `roof`: thatch | shingle | tile |
   slate | metal | flat, `use`, `sprinklers`): `createUrbanFire({ buildings, wind: { speed, toward: [x, z] }, seed })`, then
@@ -429,6 +460,33 @@ with `daedala guide 5`). This skill is the short version; where they differ, the
   (0..1, in `daedala/solvers/lightning`) keeps it under the cloud's centre so the tallest thing under the cell is struck. Polylines with `width` (1 on the main channel), `main`, `order`
   and `time` (when the leader got there); `count` bolts at once gives where they struck in `detail.lightning`. Pages use
   `daedala/solvers/lightning`: `createLightning({ cloud, groundAt, conductors, bounds, seed })`, `thunderDelay(m)`.
+- **Dusk and twilight:** `daedala/nodes/twilight`'s `createTwilight({ units })` -> `{ U, skyAt(dirNode), update(sunDir) }`
+  carries daedala/nodes/sky's Preetham day on through twilight to night: the zenith's light after measured values (about
+  400 cd/m^2 at sunset, 8 at civil dusk, 0.035 at nautical, 4e-4 at astronomical; `zenithLuminance(depression)`), the glow
+  over the set sun, the Earth's shadow rising in the antisolar sky as fast as the sun sinks with the belt of Venus over it,
+  and the moonless airglow. `skyAt` is radiance in cd/m^2 x `units`: use it for a dome's colour and, along a view lifted a
+  little above the horizon, for the haze's. Mind the dynamic range: a page's exposure should not let the horizon sky
+  burn out at dusk, and a night sky with stars needs its own gain (a photograph's) over the fire-lit ground.
+- **The night sky:** `daedala/nodes/stars`' `createStarSky({ lat, lst, magLimit: 6.5, faint: 9, radius })` -> `object`
+  (add it to the scene), `U` and `update(camera, dt)` each frame. Real stars from the Yale Bright Star Catalogue and a
+  faint field, the Milky Way (glow, star clouds, the Great Rift and other dust) in galactic coordinates, figures (`U.lines`
+  0..1). Set `U.lst` (local sidereal time, h) and `U.lat`; frame +x east, +y up, +z south. Radiance is cd/m^2 times
+  `U.gain` (a V = 0 star 2.54e-6 lux; the Milky Way's core about 1.2e-3 cd/m^2): under the page's own exposure for a
+  twilight sky, fade the stars in with `U.gain`; `U.mw` 1.5 to 3 gives a photograph's Milky Way. It draws additively
+  after the opaque scene (the ground hides it) at `radius`, inside the camera's far plane. `starAt('Vega')` gives a
+  star's altitude and azimuth now; `altAz(raH, decDeg, lat, lst)` the same for any place.
+- **Desert plants:** `desertplant` (`preset`: saguaro, teddybear, chainfruit, pricklypear, ocotillo, barrel, paloverde,
+  mesquite, creosote, brittlebush; `height`, `seed`, `lod` 0 close up with spines as needles, 1 the middle distance with
+  a fuzz shell where spines make the look, 2 far; saguaro `arms`, `ribs`, `holes`; ocotillo `leafy` (the share of canes in leaf); barrel `flowers`).
+  The same seed is the same plant at every lod. Points carry `mat` (0 body, 1 spine, 2 card, 3 fuzz: split by it and give
+  each its material: spines double-sided, cards cut out of the twig op's desert sprays' atlas, 4 x 5 cells of 20 cm in
+  SPRAYS order, cell = `kind`; fuzz soft and translucent, glowing against the sun), `part`, `along` (areoles every 2.5 cm
+  on a saguaro's crests: shade dots by it), `crest` (1 on a rib's crest; a card's depth in the crown), `tone`, `uv`,
+  `sway` (wind weight). Pages import the builder itself, `daedala/desert`'s `buildPlant(preset, { seed, height, lod })`,
+  and build the meshes in a worker: no packs to download. Place them with `desertscatter` over a height field with
+  layers water, rock, wash, exclude (0..1, or bytes): `variants: { saguaro: 6 }` picks a variant by size, `densities:
+  { creosote: 0.5 }` scales a species (each gets density x area x its mean habitat, not more), and
+  `detail.desertscatter.clarkEvans` says how evenly each species came out (creosote about 1.2 to 1.3).
 - **Life after a fire:** `succession` takes a height field with a `severity` layer (0..1) and the stand before the fire
   (points: species, height, alive) and runs the years after it; `at` picks the year (t = 0 the fire, 0.75 the first spring),
   `output: 'snags'` gives the dead trees with their fall year and direction. A plant may stand for many (`stems` within

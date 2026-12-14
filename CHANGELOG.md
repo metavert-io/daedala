@@ -43,6 +43,81 @@ may change the stable interface described in the README, and a patch version (0.
   to look at, how to shoot it) it plans an opening, one shot per stage with cuts or eases, slow motion eased in and out over
   the moments asked for, and a closing reveal; `at(r)` gives the camera and the run's time at any playback time, purely, so
   a page can scrub and replay. `frameShot` frames a set of points; `createTimeline` is the clock on its own.
+- `daedala/nodes/twilight`: the sky from afternoon through twilight to night for a page. `createTwilight({ units })`
+  gives a TSL function of a direction (`skyAt`) and uniforms that `update(sunDir)` sets: by day daedala/nodes/sky's
+  Preetham model measured against its own zenith and scaled to the zenith's real light (its aureole eased with a low
+  sun); below the sun the zenith's light after measured twilight values (`zenithLuminance`), the glow over the set sun,
+  the Earth's shadow rising about as fast as the sun sinks (`earthShadowTop`) with the belt of Venus over it until civil
+  dusk, and the airglow of a moonless night. `twilightState` and `twilightJS` are its CPU twins.
+- `daedala/nodes/stars`: the night sky for a page. `createStarSky({ lat, lst, magLimit, faint })` draws the Yale Bright
+  Star Catalogue's stars where they stand for a latitude and a sidereal time (brightness from the V magnitude, colour
+  from B-V through Ballesteros' temperature and a blackbody, extinction and reddening by air mass, twinkling stronger
+  toward the horizon, nothing below it), a field of fainter stars to magnitude 9 crowding toward the galactic plane, and
+  the Milky Way in galactic coordinates (the bulge, the star clouds, the Great Rift and the Ophiuchus dark clouds, the
+  dust's reddening, the brightest nebulae), all in cd/m^2 for one exposure with a twilight sky; optional constellation
+  figures. CPU helpers: `altAz`, `galactic`, `equatorialToWorld`, `airmass`, `bvToKelvin`, `kelvinToRgb`, `findStar`.
+- `desertplant`: the plants of an upland desert of the American Southwest, modelled whole by species, at three levels of
+  detail from one structure per seed: saguaro (pleated ribs, an areole every 2.5 cm along each crest with its spines, arms
+  by age, a corky foot, woodpecker cavities with their callused rims), teddy-bear and chain-fruit cholla (joints of
+  tubercles; dense straw-gold spines, or a soft shell of them further off; fallen joints; hanging chains of fruit), prickly
+  pear (pads on pads, areoles on a lattice, purple fruit), ocotillo (canes, spines, leaves after rain), barrel cactus
+  (deep ribs, hooked red-tan spines, leaning south-south-west, yellow fruit), palo verde, mesquite (with bean pods),
+  creosote bush and brittlebush (branching axes, pipe-model radii, leaves as cards). Points carry part, mat, along,
+  crest, tone, uv, kind and sway for a page's shading and wind. The builder itself is `daedala/desert` (browser-safe), so a
+  page builds the same plants in workers.
+- `desertscatter` and `daedala/solvers/desertscatter`: desert plants placed the way they grow: dart throwing with
+  variable radii, species by species, kept by habitat (water, rock, a wash's bed, slope) and by competition between their
+  roots (creosote bush's regular spacing), young saguaros under nurse trees, teddy-bear cholla in patches. Each species
+  gets its number (its density, plants per square metre where its habitat is perfect, times the area times its mean
+  habitat there; `densities` scales species one by one); `nearestNeighbour` gives Clark and Evans' ratio.
+- `twig` presets `creosote`, `paloverde`, `mesquite`, `brittlebush`, `ocotillo`: the desert sprays, one 20 cm cell each,
+  drawn at the scale their cards show them (the desertplant op's atlas).
+- `campfire` and `daedala/solvers/campfire`: a campfire at the scale of its pieces, from tinder to logs laid by hand over
+  time. Each piece is cut into segments that heat by radiation (view factors between cylinders, the flames, the bed of
+  coals) and convection, dry at the boil, char inward behind a char front (0.5 to 1 mm/min in burning wood, no faster
+  than a few times the crib burning rate for its thickness), give off gas that flames above the critical mass flux with a
+  pilot, and glow where their char meets air (oxidation limited by kinetics and diffusion, slowed by ash). The flames are
+  McCaffrey's plume from each flaming segment and the fire's merged flame zone from Heskestad's virtual origin, leaning
+  with the wind (the AGA tilt); the draft limits what burns inside; pieces break where they have burned through, fall
+  onto what is under them and crumble into a bed of coals and ash. Smoke rate and colour, sparks (pops and showers), the
+  fire's light (lumens and colour temperature) and `heatAt(point)`; `roastHotdog` browns a hot dog along a path (Maillard
+  kinetics). `runCampfire` records a run frame by frame for a page; `lay()` adds fuel while it burns.
+  `blackbody`/`blackbodyTable` give the colour of glowing things from Planck's law and the CIE 1931 observer.
+- Characters, for people and animals that do things with their hands:
+  - `daedala/character/rig`: a rig from any skeleton of bones (head, tail, rotation-plane normal): rest frames, poses
+    as each bone's turn from its rest, forward kinematics, skinning matrices, the local quaternions a three.js skeleton
+    holds, and anatomical joint limits (`LIMITS`) whose signs are measured on the rest pose (a knee bends the foot back,
+    an elbow brings the wrist to the shoulder, a finger curls toward the palm; hinges measured from straight).
+    `ROLES_MAKEHUMAN` names MakeHuman's default skeleton's bones by role; `humanoidSkeleton({ height })` is a plain
+    figure with those names.
+  - `daedala/character/ik`: exact two-bone limbs with a pole (the turn about the line to the target chosen to keep the
+    upper bone inside its limits), the hand or foot turned to a target with the twist a wrist cannot take given to the
+    forearm; `lookAt` over the neck, the head and the eyes; `setChain` (a bend spread over a spine within each bone's
+    limits); `solveDLS` (damped least squares).
+  - `daedala/character/hand`: where a thing sits in a hand (`gripOffset`: power, pinch, cradle) and the fingers closed
+    round a cylinder until each phalanx touches it (`gripPose`), cupped, relaxed (fingers drawn together, curled more
+    toward the little finger) or open (together and all but straight, laid flat).
+  - `daedala/character/motion`: `createPerformer(rig, { actions, objects, ground, start })`: a timeline of actions
+    (walk a path with planted feet, turn on the spot in stages, crouch, kneel on one knee, sit in a chair, stand; pick
+    a thing up and gather sticks from one hand into the other; carry in one hand, an armful or both hands against the
+    body; hand over (to a dog: held out low where its muzzle comes, `extra.meet`); place at an exact pose, the piece
+    taken into the grip whose turn about it the arm can reach, or turned in the fingers to it on the way when it was
+    carried in that hand, the elbow's swing about the line to the hand chosen so the hand turns as the piece needs;
+    strike a match and shield it; blow; stretch; look) performed as poses: the spine and the pelvis bend and shift so the hands
+    reach (each try solving the limbs too, so planted feet do not slide), what each hand holds tracked as it goes,
+    breathing and blinking on top.
+  - `daedala/character/clip`: baked animation as keyframes kept where interpolation would miss by more than a tolerance,
+    16-bit, packed; `createSampler` plays any time, in any order.
+  - `daedala/character/makehuman`: readers for MakeHuman's CC0 assets (its base mesh, targets, skeleton, weights and
+    proxies: clothes, hair, eyes, brows, teeth) and the fitting: `macroTargets` (gender, age, muscle, weight, height,
+    proportions, ethnicity), `fitSkeleton`, `fitProxy`, `proxyWeights`, `renderMesh`.
+  - `daedala/character/dog`: a dog's skeleton, its body as shapes for `buildBody`, its coat's colours, its postures
+    (standing, sitting, lying, trotting) as joints, the head turned to look, the jaw and tongue panting, the ears and
+    the tail wagging; `poseFromJoints` poses a rig from them.
+  - `daedala/nodes/human`: skin (a wrapped, red-shifted diffuse: light scattered under the skin; translucency of thin
+    parts lit from behind; pores), cloth by its weave (canvas, flannel checks, denim, leather, felt, twill) over a
+    garment's own folds, hair cards, eyes, brows and lashes, teeth.
+- `decodePng` and `resizeImage` (with `encodePNG`) from 'daedala': PNG in and out for bakes that read textures.
 
 ### Changed
 

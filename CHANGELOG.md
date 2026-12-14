@@ -229,6 +229,32 @@ may change the stable interface described in the README, and a patch version (0.
 - `daedala/character/dog`: whisker pads, the whiskers' roots found on the skin; slimmer forearms; compact paws with arched
   toes, clefts, short nails and a larger carpal pad; short hair down the front of the forelegs, feathering behind; ears
   relaxed back asleep, keeping their shape; the lids' hair lying back; irregular lip papillae.
+- `daedala/character/dog`: breeds. `DOG_BREEDS` (`german-shepherd`, `labrador`, `border-collie`, `husky`): each its
+  proportions, its coat (length, pattern, colours), its ears and tail, and what it should measure (the FCI standard's
+  ratios where it gives them, anatomy's elsewhere); `dogBreed(name | { mix: { name: weight } }, overrides)` blends breeds by
+  weight (numbers, colours, the ears' fold, the tail's carriage) and takes any proportion, `hair` or `coat` key over them.
+  `dogMeasure(body)` measures a built dog from its side, front and top silhouettes and its joints (withers, trunk, chest,
+  head length, skull to muzzle, skull breadth, stop, muzzle depths, the eye's place and angle, the neck's carriage, length
+  and depth, the ears, the tail); `dogSilhouette(body, { view })` gives the outline. As measured:
+
+  | breed | withers | trunk | chest | head | skull : muzzle | ears | tail |
+  |---|---|---|---|---|---|---|---|
+  | german-shepherd | 0.60 m | 1.13 | 0.48 | 0.43 | 0.99 | erect | hanging |
+  | labrador | 0.57 m | 1.11 | 0.52 | 0.38 | 1.14 | dropped | otter, held out |
+  | border-collie | 0.52 m | 1.15 | 0.47 | 0.42 | 1.07 | semi-erect | low, swirling up |
+  | husky | 0.56 m | 1.13 | 0.51 | 0.42 | 1.0 | erect | curled over the back |
+
+  (trunk, chest and head as shares of the withers.) New proportions, each the reference's own by default: `chest` (depth),
+  `skull` (breadth behind the stop: the eyes and ears set apart with it), `muzzleWidth`, `muzzleDepth`, `stop`, `neck {
+  length, carriage (degrees), girth }`, `eyes { angle }`, `ears { width, fold (0 erect, 0.5 the tip folded forward, 1 dropped
+  beside the head) }`, `tail { length, girth (thick at the root), carriage, curl }`; `dogProportions()` fills them in.
+  `dogCoatPattern(spec)` (`COAT_DEFAULTS`): a base colour, a saddle, sable over the nape, a mask fading from the nose up the
+  bridge and round the eyes (no line), a cap with goggles, tan points, white (blaze, collar, chest, belly, socks, the tail's
+  tip, a pale face), paler undersides, all with soft edges; its `earEdge` colours the ears' edges. `dogCoatTip(spec)`.
+- `daedala/character/dog`: the head's stop moved back to the inner corners of the eyes (the forehead a ramp, not a bulge
+  over them), a deeper muzzle and chin tapering moderately, the throat and the neck behind the jaw filled, the ears set
+  further back; ears are built along a bent centreline (folded at the tip, or dropped and lying beside the head, the
+  leather flattening as it drops).
 - `daedala/character/quadruped`: `spec.tongueLoll` (each tongue bone's bend fully out) and `habits.tongueSway`.
 - `daedala/nodes/fur`: `furBaseMaterial({ streaks })` and `hairStreaks`: the coat's grain drawn on the skin under the
   strands (streaks along the grooming, in its colour and its sheen, faded where finer than a couple of pixels);

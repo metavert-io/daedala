@@ -13,7 +13,7 @@
 //   seat }, pick { pieces | prop, hand: 'L' | 'R' | 'both', hold: 'one-hand' | 'armful' | 'two-hands' | 'pinch' |
 //   'stick' }, place { piece, hand, pose }, give | take { item, hand }, strike, shield { point }, blow { point },
 //   rotate-stick { prop }, skewer, eat, look-at { at }, wait.
-// objects: { id: { pose: { pos, quat }, length, diameter, type } } where things are before anyone moves them; a placed
+// objects: { id: { pose: { pos, quat }, length, diameter, type, profile? } } where things are before anyone moves them; a placed
 //   piece stays at its action's pose. Hand-overs between actors: `handoff(item) -> { pose }` gives where another actor
 //   holds an item at that moment.
 // info per frame: { holds: [{ item, hand, offset: { pos, rot } }] (an item's pose = the hand bone's world pose x offset),
@@ -282,10 +282,20 @@ export function createPerformer(rig, { actor = 'actor', actions, ground = () => 
         const low = frame.state.kind === 'crouch' || frame.state.kind === 'kneel';
         const meet = low ? add(add(kneesOf(frame), scale(fwd, 0.2)), [0, 0.22, 0]) : add(add(shoulderMid, scale(fwd, 0.3)), [0, -0.36, 0]);
         hands.forEach((h, k) => {
-          // (a roasting fork is taken near its handle's end: its local -Y)
+          // (a roasting fork is held near its handle's end: its local -Y; it is taken where its shaft is easiest to reach
+          // (nearest the shoulder, between 9 cm up the handle and just past its middle), and the hand slides down to the
+          // handle as it is lifted)
           const along = T.hand === 'both' ? (k === 0 ? -1 : 1) * (o.length ?? 0.4) * 0.28 : T.hold === 'stick' ? -(o.length ?? 0.9) / 2 + 0.09 : 0;
-          const grip = gripFor(h, o, { at: along });
-          const tgt = pmul({ pos: p.pos, rot: p.rot }, pinv(grip.offset));
+          if (T.hold === 'stick' && seg.takeAt == null) {
+            const ax = qrot(p.rot, [0, 1, 0]), sh = frame.shoulder[h], lo = along, hi = 0.05;
+            // (the reach measured from a point a little in front of the shoulder and below it: where a crouching hand
+            // is comfortable)
+            const C = add(add(sh, scale(fwd, 0.15)), [0, -0.3, 0]);
+            seg.takeAt = clamp(dot(sub(C, p.pos), ax), lo, hi);
+          }
+          const takeAt = T.hold === 'stick' ? seg.takeAt : along;
+          const grip = gripFor(h, o, { at: along }), take = takeAt !== along ? gripFor(h, o, { at: takeAt }) : grip;
+          const tgt = pmul({ pos: p.pos, rot: p.rot }, pinv(take.offset));
           const above = { pos: add(tgt.pos, [0, 0.12, 0]), rot: tgt.rot };
           const from = seg.handStart?.[h] ?? frame.restHand[h];
           let pose;
@@ -296,7 +306,11 @@ export function createPerformer(rig, { actor = 'actor', actions, ground = () => 
             pose = lerpPose(tgt, dest, ease(u, 0.52, gather ? 0.8 : 0.95));
             if (gather && u > 0.86) pose = lerpPose(dest, frame.restHand[h], ease(u, 0.86, 1));
           }
-          out[h] = { ...pose, w: 1, grip: grip.fingers, gripW: gather && u > 0.86 ? 1 - ease(u, 0.86, 0.92) : ease(u, 0.42, 0.5), grasp: u >= 0.5 && u < 0.86 ? ids : null };
+          // (sliding down the shaft: the grip's offset from the one it was taken by to the handle's, 55% to 90% of the pick)
+          // (from the grip it was really taken by)
+          const hd = holds.get(main); if (take !== grip && hd?.hand === h && !seg.takenOff) seg.takenOff = hd.offset;
+          const regrip = take !== grip && seg.takenOff ? { id: main, offset: lerpPose(seg.takenOff, grip.offset, ease(u, 0.55, 0.9)), u0: 0.55, u1: 0.9 } : null;
+          out[h] = { ...pose, w: 1, grip: take.fingers, gripW: gather && u > 0.86 ? 1 - ease(u, 0.86, 0.92) : ease(u, 0.42, 0.5), grasp: u >= 0.5 && u < 0.86 ? ids : null, regrip };
         });
         if (gather) {
           const fromL = seg.handStart?.L ?? frame.restHand.L, carryL = carryPose('L', 'one-hand', frame, o);
@@ -349,7 +363,8 @@ export function createPerformer(rig, { actor = 'actor', actions, ground = () => 
             }
             seg.grips[hh] = best;
           }
-          const designed = seg.grips[hh];
+          // (a prop put back (a fork to its rest) keeps the grip it is carried by)
+          const designed = T.type === 'prop' && hold?.hand === hh ? { offset: hold.offset, fingers: hold.grip ?? seg.grips[hh].fingers } : seg.grips[hh];
           // (carried in this hand already: turned in the fingers on the way in, from the grip it was carried by to the
           // one it is set down with)
           let off = designed.offset, regrip = null;
@@ -522,8 +537,16 @@ export function createPerformer(rig, { actor = 'actor', actions, ground = () => 
     return handRot(h, normalize(add(f, add(scale(r, -sg * 0.25), [0, onArm ? -0.15 : -0.3, 0]))), [0, -1, 0], frame);
   }
   const gripCache = new Map();
+  // (a thing whose thickness changes along it (a fork: a turned wooden handle, then thinner and thinner tubes) gives
+  // `profile`: [[along its local Y from its middle, diameter], ...]; the fingers close onto it where they hold it)
+  const diameterAt = (o, at) => {
+    const P = o.profile; if (!P?.length) return o.diameter ?? 0.03;
+    if (at <= P[0][0]) return P[0][1];
+    for (let i = 1; i < P.length; i++) if (at <= P[i][0]) { const u = (at - P[i - 1][0]) / ((P[i][0] - P[i - 1][0]) || 1); return P[i - 1][1] + (P[i][1] - P[i - 1][1]) * u; }
+    return P[P.length - 1][1];
+  };
   function gripFor(h, o, { at = 0, twist = 0 } = {}) {
-    const r = clamp((o.diameter ?? 0.03) / 2, 0.004, 0.06), kind = 'power';
+    const r = clamp(diameterAt(o, at) / 2, 0.004, 0.06), kind = 'power';
     const key = `${h}:${r.toFixed(3)}:${at.toFixed(3)}:${twist.toFixed(3)}`;
     if (!gripCache.has(key)) gripCache.set(key, { offset: gripOffset(rig, h, { kind, radius: r, at, twist }), fingers: gripPose(rig, h, { kind, radius: r }) });
     return gripCache.get(key);

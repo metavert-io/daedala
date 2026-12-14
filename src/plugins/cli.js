@@ -13,6 +13,7 @@
 //   plugin run <command> [args...]       a plugin's command (also: daedala <command>, daedala <plugin>:<command>)
 import { existsSync, readdirSync } from 'node:fs';
 import { writeFilesIn } from '../cache/writer.js';
+import { confine, isInside, isStrictlyInside, realish } from '../project/confine.js';
 import { createInterface } from 'node:readline';
 import { dirname, join, relative, resolve } from 'node:path';
 import { DaedalaError, suggest } from '../errors.js';
@@ -347,14 +348,21 @@ const SUB = {
     if (!name || !PLUGIN_NAME.test(name) || name === 'core') throw usage(`plugin new needs a name: lowercase letters, digits and - (got ${JSON.stringify(name ?? '')})`);
     // in a project: its plugins/ folder; elsewhere (or in a plugin's own repo, or in Daedala itself): a folder of its own
     const root = findRoot(a.project ? projectDirOf(a.project) : process.cwd()), project = root && !isPluginRoot(root) && readPackage(root)?.name !== 'daedala';
-    const dir = resolve(a.dir ?? (project ? join(root, 'plugins', name) : `daedala-plugin-${name}`));
+    // --dir: the folder the person named (a link there followed to where they mean); else, in a project, plugins/<name>
+    // where it really is, which must be inside the project (a plugins/ that is a link out of it is refused, never written
+    // through); else a folder of its own in the working folder
+    const named = a.dir !== undefined;
+    const dir = named ? resolve(a.dir) : project ? confine(root, join('plugins', name), { what: 'The new plugin\'s folder', strict: true, hint: 'Make plugins/ a plain folder in the project, or give --dir <dir>.' }) : resolve(`daedala-plugin-${name}`);
     if (existsSync(dir) && readdirSync(dir).length) throw new DaedalaError('not_empty', `${dir} exists and is not empty.`, { hint: 'Give a new folder with --dir.' });
-    const files = scaffoldFiles(name), inProject = root && dir.startsWith(join(root, 'plugins') + '/');
+    // (a plugin of the project: where it really is, inside the project's plugins/ folder where that really is)
+    const inProject = !!root && isStrictlyInside(realish(join(root, 'plugins')), realish(dir)) && isInside(realish(root), realish(join(root, 'plugins')));
+    const files = scaffoldFiles(name);
     // a plugin made here is this person's code: a trusted project stays trusted with it (its list of plugins is part of
     // what its trust covers), and a plugin folder of its own is trusted as it is made (project/trust.js)
     const before = inProject ? projectTrust(root) : null;
-    // (in the folder named, new or empty: each file at its own name in its real folder, never through a link)
-    writeFilesIn(dir, files, { what: 'The new plugin', followLink: true });
+    // (in the folder named, new or empty: each file at its own name in its real folder, never through a link; followed
+    // through a link only to the folder the person named with --dir)
+    writeFilesIn(dir, files, { what: 'The new plugin', followLink: named });
     if (before?.trusted && before.state !== 'builtin') trustProject(root, { via: 'plugin new' });
     else if (!inProject) trustProject(dir, { via: 'plugin new' });
     ctx.out(a, { ok: true, dir, files: Object.keys(files), inProject: !!inProject, next: inProject ? [`daedala plugin test ${name}`, `daedala describe ${name.replace(/-/g, '_')}`] : [`cd ${relative(process.cwd(), dir)}`, 'daedala plugin test'] },

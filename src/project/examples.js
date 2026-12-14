@@ -6,11 +6,13 @@
 // stays removed, and an example added in a later version of Daedala is registered the next time. DAEDALA_EXAMPLES=0 turns
 // it off (the unit tests do), as does DAEDALA_NO_REGISTER=1. A linked git worktree of Daedala itself does not seed unless
 // DAEDALA_EXAMPLES=1: a developer's many worktrees would each register the same examples again.
-import { existsSync, mkdirSync, readFileSync, readdirSync, renameSync, statSync, writeFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { existsSync, readFileSync, readdirSync, statSync } from 'node:fs';
+import { basename, dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { daedalaHome, ensureHome } from './home.js';
 import { MANIFEST, readManifest } from './manifest.js';
+import { fileIn } from './confine.js';
+import { writeFileExclusive } from '../cache/writer.js';
 
 export const DAEDALA_DIR = fileURLToPath(new URL('../..', import.meta.url)).replace(/[\\/]$/, '');
 export const EXAMPLES_DIR = join(DAEDALA_DIR, 'examples');
@@ -55,9 +57,8 @@ export function seedExamples(add, { root = EXAMPLES_DIR, env = process.env } = {
     if (changed) {
       state.seeded[root] = [...done].sort();
       ensureHome();
-      const tmp = `${file}.${process.pid}.tmp`;
-      writeFileSync(tmp, JSON.stringify(state, null, 1) + '\n', { mode: 0o600 });
-      renameSync(tmp, file);
+      // (by an exclusive temporary file at a name no one can guess, renamed over it: never through a link)
+      writeFileExclusive(fileIn(dirname(file), basename(file), { what: "The examples' record", box: null, real: false }), JSON.stringify(state, null, 1) + '\n', { real: true, mode: 0o600 });
     }
     return added;
   } catch { return []; }   // the examples are a convenience: never let them break a listing

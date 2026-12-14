@@ -10,7 +10,9 @@ import { readOutputs } from './outputs.js';
 import { listSnapshots } from './snapshots.js';
 import { thumbnailInfo } from './thumbnail.js';
 import { paramsFileIn, readParamsFile } from './params.js';
-import { confine, readPlainRange, statePath, statePathOrNull } from './confine.js';
+import { confine, isInside, readPlainRange, realish, statePath, statePathOrNull } from './confine.js';
+import { runBox } from './context.js';
+import { DaedalaError } from '../errors.js';
 
 // files matched by globs, with their total size and newest time; the first `list` of them by name
 export function fileSummary(root, globs, list = 200) {
@@ -47,8 +49,17 @@ export function splitScenes(root, files) {
   return { scenes, modules };
 }
 
+// Inside an MCP root (a call's, or a process one started: context.js runBox), a project outside it is not shown, and
+// nothing of it is read ('outside_root'); one inside it is read where it really is.
 export function showProject(dir, { version } = {}) {
-  const root = resolve(dir);
+  const box = runBox();
+  let root = resolve(dir);
+  if (box) {
+    let at = null;
+    try { at = realish(root); } catch { /* a loop of links: where it is cannot be told, so it is outside */ }
+    if (!at || !isInside(box, at)) throw new DaedalaError('outside_root', `The project ${at ?? root} is outside this MCP server's root (${box}), so it is not shown.`, { hint: 'Paths through MCP, links followed, stay inside the root the user started `daedala mcp --root <dir>` with.' });
+    root = at;
+  }
   let m, problems = null;
   const hasManifest = existsSync(join(root, MANIFEST));
   try { m = readManifest(root).manifest; } catch (e) {

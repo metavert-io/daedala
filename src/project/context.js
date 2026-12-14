@@ -10,10 +10,10 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { randomBytes } from 'node:crypto';
 import { realpathSync } from 'node:fs';
-import { dirname, join, resolve, sep } from 'node:path';
+import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { findProjectRoot } from './manifest.js';
 import { DaedalaError } from '../errors.js';
-import { isInside, realish } from './confine.js';
+import { realish } from './confine.js';
 
 const als = new AsyncLocalStorage();
 let processRun = null;
@@ -66,26 +66,69 @@ export const BOX_ENV = 'DAEDALA_BOX';
 // does). One that cannot be resolved, a loop of links or a folder that is gone, is a root nothing is inside: whatever asks
 // is refused, never let out.)
 const UNRESOLVED = `${sep}\0daedala: the MCP root could not be resolved`;
-let ENV_BOX = (() => {
+// (two roots neither of which holds the other, a call's and the process's: a root nothing is inside either)
+const DISJOINT = `${sep}\0daedala: no folder is inside both MCP roots`;
+// (confine.js isInside's test, here because confine.js imports this module: this one is used while it loads)
+const within = (root, p) => { const r = relative(root, p); return r === '' || (r !== '..' && !r.startsWith(`..${sep}`) && !isAbsolute(r)); };
+// The process's root is kept in one place that every copy of Daedala loaded in the process reads (a project's own
+// node_modules/daedala, a script's, the one `daedala bake` preloads): globalThis[Symbol.for('daedala.box')], a frozen
+// holder on a property that can be neither replaced nor deleted. The first copy that loads makes it; it only ever narrows
+// (narrow: a folder inside the one it holds takes its place, one around it changes nothing, one beside it leaves a root
+// nothing is inside). Each copy narrows it with DAEDALA_BOX as it finds it when it loads, so a copy loaded after the
+// script removed or changed DAEDALA_BOX is held all the same, as long as an earlier copy made the holder first: a process
+// a call starts takes Daedala's preload (host/loader-import.js) before any of its own code runs. A process whose own
+// code runs before any copy of Daedala loads in it (started without the preload, or by a command that drops it) can put
+// a holder of its own there; that is the project's code, which runs only once the project is trusted.
+const BOX_KEY = Symbol.for('daedala.box');
+function processBox() {
+  const had = Object.getOwnPropertyDescriptor(globalThis, BOX_KEY), h = had?.value;
+  if (h && typeof h.get === 'function' && typeof h.narrow === 'function') return h;
+  let box = null;
+  const holder = Object.freeze({
+    get: () => box,
+    narrow: at => { const p = String(at); if (box === null || within(box, p)) box = p; else if (!within(p, box)) box = DISJOINT; return box; },
+  });
+  // (a property something else put there first, and cannot be replaced: this copy keeps its own holder, from now on)
+  if (had && !had.configurable) return holder;
+  Object.defineProperty(globalThis, BOX_KEY, { value: holder, writable: false, configurable: false, enumerable: false });
+  return holder;
+}
+const PROCESS = processBox();
+{
   const v = process.env[BOX_ENV];
-  if (!v) return null;
-  try { return realpathSync.native(resolve(String(v))); } catch { return UNRESOLVED; }
-})();
-export const runBox = () => field('box') ?? ENV_BOX;
+  if (v) { let at; try { at = realpathSync.native(resolve(String(v))); } catch { at = UNRESOLVED; } PROCESS.narrow(at); }
+}
+const processRoot = () => { const b = PROCESS.get(); return b === null || b === undefined ? null : String(b); };
+// The root a run is held to: the narrower of its call's (the run's context) and the process's; when neither holds the
+// other, a root nothing is inside.
+export const runBox = () => {
+  const call = field('box') ?? null, proc = processRoot();
+  if (!call || !proc) return call || proc || null;
+  return within(proc, call) ? call : within(call, proc) ? proc : DISJOINT;
+};
 // The process's own root from now on, for a process that becomes an MCP server (cli/mcp.js serve): what it does outside any
-// call's context is held to the root too. One way only: the first, or a folder inside the one the process has (else
-// 'outside_root'), resolved once. Returns it.
+// call's context is held to the root too. One way only: a folder inside the root the run is held to now (the call's and
+// the process's, runBox), else 'outside_root', resolved once. Returns it.
 export function lockBox(root) {
-  const at = realpathSync.native(resolve(String(root)));
-  if (ENV_BOX && !isInside(ENV_BOX, at)) throw new DaedalaError('outside_root', `${at} is outside the MCP server's root this process runs in (${ENV_BOX}), so it is not this process's root.`, { hint: 'Inside an MCP root, a root only narrows: give a folder inside it.' });
-  return (ENV_BOX = at);
+  const at = realpathSync.native(resolve(String(root))), active = runBox();
+  if (active && !within(active, at)) throw new DaedalaError('outside_root', `${at} is outside the MCP server's root this process runs in (${active}), so it is not this process's root.`, { hint: 'Inside an MCP root, a root only narrows: give a folder inside it.' });
+  PROCESS.narrow(at);
+  return at;
 }
 // Is this run an MCP call's, or inside one: a call through the server, or a process a call started (a bake, a page build or
 // shot, and what they run in turn), which carries its root. What an agent may not have done on the person's behalf (look at
 // a plugin's code the person has not trusted, run a file in no project, trust) is decided on this.
 export const underMcp = () => viaMcp() || !!runBox();
-// What a child process's environment carries for the run's MCP root (none outside one): spread into spawn's env.
-export const boxEnv = () => { const b = runBox(); return b ? { [BOX_ENV]: String(b) } : {}; };
+// What a child process's environment carries for the run's MCP root (none outside one), spread into spawn's env over env
+// (the environment it is given otherwise): DAEDALA_BOX, and this module as a preload in NODE_OPTIONS (after what env has
+// there), so a Node process the child starts takes the root before any of its own code runs (processBox above).
+const BOX_PRELOAD = `--import=${import.meta.url}`;
+export const boxEnv = (env = process.env) => {
+  const b = runBox();
+  if (!b) return {};
+  const opts = typeof env?.NODE_OPTIONS === 'string' ? env.NODE_OPTIONS : '';
+  return { [BOX_ENV]: String(b), NODE_OPTIONS: opts.split(/\s+/).includes(BOX_PRELOAD) ? opts : [opts, BOX_PRELOAD].filter(Boolean).join(' ') };
+};
 // --allow-loose on the command line: a file in no project may run (only from the command line).
 export const looseAllowed = () => !!field('allowLoose');
 export function withAllowLoose(fn) { return als.run(contextOf(als.getStore(), { allowLoose: true }), fn); }
@@ -102,7 +145,7 @@ export function withRunContext(over, fn) {
   let box = active ?? null;
   if (given !== undefined && given !== null && given !== '' && given !== false) {
     const named = String(given), at = realish(named);
-    if (active && !isInside(active, at)) throw new DaedalaError('outside_root', `${named} is outside this MCP server's root (${active}), so nothing runs with it as its root.`, { hint: 'Inside an MCP call (and in the processes it starts) the root only narrows: give a folder inside it.' });
+    if (active && !within(active, at)) throw new DaedalaError('outside_root', `${named} is outside this MCP server's root (${active}), so nothing runs with it as its root.`, { hint: 'Inside an MCP call (and in the processes it starts) the root only narrows: give a folder inside it.' });
     box = at;
   }
   if (box) next.box = box; else delete next.box;

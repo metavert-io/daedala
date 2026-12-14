@@ -17,10 +17,13 @@
 //
 // What they check is the file system as it is at that moment. The readers then open exactly that path (O_NOFOLLOW at its
 // last step) and, given real: true, make sure once it is open that no link came onto it since (openPlainFile); the
-// writers make the same sure of the temporary file they write (cache/writer.js writeFileExclusive). What is left to a
-// process changing the project's folders while Daedala works in them (Node has no openat): an empty temporary file made,
-// and removed again, where a swapped-in link led; and a rename that fails. The threat here is what a project brings with
-// it, and what a caller names.
+// writers make the same sure of the temporary file they write, before the rename and (on POSIX) after it, taking the data
+// back when it is not where it should be (cache/writer.js writeFileExclusive); and a folder Daedala makes is made in a
+// folder still the one checked and looked at after (mkdirIn, makeFolder). What is left to a process changing the
+// project's folders while Daedala works in them (Node has no openat, mkdirat, renameat or unlinkat): an empty temporary
+// file or an empty folder made where a swapped-in link led; a rename that fails, or that replaces a file of its name where
+// such a link leads with an emptied one; and a plain file of its name removed there. Each needs a process that can already
+// write where the link leads. The threat here is what a project brings with it, and what a caller names.
 //
 // The readers here are the only way Daedala reads a file a project (or a caller) chose: readPlainFile and openPlainFile
 // open exactly the path they are given, refuse a link at its last step, never wait on a pipe or a device, and read at most
@@ -28,7 +31,7 @@
 // package.json). appendPlainFile is how a state file is added to (the run log): it creates or opens exactly the path it is
 // given, never through a link at its last step and never a pipe or a device. test/unit/security-fs-inventory.test.js fails
 // when a raw read or write appears anywhere else in src/ without a reason.
-import { closeSync, constants, fstatSync, lstatSync, openSync, readFileSync, readlinkSync, readSync, realpathSync, renameSync, unlinkSync, writeSync } from 'node:fs';
+import { closeSync, constants, fstatSync, lstatSync, mkdirSync, openSync, readFileSync, readlinkSync, readSync, realpathSync, renameSync, unlinkSync, writeSync } from 'node:fs';
 import { basename, dirname, isAbsolute, join, parse as parsePath, relative, resolve, sep } from 'node:path';
 import { DaedalaError } from '../errors.js';
 import { runBox } from './context.js';
@@ -129,6 +132,47 @@ export function fileIn(dir, name, { what = 'This file', code = 'bad_file', box =
 }
 // Is `dir` (a real path a check returned) still that: no link on it now? (false for anything that cannot be resolved)
 export const stillReal = dir => { try { return realish(dir) === dir; } catch { return false; } };
+// The folder `name` in `dir`, a folder a check resolved (real), made when it is not there: dir must still have no link on
+// it, looked at just before the folder is made (stillReal), and what then stands at the name must be a plain folder (never
+// a link, a file or anything else) whose real path is dir and that name. Returns that real path (the name as the file system
+// holds it). Else a DaedalaError (code): why 'moved' when dir changed, 'not a plain folder' for what stands at the name.
+// name: one plain name. mode: a new folder's (0o700 for a private one). (What a process changing dir's path between that
+// look and the mkdir can do, Node having no mkdirat: have an empty folder of that name made where a link it swapped in
+// leads, which the look after refuses.)
+export function mkdirIn(dir, name, { what = 'This folder', code = 'bad_file', mode } = {}) {
+  const n = String(name);
+  if (!n || n === '.' || n === '..' || /[\\/\0]/.test(n)) throw new DaedalaError(code, `${what}: '${n}' is not one plain folder name.`);
+  const moved = () => new DaedalaError(code, `${what}: its folder ${dir} changed since it was checked (a link came onto its path), so nothing is made in it.`, { hint: 'Something is changing the folders as Daedala writes: try again once it has stopped.', details: { why: 'moved' } });
+  if (!stillReal(dir)) throw moved();
+  const f = join(dir, n);
+  try { mkdirSync(f, mode === undefined ? undefined : { mode }); } catch (e) { if (e?.code !== 'EEXIST') throw e; }
+  let st = null;
+  try { st = lstatSync(f); } catch { /* refused below */ }
+  if (!st?.isDirectory()) throw new DaedalaError(code, `${what}: ${f} is ${st?.isSymbolicLink() ? 'a symbolic link' : 'not a plain folder'}, so nothing is made or written in it.`, { hint: st?.isSymbolicLink() ? 'Give a folder that is not a link (the folder it leads to, if that is where you want the files), or make it a plain folder.' : 'Delete it, or give another folder.', details: { why: 'not a plain folder' } });
+  let real = null;
+  try { real = realPath(f); } catch { /* refused below */ }
+  if (!real || dirname(real) !== dir) throw moved();
+  return real;
+}
+// Make the folder `dir`, a path a check resolved (realish, confine, statePath: real where it is there, the rest as named),
+// and the folders missing on the way to it, each in its real parent by mkdirIn: a link on the way, or a folder changed since
+// the check, is refused, never made through. Returns dir.
+export function makeFolder(dir, { what = 'This folder', code = 'bad_file', mode } = {}) {
+  const want = String(dir), missing = [];
+  let at = want;
+  for (;;) {
+    try { lstatSync(at); break; } catch { /* not there: made below */ }
+    const up = dirname(at);
+    if (up === at) break;
+    missing.unshift(basename(at)); at = up;
+  }
+  for (const n of missing) at = mkdirIn(at, n, { what, code, mode });
+  if (at !== want || !stillReal(at)) throw new DaedalaError(code, `${what}: ${want} changed since it was checked (a link came onto its path), so nothing is made in it.`, { hint: 'Something is changing the folders as Daedala writes: try again once it has stopped.', details: { why: 'moved' } });
+  let st = null;
+  try { st = lstatSync(at); } catch { /* refused below */ }
+  if (!st?.isDirectory()) throw new DaedalaError(code, `${what}: ${at} is not a folder, so nothing is written in it.`, { details: { why: 'not a plain folder' } });
+  return at;
+}
 // Remove a file Daedala keeps for a project (an old cache entry, an old graph snapshot, the oldest run log), named in a
 // folder a check resolved (`dir`, real) by its own name: only when it is a plain file there (never a link, a folder or
 // anything else, which stay as they are) and the folder still has no link on it, looked at just before. Returns whether

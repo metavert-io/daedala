@@ -1,7 +1,7 @@
 // The daedala command. Every command takes --json and then prints exactly one JSON object:
 //   { "ok": true, ... }   or   { "ok": false, "error": { "code", "message", "node"?, "op"?, "hint"?, "details"? } }
 // Exit status: 0 success, 1 failure (error or failed check), 2 bad command line.
-import { mkdirSync, readdirSync, statSync, lstatSync, readFileSync, existsSync } from 'node:fs';
+import { readdirSync, statSync, lstatSync, readFileSync, existsSync } from 'node:fs';
 import { basename, dirname, join, resolve, relative, extname, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { pluginMain } from '../plugins/cli.js';
@@ -16,8 +16,8 @@ import { thumbnailInfo } from '../project/thumbnail.js';
 import { addProject, removeProject, listProjects, discoverProjects, resolveProjectDir, tidyRegistry } from '../project/registry.js';
 import { showProject } from '../project/show.js';
 import { declaredSource, runBox, underMcp, withAllowLoose, withRunContext } from '../project/context.js';
-import { confine, fileIn, isInside, isStrictlyInside, readJsonInOrNull, readPlainRange, realish } from '../project/confine.js';
-import { writeFileExclusive, writeFilesIn } from '../cache/writer.js';
+import { confine, fileIn, isInside, isStrictlyInside, makeFolder, readJsonInOrNull, readPlainRange, realish } from '../project/confine.js';
+import { folderToFill, writeFileExclusive, writeFilesIn } from '../cache/writer.js';
 import { readLog, followLog, formatEvent, parseSince, flushLogs } from '../project/log.js';
 import { runBake } from '../project/bake.js';
 import { cacheReport, pruneCache, indexFileFor, parseSize, cacheCap, formatSize } from '../project/cacheindex.js';
@@ -235,7 +235,8 @@ async function command(args) {
       // the same way with a GPU or without one
       const r = await cook(g, { targets: [rest[1]] });
       const img = await render(r.values.get(rest[1]), { view, width: w, height: h, color: args.color, frame: args.frame !== undefined ? Number(args.frame) : undefined, checker: args.checker !== undefined ? Number(args.checker) : undefined });
-      mkdirSync(dirname(file), { recursive: true });
+      // (its folder made where it was resolved, each folder in its real parent: never through a link that came onto it since)
+      makeFolder(dirname(file), { what: "The picture's folder", code: 'bad_out' });
       // written beside it and renamed over it (a link already at that name is replaced, never written through; a failed
       // rename leaves no temporary file), the folder checked again as it is written (real: the path realish gave)
       writeFileExclusive(fileIn(dirname(file), basename(file), { what: 'The picture', real: true }), img.png, { real: true });
@@ -340,12 +341,10 @@ async function command(args) {
 
     case 'demo': {
       const dir = resolve(rest[0] ?? 'daedala-demo'), root = resolve(dirname(fileURLToPath(import.meta.url)), '..', '..');
-      // (the folder first, before anything cooks: never a link at its own name, which a repository could have shipped to
-      // lead the demo's files into a folder of yours; each file then written at its own name in it, never through a link)
-      let at = null;
-      try { at = lstatSync(dir); } catch { /* made when written */ }
-      if (at?.isSymbolicLink()) throw new DaedalaError('bad_out', `${dir} is a symbolic link (it leads to ${realish(dir)}), so the demo is not written through it.`, { hint: 'Give a folder that is not a link: daedala demo <dir>.' });
-      if (at && !at.isDirectory()) throw new DaedalaError('bad_out', `${dir} is not a folder.`, { hint: 'Give a folder: daedala demo <dir>.' });
+      // (the folder first, before anything cooks: never a link at its own name or, below the working folder, on the way to
+      // it, which a repository could have shipped to lead the demo's files into a folder of yours; each file then written
+      // at its own name in it, never through a link: cache/writer.js writeFilesIn)
+      folderToFill(dir, { what: 'The demo folder', make: false });
       const items = [
         ['examples/hello/scenes/hello.ts', 'scene', 'persp', 'Procedural basics: terrain, scattered rocks, a swept vine and a GPU ripple'],
         ['test/physics/dam-break.ts', 'flow', 'persp', "Shallow water: a dam break against Ritter's exact solution"],

@@ -27,6 +27,20 @@ const HELP_ONLY = new Set(['--help', '-h', '--json']);
 export const MCP_ACTIONS = ['graph', 'cook', 'inspect', 'render', 'test', 'project', 'bake', 'log', 'cache', 'history', 'outputs', 'params', 'profile', 'plugin', 'catalog'];
 export const MCP_SUBS = { project: ['list', 'show', 'discover'], plugin: ['list', 'show', 'test', 'run'] };
 export const TRUSTING = ['--trust', '--yes', '--no-trust', '--allow-loose'];
+// Does this command line trust a project or a plugin? The one rule for every front end: the console asks the person first
+// (console/runner.js classify, needsConfirm), and none of these runs through MCP or inside an MCP root (mcpRefusal). c:
+// commandOf's reading of the command line; help (--help, -h) trusts nothing.
+//   project trust, and project add unless --no-trust (it then only registers);
+//   init and init --manifest (the project made, or the folder whose manifest is written, is trusted as it is then);
+//   plugin trust, plugin add and plugin install with --trust, and plugin new (the folder it makes is trusted, or its
+//   project is trusted again with the new plugin in it).
+export function trusts(c) {
+  if (!c?.cmd || c.opts?.help) return false;
+  if (c.cmd === 'init') return true;
+  if (c.cmd === 'project') return c.sub === 'trust' || (c.sub === 'add' && !c.opts?.['no-trust']);
+  if (c.cmd === 'plugin' && c.kind === 'plugin') { const s = c.sub ?? 'list'; return s === 'trust' || s === 'new' || ((s === 'add' || s === 'install') && !!c.opts?.trust); }
+  return false;
+}
 // (besides the actions: the commands that only read Daedala's own docs, and an MCP server, which works inside the root)
 const BOXED_TOO = ['find', 'describe', 'version', 'mcp'];
 // Why the command line may not run argv inside an MCP call's root: a DaedalaError ('not_allowed', or the parser's
@@ -45,6 +59,8 @@ export function mcpRefusal(argv, { forbidden = TRUSTING, commands = [...MCP_ACTI
       return new DaedalaError('not_allowed', `\`${c.cmd} ${sub}\` is not available through MCP, nor in a process an MCP call started${why}.`, { hint: `There: ${c.cmd} ${MCP_SUBS[c.cmd].join(', ')}. The user can run \`daedala ${c.cmd} ${sub}\` in their terminal or the console.` });
     }
   }
+  // (and whatever the lists above let through, a command line that trusts never runs here)
+  if (trusts(c)) return new DaedalaError('not_allowed', `\`${c.words.slice(0, 2).join(' ')}\` trusts a project or a plugin, which is not done through MCP, nor in a process an MCP call started.`, { hint: 'Trusting is the user\'s act: in their terminal or in the console.' });
   return null;
 }
 

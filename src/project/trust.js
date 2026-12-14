@@ -22,7 +22,7 @@
 // trusted: they were added on purpose before trust existed. A registry this version writes says so ("trust": 1), so a
 // trust file deleted later is never refilled from projects that were found, not trusted.
 import { createHash } from 'node:crypto';
-import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, statSync, writeFileSync } from 'node:fs';
+import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
 import { basename, dirname, extname, join, relative, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { DaedalaError } from '../errors.js';
@@ -30,7 +30,8 @@ import { daedalaHome, ensureHome } from './home.js';
 import { MANIFEST, findProjectRoot } from './manifest.js';
 import { gitInfo, loadRegistry, registryFile, worktreesOf } from './registry.js';
 import { declaredSource, looseAllowed, runBox } from './context.js';
-import { confine, forgetLinkedState, isInside, nameKey, readFileIn, readJsonInOrNull, realish, realPath } from './confine.js';
+import { confine, fileIn, forgetLinkedState, isInside, nameKey, readFileIn, readJsonInOrNull, realish, realPath } from './confine.js';
+import { writeFileExclusive } from '../cache/writer.js';
 
 export const TRUST_FILE = 'projects.trust.json';
 export const projectTrustFile = () => join(daedalaHome(), TRUST_FILE);
@@ -197,12 +198,11 @@ export function fingerprintChanges(before = [], after = []) {
 }
 
 // ------------------------------------------------------------------ the store
+// (0600 in the 0700 home, by an exclusive temporary file at a name no one can guess, renamed over the store: never through
+// a link, never a temporary file another writer shares; the home named from its setting and resolved here, the first time)
 function writePrivate(file, obj) {
   ensureHome();
-  const tmp = `${file}.${process.pid}.tmp`;
-  writeFileSync(tmp, JSON.stringify(obj, null, 1) + '\n', { mode: 0o600 });
-  chmodSync(tmp, 0o600);
-  renameSync(tmp, file);
+  writeFileExclusive(fileIn(dirname(file), basename(file), { what: 'The trust store', box: null, real: false }), JSON.stringify(obj, null, 1) + '\n', { real: true, mode: 0o600 });
 }
 
 // The trust store: { version, migrated, projects: { <real path>: { hash, items, at, via } } } (projects has no prototype).

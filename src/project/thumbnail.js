@@ -9,7 +9,8 @@
 // doctor), never errors. `daedala project thumbnail --from-page` takes one from the project's page when asked to.
 import { realpathSync, statSync } from 'node:fs';
 import { extname, isAbsolute, resolve, sep } from 'node:path';
-import { readPlainRange } from './confine.js';
+import { isInside, readPlainRange, realish } from './confine.js';
+import { runBox } from './context.js';
 
 export const THUMB_EXT = ['.jpg', '.jpeg', '.png', '.webp'];
 export const THUMB_SIZE = { width: 1280, height: 720 };
@@ -69,13 +70,18 @@ export function imageInfo(file) {
 }
 
 // Everything about a project's thumbnail now: { src, alt, file, exists, format, width, height, bytes, mtime, warnings },
-// or null when the manifest declares none. file is null when the path leaves the project.
+// or null when the manifest declares none. file is null when the path leaves the project. Inside an MCP root (context.js
+// runBox), the picture of a project outside it is not looked at: file null, and a warning that says why.
 export function thumbnailInfo(root, manifest) {
   const spec = thumbnailSpec(manifest);
   if (!spec || typeof spec.src !== 'string') return null;
-  const warnings = [], abs = resolve(root, spec.src);
+  const warnings = [], abs = resolve(root, spec.src), box = runBox();
+  const unseen = why => { warnings.push(why); return { src: spec.src, alt: spec.alt, file: null, exists: false, format: null, width: null, height: null, bytes: null, mtime: null, warnings }; };
+  const boxed = p => { try { return isInside(box, realish(p)); } catch { return false; } };
+  if (box && !boxed(root)) return unseen(`the project is outside this MCP server's root (${box}): its thumbnail is not looked at`);
   let real = abs, inside = abs.startsWith(resolve(root) + sep);
   try { real = realpathSync.native(abs); inside = real.startsWith(realpathSync.native(root) + sep); } catch { /* missing: checked below */ }
+  if (box && inside && !boxed(real)) return unseen(`the thumbnail ${spec.src} is outside this MCP server's root (${box})`);
   const info = { src: spec.src, alt: spec.alt, file: inside ? real : null, exists: false, format: null, width: null, height: null, bytes: null, mtime: null, warnings };
   if (!inside) { warnings.push(`the thumbnail ${spec.src} is outside the project`); return info; }
   let st = null;

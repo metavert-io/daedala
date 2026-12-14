@@ -76,7 +76,7 @@ function AddFolder({ onDone }: { onDone: () => void }) {
   const submit = async (e: FormEvent) => {
     e.preventDefault(); if (!dir.trim()) return;
     setBusy(true); setErr(null);
-    try { const r = await runOk<{ results: { added: boolean; project: { name: string } }[] }>(['project', 'add', dir.trim()]); toast({ kind: 'ok', text: r.results[0].added ? `Added ${r.results[0].project.name}` : `${r.results[0].project.name} was already registered` }); invalidate('projects'); onDone(); }
+    try { const r = await runOk<{ results: { added: boolean; project: { name: string } }[] }>(['project', 'add', dir.trim()], { confirm: true }); toast({ kind: 'ok', text: r.results[0].added ? `Added ${r.results[0].project.name}` : `${r.results[0].project.name} was already registered` }); invalidate('projects'); onDone(); }
     catch (x) { setErr(x); } finally { setBusy(false); }
   };
   return (

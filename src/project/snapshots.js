@@ -17,15 +17,15 @@
 //
 // hash: 16 hex of the graph's node names, keys and outputs. why 'engine': the same settings and inputs under another key,
 // that is Daedala's own code (or a file a node reads, such as load's glTF) changed.
-import { existsSync, lstatSync, mkdirSync, readdirSync } from 'node:fs';
-import { join } from 'node:path';
+import { existsSync, lstatSync, readdirSync } from 'node:fs';
+import { basename, dirname, join } from 'node:path';
 import { createHash } from 'node:crypto';
 import { canonical } from '../hash.js';
 import { registry } from '../ops/index.js';
 import { engineCodeHash } from '../graph/graph.js';
 import { runContext } from './context.js';
 import { DaedalaError } from '../errors.js';
-import { fileIn, readPlainFile, readPlainRange, removePlainFile, statePath, statePathOrNull, stateRootOf, stillReal } from './confine.js';
+import { fileIn, makeFolder, mkdirIn, readPlainFile, readPlainRange, removePlainFile, statePath, statePathOrNull, stateRootOf, stillReal } from './confine.js';
 import { writeFileExclusive } from '../cache/writer.js';
 
 const HISTORY = 20, VERSIONS = 10;
@@ -55,14 +55,9 @@ const snapPath = (state, segs, what = SNAP) => statePath(join(state, 'graphs', .
 const snapPathOrNull = (state, segs) => statePathOrNull(join(state, 'graphs', ...segs), SNAP, { root: stateRootOf(state) });
 const FOLDER = 'The graph snapshots\' folder';
 // a folder Daedala makes and fills (graphs/, and a graph's versions folder in it): a plain folder at its own name, never a
-// link; made when it is not there
-function plainFolder(dir, what) {
-  let st = null;
-  try { st = lstatSync(dir); } catch { /* not made yet */ }
-  if (!st) { try { mkdirSync(dir); } catch (e) { if (e?.code !== 'EEXIST') throw e; } st = lstatSync(dir); }
-  if (!st.isDirectory()) throw new DaedalaError('bad_snapshot', `${what} (${dir}) is not a plain folder (a link, or a file), so no graph snapshot is written in it.`, { hint: 'Delete it; the next cook makes it again.' });
-  return dir;
-}
+// link, made (when it is not there) only in its folder as checked, that folder looked at just before and the one made just
+// after (confine.js mkdirIn): its real path
+const plainFolder = (dir, what) => mkdirIn(dirname(dir), basename(dir), { what, code: 'bad_snapshot' });
 
 // Snapshot the graph if it changed since its last snapshot. keys: the cook's Map of full keys. Returns the hash.
 export function snapshotGraph(state, graph, keys, extra = {}) {
@@ -72,10 +67,10 @@ export function snapshotGraph(state, graph, keys, extra = {}) {
   // link its person made), then the graphs folder in it and this graph's versions folder in that, each a plain folder at its
   // own name, never a link (what is written in them and pruned from them is theirs, never where a link would lead: not the
   // project's own folder through `.daedala/graphs -> ..`, nor a folder of it through `graphs/<name> -> ../../keep`)
-  const real = statePath(state, "The project's .daedala folder", { root: stateRootOf(state) });
-  mkdirSync(real, { recursive: true });
+  const real = makeFolder(statePath(state, "The project's .daedala folder", { root: stateRootOf(state) }), { what: "The project's .daedala folder", code: 'bad_snapshot' });
   const gdir = plainFolder(fileIn(real, 'graphs', { what: FOLDER, real: true }), FOLDER);
-  const vdir = fileIn(gdir, name, { what: FOLDER, real: true }), file = fileIn(gdir, `${name}.json`, { what: SNAP, real: true });
+  let vdir = fileIn(gdir, name, { what: FOLDER, real: true });
+  const file = fileIn(gdir, `${name}.json`, { what: SNAP, real: true });
   let vst = null;
   try { vst = lstatSync(vdir); } catch { /* not made yet */ }
   if (vst && !vst.isDirectory()) throw new DaedalaError('bad_snapshot', `${vdir} is not a plain folder (a link, or a file), so no graph snapshot is written in it.`, { hint: 'Delete it; the next cook makes it again.' });
@@ -88,7 +83,8 @@ export function snapshotGraph(state, graph, keys, extra = {}) {
   const snap = { hash, graph: graph.name, ts: new Date().toISOString(), run: c.run, source: c.source, ...(c.agent ? { agent: c.agent } : {}), file: graph.file ?? null, engine, outputs: graph.outputs.length ? graph.outputs : graph.leaves(), ...params, ...extra, nodes };
   const change = { hash, ts: snap.ts, run: c.run, source: c.source, nodes: nodes.length, ...diffNodes(prev, snap) };
   snap.history = [change, ...(prev?.history ?? [])].slice(0, HISTORY);
-  plainFolder(vdir, FOLDER);
+  // (the graphs folder may have changed while the last snapshot was read: the versions folder is made only in it as checked)
+  vdir = plainFolder(vdir, FOLDER);
   const { history, ...version } = snap;
   writeAtomic(vdir, `${hash}.json`, JSON.stringify(version));
   writeAtomic(gdir, `${name}.json`, JSON.stringify(snap));

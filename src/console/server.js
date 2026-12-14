@@ -11,8 +11,8 @@
 import http from 'node:http';
 import https from 'node:https';
 import { homedir } from 'node:os';
-import { createReadStream, existsSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs';
-import { extname, join, resolve, sep } from 'node:path';
+import { createReadStream, existsSync, readdirSync, readFileSync, realpathSync, rmSync, statSync } from 'node:fs';
+import { basename, dirname, extname, join, resolve, sep } from 'node:path';
 import { Attempts, checkRequest, clientOf, cookieName, createSigninCode, deviceName, Devices, inferHosts, isLoopback, mask, normalOrigin, redeemPairingCode, signinLink, splitHost, TokenSource } from './auth.js';
 import { projectTrust, trustReview } from '../project/trust.js';
 import { consoleUrls, defaultViewPort, runFile } from './urls.js';
@@ -28,7 +28,8 @@ import { cacheDirOfScene } from './views.js';
 import { followLog } from '../project/log.js';
 import { listProjects, realDir } from '../project/registry.js';
 import { daedalaHome, ensureHome } from '../project/home.js';
-import { openPlainFile } from '../project/confine.js';
+import { fileIn, openPlainFile } from '../project/confine.js';
+import { writeFileExclusive } from '../cache/writer.js';
 
 export const DIST = join(OWN_ROOT, 'dist', 'console');
 const SECURITY = {
@@ -408,7 +409,8 @@ export async function startConsole({ port = 4430, listen = '127.0.0.1', allow = 
   const url = urls.find(u => u.kind === 'this machine')?.url ?? `http://localhost:${boundPort}/`;
   // where `daedala console url` and `pair` find it
   const rf = runFile();
-  if (runtimeFile) { try { ensureHome(); writeFileSync(rf, JSON.stringify({ pid: process.pid, port: boundPort, listen, tls: !!tls, publicUrl: pub, viewPort: boundViewPort, publicViewUrl: pubView, started }, null, 1) + '\n', { mode: 0o600 }); } catch { /* optional */ } }
+  // (0600, by an exclusive temporary file renamed over it: a link at its name is replaced, never written through)
+  if (runtimeFile) { try { ensureHome(); writeFileExclusive(fileIn(dirname(rf), basename(rf), { what: "The console's runtime file", box: null, real: false }), JSON.stringify({ pid: process.pid, port: boundPort, listen, tls: !!tls, publicUrl: pub, viewPort: boundViewPort, publicViewUrl: pubView, started }, null, 1) + '\n', { real: true, mode: 0o600 }); } catch { /* optional */ } }
   const dropRun = () => { try { if (runtimeFile && JSON.parse(readFileSync(rf, 'utf8')).pid === process.pid) rmSync(rf, { force: true }); } catch { /* gone */ } };
   process.once('exit', dropRun);
   const close = () => new Promise(res => {

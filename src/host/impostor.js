@@ -4,10 +4,9 @@
 // The files are the program's own choice, used as given, except inside an MCP call, where they must stay inside the
 // server's root (project/outdir.js scriptFile, writeImage likewise); each is written by an exclusive temporary file and a
 // rename.
-import { mkdirSync } from 'node:fs';
-import { dirname, basename } from 'node:path';
+import { basename } from 'node:path';
 import { Geometry } from '../geo/geometry.js';
-import { writeImage } from './image.js';
+import { scriptFolder, writeImage } from './image.js';
 import { fail } from '../errors.js';
 import { writeFileExclusive } from '../cache/writer.js';
 import { scriptFile, scriptFileReal } from '../project/outdir.js';
@@ -21,7 +20,7 @@ export function writeImpostor(result, file) {
   const det = result instanceof Geometry ? result.detail.impostor : null;
   if (!det) fail('bad_input', 'writeImpostor takes the result of the impostor op (a geometry with detail.impostor).');
   const f = result.fields.get(det.field), jsonAt = scriptFile(`${file}.json`, 'The impostor manifest');
-  mkdirSync(dirname(jsonAt), { recursive: true });
+  scriptFolder(jsonAt, 'The impostor manifest');
   const base = basename(file), a = at => at('alpha');
   const files = { color: `${base}.color.png`, normal: `${base}.normal.png`, extra: `${base}.extra.png` };
   let bytes = 0;

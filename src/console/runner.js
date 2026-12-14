@@ -15,7 +15,7 @@ import { capture } from '../cli/main.js';
 import { trustRootOf } from '../project/trust.js';
 import { resolveProjectDir } from '../project/registry.js';
 import { newRunId } from '../project/context.js';
-import { commandOf } from '../cli/argv.js';
+import { commandOf, trusts } from '../cli/argv.js';
 
 import { OWN_ROOT, OWN_VERSION, daedalaFor } from '../project/copy.js';
 export { OWN_ROOT, OWN_VERSION, daedalaFor };
@@ -27,7 +27,9 @@ const LOADS = new Set(['graph', 'cook', 'inspect', 'render', 'test', 'params', '
 const SCENE_ARG = new Set(['graph', 'cook', 'inspect', 'render']);
 
 // What a command line is and where it runs: { cmd, sub, long, loads, refused?, needsConfirm? }. It is read by the same
-// parser the CLI uses (src/cli/argv.js), so what is checked here is what runs: the command is argv[0].
+// parser the CLI uses (src/cli/argv.js), so what is checked here is what runs: the command is argv[0]. needsConfirm: the
+// command line trusts a project or a plugin (argv.js trusts, the one rule for it), so the request must say confirm: true,
+// which the console's own pages send only after the person said yes.
 export function classify(argv) {
   let c;
   try { c = commandOf(argv); } catch (e) { return { refused: { code: e.code ?? 'usage', message: e.message, hint: e.hint ?? 'e.g. { "argv": ["project", "list"] }' } }; }
@@ -35,17 +37,16 @@ export function classify(argv) {
   if (cmd === 'mcp' || cmd === 'console') return { cmd, refused: { code: 'not_here', message: `\`daedala ${cmd}\` runs on its own; the console does not start it.`, hint: cmd === 'console' ? 'The console is already running.' : 'Run `daedala mcp` from your agent.' } };
   if (argv.includes('--allow-loose')) return { cmd, refused: { code: 'not_here', message: 'A file in no project never runs through the console.', hint: 'Trust its folder (`daedala project trust <dir>`), or run it yourself on the command line with --allow-loose.' } };
   if (argv.includes('--follow')) return { cmd, refused: { code: 'not_here', message: '--follow streams; the console streams the log through /api/log/stream.', hint: 'Leave out --follow.' } };
-  const r = { cmd, sub, words: c.words, opts: c.opts, long: false, loads: false, needsConfirm: false };
+  const r = { cmd, sub, words: c.words, opts: c.opts, long: false, loads: false, needsConfirm: trusts(c) };
   if (!cmd) return r;   // help
   if (c.kind === 'plugin-command') { r.long = true; r.loads = true; r.plugin = true; return r; }   // a plugin's command
   if (cmd === 'plugin') {
     const s = sub ?? 'list';
     r.loads = true;
     r.long = ['add', 'install', 'trust', 'test', 'run'].includes(s) || !['list', 'show', 'remove', 'new'].includes(s);
-    r.needsConfirm = s === 'trust' || ((s === 'add' || s === 'install') && !!c.opts.trust);
     return r;
   }
-  if (cmd === 'project') { r.long = sub === 'discover' || sub === 'thumbnail'; r.needsConfirm = sub === 'trust'; return r; }
+  if (cmd === 'project') { r.long = sub === 'discover' || sub === 'thumbnail'; return r; }
   if (cmd === 'params') { r.loads = sub !== 'set' && sub !== 'unset'; return r; }
   r.long = LONG.has(cmd);
   r.loads = LOADS.has(cmd);

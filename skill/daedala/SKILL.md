@@ -441,7 +441,8 @@ with `daedala guide 5`). This skill is the short version; where they differ, the
   `lineThrough` points on the front, back or top) into `seamField(...)`, then `clothMaterial({ seams: attribute('seam',
   'vec4'), seamStyle: 'designed' })`: stitches only where the garment has seams, per look `thread`, `rowGap`, `hem`,
   `edgeRows`; `body.hipX`/`crotchY` add denim's whiskers and honeycombs; `stain: { attr, amount }` for sweat at a band;
-  `{ look: 'felt', matted: true }` for fur felt.
+  `{ look: 'felt', matted: true }` for fur felt; `shadowOffset: 0.006` on a hat or cap (no self-shadow blotches where
+  the sun grazes a brim).
 - **Buildings close up:** `daedala/city` `detailBuildings(mb)` after `buildBuildings(list, { mb: new MeshBuilder({ record: true,
   centredU: true, face: true }) })`: every wall with real openings (reveals, glass set back, frames and glazing bars by period,
   doors with steps, shopfronts with fascias, cornices, quoins, timber framing, balconies) and roofs with ridges, gutters,

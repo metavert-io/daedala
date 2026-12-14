@@ -140,7 +140,8 @@ test('a six-panel cap: parts, eyelets, an opening at the back, a crown over the 
 
 test('a wide-brimmed hat: creased and pinched crown above the head, a brim curled up at the sides, a band and its stain line', () => {
   const pos = headPoints(), band = headBand(pos, { ...eyes, front: 0.043, back: 0.022 }), hat = hatMesh(band, { height: 0.12 });
-  assert.deepEqual(hat.parts, ['felt', 'band', 'binding', 'sweatband']);
+  assert.deepEqual(hat.parts, ['felt', 'band', 'binding', 'sweatband', 'under']);
+  assert.ok(hat.part.includes(4), 'the brim\'s underside its own part');
   assert.ok(!hat.positions.some(Number.isNaN) && Math.max(...hat.index) < hat.vertices);
   // (the crown's top is creased: its middle lower than either side of the crease)
   const up = band.up, hOf = i => (hat.positions[i * 3] - band.centre[0]) * up[0] + (hat.positions[i * 3 + 1] - band.centre[1]) * up[1] + (hat.positions[i * 3 + 2] - band.centre[2]) * up[2];

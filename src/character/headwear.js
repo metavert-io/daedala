@@ -14,7 +14,8 @@
 //     thickness }, opening: { width, height, strap }, button, rings, segs }
 //   hatMesh(band, opts) -> mesh      a wide-brimmed felt hat: opts { height, taper, fillet, crease: { depth, width },
 //     dents: { depth, at, width }, pinch: { depth, at, width }, brim: { width, curl, dipFront, dipBack, thickness },
-//     band: { height, proud }, binding, sweatband, rings, segs }
+//     band: { height, proud }, binding, sweatband, rings, segs }; its parts felt, band, binding, sweatband and under (the
+//     brim's underside)
 //   mesh: { positions, normals, uvs (metres on the cloth), index, part (Uint8: the part's index into mesh.parts), seam
 //     (Float32 x 4: signed distance to a seam, along it, distance to the nearest edge, rows), stain (Float32: metres above
 //     the band's top on the crown, below 0 on the band and the sweatband, 1 elsewhere), parts (names), details (eyelets:
@@ -261,7 +262,8 @@ export function hatMesh(band, {
     const round = Math.abs(side) < 1 ? Math.sqrt(1 - side * side) * Br.thickness * 0.5 : 0;
     const p = add(add(band.centre, e, R(th) - 0.001 + u * W + round), up, lift + side * Br.thickness * 0.5 * (Math.abs(side) < 1 ? Math.abs(side) : 1) * Math.sign(side));
     const edgeD = (1 - u) * W + (Math.abs(side) < 1 ? 0 : 0.0003);
-    return b.v(p, [th * (R(th) + u * W), u * W], edgeD < binding ? 2 : 0, [0.05, th * (R(th) + W), edgeD, 0], 1);
+    // (its underside its own part: the felt there in the brim's own shade, matte)
+    return b.v(p, [th * (R(th) + u * W), u * W], edgeD < binding ? 2 : side < 0 ? 4 : 0, [0.05, th * (R(th) + W), edgeD, 0], 1);
   }, { flip: false });
   // the sweatband: a leather strip inside the crown's foot
   b.grid(3, segs + 1, (r, c) => {
@@ -281,5 +283,5 @@ export function hatMesh(band, {
   const brimAt = th => { const { e } = band.frame(th), u = 0.55, front = Math.max(0, Math.cos(th)), back = Math.max(0, -Math.cos(th)); return add(add(band.centre, e, R(th) + u * Br.width), up, Br.curl * Math.sin(th) ** 2 * Math.pow(u, 1.7) - Br.dipFront * front * front * u - Br.dipBack * back * back * u); };
   const proxies = [{ name: 'crown', a: add(band.centre, up, 0.02), b: add(band.centre, up, Math.max(0.03, height - Ravg * taper * 0.8)), r: Ravg * (1 + taper) / 2 }];
   for (let k = 0; k < 8; k++) proxies.push({ name: `brim${k}`, a: brimAt(k / 8 * TAU), b: brimAt((k + 1) / 8 * TAU), r: Br.thickness / 2 + 0.005 });
-  return b.done(['felt', 'band', 'binding', 'sweatband'], { details: [], inside, proxies });
+  return b.done(['felt', 'band', 'binding', 'sweatband', 'under'], { details: [], inside, proxies });
 }

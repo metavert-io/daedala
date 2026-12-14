@@ -78,6 +78,8 @@ test('close up: scattered skin with hands, beard and marks; strand-lit hair with
     body: { hipY: 1, kneeY: 0.52, ankleY: 0.09, waistY: 1.1, chestY: 1.4, hipX: 0.1, crotchY: 0.93 }, wear: 0.8,
     stain: { attr: attribute('stain', 'float'), amount: 0.9 }, ao: attribute('ao', 'float'),
     details: [{ kind: 'eyelet', at: [0, 1.85, 0.05], normal: [0, 0.8, 0.6], r: 0.0027, garment: 1 }, { kind: 'snap', at: [0, 1.7, -0.1], normal: [0, 0, -1] }],
+    shadowOffset: 0.006,
   });
-  assert.ok(cloth.normalNode && cloth.colorNode && cloth.roughnessNode);
+  assert.ok(cloth.normalNode && cloth.colorNode && cloth.roughnessNode && cloth.receivedShadowPositionNode);
+  assert.ok(!clothMaterial({ looks: [{ look: 'felt' }] }).receivedShadowPositionNode);
 });

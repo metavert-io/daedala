@@ -16,7 +16,7 @@ import {
   float, vec2, vec3, vec4, uv, texture, normalView, positionViewDirection, diffuseColor, positionLocal, mix, smoothstep, clamp, fract, floor,
   abs, sin, max, min, dot, step, fwidth, attribute, select, luminance, normalize, length, cos, pow, Fn, positionView, positionGeometry,
   normalGeometry, faceDirection, normalMap as normalMapNode, uniformArray, int, exp, atan, sqrt, normalViewGeometry, specularColor, BRDF_GGX,
-  modelViewMatrix, tangentLocal,
+  modelViewMatrix, tangentLocal, normalWorld, positionWorld,
 } from 'three/tsl';
 
 class SkinLightingModel extends PhysicalLightingModel {
@@ -416,7 +416,9 @@ const THREAD = { denim: [[0.62, 0.44, 0.2], 2], canvas: [[0.42, 0.3, 0.18], 2], 
 //     lie across the backs of the knees
 //   details may also give normal: [x, y, z] (instead of side: on any surface) and kind 'eyelet' (an embroidered ring, a
 //     dark hole in it)
-export function clothMaterial({ map = null, normalMap = null, aoMap = null, looks = [{ look: 'canvas' }], garment = null, uvScale = 2, seams = null, wrinkles = null, body = null, wear = 0, dust = 0, knees = 0, details = null, inside = false, seamStyle = null, stain = null, ao = null } = {}) {
+//   shadowOffset (m): shadows looked up that far out along the surface's normal (thin, curved things such as a hat's
+//     brim otherwise shadow themselves in blotches where the light grazes them)
+export function clothMaterial({ map = null, normalMap = null, aoMap = null, looks = [{ look: 'canvas' }], garment = null, uvScale = 2, seams = null, wrinkles = null, body = null, wear = 0, dust = 0, knees = 0, details = null, inside = false, seamStyle = null, stain = null, ao = null, shadowOffset = 0 } = {}) {
   const m = new MeshPhysicalNodeMaterial();
   if (inside) m.side = DoubleSide;
   const uvn = uv();
@@ -478,8 +480,8 @@ export function clothMaterial({ map = null, normalMap = null, aoMap = null, look
       default: return float(0);
     }
   };
-  const roughOf = L => ({ flannel: 0.92, canvas: 0.88, denim: 0.9, leather: 0.52, felt: 0.95, twill: 0.86 }[L.look] ?? 0.85);
-  const sheenOf = L => ({ flannel: 0.6, felt: 0.5, canvas: 0.15, denim: L.procedural ? 0.06 : 0.2, twill: 0.2, leather: 0 }[L.look] ?? 0.1);
+  const roughOf = L => ({ flannel: 0.92, canvas: 0.88, denim: 0.9, leather: 0.52, felt: L.matted ? 0.97 : 0.95, twill: 0.86 }[L.look] ?? 0.85);
+  const sheenOf = L => ({ flannel: 0.6, felt: L.matted ? 0.15 : 0.5, canvas: 0.15, denim: L.procedural ? 0.06 : 0.2, twill: 0.2, leather: 0 }[L.look] ?? 0.1);
   // (each per-look quantity mixed by the vertex's garment)
   const perLook = fnOf => {
     let v = fnOf(looks[0]);
@@ -719,6 +721,7 @@ export function clothMaterial({ map = null, normalMap = null, aoMap = null, look
   if (inside) col = col.mul(select(faceDirection.lessThan(0), float(0.35), float(1)));
   m.colorNode = vec4(col, 1);
   m.roughnessNode = rough; m.metalnessNode = metal;
+  if (shadowOffset > 0) m.receivedShadowPositionNode = positionWorld.add(normalWorld.mul(shadowOffset));
   m.sheenNode = sh; m.sheenRoughnessNode = float(0.75); m.sheenColorNode = col.mul(1.3).min(vec3(1));
   const baseN = normalMap ? normalMapNode(texture(normalMap, uvn), vec2(1, -1)) : normalView;
   if (normalMap) { m.normalMap = normalMap; m.normalScale.set(1, -1); }

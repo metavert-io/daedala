@@ -376,36 +376,43 @@ export function pavedGround(o = {}) {
     const rippling = DS.ripples !== false, rq = q => sin(q.add(sin(q).mul(RP.skew))).mul(0.5).add(0.5);
     const phase = q => dot(q, U.wind).div(RP.wavelength).add(mx_noise_float(vec3(q.x.mul(RP.wander), 1.3, q.y.mul(RP.wander))).mul(RP.swing));
     // (the ripples' phase here and how fine they are on screen, in uniform control flow: fwidth needs it)
+    // (and the phase's gradient in the world from its screen derivatives and the point's: the phase changes over metres,
+    // so a pixel's difference is exact enough, and costs nothing more; the wind's where the two are parallel, at the horizon)
     const p0 = rippling ? phase(xz0).toVar() : null, H = rippling ? (DS.ripples === true || DS.ripples == null ? ripAmt : node(DS.ripples(S0))).mul(RIP).toVar() : null;
-    if (rippling) resolved = float(1).sub(smoothstep(0.22, 0.55, fwidth(p0))).toVar();
+    let gp = null;
+    if (rippling) {
+      const px = dFdx(p0), py = dFdy(p0), a = dFdx(xz0), b = dFdy(xz0), det = a.x.mul(b.y).sub(a.y.mul(b.x));
+      resolved = float(1).sub(smoothstep(0.22, 0.55, abs(px).add(abs(py)))).toVar();
+      gp = select(abs(det).greaterThan(1e-12), vec2(px.mul(b.y).sub(py.mul(a.y)), a.x.mul(py).sub(b.x.mul(px))).div(det), U.wind.div(RP.wavelength)).toVar();
+    }
     const Lw = normalize(mix(U.lightDir, U.lightPoint.sub(P), U.pointLight)), run = Lw.xz.div(max(Lw.y, SH.least));
-    const fieldAt = Mk ? (q => stonesAt(q).add(marksAt(q))) : stonesAt;
     // past the march, and only where it reaches (x, z: the ripples' slope; y: the shadow left)
     const far = Fn(() => {
       const out = vec3(0, 1, 0).toVar();
       If(reach.greaterThan(0.0005), () => {
         // the ripples: height RIP x amount x r(q), r(q) = sin(q + skew sin q) / 2 + 1/2 with q = 2 pi phase, so their
-        // slope is r'(q) 2 pi grad(phase), the phase's gradient by differences a centimetre apart (it changes over
-        // metres); faded in over `near`, out over the distant fade, and where a ripple is narrower than about two pixels
-        let gp = null, qr = null, dq = null;
+        // slope is r'(q) 2 pi grad(phase); faded in over `near`, out over the distant fade, and where a ripple is narrower
+        // than about two pixels
+        let qr = null, dq = null;
         if (rippling) {
-          gp = vec2(phase(xz0.add(vec2(0.01, 0))).sub(p0), phase(xz0.add(vec2(0, 0.01))).sub(p0)).div(0.01); qr = p0.mul(6.2832);
+          qr = p0.mul(6.2832);
           const dr = cos(qr.add(sin(qr).mul(RP.skew))).mul(cos(qr).mul(RP.skew).add(1)).mul(0.5 * 6.2832), sr = gp.mul(dr).mul(H).mul(resolved).mul(reach);
           out.x.assign(sr.x); out.z.assign(sr.y); dq = dot(gp, run).mul(6.2832);
         }
         // the shadows toward the key light, by the march's own test (the same rises, softness and strength) on the stones
-        // as this mip level has them and the ripples by their phase (straight over the few centimetres it looks)
+        // as this mip level has them and the ripples by their phase (straight over the few centimetres it looks); the
+        // marks' are left to the march (they lie close by)
         If(Lw.y.greaterThan(SH.above), () => {
-          const F0 = fieldAt(xz0), rel = SH.rises.map(rise => fieldAt(xz0.add(run.mul(rise))).sub(F0).sub(SH.bias ? rise + SH.bias : rise));
+          const F0 = stonesAt(xz0), rel = SH.rises.map(rise => stonesAt(xz0.add(run.mul(rise))).sub(F0).sub(SH.bias ? rise + SH.bias : rise));
           const occAt = q => {
             const r0 = q ? rq(q) : null; let occ = float(0);
             SH.rises.forEach((rise, i) => { occ = max(occ, (q ? rel[i].add(H.mul(rq(q.add(dq.mul(rise))).sub(r0))) : rel[i]).div(rise * SH.soft[0] + SH.soft[1])); });
             return occ.clamp(0, 1);
           };
           const occ = (rippling ? occAt(qr) : occAt(null)).toVar();
-          // (where the ripples are too fine to draw, the mean over a ripple, at phases fixed in it: the mean does not then
-          // follow the ripples it stands for)
-          if (rippling) If(resolved.lessThan(0.999), () => { const M = 6; let mean = float(0); for (let j = 0; j < M; j++) mean = mean.add(occAt(float(6.2832 * j / M))); occ.assign(mix(mean.div(M), occ, resolved)); });
+          // (where the ripples are too fine to draw, the mean over a ripple, at 8 phases fixed in it: the mean does not then
+          // follow the ripples it stands for; a low light shades only a narrow band of a ripple's phases, which fewer miss)
+          if (rippling) If(resolved.lessThan(0.999), () => { const M = 8; let mean = float(0); for (let j = 0; j < M; j++) mean = mean.add(occAt(float(6.2832 * j / M))); occ.assign(mix(mean.div(M), occ, resolved)); });
           out.y.assign(float(1).sub(occ.mul(SH.strength).mul(reach)));
         });
       });

@@ -7,27 +7,71 @@
 //   matrix(k, t, out16) (column-major, for an InstancedMesh's setMatrixAt), pointsAt(name, t, out) (a point set at t:
 //     Float32Array of n x 3, blended), moving(k, t) (whether the part moves at t)
 // The binary is gzipped; a server that unpacks it on the way (Content-Encoding) is fine too.
-import { TRACKS_FORMAT, checkTracks, decodeRigid, decodePointFrames } from './format.js';
+import { TRACKS_FORMAT, TRACKS_LIMITS, checkTracks, decodeRigid, decodePointFrames } from './format.js';
 export * from './format.js';
 
-async function gunzipAll(buf) {
-  const b = new Uint8Array(buf);
-  if (!(b[0] === 0x1f && b[1] === 0x8b)) return b;
-  if (typeof DecompressionStream !== 'undefined') return new Uint8Array(await new Response(new Blob([b]).stream().pipeThrough(new DecompressionStream('gzip'))).arrayBuffer());
+// A file as stored, unpacked (when it is gzipped) to at most max bytes: a small gzip file can unpack to gigabytes, so the
+// stream is read a piece at a time and given up as soon as it passes max.
+export async function gunzipBounded(buf, max) {
+  const b = new Uint8Array(buf), tooBig = () => new Error(`tracks: the binary unpacks to more than the ${max} bytes its manifest says`);
+  if (!(b[0] === 0x1f && b[1] === 0x8b)) { if (b.byteLength > max) throw tooBig(); return b; }
+  if (typeof DecompressionStream !== 'undefined') {
+    const reader = new Blob([b]).stream().pipeThrough(new DecompressionStream('gzip')).getReader(), parts = [];
+    let n = 0;
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      n += value.byteLength;
+      if (n > max) { await reader.cancel().catch(() => {}); throw tooBig(); }
+      parts.push(value);
+    }
+    const out = new Uint8Array(n);
+    let o = 0;
+    for (const p of parts) { out.set(p, o); o += p.byteLength; }
+    return out;
+  }
   const { gunzipSync } = await import('node:zlib');
-  return new Uint8Array(gunzipSync(b));
+  try { return new Uint8Array(gunzipSync(b, { maxOutputLength: Math.max(1, max) })); } catch (e) { if (e?.code === 'ERR_BUFFER_TOO_LARGE' || e instanceof RangeError) throw tooBig(); throw e; }
+}
+
+// A response's body, given up as soon as it passes max bytes (a server may send anything).
+async function readCapped(r, max, file) {
+  const tooBig = () => new Error(`tracks: ${file} is more than ${max} bytes`);
+  const len = Number(r.headers?.get?.('content-length'));
+  if (Number.isFinite(len) && len > max) { await r.body?.cancel?.().catch(() => {}); throw tooBig(); }
+  if (!r.body?.getReader) { const a = await r.arrayBuffer(); if (a.byteLength > max) throw tooBig(); return a; }
+  const reader = r.body.getReader(), parts = [];
+  let n = 0;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    n += value.byteLength;
+    if (n > max) { await reader.cancel().catch(() => {}); throw tooBig(); }
+    parts.push(value);
+  }
+  const out = new Uint8Array(n);
+  let o = 0;
+  for (const p of parts) { out.set(p, o); o += p.byteLength; }
+  return out.buffer;
 }
 
 export async function loadTracks(src) {
-  const load = typeof src === 'string' ? async file => { const r = await fetch(`${src.replace(/\/$/, '')}/${file}`); if (!r.ok) throw new Error(`tracks: ${file}: ${r.status}`); return r.arrayBuffer(); } : src.load;
-  const M = JSON.parse(new TextDecoder().decode(new Uint8Array(await load('tracks.json'))));
+  const load = typeof src === 'string'
+    ? async (file, max) => { const r = await fetch(`${src.replace(/\/$/, '')}/${file}`); if (!r.ok) throw new Error(`tracks: ${file}: ${r.status}`); return readCapped(r, max, file); }
+    : src.load;
+  const json = new Uint8Array(await load('tracks.json', TRACKS_LIMITS.json));
+  if (json.byteLength > TRACKS_LIMITS.json) throw new Error(`tracks: tracks.json is more than ${TRACKS_LIMITS.json} bytes`);
+  const M = JSON.parse(new TextDecoder().decode(json));
   if (M?.format !== TRACKS_FORMAT) throw new Error(`not Daedala tracks (format ${JSON.stringify(M?.format)})`);
-  const bin = await gunzipAll(await load(M.file ?? 'tracks.bin'));
-  checkTracks(M, bin.byteLength);
+  // (the manifest checked before its binary is asked for: its name, and how many bytes it may unpack to)
+  const need = checkTracks(M);
+  const stored = await load(M.file ?? 'tracks.bin', need + (1 << 16));
+  const bin = await gunzipBounded(stored, need);
   return tracksFrom(M, bin);
 }
 
 export function tracksFrom(M, bin) {
+  checkTracks(M, bin?.byteLength ?? 0);
   const rigid = M.parts.map(p => decodeRigid(bin.subarray(p.offset, p.offset + p.count * 20), p.count));
   const pts = (M.points ?? []).map(p => decodePointFrames(bin.subarray(p.offset, p.offset + p.count * p.n * 6), p.n, p.count, p.box));
   const idx = new Map(M.parts.map((p, k) => [p.name, k])), pidx = new Map((M.points ?? []).map((p, k) => [p.name, k]));

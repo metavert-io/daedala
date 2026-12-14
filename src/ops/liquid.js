@@ -241,15 +241,15 @@ const liquid = {
       };
       if (s.whitewater) { const { createWhitewater } = await import('../solvers/liquid-whitewater.js'); white = createWhitewater(gpu.renderer, sim, s.whitewaterOptions); }
       if (s.cache.dir) {
-        const { createCacheWriter } = await import('../cache/writer.js'), { dirname, resolve, isAbsolute, join } = await import('node:path');
-        const dir = isAbsolute(s.cache.dir) ? s.cache.dir : resolve(ctx.graph?.file ? dirname(ctx.graph.file) : process.cwd(), s.cache.dir), cfps = s.cache.fps ?? s.fps;
+        const { createCacheWriter } = await import('../cache/writer.js'), { join } = await import('node:path'), { opOutDir } = await import('../project/outdir.js');
+        const { root, dir } = opOutDir(ctx, s.cache.dir, 'The liquid\'s cache folder'), cfps = s.cache.fps ?? s.fps;
         if (s.fps % cfps) ctx.fail('setting_range', `cache.fps (${cfps}) must divide fps (${s.fps}).`);
         // (at sea, the manifest keeps the sea's clock at the cache's start and its level, and the sea itself, so a page plays the
         // run with its own sea drawn in step round it)
         // (and the liquid's cell size, the size a page draws its particles at)
         const meta = seaM ? { dx, sea: { time0: seaM.t0, level: seaCp.U.level.value, sides: seaSides, ...(s.sea.waves ? { waves: s.sea.waves } : { ocean: s.sea.ocean, ...(s.sea.depth ? { depth: s.sea.depth, anchor: s.sea.anchor ?? [(s.min[0] + s.max[0]) / 2, (s.min[2] + s.max[2]) / 2] } : {}) }) } } : null;
-        caching = { dir, every: s.fps / cfps, liquid: createCacheWriter(dir, { kind: 'points', fps: cfps, box: [s.min, s.max], meta: meta ?? { dx } }) };
-        if (s.cache.whitewater && white) caching.white = createCacheWriter(join(dir, 'whitewater'), { kind: 'points', fps: cfps, box: [s.min.map(v => v - 1), s.max.map(v => v + 3)], attributes: [{ name: 'kind', min: 0, max: 2 }, { name: 'age', min: 0, max: 10 }, { name: 'life', min: 0, max: 10 }], ...(meta ? { meta } : {}) });
+        caching = { dir, every: s.fps / cfps, liquid: createCacheWriter(dir, { root, kind: 'points', fps: cfps, box: [s.min, s.max], meta: meta ?? { dx } }) };
+        if (s.cache.whitewater && white) caching.white = createCacheWriter(join(dir, 'whitewater'), { root, kind: 'points', fps: cfps, box: [s.min.map(v => v - 1), s.max.map(v => v + 3)], attributes: [{ name: 'kind', min: 0, max: 2 }, { name: 'age', min: 0, max: 10 }, { name: 'life', min: 0, max: 10 }], ...(meta ? { meta } : {}) });
       }
       const writeCache = async t => {
         const { pos, vel } = await sim.readback(), P = [], v = [];

@@ -40,6 +40,21 @@ may change the stable interface described in the README, and a patch version (0.
   the moments asked for, and a closing reveal; `at(r)` gives the camera and the run's time at any playback time, purely, so
   a page can scrub and replay. `frameShot` frames a set of points; `createTimeline` is the clock on its own.
 
+### Security
+
+- `machine`'s `out`, the liquid op's `cache.dir` and the cache op's `dir` are confined: inside the scene's project (links
+  followed) and, through MCP, inside the server's root. A liquid's or sand's name must be one plain name (it names its
+  cache folder). `createCacheWriter` needs a `root` to stay in and removes only a cache's own files from its folder (never
+  the folder, never recursively); caches, tracks and machine.json are written by an exclusive temporary file and a rename,
+  never through a link, a pipe or a device. `writeTracks` takes a `root` (default: its folder); `loadTracksIn` reads tracks
+  in Node through the safe file layer.
+- Tracks from elsewhere: `tracks.json` is checked before its binary is asked for (its `file` must be one plain name), the
+  binary is unpacked to no more than the manifest needs (a gzip bomb is refused as it unpacks), tracks.json is capped, and
+  `checkTracks` (now also run by `tracksFrom`) checks every entry's frames and box and caps what all entries decode to
+  together and how many point sets there are.
+- `createTimeline` and `createDirector` refuse a non-finite duration or step and sample within `TIMELINE_LIMITS` (a very
+  long run is sampled more coarsely); segments and stages are capped.
+
 ## [0.1.1] - 2026-12-13
 
 ### Added

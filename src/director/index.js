@@ -61,10 +61,18 @@ export function frameShot({ points, fov = 40, aspect = 16 / 9, margin = 1.15, di
   return { eye: sub(centre, mul(dir, distance)), look: centre, centre, radius, distance };
 }
 
+// What a timeline may cost, whatever it is given (a page may build one from a machine.json from elsewhere): at most
+// TIMELINE_LIMITS.samples samples, and samples x segments at most TIMELINE_LIMITS.work (a long run, or one with many slow
+// segments, is sampled more coarsely), and at most TIMELINE_LIMITS.segments segments.
+export const TIMELINE_LIMITS = { samples: 1 << 20, segments: 4096, work: 1 << 24 };
+
 /** The playback clock: sim time against real time, slowed over segments, eased in and out. */
 export function createTimeline({ duration, segments = [], ease = 0.4, intro = 0, step = 1 / 480 }) {
-  if (!(duration > 0)) throw new Error('createTimeline: duration must be > 0');
-  const segs = segments.filter(g => g.speed > 0 && g.speed < 1 && g.t1 >= g.t0).map(g => ({ ...g, speed: Math.max(g.speed, 0.02), e: Math.max(ease * (1 + g.speed) / 2, step * 4) }));
+  if (!Number.isFinite(duration) || !(duration > 0)) throw new Error('createTimeline: duration must be a finite number > 0');
+  if (!Number.isFinite(step) || !(step > 0)) throw new Error('createTimeline: step must be a finite number > 0');
+  if (!Number.isFinite(intro) || intro < 0 || !Number.isFinite(ease) || ease < 0) throw new Error('createTimeline: intro and ease must be finite numbers >= 0');
+  if (!Array.isArray(segments) || segments.length > TIMELINE_LIMITS.segments) throw new Error(`createTimeline: segments must be a list of at most ${TIMELINE_LIMITS.segments}`);
+  const segs = segments.filter(g => g && Number.isFinite(g.t0) && Number.isFinite(g.t1) && g.speed > 0 && g.speed < 1 && g.t1 >= g.t0).map(g => ({ ...g, speed: Math.max(g.speed, 0.02), e: Math.max(ease * (1 + g.speed) / 2, step * 4) }));
   const speedOfSim = s => {
     let v = 1;
     for (const g of segs) {
@@ -73,7 +81,7 @@ export function createTimeline({ duration, segments = [], ease = 0.4, intro = 0,
     }
     return v;
   };
-  const n = Math.max(2, Math.ceil(duration / step) + 1), h = duration / (n - 1), S = new Float64Array(n), Rt = new Float64Array(n);
+  const n = Math.max(2, Math.min(Math.ceil(duration / step) + 1, TIMELINE_LIMITS.samples, Math.floor(TIMELINE_LIMITS.work / Math.max(1, segs.length)))), h = duration / (n - 1), S = new Float64Array(n), Rt = new Float64Array(n);
   Rt[0] = intro;
   for (let i = 1; i < n; i++) {
     S[i] = i * h;
@@ -105,6 +113,7 @@ export function createTimeline({ duration, segments = [], ease = 0.4, intro = 0,
 }
 
 export function createDirector({ stages = [], duration, poseOf = null, overview = {}, options = {} }) {
+  if (!Array.isArray(stages) || stages.length > TIMELINE_LIMITS.segments) throw new Error(`createDirector: stages must be a list of at most ${TIMELINE_LIMITS.segments}`);
   const O = { fov: 40, aspect: 16 / 9, distance: 0.5, azimuth: 20, elevation: 20, lead: 0.6, hold: 1.5, ease: 0.7, speedEase: 0.4, minShot: 1.2, smooth: 0.25, intro: 0, reveal: 6, frame: 1 / 60, cut: true, step: 1 / 480, ...options };
   // the stages that fired, in the order they fired
   const live = stages.filter(s => s && Number.isFinite(s.t) && s.t >= 0).map((s, i) => ({ ...s, shot: s.shot ?? {}, order: i })).sort((a, b) => a.t - b.t || a.order - b.order);
@@ -185,7 +194,7 @@ export function createDirector({ stages = [], duration, poseOf = null, overview 
       const from = k > 0 ? camAt(k - 1, sh.start) : { eye: ovEye, look: ovLook, fov: ovFov }, v = smooth((r - sh.start) / Math.max(O.reveal, 1e-6));
       const a = sub(from.eye, C), b = sub(ovEye, C), ra = len(a), rb = len(b);
       const az = (x) => Math.atan2(x[0], x[2]), el = (x, l) => Math.asin(Math.max(-1, Math.min(1, x[1] / (l || 1))));
-      let da = az(b) - az(a); while (da > Math.PI) da -= 2 * Math.PI; while (da < -Math.PI) da += 2 * Math.PI;
+      let da = az(b) - az(a); da = Number.isFinite(da) ? da - 2 * Math.PI * Math.round(da / (2 * Math.PI)) : 0;
       const A = az(a) + da * v, E = lerp(el(a, ra), el(b, rb), v), Rr = lerp(ra, rb, v);
       const eye = v >= 1 ? ovEye : add(C, [Math.sin(A) * Math.cos(E) * Rr, Math.sin(E) * Rr, Math.cos(A) * Math.cos(E) * Rr]);
       return { eye, look: v >= 1 ? ovLook : lerp3(from.look, ovLook, v), fov: lerp(from.fov, ovFov, v) };

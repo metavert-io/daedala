@@ -4,14 +4,16 @@
 // regions likewise (the material point method with moving colliders: GPU). Records where every part was at every frame
 // (daedala/tracks), every hit, rule, fuse and stage, the cloth's and the ropes' points, and the liquid's and sand's
 // particles (daedala/cache), so a page can play the run back and scrub it; and reports every stage, in order, for checks.
-import { dirname, resolve, isAbsolute, join } from 'node:path';
-import { mkdirSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { mkdirSync } from 'node:fs';
 import { getRapier } from '../host/physics.js';
 import { triangulate } from '../geo/geometry.js';
 import { createMachine, qrot, qmul, qinv, vsub, vadd, vcross, vlen, vnorm, vscale, vdot, qnorm, qeuler } from '../solvers/machine.js';
 import { createCloth } from '../solvers/cloth.js';
 import { writeTracks } from '../tracks/writer.js';
-import { createCacheWriter } from '../cache/writer.js';
+import { createCacheWriter, writeFileExclusive } from '../cache/writer.js';
+import { opOutDir, isSafeSegment } from '../project/outdir.js';
+import { confine } from '../project/confine.js';
 import { Geometry } from '../geo/geometry.js';
 import { fail } from '../errors.js';
 
@@ -60,6 +62,13 @@ const machineOp = {
   ],
   async cook(ctx, [piecesGeo, scenery], s) {
     if (s.rate % s.fps) ctx.fail('setting_range', `fps (${s.fps}) must divide rate (${s.rate}).`);
+    // a liquid's or sand's name names its cache folder: one plain name, and no two the same
+    const regionNames = new Set();
+    for (const [kind, list] of [['liquids', s.liquids], ['sands', s.sands]]) for (const r of list) {
+      if (!isSafeSegment(r?.name)) ctx.fail('setting_type', `${kind}: the name ${JSON.stringify(r?.name)} must be one plain name (letters, digits, '.', '_' or '-'; not '.' or '..'): it names the region's cache folder.`);
+      if (regionNames.has(r.name)) ctx.fail('setting_range', `${kind}: two regions are named ${JSON.stringify(r.name)}.`);
+      regionNames.add(r.name);
+    }
     const R = await getRapier();
     // bodies whose shapes come from an input's pieces (fracture's prim attribute 'piece'): a hull a piece, in the body's frame
     const bodies = s.bodies.map(b => {
@@ -85,7 +94,8 @@ const machineOp = {
     let M;
     try { M = createMachine(R, spec, { rate: s.rate }); } catch (e) { if (e.code === 'bad_machine') ctx.fail('bad_machine', e.message, { hint: e.hint ?? 'See `daedala describe machine` and `daedala catalog solvers/machine`.' }); throw e; }
     const fps = s.fps, every = s.rate / fps, frames = Math.round(s.seconds * fps) + 1, dtf = 1 / fps;
-    const out = s.out ? (isAbsolute(s.out) ? s.out : resolve(ctx.graph?.file ? dirname(ctx.graph.file) : process.cwd(), s.out)) : null;
+    // (the output folder inside the scene's project, links followed, and through MCP inside the server's root)
+    const { root: outRoot, dir: out } = s.out ? opOutDir(ctx, s.out, 'The machine output folder') : { root: null, dir: null };
 
     // ---------------------------------------------------------------- cloth: made, pinned to bodies, stepped each frame
     const cloths = s.cloths.map(c => {
@@ -220,7 +230,7 @@ const machineOp = {
         r.substeps = Math.ceil(2.5 * Math.sqrt(900 + 4 * 500 / 3) / dx / fps);
       }
       if (out && r.cache !== false) {
-        r.writer = createCacheWriter(join(out, r.type, r.name), { kind: 'points', fps: r.cache?.fps ?? fps, box: [r.min, r.max], velocity: true, meta: { start: +M.time.toFixed(5), dx, type: r.type } });
+        r.writer = createCacheWriter(confine(outRoot, join(out, r.type, r.name), { what: `The ${r.type} region's cache folder` }), { root: outRoot, kind: 'points', fps: r.cache?.fps ?? fps, box: [r.min, r.max], velocity: true, meta: { start: +M.time.toFixed(5), dx, type: r.type } });
         r.cacheEvery = Math.max(1, Math.round(fps / (r.cache?.fps ?? fps)));
       }
       r.frame = 0;
@@ -315,11 +325,11 @@ const machineOp = {
     report.ms = ms;
     if (out) {
       mkdirSync(out, { recursive: true });
-      const tm = writeTracks(join(out, 'tracks'), {
+      const tm = writeTracks(confine(outRoot, join(out, 'tracks'), { what: 'The tracks folder' }), {
         fps, frames,
         parts: parts.map((p, k) => ({ name: p.name, body: p.body, piece: p.piece, data: tracks[k] })),
         points: [...cloths.map(c => ({ name: `cloth:${c.name}`, n: c.n, data: c.frames, cells: [c.nx, c.ny], tris: c.tris })), ...ropePts.map(rp => ({ name: `rope:${rp.r.name}`, n: rp.n, data: rp.data }))],
-      });
+      }, { root: outRoot });
       const doc = {
         format: 'daedala-machine', version: 1, fps, frames, seconds: (frames - 1) / fps, rate: s.rate,
         bodies: M.bodies.map(e => ({ name: e.name, kind: e.spec.kind ?? 'dynamic', material: e.mat, at: e.p0, quat: e.q0, mass: e.rb.mass(), ...(e.spec.look ? { look: e.spec.look } : {}), shapes: e.spec.shapes.map(sh => { const { hull, mesh, ...rest } = sh; return hull ? { ...rest, hull: Array.from(hull, v => +v.toFixed(5)) } : mesh ? { ...rest, mesh: true } : rest; }) })),
@@ -330,7 +340,8 @@ const machineOp = {
         cloths: cloths.map(c => ({ name: c.name, cells: [c.nx, c.ny], points: `cloth:${c.name}` })),
         fuses: report.fuses, hits: M.hits, events: M.events, report,
       };
-      writeFileSync(join(out, 'machine.json'), JSON.stringify(doc));
+      // (out is the real folder; whatever stands at machine.json, a link included, is replaced by the rename, not followed)
+      writeFileExclusive(join(out, 'machine.json'), JSON.stringify(doc));
       ctx.output?.(join(out, 'machine.json')); ctx.output?.(join(out, 'tracks', 'tracks.json'));
       report.out = { dir: out, tracks: tm.stored, parts: tm.parts.length };
     }

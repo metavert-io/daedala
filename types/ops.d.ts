@@ -203,7 +203,7 @@ export interface CablesSettings {
 
 /** Settings of the `cache` op (export): Write the input as a streamed cache for pages (a folder: cache.json and gzipped chunks of frames, positions quantized to the box): its frames if it has them (rigid's bakeFps), else its points as one frame, or a volume field's layer. Pages play it with daedala/cache's createCachePlayer. Passes the input through. */
 export interface CacheSettings {
-  /** The folder to write (relative to the scene file); it is replaced. Required. */
+  /** The folder to write (relative to the scene file, inside its project); a cache written there before is replaced (its own files only). Required. */
   dir: string;
   /** A volume field to write instead of the points (its first layer, or `layer`). Default: "". */
   field?: string;

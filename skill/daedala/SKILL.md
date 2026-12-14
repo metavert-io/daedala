@@ -95,7 +95,9 @@ with `daedala guide 5`). This skill is the short version; where they differ, the
 - **Playing a baked run back:** `daedala/tracks`' `loadTracks(url)` (or `{ load(file) }`) reads where every part of a run was
   at every frame: `pose(part, t)` (positions blended, rotations slerped), `apply(part, t, object3d)`, `matrix(part, t)` for an
   InstancedMesh, `pointsAt(name, t)` for cloth and ropes, `moving(part, t)`; scrub forwards or back. A part that stands still
-  keeps one frame. `daedala/tracks/writer`'s `writeTracks(dir, { fps, frames, parts, points })` writes them in Node.
+  keeps one frame. `daedala/tracks/writer`'s `writeTracks(dir, { fps, frames, parts, points }, { root })` writes them in Node
+  (inside `root`, default the folder itself; never through a link) and `loadTracksIn(dir)` reads them back there. A
+  machine's `out` and a region's cache stay inside the scene's project; a liquid's or sand's `name` is one plain name.
 - **Sand that pushes on what holds it:** `daedala/solvers/mpm-bodies`' `createMpmColliders({ maxBodies, particleMass, floor })`
   gives the material point method rounded boxes that sand, snow or mud cannot enter (Coulomb friction on their faces) and that
   take the push of what they stop: pass `boundary: col.boundary, ghostWalls: true` to `createMPM`, then each frame

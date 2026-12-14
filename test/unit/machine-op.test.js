@@ -13,6 +13,8 @@ import { tempDir, rejectsWith } from './helpers.js';
 const g0 = 9.81;
 const run = async settings => (await cook(graph('t', g => g.machine('run', [], settings)), { cacheDir: tempDir() })).values.get('run');
 const near = (a, b, rel, what) => assert.ok(Math.abs(a - b) <= rel * Math.abs(b), `${what}: ${a} vs ${b}`);
+// a graph with no scene file writes inside the working folder (its project): these tests run in a folder of their own
+async function inDir(dir, fn) { const prev = process.cwd(); process.chdir(dir); try { return await fn(); } finally { process.chdir(prev); } }
 const loadDir = dir => loadTracks({ load: async f => { const b = readFileSync(join(dir, f)); return b.buffer.slice(b.byteOffset, b.byteOffset + b.byteLength); } });
 
 // a ball let go above the long arm of a lever on a bench: it lands, the lever tips
@@ -42,7 +44,7 @@ test('a small machine in a graph: stages in order, their times, measures, a poin
 
 test('written out: tracks and machine.json that load back', async () => {
   const dir = tempDir();
-  const out = await run(lever({ out: join(dir, 'run'), fps: 60 }));
+  const out = await inDir(dir, () => run(lever({ out: 'run', fps: 60 })));
   for (const f of ['tracks/tracks.json', 'tracks/tracks.bin', 'machine.json']) assert.ok(existsSync(join(dir, 'run', f)), f);
   assert.equal(out.detail.machine.out.dir, join(dir, 'run'));
   const doc = JSON.parse(readFileSync(join(dir, 'run', 'machine.json'), 'utf8'));
@@ -81,8 +83,8 @@ test('cloth pinned to a body hangs its weight on it; pleated cloth hangs gathere
     ropes: [{ name: 'r', ends: [{ body: 'rod', at: [0, 0.505, 0] }, { world: [0, 0.8, 0] }] }],
     measures: [{ name: 'pull', kind: 'tension', of: 'r' }],
     cloths: [{ name: 'sheet', size: [0.4, 0.3], cells: [16, 12], at: [-0.2, 0.495, 0], pins: [{ edge: 'top', body: 'rod' }], damping: 1, ...(pleats ? { pleats: { depth: 0.01, width: 0.1 } } : {}) }],
-    out: join(dir, pleats ? 'pleated' : 'flat') });
-  const flat = (await hung(false)).detail.machine, pleated = (await hung(true)).detail.machine;
+    out: pleats ? 'pleated' : 'flat' });
+  const flat = (await inDir(dir, () => hung(false))).detail.machine, pleated = (await inDir(dir, () => hung(true))).detail.machine;
   // the rope holds the rod and the sheet hanging from it: 0.1 kg, and 0.4 x 0.3 m of 0.15 kg/m^2
   near(flat.measures.pull.final, (0.1 + 0.4 * 0.3 * 0.15) * g0, 0.01, 'rope tension');
   assert.equal(flat.cloths.sheet.points, 17 * 13); assert.ok(flat.cloths.sheet.stretch < 0.02);

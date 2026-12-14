@@ -68,7 +68,7 @@ test('writeTracks + loadTracks: still parts keep one frame, poses before, betwee
   assert.equal(M.parts[0].first, 10); assert.equal(M.parts[0].count, 11); assert.equal(M.parts[0].look, 'oak');
   assert.equal(M.parts[1].count, 1, 'a part that never moves keeps one frame');
   assert.deepEqual(M.meta, { start: 1.5 });
-  assert.equal(checkTracks(M), true);
+  assert.equal(checkTracks(M), M.bytes, 'checkTracks gives the bytes the binary must hold');
 
   const files = { 'tracks.json': readFileSync(join(dir, 'tracks.json')), 'tracks.bin': readFileSync(join(dir, 'tracks.bin')) };
   assert.equal(files['tracks.bin'][0], 0x1f, 'the binary is gzipped');
@@ -98,7 +98,7 @@ test('writeTracks + loadTracks: still parts keep one frame, poses before, betwee
 
 test('checkTracks refuses a manifest a player cannot read safely', () => {
   const ok = { format: 'daedala-tracks', version: 1, fps: 30, frames: 10, parts: [{ name: 'a', first: 0, count: 10, offset: 0 }], points: [{ name: 'p', n: 2, first: 0, count: 10, offset: 200, box: [[0, 0, 0], [1, 1, 1]] }] };
-  assert.equal(checkTracks(ok, 200 + 10 * 2 * 6), true);
+  assert.equal(checkTracks(ok, 200 + 10 * 2 * 6), 200 + 10 * 2 * 6);
   const bad = [
     [{ ...ok, format: 'other' }, /format/],
     [{ ...ok, frames: -1 }, /frames or fps/],

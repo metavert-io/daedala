@@ -750,6 +750,17 @@ Use these instead of guessing what happened:
   rows and hedges over the pixel; `noise4` (one texture sample, four noises, mip-filtered with distance) instead of ALU
   noise for colour variation. Many materials in one shader: put them in array textures (`layer`), WebGPU allows 16
   textures and 16 samplers and 8 storage buffers a stage.
+- **Ground close up, with real relief:** `daedala/nodes/ground`'s `pavedGround` over a mesh in world space: make the stone
+  tile (`daedala/ground/stones`' `stoneTile`, about a second at 1024: in a worker) and the marks map
+  (`daedala/ground/marks`: `createMarks`, then `walk` each path the people take, `crouch`/`kneel`/`paw`/`dent`/`drag`/
+  `fire`...; depth by `weight` through Bekker's sinkage, or a `depth`) off the main thread, then give `pavedGround` your
+  `density` (`stoneDensity`: a base, noises at several scales, masks that thin it: sand, paths, ash), `sand` colour and
+  `finish`. It costs about 1 to 1.5 ms at a close view (`uniforms.enabled` 0 turns it off); drive `uniforms.lightDir` (or
+  `lightPoint` and `pointLight` 1 for a fire at night) each frame. A random mark turned by the map's own draws keeps the map
+  the same every run. `daedala/ground/relief`'s `microRelief` (or the `microrelief` op) gives the ground its swells, coppice
+  mounds, hollows and rills, flat on the sites where things stand, and `reliefMaps` the sand, rill, crust and trample maps
+  the density and colour read; `daedala/nodes/litter`'s `scatterLitter` puts pebbles, twigs and chips near the camera as
+  meshes (they cast shadows a texture cannot). Drawn settings in these are [least, spread] (least + spread x a draw).
 - **Rivers and lakes:** `daedala/nodes/water`: `flowNormal` carries a `rippleTexture` downstream (two-phase flow map,
   contrast kept through the cycle; a layer's `stretch` gives a river's streaks; fade fine layers with distance by giving a
   node weight), `sceneViewZ` gives the path through the water for `createMedium({ type: 'river' })`'s `beam`/`body`, and

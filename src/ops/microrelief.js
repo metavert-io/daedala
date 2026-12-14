@@ -1,0 +1,84 @@
+// microrelief: the centimetre-to-decimetre relief of ground people use, added to a height field (src/ground/relief.js):
+// swells, coppice mounds trailing downwind, hollows, rills, and flat sites where things were set down.
+import { microRelief, reliefMaps, RELIEF_LIMITS } from '../ground/relief.js';
+import { overLimit } from '../geo/limits.js';
+import { fail } from '../errors.js';
+import { pickField } from './code.js';
+
+const checkSites = (v, key, op, node) => v.map((S, i) => {
+  if (!S || typeof S !== 'object' || !Array.isArray(S.at) || S.at.length !== 2 || !S.at.every(Number.isFinite) || !(Number.isFinite(S.r) && S.r >= 0)) fail('setting_value', `${op.name} setting '${key}'[${i}] must be { id, at: [x, z], r } with a radius of 0 or more.`, { node, op: op.name });
+  return { id: String(S.id ?? i), at: [S.at[0], S.at[1]], r: S.r };
+});
+
+const microrelief = {
+  name: 'microrelief', version: 1, category: 'fields',
+  summary: "The small relief of ground people use, added to a height field: swells growing out from a centre, coppice mounds (sand caught round shrubs, lobed, their tails trailing downwind), shallow hollows and meandering rills, each placed by a seeded draw clear of the routes and the sites; on the sites (a fire ring, a tent's pad, a seat) the ground stays exactly as it was, the relief fading in beyond them. Writes the layers a material needs to dress it: windblown sand, a rill's floor, a hollow's crust, how trampled the ground is, how settled.",
+  inputs: { min: 1, max: 1, doc: 'A height field: its height layer is the settled ground (kept exactly on the sites).' },
+  settings: {
+    field: { type: 'string', default: '', doc: 'Which field (default: the only one).' },
+    layer: { type: 'string', default: 'height', doc: 'The layer the relief is added to.' },
+    seed: { type: 'int', default: 1, min: 0, max: 0xffffffff, doc: 'Where the mounds, hollows and rills fall.' },
+    centre: { type: 'vec2', default: [0, 0], min: -RELIEF_LIMITS.extent, max: RELIEF_LIMITS.extent, doc: 'The middle of the place (x, z): swells are calmest there and features are placed on rings round it.' },
+    sites: { type: 'array', default: [], doc: "Flat places: [{ id, at: [x, z], r }] (m). The ground is left as it is within r and the relief fades in over siteFade beyond.", check: checkSites },
+    routes: { type: 'array', default: [], doc: 'Paths kept clear of mounds, hollows and rills: [[[x, z], [x, z]], ...].' },
+    downwind: { type: 'vec2', default: [0, 1], min: -1, max: 1, doc: 'The way the prevailing wind blows (a unit direction in x, z): mounds trail that way.' },
+    fall: { type: 'vec2', default: [0, 0], min: -1, max: 1, doc: 'The way the ground falls, which the rills run down (a direction in x, z); [0, 0]: straight away from the centre.' },
+    clear: { type: 'number', default: 5.5, min: 0, max: RELIEF_LIMITS.extent, doc: 'No features within this distance of the centre (m).' },
+    bounds: { type: 'vec2', default: [5, 25], min: 0, max: RELIEF_LIMITS.extent, doc: 'Features are drawn only between these distances from the centre (m).' },
+    siteFade: { type: 'number', default: 0.7, min: 1e-4, max: RELIEF_LIMITS.extent, doc: 'How far beyond a site the relief takes to come in (m).' },
+    swells: { type: 'object', default: {}, doc: 'Swells: { heights: [three heights, m, large to small], scale (1: features about 9, 3.4 and 1 m across), calm (their share at the centre), grow: [[from, to, amount]...] (more of them with distance) }.' },
+    mounds: { type: 'object', default: {}, doc: "Coppice mounds: { count, tries, ring: { inner, width, bias }, size: [least, spread, power], radius: [at size 0, per size], height: [at size 0, per size], tail: [least, spread], gap, bare: [every, from] }. Drawn values are [least, spread] (least + spread x a draw 0..1)." },
+    hollows: { type: 'object', default: {}, doc: 'Hollows: { count, tries, ring, rx, rz, depth (drawn [least, spread], m), gap, moundGap }.' },
+    rills: { type: 'object', default: {}, doc: 'Rills: { count, tries, ring, length, width, depth, meander, wave, phase (drawn), margin, moundGap, gap, reach }.' },
+    maps: { type: 'bool', default: true, doc: 'Write the layers sand, rill, crust, trample and settled (0..1) for a material.' },
+  },
+  reads: ['field: the layer the relief is added to'],
+  writes: ['field layers: <layer> (+ the relief; unchanged on the sites), and with maps: sand (windblown sand on and downwind of the mounds), rill (a rill\'s washed floor), crust (a hollow\'s crust), trample (round the sites and along the routes), settled (1 on a site, 0 a fade beyond)', 'detail.microrelief: mounds, hollows, rills (their shapes, as data), counts, siteChange (the largest change on a site: 0), added ([least, most] added, m), tails (how far a mound\'s sand lies downwind of its shrub, in its radii, on average)'],
+  example: "g.microrelief('camp', ground, { seed: 3, sites: [{ id: 'fire', at: [0, 0], r: 1.2 }, { id: 'tent', at: [-6, -3], r: 2.2 }], routes: [[[0, 0], [-6, -3]]], downwind: [0.34, 0.94] })",
+  pitfalls: [
+    'The field needs cells a few centimetres across for the rills (10 to 30 cm wide) and the mounds\' lumps to show; at a metre a cell only the swells and the mounds remain.',
+    'Features are placed on rings round the centre (mounds 6 to 23 m out by default): give a ring that fits your field, or they fall off it.',
+    'On a site the layer is left exactly as it was: set things down there at the field\'s own height.',
+  ],
+  cook(ctx, [src], s) {
+    const g = src.clone();
+    const [name, f] = pickField(ctx, g, s.field);
+    if (!f.layers.has(s.layer)) ctx.fail('missing_layer', `microrelief: field '${name}' has no layer '${s.layer}'.`, { hint: `Layers: ${[...f.layers.keys()].join(', ')}.` });
+    const [fx, fz] = s.fall, fallen = Math.hypot(fx, fz) > 1e-9;
+    const relief = microRelief({
+      seed: s.seed, centre: s.centre, sites: s.sites, routes: s.routes, downwind: s.downwind, clear: s.clear, bounds: s.bounds, siteFade: s.siteFade,
+      swells: s.swells, mounds: s.mounds, hollows: s.hollows, rills: { ...s.rills, downhill: fallen ? () => Math.atan2(fx, -fz) * 180 / Math.PI : null },
+    });
+    const [nx, nz] = f.dims, dx = f.dx, [ox, , oz] = f.origin;
+    // (the work: every cell against every feature; refused past RELIEF_LIMITS.work)
+    const work = nx * nz * (1 + relief.mounds.length + relief.hollows.length + relief.rills.length + s.sites.length);
+    if (work > RELIEF_LIMITS.work) overLimit(`microrelief: ${nx} x ${nz} cells against ${relief.mounds.length + relief.hollows.length + relief.rills.length} features is about ${work.toExponential(2)} evaluations, more than RELIEF_LIMITS.work (${RELIEF_LIMITS.work})`, 'Use a coarser field, a smaller area or fewer features.');
+    const H = f.layer(s.layer);
+    let siteChange = 0, lo = Infinity, hi = -Infinity;
+    for (let k = 0; k < nz; k++) for (let i = 0; i < nx; i++) {
+      const x = ox + (i + 0.5) * dx, z = oz + (k + 0.5) * dx, c = k * nx + i, before = H[c];
+      H[c] += relief.heightAt(x, z);
+      const d = H[c] - before; lo = Math.min(lo, d); hi = Math.max(hi, d);
+      if (relief.settledAt(x, z) >= 1) siteChange = Math.max(siteChange, Math.abs(d));
+    }
+    // (how far each mound's sand lies downwind of its shrub: the centroid of its height along the wind, in its radii)
+    const [wx, wz] = relief.downwind; let tails = 0;
+    for (const m of relief.mounds) {
+      let w = 0, a = 0; const R = m.radius * m.tail * 1.4, st = R / 20;
+      for (let u = -R; u <= R; u += st) for (let v = -R; v <= R; v += st) { const h = relief.moundAt(m, m.x + u, m.z + v); w += h; a += h * (u * wx + v * wz); }
+      tails += w > 0 ? a / w / m.radius : 0;
+    }
+    if (s.maps) {
+      const { features } = reliefMaps(relief, { origin: [ox, oz], size: [nx * dx, nz * dx], n: [nx, nz] });
+      const layers = ['sand', 'rill', 'crust', 'trample'].map(l => (f.layers.has(l) ? f.layer(l) : f.addLayer(l)));
+      const settled = f.layers.has('settled') ? f.layer('settled') : f.addLayer('settled');
+      for (let c = 0; c < nx * nz; c++) { for (let q = 0; q < 4; q++) layers[q][c] = features.data[c * 4 + q] / 255; }
+      for (let k = 0; k < nz; k++) for (let i = 0; i < nx; i++) settled[k * nx + i] = relief.settledAt(ox + (i + 0.5) * dx, oz + (k + 0.5) * dx);
+    }
+    const counts = { mounds: relief.mounds.length, hollows: relief.hollows.length, rills: relief.rills.length };
+    g.detail.microrelief = { counts, siteChange, added: [lo, hi], tails: relief.mounds.length ? tails / relief.mounds.length : 0, mounds: relief.mounds, hollows: relief.hollows, rills: relief.rills, sites: relief.sites, field: name };
+    return g;
+  },
+};
+
+export default [microrelief];

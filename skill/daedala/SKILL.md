@@ -386,7 +386,11 @@ with `daedala guide 5`). This skill is the short version; where they differ, the
   own fk (what is drawn), not on the targets. Fur on any skinned creature: `daedala/nodes/fur` `furRoots(pieces, { count,
   groom (maps per vertex or a field), color, tip, clump })` then `furStrands({ data, skeleton })` (one draw; `setCount`
   for the level of detail, `U.pixel` from the camera each frame); the skin under it `furBaseMaterial()` with the grooming
-  in the geometry's `tangent`. Locks (clump) are what make a coat read as hair; strands as wide as a few real hairs. Shading: `daedala/nodes/human` (`skinMaterial`,
+  in the geometry's `tangent`. Locks (clump) are what make a coat read as hair; strands as wide as a few real hairs.
+  Strands take no shadow maps by default (`shadows: false`) and a fast hair model (`shading: 'fast'`): that keeps a coat
+  near a millisecond close up; give `setCount` a count that goes with the square of the creature's size on screen. A dog's
+  face: `face.smile` from `pose` draws the mouth's corners back (move the `lipL`/`lipR` bones back by it in the page), and
+  slide the `tongue` bone out by `face.tongue`. Cuts in `buildBody` may each carry a `tag` (nostrils as nose). Shading: `daedala/nodes/human` (`skinMaterial`,
   `clothMaterial({ looks: [{ look: 'canvas' | 'flannel' | 'denim' | 'leather' | 'felt' | 'twill', tint, pattern }],
   garment, uvScale })`, `hairMaterial`, `eyeMaterial`, `cardMaterial`, `teethMaterial`).
 - **Buildings close up:** `daedala/city` `detailBuildings(mb)` after `buildBuildings(list, { mb: new MeshBuilder({ record: true,

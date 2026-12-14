@@ -97,3 +97,73 @@ test('a region\'s mask leaves it out where it is 0 and shows it where it is 1', 
   assert.ok(left > 5000, `shown where the mask is 1: ${left} pixels`);
   assert.ok(right < left * 0.01, `left out where it is 0: ${right} pixels`);
 });
+
+test('a falling stream of particles strung out like beads is drawn as one unbroken rope when stretched along its fall', { skip: gpuReason ?? false }, async t => {
+  const THREE = await import('three/webgpu');
+  const { instancedArray } = await import('three/tsl');
+  const { createLiquidSurface } = await import('../../src/solvers/liquid-surface.js');
+  const { renderer } = await getGpu();
+  // a stream 0.5 m long falling at 2 m/s, one particle every 3 radii down it (a thin jet at a liquid's cell size: beads with
+  // gaps between them), seen side on from 1.2 m
+  const dx = 0.02, r = 0.5 * dx, pts = [], vel = [];
+  for (let y = -0.25; y < 0.25; y += 3 * r) { pts.push(0, y, 0, 1); vel.push(0, -2, 0, 1); }
+  const src = { buffers: { pos: instancedArray(Float32Array.from(pts), 'vec4'), vel: instancedArray(Float32Array.from(vel), 'vec4') }, NP: pts.length / 4, dx, spacing: dx / 2 };
+  const W = 400, H = 400, own = renderer.getDrawingBufferSize;
+  // the smoothed depth's coverage down the stream's middle column, from 0.2 m above its middle to 0.2 m below
+  const coverage = async opts => {
+    const surface = createLiquidSurface(renderer, src, { radius: r, smooth: 0.5 * dx, scale: 1, iterations: 1, ...opts });
+    renderer.getDrawingBufferSize = v => v.set(W, H);
+    try {
+      const cam = new THREE.PerspectiveCamera(30, 1, 0.05, 100); cam.position.set(0, 0, 1.2); cam.lookAt(0, 0, 0); cam.updateMatrixWorld();
+      surface.update(cam);
+      const rt = surface.targets.depth, px = await renderer.readRenderTargetPixelsAsync(rt, 0, 0, rt.width, rt.height);
+      // (0.2 m at 1.2 m through a 30 degree view: the rows within 0.37 of the half height of the middle)
+      const ppm = rt.height / 2 / (1.2 * Math.tan(15 * Math.PI / 180)), x = rt.width >> 1, y0 = Math.round(rt.height / 2 - 0.2 * ppm), y1 = Math.round(rt.height / 2 + 0.2 * ppm);
+      let hit = 0; for (let y = y0; y < y1; y++) if (px[(y * rt.width + x) * 4] > 0) hit++;
+      return hit / (y1 - y0);
+    } finally { renderer.getDrawingBufferSize = own; }
+  };
+  const round = await coverage({}), stretched = await coverage({ stretch: 0.02 });
+  t.diagnostic(`covered: round ${round.toFixed(3)}, stretched ${stretched.toFixed(3)}`);
+  // measured 2026-12-14: beads drawn round cover two thirds of the line (gaps between them); stretched, all of it
+  assert.ok(round < 0.8, `round beads leave gaps: ${round.toFixed(3)} of the line covered`);
+  assert.ok(stretched > 0.999, `stretched along the fall, the stream is unbroken: ${stretched.toFixed(3)} covered`);
+});
+
+test('without stretch or thin, a surface draws its particles round, as before', { skip: gpuReason ?? false }, async () => {
+  const { instancedArray } = await import('three/tsl');
+  const { createLiquidSurface } = await import('../../src/solvers/liquid-surface.js');
+  const { renderer } = await getGpu();
+  // a source with velocities: they are read only when stretch or thin asks for them
+  const src = { buffers: { pos: instancedArray(Float32Array.from([0, 0, 0, 1]), 'vec4'), vel: instancedArray(Float32Array.from([0, -2, 0, 1]), 'vec4') }, NP: 1, dx: 0.02 };
+  const a = createLiquidSurface(renderer, src, {}), b = createLiquidSurface(renderer, { ...src, buffers: { pos: src.buffers.pos } }, {});
+  assert.equal(a.mesh.material.type, b.mesh.material.type);
+});
+
+test('colorAt and normal let a page shade the surface: its colour from the world point and its thickness', { skip: gpuReason ?? false }, async () => {
+  const THREE = await import('three/webgpu');
+  const { instancedArray, vec3, select, float } = await import('three/tsl');
+  const { createLiquidSurface } = await import('../../src/solvers/liquid-surface.js');
+  const { renderer } = await getGpu();
+  // a slab seen from above, lit by nothing but its own colour: red where x < 0, green where x > 0
+  const dx = 0.1, sp = dx / 2, pts = [];
+  for (let x = -1 + sp / 2; x < 1; x += sp) for (let z = -1 + sp / 2; z < 1; z += sp) for (let y = 0.6; y < 1; y += sp) pts.push(x, y, z, 1);
+  const src = { buffers: { pos: instancedArray(Float32Array.from(pts), 'vec4') }, NP: pts.length / 4, dx, spacing: sp };
+  let sawThick = false;
+  const surface = createLiquidSurface(renderer, src, { radius: 1.3 * dx, smooth: 4 * dx, absorption: [1e3, 1e3, 1e3],
+    colorAt: ({ W, thick }) => { sawThick = !!thick; return select(W.x.lessThan(0), vec3(1, 0, 0), vec3(0, 1, 0)); }, normal: ({ N }) => N });
+  surface.mesh.material.emissiveNode = surface.mesh.material.colorNode.rgb;
+  const scene = new THREE.Scene(); scene.add(surface.mesh);
+  const W = 200, H = 200, own = renderer.getDrawingBufferSize, rt = new THREE.RenderTarget(W, H, { depthBuffer: true });
+  renderer.getDrawingBufferSize = v => v.set(W, H);
+  let px;
+  try {
+    const cam = new THREE.PerspectiveCamera(50, 1, 0.05, 100); cam.position.set(0, 4, 0.01); cam.lookAt(0, 0, 0); cam.updateMatrixWorld();
+    surface.update(cam); renderer.setRenderTarget(rt); renderer.render(scene, cam); renderer.setRenderTarget(null);
+    px = await renderer.readRenderTargetPixelsAsync(rt, 0, 0, W, H);
+  } finally { renderer.getDrawingBufferSize = own; }
+  let red = 0, green = 0; for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) { const i = (y * W + x) * 4; if (px[i] > 100 && px[i + 1] < 60) { if (x < W / 2) red++; } else if (px[i + 1] > 100 && px[i] < 60) { if (x >= W / 2) green++; } }
+  assert.ok(sawThick, 'colorAt is given the thickness');
+  assert.ok(red > 2000 && green > 2000, `red on the left ${red}, green on the right ${green}`);
+  void float;
+});

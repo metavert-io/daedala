@@ -51,6 +51,7 @@
         "entry": { "type": "string", "pattern": "^(?!/)(?!.*(^|/)\\.\\.(/|$)).*$", "description": "The page inside dist (default index.html)." }
       }
     },
+    "edition": { "type": "integer", "minimum": 1, "maximum": 2, "description": "Which edition of Daedala's defaults the scenes are written against: 1 (Daedala 0.1's; also when this is left out) or 2 (collisions and containment on). New projects get the newest; an existing project moves only when its person asks (`daedala project edition --set N`)." },
     "daedala": { "type": "string", "description": "The Daedala versions it works with, as a semver range." },
     "plugins": {
       "type": "array",

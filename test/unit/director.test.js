@@ -148,3 +148,23 @@ test('shot kinds: static holds its eye, orbit circles at its rate, push closes i
   assert.ok(Math.hypot(...d.at(Cc.end - 0.01).eye) < Math.hypot(...d.at(Cc.start + 0.01).eye) * 0.7, 'push closes in');
   assert.ok(d.at(Dd.end - 0.01).eye[1] > d.at(Dd.start + 0.01).eye[1] + 0.2, 'crane rises');
 });
+
+test('replays: the run waits while a stretch plays again, slower, from another angle, then goes on', async () => {
+  const { createDirector } = await import('../../src/director/index.js');
+  const stages = [{ name: 'a', t: 1, done: 2, focus: [0, 0, 0], shot: { kind: 'static', distance: 1 } }, { name: 'b', t: 3, done: 4, focus: [1, 0, 0], shot: { kind: 'static', distance: 1 } }];
+  const plain = createDirector({ stages, duration: 6, options: { intro: 0, reveal: 1 } });
+  const d = createDirector({ stages, duration: 6, options: { intro: 0, reveal: 1, replays: [{ from: 1.2, to: 1.8, at: 2.2, speed: 0.25, shot: { kind: 'static', distance: 0.5, azimuth: 90 }, focus: [0, 0, 0] }] } });
+  const rp = d.timeline.replays[0];
+  assert.ok(Math.abs((rp.end - rp.start) - 0.6 / 0.25) < 1e-9, JSON.stringify(rp));
+  assert.ok(Math.abs(d.realDuration - plain.realDuration - 2.4) < 1e-6, `${d.realDuration} vs ${plain.realDuration}`);
+  // before: as without; in it: the earlier moment, a cut, another eye; after: the run goes on from 2.2
+  assert.deepEqual(d.at(1.5).eye, plain.at(1.5).eye);
+  const mid = d.at(rp.start + 1.2);
+  assert.ok(Math.abs(mid.simTime - 1.5) < 1e-9 && mid.replay === 0 && Math.abs(mid.speed - 0.25) < 1e-12, JSON.stringify(mid));
+  assert.ok(d.at(rp.start).cut && d.at(rp.end).cut, 'it cuts in and back out');
+  assert.ok(Math.abs(d.at(rp.end + 0.01).simTime - plain.at(plain.realAt(2.2) + 0.01).simTime) < 1e-6);
+  // realAt gives a moment's first showing; at(r) is pure
+  assert.ok(Math.abs(d.realAt(1.5) - plain.realAt(1.5)) < 1e-9 && Math.abs(d.realAt(3.5) - plain.realAt(3.5) - 2.4) < 1e-6);
+  assert.deepEqual(d.at(rp.start + 0.7), d.at(rp.start + 0.7));
+  assert.equal(plain.at(1.5).replay, -1);
+});

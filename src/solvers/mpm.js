@@ -40,6 +40,9 @@ import {
 export const MAT = { dead: 0, water: 1, sand: 2, snow: 3, mud: 4, rubble: 5, lava: 6 };
 // K bulk, G shear, cohesion, friction | viscosity, floor friction (Coulomb coefficient at the floor), contact density (the
 // gathered density, over the nodes the material is at, below which its grains are apart and carry no pressure; 0: none), unused
+// (friction is the Drucker-Prager coefficient: |s| = sqrt(J2) <= cohesion + friction p. Matched to Mohr-Coulomb in triaxial
+// compression, 6 sin(phi) / (sqrt(3) (3 - sin(phi))), sand's 0.62 is a friction angle of 27 degrees; createMPM's friction
+// option sets a material's own, e.g. { sand: 1.0 } for heaps a few cells tall: see test/unit/mpm-bodies.test.js)
 const MATERIALS = [
   [0, 0, 0, 0, 0, 0, 0, 0],
   [900, 0, 0, 0, 0.02, 0.0, 0, 0],        // water
@@ -66,7 +69,9 @@ export function createMPM(renderer, o = {}) {
     floorMu: uniform(o.floorFriction ?? -1),   // >= 0: the floor's Coulomb friction for every material (else each material's own)
     windFade0: uniform(0), windFade: uniform(0), windT0: uniform(0), windT1: uniform(1e9), windRamp: uniform(0),
   };
-  const P1 = uniformArray(MATERIALS.map(m => new THREE.Vector4(m[0], m[1], m[2], m[3])));
+  // (o.friction: { material: coefficient }: a material's own internal friction, in place of the table's)
+  const own = Object.entries(o.friction ?? {}).map(([k, f]) => { if (!(k in MAT) || !(f >= 0)) throw new Error(`createMPM: friction for ${k}: ${f}`); return [MAT[k], f]; });
+  const P1 = uniformArray(MATERIALS.map((m, i) => new THREE.Vector4(m[0], m[1], m[2], own.find(e => e[0] === i)?.[1] ?? m[3])));
   const P2 = uniformArray(MATERIALS.map(m => new THREE.Vector4(m[4], m[5], m[6], m[7])));
 
   // particles: pos.w = material, vel.w = temperature, C columns with shear stress in the w's (sxx, syy, sxy), S = (sxz, syz, rest timer, pressure)
@@ -274,6 +279,7 @@ export function createMPM(renderer, o = {}) {
   })().compute(NG);
 
   // ---- pass 4: grid back to particles, move
+  // o.collide(oldPos, pos, vel) (pos and vel variables) may put the particle back out of solids (daedala/solvers/mpm-bodies);
   // o.afterMove(pos, vel, material, restTimer, lo, hi, extra) (all variables; extra = lava temperature or age) may kill, deposit or edit the particle.
   const g2p = Fn(() => {
     const P = pPos.element(instanceIndex);
@@ -311,6 +317,8 @@ export function createMPM(renderer, o = {}) {
       // its own image: one pressed onto a plane would count twice (four times in a corner) and be pushed up the walls.
       const lo = ghostWalls ? U.origin.add(vec3(1.75, 2.25, 1.75).mul(dx)) : U.origin.add(dx * 1.5);
       const hi = U.origin.add(vec3(G[0] - (ghostWalls ? 2.75 : 2.5), G[1] - 2.5, G[2] - (ghostWalls ? 2.75 : 2.5)).mul(dx));
+      // solids that keep each particle on its own side (daedala/solvers/mpm-bodies' collide: thin walls), from its old position
+      if (o.collide) o.collide(P.xyz, X, v);
       const mat = P.w.toVar();
       const rest = pCS.element(int(instanceIndex).mul(4).add(3)).z.toVar(), tw = pVel.element(instanceIndex).w.toVar();
       if (o.afterMove) o.afterMove(X, v, mat, rest, lo, hi, tw);

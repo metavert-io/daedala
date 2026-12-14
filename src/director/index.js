@@ -24,14 +24,20 @@
 //      wide (static, further back and wider).
 //   5. Between shots: a cut (cut: true on the first frame of the new shot, a frame being `frame` s long), or with
 //      cut: false an ease of `ease` s from the camera the last shot would have had to the new one's.
+//   6. Replays (options.replays, none by default): once the run reaches `at` (sim s; default `to`), it waits while a
+//      stretch it has already shown, `from` to `to`, plays again at `speed` (0.25) from another angle (`shot`, a stage's
+//      shot; `focus` as a stage's), between cuts; then the run goes on from where it stopped. In a replay at(r) gives the
+//      earlier sim time (replay: the replay's index), so a page shows that moment again; realAt(s) gives the first time a
+//      moment is shown, and simAt(r) is no longer increasing across a replay.
 //
 // createDirector({ stages: [{ name, t, done, focus, shot: { kind, eye, eyeOffset, distance, azimuth, elevation, fov, hold,
 //   lead, slow, slowAround, cut, follow, orbit, push, crane, ease } }], duration (sim s), poseOf(part, simTime) -> { p },
 //   overview: { centre, radius, eye, look, azimuth, elevation, fov }, options: { fov (40), aspect (16 / 9), distance (0.5),
 //   azimuth (20), elevation (20), lead (0.6), hold (1.5), ease (0.7 s: shot to shot), speedEase (0.4 s: slow motion in and
-//   out), minShot (1.2), smooth (0.25 sim s), intro (0), reveal (6), frame (1 / 60), cut (true), step (1 / 480 sim s) } })
+//   out), minShot (1.2), smooth (0.25 sim s), intro (0), reveal (6), frame (1 / 60), cut (true), step (1 / 480 sim s),
+//   replays: [{ from, to, at, speed, shot, focus, name }] } })
 // -> { timeline: { simAt(r), realAt(s), speedAt(r), realDuration }, shots: [{ stage, start, end, kind, cut }], realDuration,
-//      at(r) -> { eye, look, fov, simTime, speed, shot, stage, active, kind, progress, cut } }
+//      at(r) -> { eye, look, fov, simTime, speed, shot, stage, active, kind, progress, cut, replay (-1, or the replay shown) } }
 // frameShot({ points, fov (vertical, deg), aspect, margin (1.15), direction (the way the camera looks) }) -> { eye, look,
 //   centre, radius, distance }: every point inside the view.
 // createTimeline({ duration, segments: [{ t0, t1, speed }], ease, intro, step }) -> the clock alone.
@@ -127,7 +133,18 @@ export function createDirector({ stages = [], duration, poseOf = null, overview 
     return { t0, t1, speed: s.shot.slow, stage: s.name };
   });
   const timeline = createTimeline({ duration: D, segments, ease: O.speedEase, intro: O.intro, step: O.step });
-  const { simAt, realAt } = timeline;
+  // (replays: playback stretches inserted where the run reaches each one's `at`, during which the sim time runs again over
+  // `from`..`to`; base: the clock without them)
+  const replays = (Array.isArray(O.replays) ? O.replays : []).filter(x => x && Number.isFinite(x.from) && Number.isFinite(x.to) && x.to > x.from).slice(0, 64)
+    .map((x, i) => { const speed = Math.min(Math.max(x.speed ?? 0.25, 0.02), 4), at = Math.min(Math.max(x.at ?? x.to, 0), D); return { ...x, i, speed, at, base: timeline.realAt(at), length: (x.to - x.from) / speed }; })
+    .sort((a, b) => a.base - b.base);
+  let shift = 0; for (const x of replays) { x.start = x.base + shift; x.end = x.start + x.length; shift += x.length; }
+  const replayAt = r => replays.find(x => r >= x.start && r < x.end) ?? null;
+  const toBase = r => { let d = 0; for (const x of replays) { if (r >= x.end) d += x.length; else if (r >= x.start) return x.base; } return r - d; };
+  const toReal = b => { let d = 0; for (const x of replays) if (b > x.base) d += x.length; return b + d; };
+  const simAt = r => { const x = replayAt(r); return x ? x.from + (r - x.start) * x.speed : timeline.simAt(toBase(r)); };
+  const realAt = s => toReal(timeline.realAt(s));
+  const speedAtR = r => { const x = replayAt(r); return x ? x.speed : timeline.speedAt(toBase(r)); };
 
   // ---- the overview
   const C = overview.centre ?? overview.look ?? [0, 0, 0], ovR = overview.radius ?? 1, ovFov = overview.fov ?? O.fov;
@@ -179,8 +196,18 @@ export function createDirector({ stages = [], duration, poseOf = null, overview 
   const lastShot = shots[shots.length - 1];
   const revealStart = last ? Math.max(realAt(Math.min(D, endOf(last) + (last.shot.hold ?? O.hold))), lastShot.start + (lastShot.st ? O.minShot : 0)) : lastShot.start;
   lastShot.end = revealStart;
-  const realDuration = Math.max(revealStart + O.reveal, timeline.realDuration);
+  const realDuration = Math.max(revealStart + O.reveal, toReal(timeline.realDuration));
   shots.push({ stage: null, kind: 'reveal', start: revealStart, end: realDuration, cut: false, st: null });
+  // replay shots: each cuts in at its start and back to the shot that was showing at its end (that shot, split round it)
+  for (const x of replays) {
+    const k = shots.findIndex(sh => sh.start <= x.start && x.start < sh.end);
+    const st = { name: x.name ?? `replay${x.i}`, t: x.from, done: x.to, focus: x.focus, shot: x.shot ?? {}, order: 1e6 + x.i };
+    const rs = { stage: st.name, kind: st.shot.kind ?? 'static', start: x.start, end: x.end, cut: true, st, replay: x.i };
+    if (k < 0) { shots.push(rs); continue; }
+    const host = shots[k], after = { ...host, start: x.end, cut: true };
+    host.end = x.start;
+    shots.splice(k + 1, 0, rs, after);
+  }
   // shots of no length (an opening when the first stage starts at once) are kept in the list but never shown
   const shown = shots.map((s, i) => i).filter(i => shots[i].end > shots[i].start || i === shots.length - 1);
   const shotAt = r => { let k = shown[0]; for (const i of shown) if (shots[i].start <= r) k = i; return k; };
@@ -234,15 +261,15 @@ export function createDirector({ stages = [], duration, poseOf = null, overview 
   function at(r) {
     const rr = Math.min(Math.max(r, 0), realDuration), k = shotAt(rr), sh = shots[k], c = camAt(k, rr), s = simAt(rr);
     return {
-      eye: c.eye, look: c.look, fov: c.fov, simTime: s, speed: timeline.speedAt(rr), shot: k, stage: sh.stage, active: activeAt(s), kind: sh.kind,
+      eye: c.eye, look: c.look, fov: c.fov, simTime: s, speed: speedAtR(rr), shot: k, stage: sh.stage, active: activeAt(s), kind: sh.kind, replay: sh.replay ?? -1,
       progress: sh.end > sh.start ? clamp01((rr - sh.start) / (sh.end - sh.start)) : 1,
       cut: k > 0 && !!sh.cut && rr >= sh.start && rr < sh.start + O.frame,
     };
   }
 
   return {
-    timeline: { simAt, realAt, speedAt: timeline.speedAt, realDuration, segments: timeline.segments },
-    shots: shots.map(({ stage, start, end, kind, cut }) => ({ stage, start, end, kind, cut })),
+    timeline: { simAt, realAt, speedAt: speedAtR, realDuration, segments: timeline.segments, replays: replays.map(({ i, name, from, to, at, speed, start, end }) => ({ i, name, from, to, at, speed, start, end })) },
+    shots: shots.map(({ stage, start, end, kind, cut, replay }) => ({ stage, start, end, kind, cut, ...(replay !== undefined ? { replay } : {}) })),
     realDuration, overview: { eye: ovEye, look: ovLook, fov: ovFov }, at, simAt, realAt,
   };
 }

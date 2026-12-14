@@ -155,6 +155,10 @@ may change the stable interface described in the README, and a patch version (0.
 
 ### Changed
 
+- `character/rig`: the hip's extension limit is 30 degrees (was 25): a trailing leg at a sharp turn reaches its foot.
+- `character/motion`: `run`'s `extraAt` may return `trunk: { pitch, flex }` (a lean from outside: back from a fire's
+  heat, say), `face` cues for `character/face`, and `fire` for the idle life's warming hands.
+
 - MPM sand packs: below its contact density (the gathered density over the nodes it is at, 0.62 of packed) a grain carries no
   pressure, and from there it stiffens as it packs (fully at packed). A loose cloud dropped into a box settles to its packed
   density (within 8 %, `test/physics/sand-packing.ts`); before, the pressure each grain's arrival built was kept although

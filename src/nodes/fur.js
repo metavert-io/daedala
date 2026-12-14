@@ -113,7 +113,7 @@ export function furBaseMaterial({ occlusion = 0.45 } = {}) {
 }
 
 // the strands
-export function furStrands({ data, skeleton, segments = 4, maxCount = data.count, shadows = false, shading = 'fast' }) {
+export function furStrands({ data, skeleton, segments = 3, maxCount = data.count, shadows = false, shading = 'fast' }) {
   const S = segments, VPS = (S + 1) * 2, n = Math.min(maxCount, data.count);
   // the template: (side -1 | 1, s 0..1 along the strand), a triangle strip as triangles
   const pos = new Float32Array(VPS * 3), idx = [];
@@ -171,11 +171,13 @@ export function furStrands({ data, skeleton, segments = 4, maxCount = data.count
     const toCam = cameraPosition.sub(pW), dCam = toCam.length();
     const across = normalize(cross(tW, toCam.div(dCam)));
     const taper = select(whisker, float(1).sub(s.mul(0.85)), pow(float(1).sub(s), 0.8).mul(0.9).add(0.1).mul(float(1).sub(s.mul(0.1))));
-    const width = W0.mul(taper).mul(U.widen);
+    // (a strand on the far side of the body, its root's skin turned well away from the eye, is hidden: drawn as nothing)
+    const facing = dot(nW, toCam.div(dCam));
+    const width = W0.mul(taper).mul(U.widen).mul(select(facing.lessThan(-0.3), float(0), float(1)));
     const minW = U.pixel.mul(dCam).mul(0.85);
-    const drawn = max(width, minW);
+    const drawn = select(width.greaterThan(0), max(width, minW), float(0));
     pW.addAssign(across.mul(drawn.mul(0.5).mul(side)));
-    varyingCover.assign(clamp(width.div(drawn), 0, 1));
+    varyingCover.assign(clamp(width.div(max(drawn, 1e-9)), 0, 1));
     varyingTan.assign(tW); varyingNrm.assign(nW);
     return pW.sub(U.origin);
   });
@@ -195,7 +197,7 @@ export function furStrands({ data, skeleton, segments = 4, maxCount = data.count
   // the coverage: the ribbon's soft edges, the share of a pixel a thin hair covers, fading at the very tip
   const edge = float(1).sub(abs(sideV)).mul(2.2).clamp(0, 1);
   m.opacityNode = varyingCover.mul(edge).mul(float(1).sub(smoothstep(0.82, 1, sv)).mul(0.85).add(0.15)).mul(select(kindV.greaterThan(0.5), float(0.85), float(1)));
-  m.alphaTest = 0.002;
+  // (no alpha test: a discard would turn off the early depth test, and every strand hidden behind the body would be shaded)
 
   const mesh = new THREE.Mesh(g, m);
   mesh.skeleton = skeleton;   // (what the bone matrices are read from)

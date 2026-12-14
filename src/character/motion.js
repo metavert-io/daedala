@@ -319,7 +319,7 @@ export function createPerformer(rig, { actor = 'actor', actions, ground = () => 
         // outside, let go from outside the hot zone a little before its time so it slides or drops the rest of the way,
         // the hand pulled back quickly with a flinch; daedala/character/hazard)
         const L_ = o.length ?? 0.3, tPlace = a.t0 + 0.72 * (a.t1 - a.t0);
-        if (seg.hot == null) seg.hot = !!hazard?.at && hazard.at(fin.pos, tPlace) > (hazard.hot ?? 4);
+        if (seg.hot == null) { const mode = hazard?.mode?.(id) ?? 'toss'; seg.hot = !!hazard?.at && mode !== 'none' && hazard.at(fin.pos, tPlace) > (hazard.hot ?? 4); seg.drop = mode === 'drop'; }
         const hot = seg.hot;
         if (hot && !seg.far) seg.far = farEndGrip({ pos: fin.pos, quat: fin.rot }, L_, hazard.at, tPlace, { centre: hazard.centre ?? [0, 0, 0], inset: 0.07 });
         const glideT = hot ? Math.min(0.3, 0.12 * (a.t1 - a.t0)) : 0, uRel = 0.72 - glideT / (a.t1 - a.t0);
@@ -366,8 +366,10 @@ export function createPerformer(rig, { actor = 'actor', actions, ground = () => 
             const C_ = hazard.centre ?? [0, 0, 0], standing = frame.state.kind === 'stand', ax_ = qrot(fin.rot, [0, 1, 0]);
             const gp = add(fin.pos, scale(ax_, seg.far.along)), rG = Math.hypot(gp[0] - C_[0], gp[2] - C_[2]), rS = Math.hypot(frame.state.base[0] - C_[0], frame.state.base[2] - C_[2]);
             // (standing, bent at the hips with the arm out: let go from about waist height, an arm and a little in front)
-            const minOut = Math.max(0, rS - (standing ? dims.arm + 0.12 : 0.5) - rG);
-            const R_ = safeRelease({ pos: fin.pos, quat: fin.rot }, { along: seg.far.along, at: hazard.at, t: tPlace - glideT, limit: hazard.limit ?? 9, centre: C_, toward: frame.state.base, min: minOut, max: Math.max(minOut, hazard.reach ?? 0.32), lift: standing ? Math.max(0.2, dims.pelvisH * 0.62 - (fin.pos[1] - frame.state.base[1])) : 0.06, rise: standing ? 0 : 0.25 });
+            const minOut = Math.max(0, rS - (standing ? dims.arm * 0.55 + 0.27 : 0.5) - rG);
+            // (a stick into a young fire is only let go a few centimetres over its place, and settles there)
+            const R_ = seg.drop ? safeRelease({ pos: fin.pos, quat: fin.rot }, { along: seg.far.along, at: () => 0, t: 0, limit: 1, centre: C_, toward: frame.state.base, min: 0, max: 0, lift: 0.05 })
+              : safeRelease({ pos: fin.pos, quat: fin.rot }, { along: seg.far.along, at: hazard.at, t: tPlace - glideT, limit: hazard.limit ?? 9, centre: C_, toward: frame.state.base, min: minOut, max: Math.max(minOut, hazard.reach ?? 0.32), lift: standing ? Math.max(0.2, dims.pelvisH * 0.62 - (fin.pos[1] - frame.state.base[1])) : 0.06, rise: standing ? 0 : 0.25 });
             seg.rel = R_;
           }
           const now = seg.handStart?.[hh] ?? frame.restHand[hh];
@@ -768,7 +770,7 @@ export function createPerformer(rig, { actor = 'actor', actions, ground = () => 
         // hands loosely together in the lap: resting on the tops of the thighs half way along, palms toward each other
         const hip = scale(add(W.pos[S.L.thigh], W.pos[S.R.thigh]), 0.5), kn = scale(add(W.pos[S.L.shin], W.pos[S.R.shin]), 0.5);
         const rT = CAPS ? CAPS.caps[CAPS.index.get('thigh' + h)].r / 0.9 : 0.08;
-        const p = add(lerp(hip, kn, 0.6), add([0, rT + 0.035, 0], scale(r, sg * 0.03)));
+        const p = add(lerp(hip, kn, 0.8), add([0, rT + 0.035, 0], scale(r, sg * 0.05)));
         return out(p, handRot(h, normalize(add(scale(r, -sg), add(scale(f, 0.5), [0, -0.3, 0]))), scale(r, -sg), frame));
       }
       case 'warm': {

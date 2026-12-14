@@ -9,7 +9,9 @@
 // mouth, not a rubber mask), its edges round, closed at the back by a wall that stretches as the jaw drops, and sockets
 // for the eyes; paws with toes, pads, nails and the forelegs' dewclaws; erect ears modelled as cupped shells with a
 // rounded tip and a muscular base; eyeballs with a cornea; eyelids as shells over them that close, lying in the face
-// round them; a tongue; teeth (long curved canines, incisors behind the lips, premolars); the lower lip's papillae. Each
+// round them; the flews, a thin flap from the corner of the mouth round under the nose over the lower lip; a lower jaw
+// that is a U in section, rising to a small chin; whisker pads; a tongue that is a flat grooved blade; teeth (long curved
+// canines, incisors behind the lips, premolars); the lower lip's papillae. Each
 // piece: positions, normals, triangles, four
 // bones and weights per vertex, a tag (what the vertex is: coat, nose, eye, pad, tongue, lip, mouth, nail, inner ear, lid
 // rim, tooth), the coat's colour, the fur's grooming (the way the hair lies there, its length) and how much the vertex
@@ -41,14 +43,15 @@
 //   DOG_JOINTS, DOG_BONES, dogSkeleton() -> { bones } for createRig (daedala/character/rig)
 //   dogBody(skeleton, { coat, hair (1, or 'short' | 'medium' | 'long'), detail }) -> { whiskers, pieces: [{ name, positions, normals, indices, skinIndex (Uint16 x4), skinWeight
 //     (Float32 x4), tag (Uint8), color (Float32 x3, linear), groom (Float32 x4: the hair's way xyz, its length), breath
-//     (Float32), count }] }
+//     (Float32), ao (Float32: light kept out), thin (Float32 0..1: how thin the tissue is, for light through it), count }] }
 //   DOG_PROPORTIONS, dogJointsFor(proportions): { height (m at the withers), length (of the body, 1 the reference), legs,
-//     girth, bone, head, muzzle, ears: { length, type: 'erect' | 'semi' | 'drop' }, tail }
+//     girth, bone, head, muzzle (ahead of the stop only), ears: { length, type: 'erect' | 'semi' | 'drop' }, tail }
 //   dogCoatPlain(p, n, tag) and dogSkinColor(tag): colours; a coat function gets a point of the reference dog standing
 //     (DOG_JOINTS, metres, facing +Z), so a pattern means the same on any proportions; coatNoise(p, freq) for its edges
 //   dogGroom(p, n, tag) -> { dir, length, lift, density } (the reference dog's)
 //   lipLineY(z): the lips' line's height along the reference dog's muzzle; EAR_SHAPE: the ears' outline (width, tip radius,
-//   wrap, fold); EYE_RADIUS, LID_THICK
+//   wrap, fold); EYE_RADIUS, LID_THICK; FLEWS: the flews' drop, gap and thickness; TONGUE_SHAPE: the tongue's width and
+//   thickness along it, its groove
 //   dogFur(body, { count, seed }) -> { count, root, normal, dir (xyz + lift), shape (length, width, curl, kind), colorRoot,
 //     colorTip, skinIndex, skinWeight, breath } (typed arrays, 4 per strand but breath)
 //   dogPlan({ actions, spot, gives, T_END, seed }) -> plan;   dogPose(plan, rig, t, { ground, look, events }) -> { pose (for

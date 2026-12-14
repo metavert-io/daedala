@@ -393,7 +393,15 @@ with `daedala guide 5`). This skill is the short version; where they differ, the
   slide the `tongue` bone out by `face.tongue`. Cuts in `buildBody` may each carry a `tag` (nostrils as nose) and a `soft` width that rounds the edge
   they leave (lips: a sharp cut not square to the grid shows as steps). A dog's head: its lips' line is `lipLineY(z)`, its
   ears' outline `EAR_SHAPE` (width, tip radius, wrap, fold); draw the `lipEdge` and `mouthBack` pieces with the other small
-  parts, and spread the tongue's front bones across (scale x) as it lolls, more at the tip. Shading: `daedala/nodes/human` (`skinMaterial`,
+  parts, and spread the tongue's front bones across (scale x) as it lolls, more at the tip. Draw the `flewsL`/`flewsR`
+  pieces (the upper lips over the lower; their outsides grow hair) with them too. The tongue is a flat blade
+  (`TONGUE_SHAPE`), bent by `spec.tongueLoll` and swung by `habits.tongueSway`; slide its bone out along itself by about
+  7 cm times `face.tongue` and thin its front bones (scale z by 1 / sqrt of the spread). Each piece's `thin` (0..1) is how
+  thin the tissue is: give it to a translucency term (three's `MeshSSSNodeMaterial`'s `thicknessColorNode`) for the
+  tongue's edges and the ears. Short hair needs many strands: a muzzle's 2-7 mm hair takes ~100 strands per cm2 to cover
+  its skin (dogGroom gives it the density), and `furBaseMaterial({ streaks })` draws the coat's grain on the skin between
+  them. The `muzzle` proportion changes the muzzle only, ahead of the stop. `buildBody`'s smooth union bulges where shapes
+  overlap (about blend x ln of how many): measure the surface it makes rather than reading it off the shapes' radii. Shading: `daedala/nodes/human` (`skinMaterial`,
   `clothMaterial({ looks: [{ look: 'canvas' | 'flannel' | 'denim' | 'leather' | 'felt' | 'twill', tint, pattern }],
   garment, uvScale })`, `hairMaterial`, `eyeMaterial`, `cardMaterial`, `teethMaterial`).
 - **Buildings close up:** `daedala/city` `detailBuildings(mb)` after `buildBuildings(list, { mb: new MeshBuilder({ record: true,

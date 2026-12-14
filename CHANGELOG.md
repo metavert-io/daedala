@@ -145,6 +145,26 @@ may change the stable interface described in the README, and a patch version (0.
 - `daedala/solvers/body`: a cut's `soft` (metres) rounds the edge it leaves over about that width (a smooth maximum), as a
   lip's edge is round, instead of a sharp edge that the grid shows as steps where the cut is not square to it.
 
+- `daedala/character/dog`: the muzzle furred to the nose leather (hair from 7 mm at the stop to 2.4 mm at the leather,
+  dense enough to cover the skin); where the head's throat and the neck's top slide past each other, both grow hair.
+- `daedala/character/dog`: the flews (`flewsL`, `flewsR`, `FLEWS`): a thin flap from the corner of the mouth round under
+  the nose, hanging over the lower lip, haired outside with a black lining; the slit's corner closes in a fold.
+- `daedala/character/dog`: the lower jaw in section a U (the jaw's two bodies meeting at a small chin), its edge rising
+  toward the front, so the muzzle's depth falls from the stop to the nose; the throat under the jaw leaner.
+- `daedala/character/dog`: the tongue a flat blade (`TONGUE_SHAPE`): a lens in section, grooved down its top, narrow in
+  the jaw and between the canines, a rounded tip; lolling (`spec.tongueLoll`) it slopes onto the lower lip, drapes over
+  it and curls its end forward, swinging with each pant (`habits.tongueSway`).
+- `daedala/character/dog`: each piece's `thin` (0..1: how thin the tissue is, for light through it): the tongue's edges
+  and tip, the ears' leather toward the rim and the tip.
+- `daedala/character/dog`: the `muzzle` proportion draws the muzzle out or in ahead of the stop only, the skull and the
+  eyes in it unmoved (it used to stretch the whole head along itself).
+- `daedala/character/dog`: whisker pads, the whiskers' roots found on the skin; slimmer forearms; compact paws with arched
+  toes, clefts, short nails and a larger carpal pad; short hair down the front of the forelegs, feathering behind; ears
+  relaxed back asleep, keeping their shape; the lids' hair lying back; irregular lip papillae.
+- `daedala/character/quadruped`: `spec.tongueLoll` (each tongue bone's bend fully out) and `habits.tongueSway`.
+- `daedala/nodes/fur`: `furBaseMaterial({ streaks })` and `hairStreaks`: the coat's grain drawn on the skin under the
+  strands (streaks along the grooming, in its colour and its sheen, faded where finer than a couple of pixels);
+  `HairLightingModel` takes a sheen from the sky's light (a black coat has no colour of its own to show it by).
 ### Changed
 
 - MPM sand packs: below its contact density (the gathered density over the nodes it is at, 0.62 of packed) a grain carries no

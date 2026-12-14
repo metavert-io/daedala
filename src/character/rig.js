@@ -59,7 +59,7 @@ export const LIMITS = {
   fingerTip: { flex: [-5, 85], abd: [0, 0], twist: [0, 0] },
   thumbBase: { flex: [-25, 55], abd: [-35, 40], twist: [-30, 30] },
   thumb: { flex: [-10, 70], abd: [-8, 8], twist: [-10, 10] },
-  hipjoint: { flex: [-25, 150], abd: [-35, 65], twist: [-55, 55] },
+  hipjoint: { flex: [-30, 150], abd: [-35, 65], twist: [-55, 55] },   // (extension to 30 degrees: the trailing leg at a sharp turn)
   legTwist: { flex: [0, 0], abd: [0, 0], twist: [-30, 30] },
   knee: { flex: [0, 155], abd: [0, 0], twist: [-15, 15] },
   ankle: { flex: [-50, 30], abd: [-25, 25], twist: [-10, 10] },

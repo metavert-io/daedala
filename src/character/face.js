@@ -18,7 +18,7 @@
 //                                 with the morph-only ones (smile, brows, mouth shapes) added from the cues and time
 //   faceLandmarks(bones, positions, isFace) -> { eyeL, eyeR, nose, mouth, mouthL, mouthR, chin, earL, earR, brow }
 //                                 for shading a face: from a MakeHuman-fitted skeleton's face bones and the mesh
-import { fromAngles, jointAngles } from './rig.js';
+import { fromAngles, jointAngles, limitJoint } from './rig.js';
 import { qmul, qconj } from './math.js';
 
 const D2R = Math.PI / 180;
@@ -124,10 +124,11 @@ export function applyFace(rig, pose, c) {
   const R = rig.roles;
   for (const s of ['L', 'R']) {
     const bl = Math.max(c.blink ?? 0, c[`blink${s}`] ?? 0), sq = Math.max(c.squint ?? 0, (c.smile ?? 0) * 0.3);
-    if (R.lidUpper?.[s] >= 0) pose.d[R.lidUpper[s]] = fromAngles(rig, R.lidUpper[s], { flex: (bl * 26 + sq * 7) * D2R });
-    if (R.lidLower?.[s] >= 0) pose.d[R.lidLower[s]] = fromAngles(rig, R.lidLower[s], { flex: (bl * 5 + sq * 6) * D2R });
+    // (within the lids' and the jaw's limits: a blink while squinting closes no further than a blink)
+    if (R.lidUpper?.[s] >= 0) pose.d[R.lidUpper[s]] = limitJoint(rig, R.lidUpper[s], fromAngles(rig, R.lidUpper[s], { flex: (bl * 26 + sq * 7 * (1 - bl)) * D2R }));
+    if (R.lidLower?.[s] >= 0) pose.d[R.lidLower[s]] = limitJoint(rig, R.lidLower[s], fromAngles(rig, R.lidLower[s], { flex: (bl * 5 + sq * 6) * D2R }));
   }
-  if (R.jaw >= 0) pose.d[R.jaw] = fromAngles(rig, R.jaw, { flex: Math.max(0.015, c.jaw ?? 0) });
+  if (R.jaw >= 0) pose.d[R.jaw] = limitJoint(rig, R.jaw, fromAngles(rig, R.jaw, { flex: Math.max(0.015, c.jaw ?? 0) }));
 }
 // the controls from a clip as it plays (three.js local quaternions, flat): the jaw and lids as they were baked, the mouth
 // shapes keyed to the jaw's opening (a jaw that works is speech), the rest from the cues and time

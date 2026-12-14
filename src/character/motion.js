@@ -963,7 +963,8 @@ export function createPerformer(rig, { actor = 'actor', actions, ground = () => 
       return res;
     };
     // (nothing to reach for: the adjustment eases back to the posture's own, at the body's pace, without a solve)
-    const reaching = ['L', 'R'].some(h => !targets[h].relaxed && !targets[h].noReach && (targets[h].w ?? 1) >= 1 && dist(world.pos[S[h].upperarm], targets[h].pos) > dims.arm * 0.8);
+    // (walking, the legs' own gait sets the pelvis: no bending to reach, a carried load is held where the arms have it)
+    const reaching = !s.gait && ['L', 'R'].some(h => !targets[h].relaxed && !targets[h].noReach && (targets[h].w ?? 1) >= 1 && dist(world.pos[S[h].upperarm], targets[h].pos) > dims.arm * 0.8);
     if (!reaching) {
       const dt = 1 / (extra.fps ?? 30), lim = [1, 1, 1, 1, 0.3, 0.3].map(v => v * dt);
       prevSpineAdj = prevSpineAdj.map((v, i) => v - clamp(v, -lim[i], lim[i]));

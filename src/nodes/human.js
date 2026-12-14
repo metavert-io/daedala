@@ -336,10 +336,11 @@ export function skinMaterial({ map, tint = [1, 1, 1], stubble = 0, thin = null, 
     let ten = float(0);
     for (let k = 0; k < 4; k++) ten = max(ten, exp(ac.sub(mix(float(k / 3), float(0.5), smoothstep(-0.05, -0.95, al).mul(0.5))).div(0.05).pow(2).negate()));
     ten = ten.mul(body).mul(back).mul(smoothstep(-0.04, -0.2, al)).mul(smoothstep(-1.05, -0.75, al));
-    const vn = pow(float(1).sub(abs(vnoise(g.mul(48)).mul(2).sub(1))), 12).add(pow(float(1).sub(abs(vnoise(g.mul(85).add(3.1)).mul(2).sub(1))), 16).mul(0.6));
-    const veins = vn.mul(back).mul(step(fi, 0.5)).mul(smoothstep(-1.3, -1.0, al)).mul(smoothstep(-0.02, -0.3, al)).mul(onHand);
-    h = h.add(ten.mul(0.00028)).add(veins.mul(0.00028));
-    col = mix(col, col.mul(vec3(0.86, 0.9, 1.0)), veins.mul(0.45));
+    // (a few veins, branching up the back toward the wrist: the zero line of a low noise, thin)
+    const vn = pow(float(1).sub(abs(vnoise(g.mul(vec3(22, 30, 22)).add(3.1)).mul(2).sub(1))), 22);
+    const veins = vn.mul(back).mul(step(fi, 0.5)).mul(smoothstep(-1.3, -1.0, al)).mul(smoothstep(-0.1, -0.35, al)).mul(onHand);
+    h = h.add(ten.mul(0.00022)).add(veins.mul(0.0002));
+    col = mix(col, col.mul(vec3(0.88, 0.91, 1.0)), veins.mul(0.35));
     // redder fingertips and palms (and the knuckles); palms paler; the back of the hand drier
     col = col.mul(mix(vec3(1, 1, 1), vec3(1.07, 0.87, 0.86), smoothstep(2.25, 2.85, al).mul(fing).mul(float(1).sub(nail)).mul(0.85)));
     col = mix(col, col.mul(vec3(1.08, 0.9, 0.87)).add(vec3(0.02, 0.012, 0.01)), palm.mul(onHand).mul(0.6));

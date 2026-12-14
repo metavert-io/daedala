@@ -31,9 +31,16 @@ Daedala runs on your machine with your permissions. Its security model, in plain
   - A file in no project at all never runs through the console or an agent. On the command line it runs only when you
     say so, with `--allow-loose` (or when you trust the folder that holds it: `daedala project trust <dir>`).
   - A program that imports Daedala itself (a bake script, your own script) is yours: what it loads is up to it.
-  - A project you make with `daedala init` (or `init --manifest`), or add by hand with `daedala project add <dir>`, is
-    trusted as you make or add it.
-  - A project found by `daedala project discover` (with or without `--add`), or cloned or copied from elsewhere, is not.
+  - A project you make with `daedala init` (or `init --manifest`) is trusted as you make it, once you have seen what it
+    runs and said yes.
+  - Every command that trusts a project or a plugin (`project trust`, `init`, `init --manifest`, `plugin trust`,
+    `plugin new`, and `plugin add` or `install` with `--trust`) first shows what it will trust (a project's commands,
+    scenes and plugins, and the package.json scripts its `npm run` commands run; a plugin's files, what it contributes
+    and which files changed since it was trusted), then asks in a terminal. `--yes` answers for you; with no terminal
+    and no `--yes` nothing is written. What a project or a plugin wrote is shown as plain text (control characters and
+    ones that reorder or hide text as `\u` codes), and a project that changes while its review is shown is not trusted.
+  - A project added by hand (`daedala project add <dir>`) or found by `daedala project discover` (with or without
+    `--add`), or cloned or copied from elsewhere, is not trusted: adding only registers it.
     You can list it and read its manifest and README, but nothing of it is imported or run: not by `find`, `describe`,
     `catalog` or `doctor`, not by a cook, a bake or a page build, not by the console or an agent. `daedala project trust
     <dir>` first shows exactly what will run, then trusts it; the console asks in a dialog that lists the same.
@@ -61,8 +68,8 @@ Daedala runs on your machine with your permissions. Its security model, in plain
   write, start programs or see your environment (Node's permission model: a seatbelt, not a sandbox; the network stays
   open, and the review says so). Trusting it is a separate, explicit step, recorded per machine. A plugin whose files
   change afterwards (an update, a pull, an edit) is refused until you trust it again, and `daedala plugin trust` first
-  says which files changed. A pinned plugin may hold no symbolic link that leads out of its files (nor be one, nor sit
-  in a linked folder of a repository), its entry, page modules and checks must be files its hash covers, and its code may
+  says which files changed, then asks: the lockfile and the trust store change only on a yes. A pinned plugin may hold
+  no symbolic link that leads out of its files (nor be one, nor sit in a linked folder of a repository), its entry, page modules and checks must be files its hash covers, and its code may
   import only its own hashed files, Daedala, and npm dependencies by name; its npm dependencies are outside its hash, as
   they are outside npm's own lockfile review. Reviewing an npm plugin installs a copy in a private temporary folder: the
   project's `package.json` and `node_modules` change only when you trust it. Describing a project's own plugins runs them,
@@ -97,7 +104,10 @@ Daedala runs on your machine with your permissions. Its security model, in plain
   only narrows there: nothing inside it can clear it or take one above it (a context of its own, an inherited property,
   an MCP server it starts, or removing `DAEDALA_BOX` before it imports another copy of Daedala); a run is held to the
   narrowest of its call's root and its process's; and the root kept is the folder it named when it was given, resolved
-  then. Bakes, page builds and page shots start with Daedala's preload, so they take the root before any of their own
+  then (by the native realpath, so a link inside the root that leads out, an empty path or a relative one cannot widen
+  or clear it: anything but an absolute path is refused, and a root nothing is inside stays so). A root that was a plain
+  folder when it was given and has since had a folder on its path replaced by a link is followed where the link now
+  leads by what reads it (making that link needs write access above the root). Bakes, page builds and page shots start with Daedala's preload, so they take the root before any of their own
   code runs. What that process's own code does with the file system directly, or before any copy of Daedala loads in it
   (a command that starts a process without the preload or the root, a preload of its own that runs first, a change to
   JavaScript's built-ins, or a copy of Daedala older than this version), is the project's code, which runs only once you
@@ -140,9 +150,10 @@ same as running commands as you, so it is locked down by default:
   `X-Forwarded-Proto` are believed only from a proxy on this machine, and only when one is configured.
 - **Nothing of an untrusted project runs.** The console lists it and shows its manifest, and asks you to trust it (a
   styled dialog with what it runs) before it cooks, bakes, builds or serves anything of it. Every command that trusts
-  asks first: the console's API runs `project trust`, `project add` (unless `--no-trust`), `init` and `init --manifest`,
-  `plugin trust`, `plugin new`, and `plugin add` or `install` with `--trust` only for a request that says `confirm: true`,
-  which the console's own pages send once you said yes; any other request gets `needs_confirm`.
+  asks first: the console's API runs `project trust`, `init` and `init --manifest`, `plugin trust`, `plugin new`, and
+  `plugin add` or `install` with `--trust` (or `--yes`) only for a request that says `confirm: true`, which the console's
+  own pages send once you said yes, and which reaches the command as its `--yes`; any other request gets `needs_confirm`.
+  Adding a project (`project add`) only registers it.
 - **Project pages on another origin.** Projects' built pages are served on a separate port, so a page's scripts can
   never use the console's session or call its API. A page opens from the console (View): the console builds it first
   when it is out of date (opening a page's address never builds or bakes anything), only when you pressed View in the
@@ -221,12 +232,30 @@ take the machine's memory or run without end: every setting is held to `SETTING_
 when the graph is built; an op checks what it is about to allocate against the node's limits (`GEO_LIMITS`, or the cook's
 own, which no setting raises past) before it allocates it; what it holds while it cooks (its arrays, and what its
 solvers and the GPU allocate) is counted the same way, at most four times what its output may hold; and the work the
-loops settings drive will do is counted from the settings before they start and held to a budget per op (`WORK_LIMITS`:
-steps x cells, walkers x steps, nodes x frames x substeps...), which only a script's own `cook(g, { limits: { work } })`
-raises (at most 64 times), never a setting or an MCP `set`. The counts are the op's own, never a clock, so a node's
-result never depends on the machine. Not every op counts yet what it holds while it cooks: those that do not are listed
-in the repository's allocation inventory test, each with what sizes it; their outputs are still held to the limits once
-made.
+loops settings drive will do is counted, from the settings before they start or as the work is done, and held to a budget
+(`WORK_LIMITS`: steps x cells, walkers x steps, rays, substeps as they are taken...), which only a script's own `cook(g, {
+limits: { work } })` raises (at most 64 times), never a setting or an MCP `set`. The counts are the op's own, never a
+clock, so a node's result never depends on the machine. Every op and solver counts what it holds this way, the machine
+and its regions included (every GPU buffer twice: on the GPU and in the array three.js keeps of it); the repository's
+allocation inventory test reads every allocation in the ops and solvers and holds each to a list with why, and in an op
+only a fixed size or the output may be made outside the account.
+
+What these bounds do not cover, stated plainly:
+- They bound one node. A graph of many nodes may take the sum of what each may (a cook's own `limits` lower them all).
+- The account counts what an op says it holds, at four times what its output may: at the default limits that is about
+  4 GiB, about the size of V8's whole heap here, so a node within its account can still run a process short of memory
+  where most of it is in plain JavaScript objects (a city's network, a route's samples) rather than typed arrays. A
+  cook's own lower `limits` lowers both.
+- Some budgets could not be both a few minutes at most and ten times the largest real use, because ten times that use
+  takes longer than a few minutes by itself; those keep the ten times, and the most they allow takes from about 4 minutes
+  (`liquid`, `bake`, `rigid`) to tens of minutes (`cragField`, `cornice`, `sdf`, `glacier`, `mpm`, `machineContacts`,
+  `machineRegionBodies`, `machineSteps`). A unit that prices a case lightly (a body starting deep inside a fine mesh in
+  `rigid`, many coincident triangles under one ray in `occlusion`) can take longer per unit than measured.
+- Code a scene or plugin brings (wrangle, fieldwrangle, generate, the kernel op's code, a plugin's op) runs as written:
+  the budgets count its calls, not what it does in each.
+- A few loops are bounded by their input's size only, not by a budget: export's corners shared by one point, bevel's
+  search when the width is far wider than the mesh, a city network's segments against crowded hash cells, a tensor
+  street's steps along a guide of millions of points.
 
 What Daedala keeps for a project, and the files it reads from one on its own account, go through one check that looks at
 where each really is (links followed) before it is opened: the project's `daedala.json` and `package.json` (and a
@@ -279,13 +308,19 @@ A cache file that is itself a link is never read.
   link (name the folder it leads to). Through MCP, a plugin command's `--out` that is a link is refused, and `render`'s
   `--out` must end in a file's name. A run log, or one of its rotated files, that is a link stops logging until it is
   deleted.
-- **The console's API asks before it adds a project.** A request that adds a project by hand (`project add` without
-  `--no-trust`), writes a manifest (`init --manifest`), or makes a project or a plugin (`init`, `plugin new`) trusts
-  what it adds or makes, so it must say `confirm: true`, as trusting already did; without it the console answers 409
-  `needs_confirm`. The console's own pages say so.
+- **The console's API asks before it makes or trusts a project.** A request that writes a manifest (`init --manifest`)
+  or makes a project or a plugin (`init`, `plugin new`) trusts what it makes, so it must say `confirm: true`, as
+  trusting already did; without it the console answers 409 `needs_confirm`. Adding a project by hand (`project add`)
+  registers it and trusts nothing; the console's trust dialog, which lists what it runs, is where it is trusted.
 - **Work budgets.** A scene whose settings ask an op for more work than its budget (`WORK_LIMITS`) fails with
   `over_limit`, naming the product; the budgets are at least ten times the largest real scenes. A script that needs more
-  can say `cook(graph, { limits: { work: N } })` (at most 64).
+  can say `cook(graph, { limits: { work: N } })` (at most 64). The machine's budgets moved there from `MACHINE_WORK`.
+- **Memory counted first.** An op whose working arrays, solver buffers or GPU buffers (counted twice, with three.js's
+  copy) would pass its node's account fails with `over_limit` ("would ...") before anything is made, where it used to
+  allocate and then fail, or run the process out of memory. A few settings have a maximum now: `snap` (network, blocks)
+  1000, succession's species overrides 4096, an L-system rule's choices 64, a machine rope's pulleys 256.
+- **liquid's sea.** `sea.ocean` is checked as the ocean op checks its own (known keys, `components` 4 to 512,
+  `swellComponents` at most 64) and each `sea.sides` entry may appear once.
 - **Inside an MCP root, the command line does what an MCP call may.** A bake script (or a page build) started through MCP
   that runs `daedala` with `--allow-loose`, `--trust` or `--yes`, or to trust or add a project or a plugin, make a project
   or start the console, is refused (`not_allowed`); run those in your own terminal.

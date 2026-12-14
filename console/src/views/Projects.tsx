@@ -88,7 +88,7 @@ function AddFolder({ onDone }: { onDone: () => void }) {
           <Action kind="primary" type="submit" icon="plus" busy={busy} cli={cli(['project', 'add', dir.trim() || '<dir>'])}>Add project</Action>
         </div>
       </div>
-      <p className="hint">Adding a folder by hand trusts it: its scenes, its own plugins and the commands in its daedala.json may run here. Projects found by Discover are added without trust.</p>
+      <p className="hint">Adding a folder registers it and trusts nothing, like Discover. Before anything of it runs, the console shows what it runs (its scenes, its own plugins and the commands in its daedala.json) and asks you to trust it.</p>
       <ErrorNote error={err} />
     </form>
   );

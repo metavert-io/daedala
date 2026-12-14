@@ -247,24 +247,71 @@ may change the stable interface described in the README, and a patch version (0.
 
 ### Security
 
-- **A setting could make a cook run for hours or days (affects 0.1.1).** Loops bounded only by their settings' ranges
-  (snowcover and drift steps, the streets walk, colonize, rope, cables, crag's flows, shallow, smoke and its probes,
-  strands, liquid) now count their work from the settings and input before they start and are held to a budget per op
-  (`WORK_LIMITS` in `src/geo/limits.js`: steps x cells, walkers x steps, nodes x frames x substeps x iterations...), each
-  at least ten times the largest real scene, failing at once with `over_limit` and the product's numbers. The counts are
-  the op's own, never a clock, so cache keys are unchanged. The one raise is a script's `cook(g, { limits: { work: N }
-  })`, at most 64 (`WORK_CEILING`); no setting and no MCP `set` reaches it. `colonize` builds its child lists in one pass
-  (its setup was quadratic) and stops at the first iteration that changes nothing; its geometry is unchanged and
-  `detail.colonize.iterations` says how many ran (`asked`: how many were asked for).
-- **Ops allocated what their settings asked before checking it (affects 0.1.1).** Every op now has a memory account for
-  its node: `ctx.alloc(Type, n, what)` makes a typed array once it fits and `ctx.reserve(n, what)` counts what a solver or
-  the GPU is about to allocate (no one array past the node's output limit, all of them at most four times it), refused
-  before anything is made. caustics (at most 64 depths), liquid, remesh (its triangle count estimated first, and the
-  isotropic split stops at the limits), sdf (its volume worked out before it triangulates), smoke's and strands' records,
-  wind (its box as well as its volume), combustion, boids, ocean, vat, pattern, lightning, succession, mpm, cloth, rigid
-  (checks before the solver is made, with or without frames), erode, streampower, climate, hydrology, uplift, firespread
-  and glacier count first. A test holds every raw allocation in `src/ops` and `src/solvers` to an inventory with why; the
-  ops not yet counting what they hold while they cook are listed there by name, their outputs still held to the limits.
+- **Code in an MCP process could widen or clear the process's root (not in 0.1.1: the shared root holder is new in this
+  release).** The holder every copy of Daedala in a process reads its MCP root from took any value by its
+  text: a link inside the root that leads to `/` widened it once resolved, and an empty or relative path cleared it or tied
+  it to the working folder. It now resolves what it is given by the native realpath, keeps only a folder as the file
+  system names it (or a root nothing is inside, which nothing changes after), and refuses anything but an absolute path.
+- **A setting could make a cook run for hours or days (affects 0.1.1).** Every loop a setting (or a setting times the
+  input) can make long now counts its work from the settings and input, before it starts or as it goes, and is held to a
+  budget in `WORK_LIMITS` (`src/geo/limits.js`; the table in docs/reference.md): the snow ops and drift (and snowcover on a
+  mesh's rays and trees), the streets walk and worn paths, colonize, rope, cables, crag (its flows and its meshing),
+  shallow and smoke (and their sources over cells, smoke's starting velocity and probes), strands, liquid, the obstacles'
+  rays (liquid, smoke, wind), wind's lee and shelter, streampower, erode, pattern, combustion, particles, boids, the
+  kernel op, cloth, rigid, sdf, sim's fill and mpm, occlusion, weather, lightning, stone, cornice, remesh, route and
+  shortestpath over a field, glacier (its steps, crevasses and seracs' corridors), firespread's firebrands, coral,
+  heightfield, blast and shortestpath expressions, smooth, treeskeleton, ocean, uplift, settle, bake, campfire,
+  streambed's gravel, facade's roofs, succession, the city ops (traffic, centrality, the economy, parcels, streets'
+  growth, the straight skeleton) and the machine (its shapes, cloth, ropes, contacts, pieces, sand and liquid regions,
+  their boxes, its audit and its steps). Each is sized so the most it allows takes one to three minutes here and at least
+  ten times the largest real scene, or, where ten times that takes longer by itself, the ten times. A run past it fails
+  with `over_limit` and the product's numbers; a run of no length no longer skips the loops that ran anyway. The counts
+  are the op's own, never a clock, so cache keys are unchanged. The one raise is a script's `cook(g, { limits: { work: N }
+  })`, at most 64 (`WORK_CEILING`); no setting and no MCP `set` reaches it. The machine's own budgets (`MACHINE_WORK`, new in this release) are
+  folded into `WORK_LIMITS`. `colonize` builds its child lists in one pass (its setup was quadratic) and stops at the
+  first iteration that changes nothing; its geometry is unchanged and `detail.colonize.iterations` says how many ran
+  (`asked`: how many were asked for).
+- **liquid's budget counted every frame at the most substeps it may take.** It now counts the substeps a run takes: the
+  fewest every frame takes before anything is made, then each one past those as it is taken, stopping the run as soon as
+  the budget is spent (it depends on the settings and the simulation, never on a clock). `WORK_LIMITS.liquid` is 2.5 x
+  10^11 cell passes, about eleven times the largest real run (liquid-lab's notch); before, a run ten times past that notch
+  at the most substeps could run some 15 to 20 minutes, now some 4 to 11. A liquid's sea is held as the ocean op holds its
+  own (`ocean.components` 4 to 512, `swellComponents` at most 64, known keys only), each sea side named once, and the search
+  for the biggest sets is counted with the run.
+- **Ops allocated what their settings or inputs asked before checking it (affects 0.1.1).** Every op and solver, the
+  machine and its regions included, now counts what it will hold in its node's account before it is made:
+  `ctx.alloc(Type, n, what)` makes a typed array once it fits, `ctx.reserve(n, what)` counts what a solver or the GPU is
+  about to allocate (every GPU buffer twice: on the GPU and in the array three.js keeps of it), no one array past the
+  node's output limit and all of them at most four times it; the outputs are held by `plannedFits` first. A test reads
+  every allocation in `src/ops` and `src/solvers` (typed arrays, plain arrays of a length, buffers, GPU buffers and
+  textures, fields' layers, attribute tables' copies) and holds each to a list with why: in an op, an array is made raw
+  only at a fixed size or as part of the output, and working arrays sized by the input go through the account (before,
+  occlusion held some 2 GB of copies of its input that nothing counted). Settings that had no maximum now have one where
+  no real use comes near it: `snap` at most 1000 (network, blocks), succession's species overrides at most 4096, an
+  L-system rule at most 64 choices, a machine rope at most 256 pulleys and 2^21 hull points in all. Outputs within the
+  limits are unchanged, byte for byte.
+- **Trusting a project or plugin from the command line wrote first and showed what runs after, or never asked (affects
+  0.1.1).** One rule now holds for every command that trusts (`src/cli/consent.js`): it prints what will run (a project's
+  commands and the npm scripts behind them, its scenes and plugins; a plugin's files, what it contributes and what changed
+  since it was last trusted), then takes a yes: `[y/N]` in a terminal, or `--yes`; without one it writes nothing and says
+  how. `init` and `init --manifest` show what they would write and run before writing; `project add` only registers
+  (`project trust` trusts; `--no-trust` is still taken and does nothing); `plugin trust` shows before it writes; `plugin
+  new`, `add` and `install` take the same answer (`--trust` still answers for `add` and `install`). A project or plugin
+  that changed while its review was shown is refused (`project_changed`, `plugin_changed`). Reviews print control,
+  escape, bidi and zero-width characters as escapes. The console's `confirm: true` reaches the command as `--yes`.
+  Scripts and agents that ran `daedala init <dir>` need `--yes` now.
+- **Six project and op folders were made with a plain recursive mkdir (affects 0.1.1).** The cook's cache folder, the
+  cache index's, the run log's, the outputs record's `.daedala`, export's and the tracks folder are made through
+  `makeFolder`, so a link put on their path after the check is refused (`bad_cache_file`, `bad_cache_index`, `bad_log`,
+  `bad_outputs`, `bad_out`). The machine's out folder is made the same way.
+- **Crashes and wrong cells found on the way (affects 0.1.1).** hydrology on a field of more than about 120,000 cells
+  with no outlet, or with more than about 120,000 rivers, and the economy past about 125,000 decades overflowed the stack
+  (`op_crashed`); they cook. The straight skeleton fails cleanly (`ok: false`, roofs fall back to flat) on a degenerate
+  polygon instead of throwing. A liquid fill of more than 1,048,576 lattice points crashed the op; it is filled a block
+  at a time. The obstacles' cells for liquid and smoke, and the wind op's, read as outside inside a mesh more than a
+  kilometre tall (the ray up stopped there); they read as solid now: a wind or liquid scene with such an obstacle changes.
+  remesh's voxel mode copied the whole input's points for every connected piece before seeing there were more than 32
+  (some 90 GB for 50,000 loose triangles); it stops counting at 33 and copies each piece's own points.
 - **liquid counted part of a run only after making it (affects 0.1.1).** Whitewater's pool was left out of what a run and
   one GPU buffer hold (a pool past 8.4 million allocated some 370 MB, then the GPU refused it); a mesh was filled on its
   whole bounds' lattice with rays that stopped at a kilometre; its obstacles were made before its grid was checked. The
@@ -372,7 +419,7 @@ may change the stable interface described in the README, and a patch version (0.
   machine has; a fractured input's pieces and triangles). A rope's beads (up to 400 a rope with `ropeContacts`) are counted
   before its recorded points are allocated; before, it counted two points a rope, and a long run could allocate a hundred
   times what `plannedFits` allowed. A liquid or sand region may be given at most 16,384 boxes and a sand region 4,096
-  substeps a frame, checked before a GPU is asked for. The work found as the run goes is counted against `MACHINE_WORK`
+  substeps a frame, checked before a GPU is asked for. The work found as the run goes is counted against the machine's budgets in `WORK_LIMITS`
   (cloth and rope contacts, broken pieces, the regions' boxes, a sand region's substeps, the ropes' beads, the audit and its
   particles), each budget at least ten times what the largest machine made with Daedala so far asks; a script raises them all
   with `cook(g, { limits: { work: N } })`, at most 64, and no scene setting can. A shape's surface points are made without

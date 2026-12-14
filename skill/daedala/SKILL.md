@@ -329,7 +329,7 @@ with `daedala guide 5`). This skill is the short version; where they differ, the
   world point of its deepest overlap: frame a camera on it); declare parts made to touch in `joined: [{ a, b, why }]`. A
   body a rule acts on wakes with what is attached to it (`wakeOnRule`): leave out `canSleep: false` for parts that only
   move late. A small part that spins fast (a shard) wants `trackFps: 2 * fps`. A hinge motor's `speed` is in degrees a
-  second, not radians. Its sizes and work are bounded (`MACHINE_LIMITS`, `MACHINE_WORK` in `daedala/solvers/machine-limits`:
+  second, not radians. Its sizes and work are bounded (`MACHINE_LIMITS` in `daedala/solvers/machine-limits`, its `machine...` work budgets in `WORK_LIMITS`:
   a draw piece's segments up to 2,048, a lathe's profile 512 points, 65,536 colliders in all, 16,384 boxes a region): an
   `over_limit` names the one it hit; an audit past its budget says `penetration.stopped` and fails its check. Edition 1
   (no `"edition"` in daedala.json) is Daedala 0.1's machine exactly; a nested project has its own edition.
@@ -689,26 +689,30 @@ Ops, solvers, nodes, commands and presets also come from plugins: a project's `p
 `daedala find` and `daedala describe` show each op's source (`[contours@0.1.0]`); use them the same way. A namespaced op is
 called with `g.op('contours:terrace', 'steps', ground, { ... })`; a preset with `g.preset('node', 'paddies', inputs?, overrides?)`.
 
-- **Make one:** `daedala plugin new <name>` (in a project: `plugins/<name>`, loaded with its scenes; the project stays trusted). Ops are the
-  same objects as `src/ops/*.js`; put checks in `checks/` and run `daedala plugin test <name>`. Bump an op's `version` when its
-  output changes; the cache keys hold the plugin's version and code hash, so only its nodes re-cook.
+- **Make one:** `daedala plugin new <name>` (in a project: `plugins/<name>`, loaded with its scenes; the project stays trusted).
+  It shows the project with the new plugin and asks first; when the user asked for the plugin, say so and add `--yes`.
+  Ops are the same objects as `src/ops/*.js`; put checks in `checks/` and run `daedala plugin test <name>`. Bump an op's
+  `version` when its output changes; the cache keys hold the plugin's version and code hash, so only its nodes re-cook.
 - **Add one from elsewhere** only when the user asked for that plugin: `daedala plugin add <github-url|npm-name|path>` first,
-  which pins and hashes it and shows what it contributes without trusting it; show the user that review. `--trust` only on
-  the user's word: a plugin runs with full access to their files.
+  which pins and hashes it and shows what it contributes without trusting it; show the user that review. `--trust` (or
+  `--yes`) only on the user's word: a plugin runs with full access to their files.
 - A project that is refused (`project_untrusted`, `project_changed`): nothing of it runs until it is trusted on this machine.
   A project you did not make (found by discovery, cloned) is the user's to trust: show them what `daedala project trust <dir>`
   lists and let them run it. If the change it names is one you just made at the user's request (a bake, a page command, a
   plugin folder), say so and run `daedala project trust <dir> --yes`. Never through MCP (it refuses), never to get past a
   refusal you did not cause.
 - A plugin that is refused (`plugin_untrusted`, `plugin_changed`, `plugin_missing`) is never worked around: report it, with
-  `daedala plugin show <name>` (which files changed); `daedala plugin trust <name>` and `plugin install --trust` are the
-  user's decisions too.
+  `daedala plugin show <name>` (which files changed); `daedala plugin trust <name>` (which shows them and asks, or takes
+  `--yes`) and `plugin install --trust` are the user's decisions too.
 - Pages import a plugin's modules as `daedala:<plugin>/nodes/<name>` (and `/solvers/`), with `plugins: [daedala()]` from
   `daedala/vite` in the Vite config.
 
 ## Projects: what was cooked, by whom, and what it made
 
 A project has a `daedala.json` (scenes, bakes and their outputs, params file, page); `daedala init --manifest .` writes one.
+Like `daedala init`, it first shows what the project will run (for `--manifest`, the commands it takes from package.json's
+scripts) and writes nothing without a yes: show the user that review, and add `--yes` only on their word.
+`daedala project add` only registers a project; `daedala project trust` is what trusts it.
 Use these instead of guessing what happened:
 
 - `daedala project show --json`: scenes, bakes and the files they wrote, outputs, params, the last cook, bake and failure.
@@ -831,4 +835,5 @@ render | test on a scene; plugin | project | bake | log | cache | history | outp
 line, e.g. `{ action: 'log', args: ['--since', '1h'] }`; `set: { wind: 8 }` for params). Render results include the PNG. The
 server works inside its root (`daedala mcp --root <dir>`, else the project it starts in): paths outside it are refused (also
 through links: a project's `.daedala`, params file or a plugin path that leads out of the root gives `outside_root`), and
-trusting, `plugin add` and `install`, `project add`, `init` and `console` are not available through it.
+trusting, `plugin add` and `install`, `project add` (which only registers), `init` and `console` are not available
+through it.

@@ -30,6 +30,23 @@ test('collide: segment distances, capsules clear in the rest pose, an arm throug
   assert.ok(hits.some(h => /(abdomen|chest|pelvis).*(forearmL|handL)|(forearmL|handL).*(abdomen|chest|pelvis)/.test(h)), hits.join(' '));
 });
 
+test('collide: worn things and hair on their bones: tested against the arms only, hair hanging straight down', () => {
+  const head = rig.roles.head;
+  const C = bodyCapsules(rig, { extra: [
+    { name: 'brim0', bone: head, a: [0.16, 0.12, 0], b: [0, 0.12, 0.16], r: 0.01 },
+    { name: 'ponytail', bone: rig.bones[head].name, a: [0, 0.1, -0.1], hang: 0.2, r: 0.025 },
+  ] });
+  const i = C.index.get('ponytail'), j = C.index.get('brim0');
+  assert.ok(i != null && j != null, 'both added');
+  const paired = k => new Set(C.pairs.filter(([x, y]) => x === k || y === k).map(([x, y]) => C.caps[x === k ? y : x].name));
+  const P = paired(i);
+  assert.ok(P.has('handL') && P.has('forearmR'), 'against the arms');
+  assert.ok(!P.has('head') && !P.has('neck') && !P.has('chestL') && !P.has('brim0'), 'never the head, the neck, the trunk or each other');
+  const W = fk(rig, restPose(rig)), pc = posed(C, W).find(c => c.name === 'ponytail');
+  assert.ok(Math.abs(pc.a[1] - pc.b[1] - 0.2) < 1e-9 && Math.abs(pc.a[0] - pc.b[0]) < 1e-9 && Math.abs(pc.a[2] - pc.b[2]) < 1e-9, 'hangs 0.2 m straight down');
+  assert.equal(penetrations(C, W).filter(p => [p.a, p.b].includes('ponytail') || [p.a, p.b].includes('brim0')).length, 0, 'clear in the rest pose');
+});
+
 test('collide: the centre of mass (Winter) and the support', () => {
   const w = fk(rig, restPose(rig)), c = massCentre(rig, w);
   // standing at rest: midway between the feet, a little over half the height (about 0.55 of it)

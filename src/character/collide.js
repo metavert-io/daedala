@@ -1,11 +1,15 @@
 // A humanoid's body as capsules and masses, for keeping its limbs out of itself and its weight over its feet
 // (daedala/character/rig). Plain JavaScript, browser-safe.
 //
-//   bodyCapsules(rig, { radii, fit }) -> capsules     a capsule per segment (head, neck, chest, abdomen, pelvis, and per
+//   bodyCapsules(rig, { radii, fit, extra }) -> capsules     a capsule per segment (head, neck, chest, abdomen, pelvis, and per
 //     side upper arm, forearm, hand, thigh, shin, foot), each between two points fixed to bones ({ bone, at } in the
 //     bone's own frame), its radius from `radii` (by name), else fitted to a mesh (`fit`: { positions, skinIndex,
 //     skinWeight } in the rest pose: the median distance of the vertices each segment carries, a core inside the
 //     surface), else a default for an adult. Adjacent segments (sharing a joint) are never tested against each other.
+//     `extra`: what is worn or grows on the body (a hat's crown and brim, a cap's bill, a ponytail): [{ name, bone (a bone
+//     name or index), a: [x, y, z], b: [x, y, z] | hang: m, r, group }] in the bone's rest frame; `hang` instead of b: the
+//     far end that far straight down from a in the world (hair hanging). They are tested against the arms and the legs
+//     only (never the head, the neck, the trunk or each other).
 //   posed(capsules, world) -> [{ name, a, b, r }]     the capsules in the world for a pose's fk
 //   penetrations(capsules, world, { only, limit }) -> [{ a, b, depth, normal, pa, pb }]   pairs that overlap
 //   clipPenetration(rig, capsules, sampleAt(t, quats, root), { t0, t1, step, limit, allow }) -> { max, worst: [...],
@@ -54,7 +58,7 @@ const ADJ0 = [['pelvis', 'abdomen'], ['abdomen', 'chest'], ['chest', 'neck'], ['
 // (the trunk's halves stand for 'abdomen' and 'chest' in every pair)
 const ADJ = ADJ0.flatMap(([a, b]) => { const ex = n => (n === 'abdomen' || n === 'chest' ? [n + 'L', n + 'R'] : [n]); return ex(a).flatMap(x => ex(b).map(y => [x, y])); }).filter(([a, b]) => a !== b);
 
-export function bodyCapsules(rig, { radii = {}, fit = null, percentile = 0.5, scaleR = 1 } = {}) {
+export function bodyCapsules(rig, { radii = {}, fit = null, percentile = 0.5, scaleR = 1, extra = [] } = {}) {
   const segs = segmentList(rig).filter(s => s.a.bone >= 0 && s.b.bone >= 0);
   const W = fk(rig, restPose(rig));
   const pt = (e, w) => add(w.pos[e.bone], qrot(w.rot[e.bone], e.at));
@@ -103,14 +107,23 @@ export function bodyCapsules(rig, { radii = {}, fit = null, percentile = 0.5, sc
   });
   // (a trunk half's sideways shift is along the figure's own left, in its bone's frame)
   for (const c of caps) for (const e of [c.a, c.b]) if (e.shift) { const q = W.rot[e.bone]; e.shift = qrot([-q[0], -q[1], -q[2], q[3]], e.shift); }
+  // (worn things and hair, on their bones; never against the head, the neck, the trunk or one another)
+  const boneOf = b => (typeof b === 'number' ? b : rig.bones.findIndex(x => x.name === b));
+  const worn = new Set();
+  for (const e of extra ?? []) {
+    const bi = boneOf(e.bone); if (bi < 0) continue;
+    const c = { name: e.name, a: { bone: bi, at: e.a.slice() }, b: e.hang != null ? { bone: bi, at: e.a.slice(), hang: e.hang } : { bone: bi, at: e.b.slice() }, side: null, group: e.group ?? 'worn', r: e.r };
+    worn.add(caps.length); caps.push(c);
+  }
   const idx = new Map(caps.map((c, i) => [c.name, i])), adj = new Set();
   for (const [x, y] of ADJ) if (idx.has(x) && idx.has(y)) { adj.add(`${idx.get(x)}|${idx.get(y)}`); adj.add(`${idx.get(y)}|${idx.get(x)}`); }
+  for (const i of worn) for (let j = 0; j < caps.length; j++) if (j !== i && (worn.has(j) || caps[j].group === 'head' || caps[j].group === 'trunk')) { adj.add(`${i}|${j}`); adj.add(`${j}|${i}`); }
   const pairs = [];
   for (let i = 0; i < caps.length; i++) for (let j = i + 1; j < caps.length; j++) if (!adj.has(`${i}|${j}`)) pairs.push([i, j]);
   return { caps, pairs, index: idx };
 }
 export function posed(C, world) {
-  const end = e => add(world.pos[e.bone], qrot(world.rot[e.bone], e.shift ? add(e.at, e.shift) : e.at));
+  const end = e => { const p = add(world.pos[e.bone], qrot(world.rot[e.bone], e.shift ? add(e.at, e.shift) : e.at)); return e.hang != null ? [p[0], p[1] - e.hang, p[2]] : p; };
   return C.caps.map(c => ({ name: c.name, a: end(c.a), b: end(c.b), r: c.r, group: c.group, side: c.side }));
 }
 // the closest points of two segments (Ericson, Real-Time Collision Detection 5.1.9)

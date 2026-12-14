@@ -8,6 +8,27 @@ may change the stable interface described in the README, and a patch version (0.
 
 ### Added
 
+- `character/gait`: walking driven by the gait cycle's published joint-angle curves (`GAIT_NORMS`: hip, knee, ankle,
+  pelvic tilt, obliquity and rotation, shoulder and elbow, after Perry, Winter and Kadaba; `norm`), steps and cadence by
+  the walk ratio (`walkRatio`, `stepAt`), a short first step after an anticipatory shift of weight and a closing step
+  (`planGait`), feet rolling over heel, ball and toes with the contact fixed, the swinging leg on the curves, the pelvis's
+  height from the standing knee's curve, the thorax counter-rotating, the arms swinging (`gaitAt`); a walk measured as a
+  laboratory would (`gaitAngles`, `compareGait`).
+- `character/seat`: sitting down into a chair and standing up out of it in phases (Schenkman et al.), with or without
+  armrests (`chairOf`, `prepareRise`, `sitState`, `riseState`, `hands`).
+- `character/idle`: breathing at 12-16 breaths a minute that varies, an aperiodic sway, and a seeded library of fidgets and
+  shifts that never repeat back to back, all functions of time (`breathAt`, `swayAt`, `idlePlan`, `idleAt`, `FIDGETS`).
+- `character/collide`: body capsules fitted to a clothed mesh (`bodyCapsules`, `posed`, `segSeg`), self-penetration in a
+  pose (`penetrations`) and over a baked clip (`clipPenetration`, `worldFromLocal`), the centre of mass from Winter's
+  segment fractions (`massCentre`, `SEGMENT_MASS`) and support polygons (`supportHull`, `insideHull`).
+- `character/hazard`: a hazard field from a baked grid (`hazardGrid`), the far-end grip (`farEndGrip`), a release outside
+  a hot zone (`safeRelease`), exposure against peak and sustained limits with the thermal dose (`exposure`).
+- `character/motion`: the performer walks with `character/gait`, sits and stands with `character/seat` (preparing in the
+  last second seated; a turn to a chair finishes while backing into it), lives with `character/idle` in every wait over
+  six seconds, keeps its balance over its feet (anticipating each lift), keeps its limbs out of its body when given
+  `capsules` (hand targets moved onto the surface, elbows and knees swivelled smoothly), places carefully into a
+  `hazard` (far-end grip, low approach, release from outside the hot zone, a flinch back), and leads every look with the
+  eyes (a gaze that the head follows). `ik.lookAt` takes an `eyePoint`.
 - `character/face`: a face that lives, as seeded functions of time: blinks (about fifteen a minute, a fast close and a
   slower open, some double, some half), speech in syllables (open, wide, round and closed shapes at about four and a half
   a second, in phrases), smiles and brow raises while talking or listening, squints against light, smoke or heat, yawns,

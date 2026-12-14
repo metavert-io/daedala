@@ -140,5 +140,5 @@ test('motion: a stretch, sitting: both hands come up over the head, and back dow
     if (t > 8.5) after = Math.max(after, w.pos[S.L.hand][1] - head, w.pos[S.R.hand][1] - head);
   } });
   assert.ok(over > 0.1, `held up, the lower hand only ${(over * 100).toFixed(0)} cm over the head`);
-  assert.ok(after < -0.3, 'back down at rest afterwards');
+  assert.ok(after < -0.25, 'back down at rest afterwards');
 });

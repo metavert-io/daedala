@@ -27,6 +27,7 @@ import * as Seat from './seat.js';
 import { breathAt, swayAt, idlePlan, idleAt } from './idle.js';
 import { posed, segSeg, massCentre, supportHull, insideHull } from './collide.js';
 import { farEndGrip, safeRelease } from './hazard.js';
+import { faceAt, applyFace } from './face.js';
 
 // the most frames one run steps through (CLIP_LIMITS.frames: what a clip may hold)
 const MOTION_FRAMES = 1 << 24;
@@ -938,7 +939,7 @@ export function createPerformer(rig, { actor = 'actor', actions, ground = () => 
       applySpine(adj); let w = fk(rig, pose); const res = [];
       for (const h of ['L', 'R']) {
         const d = dist(w.pos[S[h].upperarm], targets[h].pos) - dims.arm * 0.93;
-        if (d > -0.08 && (targets[h].w ?? 1) >= 1) { const r = solveLimb(rig, pose, h, 'arm', { pos: targets[h].pos }, w); w = r.world; res.push(r.error * 5); }
+        if (d > -0.08 && (targets[h].w ?? 1) >= 1 && !targets[h].relaxed && !targets[h].noReach) { const r = solveLimb(rig, pose, h, 'arm', { pos: targets[h].pos }, w); w = r.world; res.push(r.error * 5); }
         else res.push(0);
       }
       // (never down into the fire: kneeling or squatting, the head stays at least 0.5 m over the ground under it)
@@ -1049,6 +1050,8 @@ export function createPerformer(rig, { actor = 'actor', actions, ground = () => 
   }
   // blinks every few seconds, the jaw for eating and blowing
   function face(pose, t, extra) {
+    // (cues for the face (talking, listening, chewing, blowing, a yawn, a squint): daedala/character/face's living face)
+    if (extra.face) { const c = faceAt(t, seed, extra.face); if ((extra.jaw ?? 0) > 0.1) c.jaw = Math.max(c.jaw, extra.jaw); applyFace(rig, pose, c); return; }
     const blinkT = t + hash(seed) * 4;
     const period = 3.2 + 2.5 * hash(Math.floor(blinkT / 4.4) + seed);
     const ph = (blinkT % period) / 0.16;

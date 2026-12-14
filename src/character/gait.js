@@ -83,7 +83,8 @@ export function planGait(path, from, t0, t1, dims, { seed = 1, ground = () => 0,
   };
   // the heading: the path's direction, its corners rounded over about a step
   const yawAtRaw = s => { const d = at(clamp(s, 0, L - 1e-4)).dir; return Math.atan2(d[0], d[2]); };
-  const yawAt = s => { const r = 0.25, a = yawAtRaw(s - r), b = yawAtRaw(s), c = yawAtRaw(s + r); return b + (angDiff(a, b) + angDiff(c, b)) / 4; };
+  // (rounded at the corners, the start and the end facing exactly along the first and last stretches)
+  const yawAt = s => { const r = 0.25, a = yawAtRaw(s - r), b = yawAtRaw(s), c = yawAtRaw(s + r), k = smooth(Math.min(s, L - s) / 0.3); return b + k * (angDiff(a, b) + angDiff(c, b)) / 4; };
   const D = Math.max(0.2, t1 - t0);
   const wSide = side ?? dims.walkSide ?? dims.hipOff[0] * 0.62, sSide = stanceSide ?? dims.stanceSide ?? Math.abs(dims.hipOff[0]) * 0.95;
   // how many steps, how long: the walk ratio's step for the speed the window allows, a first step from standstill

@@ -378,6 +378,32 @@ with `daedala guide 5`). This skill is the short version; where they differ, the
   `dogJoints({ posture, look, pant, wag, t })`, `poseFromJoints`). Shading: `daedala/nodes/human` (`skinMaterial`,
   `clothMaterial({ looks: [{ look: 'canvas' | 'flannel' | 'denim' | 'leather' | 'felt' | 'twill', tint, pattern }],
   garment, uvScale })`, `hairMaterial`, `eyeMaterial`, `cardMaterial`, `teethMaterial`).
+- **Bodies that move like people (gait, chairs, idle life, self-collision, heat):** the performer does these itself;
+  the parts are reusable. Walking (`character/gait`): `planGait(path, from, t0, t1, dims, { seed, ground })` lays steps by
+  the walk ratio (a short first step after the weight shifts onto the standing foot, a closing step), `gaitAt(plan, t)`
+  rolls each planted foot heel-flat-ball-toes without sliding, swings the other along the published hip/knee curves
+  (`GAIT_NORMS`, `norm(name, phase)`: Perry, Winter, Kadaba), sets the pelvis's height from the standing knee's curve
+  and its tilt, drop and turn, the thorax against it, the arms with the opposite leg. Measure a walk as a gait lab
+  does: `gaitAngles(rig, world, rootRot)` per frame, `compareGait(strides)` -> r, RMS, peaks per joint (expect r > 0.9).
+  Chairs (`character/seat`): a `sit` with `{ at, facing, armrest: { out, up, fwd } }` and a `stand` out of it run
+  Schenkman's phases (feet drawn back and bottom forward in the last second seated, nose over toes, seat-off at 34%,
+  hips and knees extending together; sitting: a step back, a reach for the armrests, the seat taken at 72%); seated
+  hands rest along the chair's arms. Balance: a state with `balanceW` keeps the centre of mass (`character/collide`
+  `massCentre`, Winter's segments) 3 cm inside the support, anticipating a foot's lift, rate-limited. Idle life
+  (`character/idle`, used for every wait over 6 s): `breathAt(t, seed)` (12-16 a minute, the chest and shoulders rise),
+  `swayAt`, `idlePlan(t0, t1, seed, { posture, warmth })` + `idleAt` (shifts, leaning in with the elbows on the knees,
+  hands to the fire, rubbed, clasped, the hat, a scratch, ankles crossed; weight onto one leg standing), all functions of
+  t; pass `idle: { warmthAt(t), fire }` to the performer. Self-collision: `bodyCapsules(rig, { fit: { positions,
+  skinIndex, skinWeight } })` (a trunk of two side-by-side capsules for its oval section, limbs, head; fitted to the
+  clothed mesh) passed as `capsules` keeps hand targets out of the body and turns elbows and knees clear, smoothly frame
+  to frame; check a baked clip with `clipPenetration(rig, capsules, sampler.sample, { limit, allow })` (every frame and
+  half frame; `allow` for soft folds like the belly on the thighs). Heat (`character/hazard`): `hazardGrid` over a baked
+  field (e.g. kW/m^2), passed as `hazard: { at, hot, limit, rest, centre, reach }`: pieces placed into the hot zone are
+  held by the far end (`farEndGrip`), brought in low from outside, let go from where the hand is under the limit
+  (`safeRelease`) before tPlace and tossed the rest of the way (draw the toss yourself from the release pose: the
+  hand's offset at release), the hand snatched back; resting hands and bundles kept back from it. Check exposure with
+  `exposure(samples, { peak, peakFor, sustained, window })` (peak, longest over the peak, the windowed average, the
+  thermal dose). Keep where a person kneels sensible yourself: close only while a fire is small.
 - **Faces and clothes close up (0.5 to 1 m):** `skinMaterial({ map, face, age, male })` with `face` from
   `character/face`'s `faceLandmarks(skeleton.bones, restPositions, isBody)`: pores, age-scaled forehead lines, crow's
   feet and nasolabial folds as relief, warm nose/cheeks/ears, darker under the eyes, lips, a dark mouth inside, wet lid

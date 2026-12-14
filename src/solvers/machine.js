@@ -762,7 +762,7 @@ export function createMachine(R, spec, opts = {}) {
     for (const p of pts) {
       // (only points within the part's bounds can be inside it)
       if (lo && (p[0] < lo[0] || p[0] > hi[0] || p[1] < lo[1] || p[1] > hi[1] || p[2] < lo[2] || p[2] > hi[2])) continue;
-      const lp = qrot(part.qi, vsub(p, part.t)), d = part.sdf.d(lp); if (-d > best.depth) { best.depth = -d; best.n = qrot(part.q, part.sdf.normal(lp)); }
+      const lp = qrot(part.qi, vsub(p, part.t)), d = part.sdf.d(lp); if (-d > best.depth) { best.depth = -d; best.n = qrot(part.q, part.sdf.normal(lp)); best.p = p; }
     }
     return best;
   };
@@ -803,7 +803,7 @@ export function createMachine(R, spec, opts = {}) {
       }
       // against everything else near it (Rapier's broad phase: not its own body, nothing it is joined to)
       if (A.rb.isSleeping()) continue;
-      const c0 = [0, 1, 2].map(k => (A.lo[k] + A.hi[k]) / 2), h0 = [0, 1, 2].map(k => (A.hi[k] - A.lo[k]) / 2 + tol), others = [];
+      const c0 = [0, 1, 2].map(k => (A.lo[k] + A.hi[k]) / 2), h0 = [0, 1, 2].map(k => (A.hi[k] - A.lo[k]) / 2 + tol), others = [], hits = [];
       world.collidersWithAabbIntersectingAabb(RV(c0), RV(h0), col => { const own = colOwner.get(col.handle); if (own && own.body !== A.e && !own.body.pieces && own.sdf && !col.isSensor() && !joinedPairs.has(pairKey(A.e.name, own.body.name))) others.push({ col, own }); return true; });
       for (const { col, own } of others) {
         const other = own.body, sh = other.spec.shapes?.[own.shape], t = V(col.translation()), q = Q(col.rotation()), qi = qinv(q), r = own.rs ?? own.r;
@@ -816,10 +816,25 @@ export function createMachine(R, spec, opts = {}) {
           const llo = [Infinity, Infinity, Infinity], lhi = [-Infinity, -Infinity, -Infinity];
           for (const sx of [0, 1]) for (const sy of [0, 1]) for (const sz of [0, 1]) { const w = qrot(qi, vsub([sx ? A.hi[0] : A.lo[0], sy ? A.hi[1] : A.lo[1], sz ? A.hi[2] : A.lo[2]], t)); for (let k = 0; k < 3; k++) { if (w[k] < llo[k]) llo[k] = w[k]; if (w[k] > lhi[k]) lhi[k] = w[k]; } }
           const wpts = []; for (const v of loc) if (v[0] >= llo[0] && v[0] <= lhi[0] && v[1] >= llo[1] && v[1] <= lhi[1] && v[2] >= llo[2] && v[2] <= lhi[2]) wpts.push(vadd(qrot(q, v), t));
-          if (wpts.length) { const fromB = { depth: best.depth, n: null }; for (const a of A.parts) deepest(wpts, a, fromB); if (fromB.n) { best.depth = fromB.depth; best.n = vscale(fromB.n, -1); } }
+          if (wpts.length) { const fromB = { depth: best.depth, n: null }; for (const a of A.parts) deepest(wpts, a, fromB); if (fromB.n) { best.depth = fromB.depth; best.n = vscale(fromB.n, -1); best.p = fromB.p; } }
         }
-        if (best.n) { separate(A.rb, other.rb, best.depth, best.n); moved = true; }
+        if (best.n) hits.push({ rb: other.rb, ...best });
       }
+      // (held between two moving bodies pressing from either side, an iron ball against a jug say, there is no room for it
+      // on that line, and moving it out of one puts it into the other: it slips out sideways, as a seed from between two
+      // fingers, and keeps no speed along the squeeze. A piece lying on the bench under another is not this: the bench is
+      // fixed)
+      let squeezed = null;
+      for (let x = 0; x < hits.length && !squeezed; x++) for (let y = x + 1; y < hits.length; y++) if (vdot(hits[x].n, hits[y].n) < -0.3 && hits[x].rb.isDynamic() && hits[y].rb.isDynamic()) { squeezed = [hits[x], hits[y]]; break; }
+      if (squeezed) {
+        const [h1, h2] = squeezed, n = vnorm(vsub(h1.n, h2.n)), off = vsub(c0, vscale(vadd(h1.p, h2.p), 0.5));
+        let t = vsub(off, vscale(n, vdot(off, n)));
+        if (vlen(t) < 1e-5) { const up = Math.abs(n[1]) < 0.9 ? [0, 1, 0] : [1, 0, 0]; t = vsub(up, vscale(n, vdot(up, n))); }
+        t = vnorm(t);
+        A.rb.setTranslation(RV(vadd(V(A.rb.translation()), vscale(t, Math.max(h1.depth, h2.depth)))), true);
+        const v = V(A.rb.linvel()); A.rb.setLinvel(RV(vsub(v, vscale(n, vdot(v, n)))), true);
+        moved = true;
+      } else for (const h of hits) { separate(A.rb, h.rb, h.depth, h.n); moved = true; }
     }
     return moved;
   }

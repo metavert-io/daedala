@@ -23,7 +23,7 @@
 // each frame: col.setBodies([{ position, quaternion, halfExtents, radius, velocity, angular, friction }]); col.clear(renderer);
 //   mpm.step(dt, substeps); const f = await col.readForces(renderer, dt) -> [{ force: [N], torque: [N m] }] (about each
 //   body's position)
-import { If, Loop, float, int, vec3, vec4, instancedArray, uniform, atomicAdd, atomicStore, max, min, abs, length, normalize, dot, cross, floor, hash, select, sign, Fn, instanceIndex } from 'three/tsl';
+import { If, Loop, float, int, vec3, vec4, instancedArray, uniform, atomicAdd, atomicStore, max, min, abs, length, normalize, dot, cross, floor, round, hash, select, sign, Fn, instanceIndex } from 'three/tsl';
 
 const FPS = 4096;   // fixed point for the momentum sums (a frame's sum for a bucket of sand stays far below 2^31)
 
@@ -70,8 +70,9 @@ export function createMpmColliders(o = {}) {
   // (rounded to the fixed point by a dither, not to the nearest: a grain resting on a plate gives the same few units each
   // substep, and rounded the same way every time they would not add up to its weight)
   const push = (bk, X, J) => {
-    const c = bodies.element(bk.mul(5)), T = cross(X.sub(c.xyz), J).toVar(), base = bk.mul(8), d = hash(instanceIndex.add(bk.mul(7919)));
-    const q = x => int(floor(x.mul(FPS).add(d)));
+    // (without dx, as before: to the nearest, so scenes that do not ask for thin walls come out exactly as they did)
+    const c = bodies.element(bk.mul(5)), T = cross(X.sub(c.xyz), J).toVar(), base = bk.mul(8), d = thinWalls ? hash(instanceIndex.add(bk.mul(7919))) : null;
+    const q = x => int(d ? floor(x.mul(FPS).add(d)) : round(x.mul(FPS)));
     atomicAdd(acc.element(base), q(J.x)); atomicAdd(acc.element(base.add(1)), q(J.y)); atomicAdd(acc.element(base.add(2)), q(J.z));
     atomicAdd(acc.element(base.add(3)), q(T.x)); atomicAdd(acc.element(base.add(4)), q(T.y)); atomicAdd(acc.element(base.add(5)), q(T.z));
   };

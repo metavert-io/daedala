@@ -3,6 +3,7 @@ import { assertRunnable } from './project/trust.js';
 import { resolve, dirname } from 'node:path';
 import { existsSync, statSync } from 'node:fs';
 import { setLoadingFile, paramsStamp } from './project/params.js';
+import { editionOverride } from './project/edition.js';
 import { pathToFileURL } from 'node:url';
 import { registerLoader } from './host/register-loader.js';
 import { Graph } from './graph/graph.js';
@@ -26,6 +27,7 @@ export { addProject, removeProject, listProjects, discoverProjects } from './pro
 export { showProject } from './project/show.js';
 export { recordOutput } from './project/outputs.js';
 export { setParamOverrides } from './project/params.js';
+export { editionAt, editionDefault, withEdition, LATEST_EDITION, EDITIONS } from './project/edition.js';
 // plugins: definePlugin for plugin authors; the rest for scripts, pages' tooling and the console (src/plugins)
 export { definePlugin } from './plugins/define.js';
 export { usePlugins, loadPluginSet, resolvePluginModule, findRoot as findPluginRoot } from './plugins/load.js';
@@ -50,7 +52,7 @@ export async function loadGraph(file) {
   // importing a scene runs it: only a trusted project's (the command line, MCP and the console; project/trust.js)
   assertRunnable(abs, { what: 'its scenes' });
   await activatePlugins(dirname(abs));   // the scene's project's plugins, before the scene builds its graph
-  const stamp = `${statSync(abs).mtimeMs}-${paramsStamp(abs)}`, seen = loads.get(abs);
+  const ed = editionOverride(), stamp = `${statSync(abs).mtimeMs}-${paramsStamp(abs)}${ed ? `-e${ed}` : ''}`, seen = loads.get(abs);
   const url = !seen ? pathToFileURL(abs).href : seen.stamp === stamp && !seen.failed ? seen.url : `${pathToFileURL(abs).href}?daedala=${encodeURIComponent(stamp)}${seen.failed ? `-r${seen.failed}` : ''}`;
   loads.set(abs, { stamp, url });
   let mod;

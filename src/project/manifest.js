@@ -16,7 +16,9 @@ export const MANIFEST = 'daedala.json';
 export const MANIFEST_MAX = 4 * 1024 * 1024;
 export const DEFAULTS = Object.freeze({ scenes: ['scenes/**/*.ts'], bakes: [], outputs: [], params: 'daedala.params.json' });
 const NAME = /^[A-Za-z0-9][A-Za-z0-9._-]{0,79}$/;
-const TOP = ['$schema', 'name', 'title', 'description', 'scenes', 'bakes', 'outputs', 'params', 'page', 'daedala', 'plugins', 'thumbnail', 'cache'];
+const TOP = ['$schema', 'name', 'title', 'description', 'edition', 'scenes', 'bakes', 'outputs', 'params', 'page', 'daedala', 'plugins', 'thumbnail', 'cache'];
+// (editions: project/edition.js, which reads this file; kept here as a number so the manifest needs nothing else)
+const LATEST_EDITION_CHECKED = 2;
 const BAKE = ['name', 'run', 'outputs', 'scenes', 'doc'];
 const PAGE = ['dev', 'preview', 'url', 'run', 'shot', 'build', 'dist', 'entry'];
 
@@ -86,6 +88,8 @@ export function validateManifest(m) {
       else if ((k === 'dist' || k === 'entry') && outside(v)) bad(`page.${k}`, `page.${k} '${v}' must stay inside the project (no leading / or ..)`);
     }
   }
+  // edition: which edition of Daedala's defaults the scenes are written against (project/edition.js); none is edition 1
+  if (m.edition !== undefined && !(Number.isInteger(m.edition) && m.edition >= 1 && m.edition <= LATEST_EDITION_CHECKED)) bad('edition', `edition must be a whole number from 1 to ${LATEST_EDITION_CHECKED} (the editions this Daedala knows), got ${JSON.stringify(m.edition)}`);
   if (m.daedala !== undefined && (typeof m.daedala !== 'string' || !parseRange(m.daedala))) bad('daedala', `daedala must be a semver range such as "^0.1.0", got ${JSON.stringify(m.daedala)}`);
   // cache: { maxSize }: the cap on .daedala/cache (a size such as "5G", or "off"); DAEDALA_CACHE_MAX overrides it
   if (m.cache !== undefined) {

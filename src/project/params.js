@@ -19,6 +19,8 @@ export function setParamOverrides(o) { overrides = { ...(o ?? {}) }; }
 export const paramOverrides = () => overrides;
 // loadGraph says which scene file is being loaded, so g.param can find its project
 export function setLoadingFile(f) { const prev = loadingFile; loadingFile = f; return prev; }
+// the scene file being loaded now (null when a graph is built in code)
+export const loadingFileNow = () => loadingFile;
 
 // The params file a graph built now reads: the project of the scene being loaded, else of the running script, else of
 // the working folder. null outside a project.

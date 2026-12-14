@@ -98,7 +98,7 @@ export function faceAt(t, seed = 1, cues = {}) {
   const { talking = 0, listening = 0, mood = 0.1, squint = 0, yawn = 0, chew = 0, blow = 0, effort = 0, gazeShift = 0 } = cues;
   const b = blinkAt(t, seed, { rate: 15 + 6 * talking - 5 * effort + 20 * gazeShift });
   const v = visemeAt(t, seed, talking);
-  const c = { blink: 0, blinkL: b.L, blinkR: b.R, squint: 0, smile: 0, browUp: 0, browInner: 0, browDown: 0, open: v.open, wide: v.wide, round: v.round, press: v.press, sneer: 0, jaw: v.jaw };
+  const c = { blink: 0, blinkL: b.L, blinkR: b.R, squint: 0, smile: 0, browUp: 0, browInner: 0, browDown: 0, open: v.open, wide: v.wide, round: v.round, press: Math.max(v.press, 0.45 * (1 - Math.min(1, v.open * 3))), sneer: 0, jaw: v.jaw };
   // smiles: a resting one by mood, more while talking or listening, coming and going over a few seconds
   const sm = Math.max(0, noise1(t * 0.18, seed + 5)) * (0.25 + 0.5 * Math.max(talking, listening * 0.7)) + mood * 0.3;
   c.smile = clamp01(sm);
@@ -148,6 +148,8 @@ export function faceFromBones(rig, quats, t, seed = 1, cues = {}) {
   if (cues.talking == null) { c.open = open * (v.open / tot + 0.2); c.wide = open * v.wide / tot; c.round = open * v.round / tot; c.press = jaw < 0.03 && talking > 0 ? v.press : 0; }
   else c.open = Math.max(c.open, open * 0.8);
   c.jaw = jaw; c.blinkL = lid('L'); c.blinkR = lid('R');
+  // (at rest the lips meet: a light press, less as the jaw opens)
+  c.press = Math.max(c.press, 0.45 * (1 - clamp01(open * 3)) * (1 - (c.round ?? 0)));
   return c;
 }
 

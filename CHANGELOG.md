@@ -8,6 +8,19 @@ may change the stable interface described in the README, and a patch version (0.
 
 ### Added
 
+- `character/face`: a face that lives, as seeded functions of time: blinks (about fifteen a minute, a fast close and a
+  slower open, some double, some half), speech in syllables (open, wide, round and closed shapes at about four and a half
+  a second, in phrases), smiles and brow raises while talking or listening, squints against light, smoke or heat, yawns,
+  chewing and blowing (`faceAt`, `blinkAt`, `visemeAt`); the jaw and the lids as bones (`applyFace`); weights for
+  MakeHuman's CC0 expression-unit targets as morphs (`FACE_UNITS`, `unitWeights`); the controls read back from a played
+  clip (`faceFromBones`); a face's landmarks from its bones and mesh (`faceLandmarks`).
+- `nodes/human`: faces close up (`skinMaterial`'s `face`, `age`, `male`: pores, age-scaled lines, colour by region, lips,
+  the mouth's inside, wet lid rims and tear ducts, a clear-coat lobe on the T-zone), eyes with a limbal ring and iris
+  fibres (`eyeMaterial`'s `irises`) under a clear cornea (`corneaMaterial`), blended brow and lash cards, hair cards
+  with strand edges, a tongue (`tongueMaterial`); cloth detail as options of `clothMaterial`: seams with rows of stitches,
+  folded hems and cut edges (`seams`), folds driven by the joints' bends (`wrinkles`), wear and dust by body region
+  (`body`, `wear`, `dust`, `knees`), procedural indigo twill (`look: 'denim', procedural: true`), pockets, flaps,
+  buttons, snaps, rivets, belt loops, plackets and flies (`details`), the inside drawn (`inside`); `bumpNormal`.
 - `machine`: a chain-reaction machine run from start to end on Rapier. Bodies of simple shapes and named materials;
   hinges, sliders, ball joints, welds and springs with limits, motors and Coulomb friction; ropes over pulleys and onto
   drums; gears and racks; fuses a flame or a focused beam heats until they light and burn through; bellows that blow a jet;

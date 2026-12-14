@@ -121,7 +121,7 @@ export function skinMaterial({ map, tint = [1, 1, 1], stubble = 0, thin = null, 
     // the tear ducts (inner corners) and the lower lids' wet rims
     const duct = s => blob(g, [eyeOff(s)[0] + (s === 'L' ? -0.0135 : 0.0135), eyeOff(s)[1] - 0.001, eyeOff(s)[2] + 0.0085], [0.0032, 0.0028, 0.004], 0.3);
     const ducts = max(duct('L'), duct('R'));
-    const rim = s => blob(g, [eyeOff(s)[0], eyeOff(s)[1] - 0.0098, eyeOff(s)[2] + 0.0105], [0.0115, 0.0014, 0.004], 0.4);
+    const rim = s => blob(g, [eyeOff(s)[0], eyeOff(s)[1] - 0.0098, eyeOff(s)[2] + 0.0105], [0.0105, 0.0011, 0.003], 0.4);
     const rims = max(rim('L'), rim('R'));
     // relief (metres): pores, the lines of the face, the lips' fine vertical lines
     const ff = fade(float(1400), g), ff2 = fade(float(3500), g);
@@ -153,14 +153,14 @@ export function skinMaterial({ map, tint = [1, 1, 1], stubble = 0, thin = null, 
     m.normalNode = bumpNormal(h, normalView);
     // colour: warmer nose, cheeks and ears; darker and cooler under the eyes; the lips; the mouth's inside; the ducts
     col = mix(col, col.mul(vec3(1.1, 0.84, 0.82)), max(noseTip.mul(0.45), max(cheeks.mul(0.28), ears.mul(0.4))));
-    col = mix(col, col.mul(vec3(0.82, 0.76, 0.84)), underEye.mul(0.55));
+    col = mix(col, col.mul(vec3(0.86, 0.8, 0.86)), underEye.mul(0.4));
     col = mix(col, col.mul(vec3(1.02, 0.7, 0.72)), lips.mul(male > 0.5 ? 0.45 : 0.6));
     col = mix(col, vec3(0.09, 0.025, 0.025), inside);
-    col = mix(col, vec3(0.72, 0.38, 0.36), ducts.mul(0.7));
-    col = mix(col, col.mul(vec3(1.05, 0.85, 0.85)), rims.mul(0.5));
+    col = mix(col, col.mul(vec3(1.08, 0.82, 0.82)), ducts.mul(0.45));
+    col = mix(col, col.mul(vec3(1.03, 0.93, 0.93)), rims.mul(0.25));
     // the sheen: oily T-zone, glossy lips, wet rims and ducts; drier cheeks
     rough = rough.sub(tzone.mul(0.14)).add(cheeks.mul(0.05)).sub(lips.mul(0.2)).sub(max(rims, ducts).mul(0.35)).clamp(0.08, 0.9);
-    m.clearcoatNode = float(0.06).add(tzone.mul(0.22)).add(lips.mul(0.35)).add(max(rims, ducts).mul(0.9)).mul(float(1).sub(inside));
+    m.clearcoatNode = float(0.06).add(tzone.mul(0.22)).add(lips.mul(0.35)).add(max(rims, ducts).mul(0.45)).mul(float(1).sub(inside));
     m.clearcoatRoughnessNode = float(0.32).sub(max(rims, ducts).mul(0.26)).sub(lips.mul(0.08));
     m.specularIntensityNode = float(0.5).mul(float(1).sub(inside.mul(0.8)));
     m.translucencyNode = float(0.6);
@@ -488,7 +488,7 @@ export function cardMaterial({ map, tint = [0.2, 0.15, 0.1], alphaTest = 0.3, ro
   if (role === 'lashes' || role === 'brows') {
     // (blended, not cut: each hair's soft edge kept, the card's thickness felt; drawn after the skin)
     m.transparent = true; m.depthWrite = false; m.alphaTest = 0.02;
-    m.opacityNode = t.a.mul(role === 'lashes' ? 1.6 : 1.25).min(1);
+    m.opacityNode = t.a.mul(role === 'lashes' ? 1.15 : 1.2).min(1);
   } else { m.opacityNode = t.a; m.alphaTest = alphaTest; }
   m.roughness = 0.45; m.sheen = 0.5; m.sheenRoughness = 0.4; m.sheenColorNode = vec3(...tint).mul(1.5).min(vec3(1));
   return m;

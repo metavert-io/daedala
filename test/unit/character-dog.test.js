@@ -46,7 +46,8 @@ test('the body: a closed skin, the mouth cut open between the lips, the nose lea
     const y = head.positions[v * 3 + 1], z = head.positions[v * 3 + 2]; if (z < 0.53) continue;
     let w = 0; for (let k = 0; k < 4; k++) if (head.skinIndex[v * 4 + k] === jaw) w += head.skinWeight[v * 4 + k];
     if (y > 0.69) assert.ok(w < 0.05, 'the muzzle stays with the head');
-    if (y < 0.672) assert.ok(w > 0.95, 'the chin goes with the jaw');
+    // (well below the lips: the chin and the lower jaw; not the corner of the mouth's own skin)
+    if (y < 0.6705) assert.ok(w > 0.95, 'the chin goes with the jaw');
   }
 });
 

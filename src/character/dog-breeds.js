@@ -225,31 +225,31 @@ const BLACK = [0.011, 0.0085, 0.0075];
 export const DOG_BREEDS = {
   'german-shepherd': {
     name: 'German Shepherd Dog', standard: 'FCI 166',
-    proportions: { height: 0.57, length: 0.85, legs: 1, girth: 1, bone: 1.1, chest: 0.88, head: 1, muzzle: 1, skull: 1.12, muzzleWidth: 1.05, muzzleDepth: 1.12, stop: 1, neck: { length: 1, carriage: 45, girth: 1.12 }, eyes: { angle: 20 }, ears: { length: 1, width: 0.86, fold: 0 }, tail: { length: 1.05, girth: 1, carriage: 0, curl: 0 } },
+    proportions: { height: 0.57, length: 0.85, legs: 1, girth: 1, bone: 1.1, chest: 0.88, head: 1, muzzle: 1, skull: 1.12, muzzleWidth: 1.05, muzzleDepth: 1.12, stop: 1, neck: { length: 1, carriage: 45, girth: 1.12 }, eyes: { angle: 20 }, ears: { length: 0.96, width: 0.84, fold: 0 }, tail: { length: 1.05, girth: 1, carriage: 0, curl: 0 } },
     hair: 1,
     coat: { base: [0.4, 0.165, 0.045], nape: { amount: 1 }, saddle: { amount: 1, low: 0.425 }, mask: { amount: 1, reach: 1 }, cap: { color: [0.02, 0.012, 0.007], amount: 0.9 }, points: { amount: 1 }, under: { amount: 1 }, legsInside: { amount: 1 }, tail: { topAmount: 1, tipAmount: 1, underAmount: 1 }, ears: { amount: 1 }, tips: { dark: 1 } },
-    targets: { trunk: [1.135, 0.04], chest: [0.465, 0.03], head: [0.405, 0.025], skullMuzzle: [1, 0.1], skullWidth: [1, 0.15], muzzleDepthStop: [0.36, 0.04], muzzleDepthNose: [0.24, 0.04], eyeAlong: [0.53, 0.035], eyeAngle: [20, 2], neckCarriage: [45, 3], earLength: [0.95, 0.15], earTip: [0.7, 0.2], tailTip: [-0.62, 0.1] },
+    targets: { withers: [0.6, 0.03], trunk: [1.135, 0.04], chest: [0.465, 0.03], head: [0.41, 0.025], skullMuzzle: [1, 0.1], skullWidth: [1, 0.15], muzzleDepthStop: [0.36, 0.04], muzzleDepthNose: [0.24, 0.04], eyeAlong: [0.53, 0.035], eyeAngle: [20, 2], neckCarriage: [45, 3], earLength: [0.95, 0.15], earTip: [0.7, 0.2], tailTip: [-0.62, 0.1] },
   },
   labrador: {
     name: 'Labrador Retriever', standard: 'FCI 122',
-    proportions: { height: 0.53, length: 0.8, legs: 1, girth: 1.15, bone: 1.15, chest: 0.82, head: 1, muzzle: 0.9, skull: 1.22, muzzleWidth: 1.14, muzzleDepth: 1.1, stop: 1.25, neck: { length: 0.92, carriage: 42, girth: 1.2 }, eyes: { angle: 21 }, ears: { length: 0.82, width: 1.2, fold: 1 }, tail: { length: 0.9, girth: 1.8, carriage: 45, curl: 60 } },
+    proportions: { height: 0.52, length: 0.77, legs: 1, girth: 1.15, bone: 1.15, chest: 0.82, head: 1, muzzle: 0.9, skull: 1.22, muzzleWidth: 1.14, muzzleDepth: 1.1, stop: 1.25, neck: { length: 0.92, carriage: 42, girth: 1.2 }, eyes: { angle: 21 }, ears: { length: 0.82, width: 1.2, fold: 1 }, tail: { length: 0.9, girth: 1.8, carriage: 45, curl: 60 } },
     hair: 0.4,
     coat: { base: lin(205, 160, 100), under: { color: lin(232, 208, 165), amount: 0.8 }, legsInside: { color: lin(225, 195, 145), amount: 0.6 }, ears: { color: lin(160, 110, 62), amount: 0.3 }, tips: { lighten: 0.1 } },
-    targets: { trunk: [1.07, 0.05], chest: [0.5, 0.04], head: [0.4, 0.03], skullMuzzle: [1.05, 0.12], skullWidth: [1.15, 0.15], eyeAngle: [21, 2], neckCarriage: [42, 3], earTip: [-0.6, 0.35], tailTip: [-0.15, 0.15] },
+    targets: { withers: [0.56, 0.03], trunk: [1.07, 0.05], chest: [0.5, 0.04], head: [0.4, 0.03], skullMuzzle: [1.05, 0.12], skullWidth: [1.15, 0.15], eyeAngle: [21, 2], neckCarriage: [42, 3], earTip: [-0.6, 0.35], tailTip: [-0.15, 0.15] },
   },
   'border-collie': {
     name: 'Border Collie', standard: 'FCI 297',
-    proportions: { height: 0.505, length: 0.88, legs: 1.02, girth: 0.92, bone: 0.95, chest: 0.92, head: 0.98, muzzle: 0.92, skull: 1.08, muzzleWidth: 0.92, muzzleDepth: 0.95, stop: 1.3, neck: { length: 1, carriage: 40, girth: 0.98 }, eyes: { angle: 20 }, ears: { length: 0.86, width: 0.9, fold: 0.5 }, tail: { length: 1.05, girth: 1, carriage: -5, curl: 40 } },
+    proportions: { height: 0.505, length: 0.88, legs: 1.02, girth: 0.92, bone: 0.95, chest: 0.92, head: 0.98, muzzle: 0.96, skull: 1.08, muzzleWidth: 0.92, muzzleDepth: 0.95, stop: 1.3, neck: { length: 1, carriage: 40, girth: 0.98 }, eyes: { angle: 20 }, ears: { length: 0.86, width: 0.9, fold: 0.5 }, tail: { length: 1.05, girth: 1, carriage: -5, curl: 40 } },
     hair: 1.4,
     coat: { base: [0.012, 0.0095, 0.009], white: { color: lin(236, 232, 224), blaze: 1, collar: 1, chest: 1, belly: 0.8, socks: 1, tailTip: 1 }, ears: { color: [0.012, 0.0095, 0.009], amount: 0 }, tips: { lighten: 0.3 } },
-    targets: { trunk: [1.1, 0.05], head: [0.4, 0.03], skullMuzzle: [1, 0.12], eyeAngle: [20, 2], neckCarriage: [40, 3], earTip: [0.25, 0.25], tailTip: [-0.55, 0.15] },
+    targets: { withers: [0.53, 0.03], trunk: [1.1, 0.05], head: [0.4, 0.03], skullMuzzle: [1, 0.12], eyeAngle: [20, 2], neckCarriage: [40, 3], earTip: [0.25, 0.25], tailTip: [-0.55, 0.15] },
   },
   husky: {
     name: 'Siberian Husky', standard: 'FCI 270',
-    proportions: { height: 0.53, length: 0.86, legs: 1, girth: 0.98, bone: 1, chest: 0.95, head: 0.98, muzzle: 0.95, skull: 1.08, muzzleWidth: 1, muzzleDepth: 1, stop: 1.15, neck: { length: 1, carriage: 48, girth: 1.12 }, eyes: { angle: 20 }, ears: { length: 0.78, width: 0.92, fold: 0 }, tail: { length: 0.95, girth: 1.15, carriage: 110, curl: 190 } },
+    proportions: { height: 0.53, length: 0.86, legs: 1, girth: 0.98, bone: 1, chest: 0.95, head: 0.98, muzzle: 1, skull: 1.08, muzzleWidth: 1, muzzleDepth: 1, stop: 1.15, neck: { length: 1, carriage: 48, girth: 1.12 }, eyes: { angle: 20 }, ears: { length: 0.78, width: 0.92, fold: 0 }, tail: { length: 0.95, girth: 1.15, carriage: 110, curl: 190 } },
     hair: 1.3,
     coat: { base: lin(120, 118, 118), saddle: { color: lin(45, 43, 45), amount: 0.85, low: 0.45 }, cap: { color: lin(40, 38, 40), amount: 1, goggles: 0.9 }, white: { color: lin(238, 236, 232), face: 1, chest: 1, belly: 1, socks: 0.8 }, tail: { top: lin(50, 48, 50), topAmount: 0.8, tip: lin(30, 29, 30), tipAmount: 0.6 }, ears: { color: lin(40, 38, 40), amount: 0.8 }, tips: { dark: 0.6, color: lin(30, 29, 30) } },
-    targets: { trunk: [1.1, 0.05], head: [0.4, 0.03], skullMuzzle: [1, 0.12], eyeAngle: [20, 2], neckCarriage: [48, 3], earTip: [0.6, 0.2], tailForward: [0.15, 0.15] },
+    targets: { withers: [0.555, 0.035], trunk: [1.1, 0.05], head: [0.4, 0.03], skullMuzzle: [1, 0.12], eyeAngle: [20, 2], neckCarriage: [48, 3], earTip: [0.6, 0.2], tailForward: [0.15, 0.15] },
   },
 };
 // blend values by weight: numbers, colours (arrays) and objects key by key; anything else from the heaviest

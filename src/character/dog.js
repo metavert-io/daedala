@@ -316,15 +316,15 @@ function shapesFor(skel, PR = dogProportions()) {
     ]),
     // the muzzle: deep at the stop and narrower than the skull, tapering to the nose; in section a rounded wedge, the
     // bridge narrow on top of the broader upper jaw, the lips fuller below
-    cone('head', J(0, 0.736, 0.494), J(0, 0.7262, 0.608), 0.0136, 0.0088),
-    ell('head', J(0, 0.716, 0.515), [0.0228, 0.026, 0.032]), ell('head', J(0, 0.7135, 0.556), [0.019, 0.0225, 0.034]), ell('head', J(0, 0.7112, 0.594), [0.0162, 0.0192, 0.024]),
+    cone('head', J(0, 0.736, 0.494), J(0, 0.7255, 0.608), 0.0136, 0.0082),
+    ell('head', J(0, 0.716, 0.515), [0.0228, 0.026, 0.032]), ell('head', J(0, 0.7135, 0.556), [0.019, 0.0225, 0.034]), ell('head', J(0, 0.7112, 0.594), [0.0162, 0.0186, 0.024]),
     ell('head', J(0, 0.7135, 0.6195), [0.015, 0.0104, 0.0066], TAG.nose),
     // the lower jaw: shallower than the upper, its lower edge rising from the angle of the jaw to a small rounded chin
     // under the incisors (so the muzzle's depth falls from the stop to the nose, not a tube ending in a ball)
     // (in section a U: the two bodies of the jaw either side of the tongue, meeting at the chin; the floor of the mouth
     // between them behind)
-    cone('jaw', J(0, 0.6838, 0.452), J(0, 0.6815, 0.535), 0.0222, 0.0138), ell('jaw', J(0, 0.6772, 0.587), [0.0118, 0.0085, 0.0125]),
-    ...sides((s, sg) => [cone('jaw', X(J(0.0185, 0.6755, 0.47), sg), X(J(0.0102, 0.6785, 0.582), sg), 0.0094, 0.0066)]),
+    cone('jaw', J(0, 0.6838, 0.452), J(0, 0.6815, 0.535), 0.0222, 0.0138), ell('jaw', J(0, 0.6812, 0.586), [0.0118, 0.0082, 0.0122]),
+    ...sides((s, sg) => [cone('jaw', X(J(0.0185, 0.6755, 0.47), sg), X(J(0.0102, 0.6795, 0.582), sg), 0.0094, 0.006)]),
     // (the skin across the floor of the mouth under the tongue, between them)
     ell('jaw', J(0, 0.6748, 0.556), [0.0078, 0.0042, 0.026]),
     // (the throat under the jaw lean: the larynx and the skin over it, no dewlap)
@@ -597,7 +597,9 @@ function earMesh(skel, s, shape = EAR_SHAPE, fold = 0) {
   const frameAt = t => {
     const i = clamp(Math.round((t + 0.014) / (H0 + 0.014) * STEPS), 0, STEPS), c = cl[i];
     let F = rotTo(d1, c.T, fwd);
-    if (drop > 0) { const want = normalize(reject([-sg, -0.1, 0.35], c.T)); F = normalize(reject(lerp(F, want, drop * sm(-0.014, l1, t)), c.T)); }
+    // (a dropped ear's leather lies along the head from its root: its inside facing down over the fold, then in toward the
+    // cheek where it hangs)
+    if (drop > 0) { const want = normalize(reject(lerp([0, -1, 0.2], [-sg, -0.1, 0.35], sm(l1 - rb, l1 + rb, t)), c.T)); F = normalize(reject(lerp(F, want, drop), c.T)); }
     return { p: add(c.p, scale(c.T, t - c.t)), T: c.T, F, S: normalize(cross(c.T, F)) };
   };
   const NU = 30, NA = 28, A = shape.wrap * mixf(1, 0.55, drop), W0 = shape.width, R = shape.tip, P = [], N = [], T = [], W = [], I = [], G = [], AO = [], TH = [], FR = [];
@@ -653,7 +655,7 @@ function earMesh(skel, s, shape = EAR_SHAPE, fold = 0) {
     P.push(...p); N.push(...nn); T.push(surf === 0 ? TAG.coat : TAG.innerEar); FR.push(fr.T, fr.F, fr.S);
     // (the upper bone from about the fold up: the reference's split at 0.25-0.6 of the way)
     const dj = (l1 + 0.014) / len - UJ0, wHi = sm(0.25 + dj, 0.6 + dj, u);
-    W.push([b(`ear${s}`), b(`ear${s}1`), b('head'), 0], [(1 - wHi) * (u < 0.1 ? 0.5 + u * 5 : 1), wHi, u < 0.1 ? 0.5 - u * 5 : 0, 0]);
+    { const w = [(1 - wHi) * (u < 0.1 ? 0.5 + u * 5 : 1), wHi, u < 0.1 ? 0.5 - u * 5 : 0], tw = w[0] + w[1] + w[2]; W.push([b(`ear${s}`), b(`ear${s}1`), b('head'), 0], [w[0] / tw, w[1] / tw, w[2] / tw, 0]); }
     G.push(u, a / A);
     // (deep in the bowl, little of the sky or the fire reaches: darker toward its middle and its bottom, darkest in the
     // opening at its foot)

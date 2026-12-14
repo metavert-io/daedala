@@ -1,23 +1,42 @@
-// Writing a streamed cache (Node): createCacheWriter(dir, { kind: 'points' | 'volume', fps, box (points), attributes:
-// [{ name, min, max }] (points' extras), velocity (bool, points), dims, origin, dx, bits (volume), framesPerChunk, meta (an
-// object kept in the manifest as it is: what a page needs to play the run in its place, a sea's clock, say) })
-// -> { add(frame), close() -> manifest }. A points frame: { P: Float32Array (xyz), v?, extras?: { name: Float32Array } };
-// a volume frame: { data: Float32Array }.
-import { mkdirSync, writeFileSync, rmSync } from 'node:fs';
+// Writing a streamed cache (Node): createCacheWriter(dir, { root (the folder the cache must stay in: required), kind:
+// 'points' | 'volume', fps, box (points), attributes: [{ name, min, max }] (points' extras), velocity (bool, points), dims,
+// origin, dx, bits (volume), framesPerChunk, meta (an object kept in the manifest as it is: what a page needs to play the run
+// in its place, a sea's clock, say) }) -> { add(frame), close() -> manifest }. A points frame: { P: Float32Array (xyz), v?,
+// extras?: { name: Float32Array } }; a volume frame: { data: Float32Array }.
+// The folder is looked at where it really is (confine: inside root, links followed, and through MCP inside the server's
+// root) before anything is made or removed in it, and only a cache's own files are removed from it (cache.json and its
+// chunks, never a folder or anything else); every file is written by an exclusive temporary file and a rename, so nothing
+// is ever written through a link, a pipe or a device that stands where a file goes.
+import { mkdirSync, writeFileSync, renameSync, rmSync, readdirSync, lstatSync } from 'node:fs';
 import { join } from 'node:path';
+import { randomBytes } from 'node:crypto';
 import { gzipSync } from 'node:zlib';
 import { FORMAT, VERSION, encodePoints, encodeVolume } from './format.js';
+import { confine } from '../project/confine.js';
 
+// Write a file by an exclusive temporary file next to it and a rename: whatever stood at the path (a link, a pipe, a device,
+// an old file) is replaced, never written through or waited on. `file` is a path its caller has confined.
+export function writeFileExclusive(file, data) {
+  const tmp = `${file}.${process.pid}.${randomBytes(6).toString('hex')}.tmp`;
+  writeFileSync(tmp, data, { flag: 'wx' });
+  try { renameSync(tmp, file); } catch (e) { rmSync(tmp, { force: true }); throw e; }
+}
+
+const OWN_FILE = /^(cache\.json|c\d{5}\.bin\.gz)$/;
 export function createCacheWriter(dir, o) {
-  rmSync(dir, { recursive: true, force: true });
+  if (!o?.root) throw new Error('createCacheWriter: o.root (the folder the cache must stay in) is required');
+  dir = confine(o.root, dir, { what: 'The cache folder' });
   mkdirSync(dir, { recursive: true });
+  if (!lstatSync(dir).isDirectory()) throw new Error(`createCacheWriter: ${dir} is not a folder`);
+  // (a cache written here before: its own files only)
+  for (const e of readdirSync(dir, { withFileTypes: true })) if (!e.isDirectory() && OWN_FILE.test(e.name)) rmSync(join(dir, e.name), { force: true });
   const per = o.framesPerChunk ?? 15, attrs = o.attributes ?? [], frameIndex = [], chunks = [];
   let pending = [], maxCount = 0, total = 0;
   const flush = () => {
     if (!pending.length) return;
     const k = chunks.length, file = `c${String(k).padStart(5, '0')}.bin.gz`, raw = Buffer.concat(pending.map(p => Buffer.from(p.bytes.buffer, p.bytes.byteOffset, p.bytes.byteLength)));
     const gz = gzipSync(raw, { level: 6 });
-    writeFileSync(join(dir, file), gz);
+    writeFileExclusive(join(dir, file), gz);
     let off = 0;
     for (const p of pending) { frameIndex.push({ chunk: k, offset: off, bytes: p.bytes.byteLength, ...p.meta }); off += p.bytes.byteLength; }
     chunks.push({ file, first: frameIndex.length - pending.length, count: pending.length, bytes: gz.length });
@@ -39,7 +58,7 @@ export function createCacheWriter(dir, o) {
       flush();
       const manifest = { format: FORMAT, version: VERSION, kind: o.kind, fps: o.fps, frames: frameIndex.length, chunks, frameIndex, bytes: total, ...(o.meta ? { meta: o.meta } : {}),
         ...(o.kind === 'volume' ? { dims: o.dims, origin: o.origin, dx: o.dx, bits: o.bits ?? 8 } : { box: o.box, maxCount, attributes: attrs, velocity: o.velocity !== false }) };
-      writeFileSync(join(dir, 'cache.json'), JSON.stringify(manifest));
+      writeFileExclusive(join(dir, 'cache.json'), JSON.stringify(manifest));
       return manifest;
     },
   };

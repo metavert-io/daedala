@@ -145,12 +145,14 @@ test('caches: a liquid run written by the op plays back (positions within the qu
   const { readFileSync, existsSync } = await import('node:fs');
   const { join } = await import('node:path');
   const dir = tempDir(), cdir = join(dir, 'dam'), rdir = join(dir, 'rocks'), vdir = join(dir, 'vol');
+  // (a graph with no scene file writes inside the working folder: the test runs in its own)
+  const prev = process.cwd(); process.chdir(dir);
   const { values } = await run(g => {
     g.liquid('l', [], { min: [0, 0, 0], max: [0.8, 0.6, 0.4], dx: 0.04, seconds: 0.6, fps: 30, fills: [{ min: [0, 0, 0], max: [0.3, 0.4, 0.4] }], whitewater: true, cache: { dir: cdir, fps: 15, whitewater: true } });
     const rocks = g.rigid('rocks', g.box('b', { size: [0.2, 0.2, 0.2], center: [0, 1, 0] }), { seconds: 0.5, fps: 60, bakeFps: 30 });
     g.cache('rocks_cache', rocks, { dir: rdir });
     g.cache('vol_cache', g.liquid('l2', [], { min: [0, 0, 0], max: [0.4, 0.4, 0.4], dx: 0.05, seconds: 0.1, fills: [{ min: [0, 0, 0], max: [0.4, 0.2, 0.4] }] }), { dir: vdir, field: 'liquid', layer: 'density' });
-  }, ['l', 'rocks_cache', 'vol_cache']);
+  }, ['l', 'rocks_cache', 'vol_cache']).finally(() => process.chdir(prev));
   const d = values.get('l').detail.liquid;
   assert.equal(d.cache.frames, 10, 'frame 0 and 9 more at 15 fps over 0.6 s');
   assert.ok(existsSync(join(cdir, 'cache.json')) && existsSync(join(cdir, 'whitewater', 'cache.json')));

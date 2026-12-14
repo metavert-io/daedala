@@ -165,12 +165,14 @@ test('a region at sea bakes a stretch of big sets into a streamed cache, the sea
   const { createCachePlayer } = await import('../../src/cache/player.js');
   const { readFileSync } = await import('node:fs');
   const { join } = await import('node:path');
-  const dir = join(tempDir(), 'sets');
+  const top = tempDir(), dir = join(top, 'sets');
+  // (a graph with no scene file writes inside the working folder: the test runs in its own)
+  const prev = process.cwd(); process.chdir(top);
   const { values } = await cook(graph('t', g => {
     g.liquid('pier', [], { min: [-1, -1, -1], max: [1, 0.8, 1], dx: 0.125, seconds: 1, fps: 30, pressure: 'multigrid', cycles: 2,
       sea: { ocean: { wind: 12, fetch: 20000, swell: { height: 1.2, period: 9 }, seed: 4 }, depth: 4, sides: ['x0', 'x1', 'z0', 'z1', 'y0'], time: 'biggest', search: 120 },
       cache: { dir, fps: 15 } });
-  }), { cacheDir: tempDir() });
+  }), { cacheDir: tempDir() }).finally(() => process.chdir(prev));
   const d = values.get('pier').detail.liquid;
   assert.equal(d.cache.frames, 16);
   const M = JSON.parse(readFileSync(join(dir, 'cache.json'), 'utf8'));

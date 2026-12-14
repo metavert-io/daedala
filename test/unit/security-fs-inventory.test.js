@@ -74,7 +74,7 @@ const ALLOWED = {
 
   // ------------------------------------------------------------------ what a trusted scene's ops do
   'src/ops/export.js': { why: TRUSTED_SCENE, writeFileSync: 1 },
-  'src/cache/writer.js': { why: TRUSTED_SCENE, rmSync: 1, writeFileSync: 2 },
+  'src/cache/writer.js': { why: "a cache folder confine put inside the caller's root (createCacheWriter requires one; the ops name their scene's project through project/outdir.js) and, through MCP, the server's root: only the cache's own plain files in it are listed and removed (never a folder, never recursively); every file is written by an exclusive temporary file and a rename (writeFileExclusive, which tracks/writer.js and ops/machine.js use), never through a link, a pipe or a device", readdirSync: 1, renameSync: 1, rmSync: 2, writeFileSync: 1 },
   'src/host/image.js': { why: TRUSTED_SCENE, writeFileSync: 1 },
   'src/host/impostor.js': { why: TRUSTED_SCENE, writeFileSync: 1 },
   'src/host/vat.js': { why: TRUSTED_SCENE, writeFileSync: 2 },

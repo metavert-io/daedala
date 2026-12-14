@@ -9,7 +9,7 @@ const assert = {
   summary: "Checks on the input's stats; passes the input through unchanged. A false check fails the cook (or is reported by `daedala test`).",
   inputs: { min: 1, max: 1 },
   settings: {
-    expect: { type: 'exprs', required: true, doc: "One expression or a list, over the names `daedala inspect` shows: points, prims, bbox.size.y, point.v.mean[1], point.P.max.y, mesh.openEdges, detail.x, frames.count, fields.terrain.layers.height.max... Functions include approx(a, b, relTol) and within(a, b, absTol)." },
+    expect: { type: 'exprs', required: true, doc: "One expression or a list, over the names `daedala inspect` shows: points, prims, bbox.size.y, point.v.mean[1], point.P.max.y, mesh.openEdges, detail.x, frames.count, fields.terrain.layers.height.max... Functions include approx(a, b, relTol), within(a, b, absTol) and ordered(a, b, ...) (none negative, each at least the one before: a machine's stage times in order)." },
     known: { type: 'string', default: '', doc: 'Marks a known failure: the reason, with a date. It is reported, but does not fail the cook or the test run.' },
     values: { type: 'strings', default: [], doc: 'Extra expressions whose values are reported with the result (to see the numbers behind a check).' },
   },

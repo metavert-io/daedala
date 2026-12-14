@@ -6,6 +6,67 @@ may change the stable interface described in the README, and a patch version (0.
 
 ## [Unreleased]
 
+### Added
+
+- `machine`: a chain-reaction machine run from start to end on Rapier. Bodies of simple shapes and named materials;
+  hinges, sliders, ball joints, welds and springs with limits, motors and Coulomb friction; ropes over pulleys and onto
+  drums; gears and racks; fuses a flame or a focused beam heats until they light and burn through; bellows that blow a jet;
+  floating hulls; trigger boxes; rules that say what happens when; stages checked in order, with every hit, rule and event
+  recorded. Cloth pinned to its bodies, liquid regions and sand regions are coupled frame by frame, both ways (`couple:
+  false` runs stand-ins without a GPU). `out` writes the run for a page: tracks, machine.json and the regions' caches.
+  `daedala/solvers/machine` runs a machine live in a page. Checked against a rope pendulum's period, an Atwood machine, a
+  ball rolling down an incline and slowed by rolling resistance, gears in mesh, a weight unwinding a drum, a fuse's
+  ignition time and the volume bellows expel (`test/physics/machine.ts` and the unit tests).
+- `daedala/tracks`: where every part of a baked run was at every frame, for pages to play back and scrub: positions and
+  rotations (20 bytes a frame, rotations kept on one side so playback never flips), point sets quantized to their box, only
+  the frames a part moves in, gzipped. `loadTracks` with `pose`, `apply`, `matrix` and `pointsAt`; `writeTracks` in Node.
+- `daedala/solvers/mpm-bodies`: moving solids in the material point method, both ways. Rounded boxes the material cannot
+  enter, with Coulomb friction, that take the push of what they stop (a bucket of sand at rest is pushed down by its
+  weight); a silo drains at a steady rate that follows Beverloo's law. The MPM solver's custom boundary now also gets the
+  node's mass.
+- `daedala/solvers/cloth`: `reactions`, the force the cloth pulls each pinned point with (its weight and the wind on it
+  included), and `setPin` to move a pinned point, the sheet following. In `machine`, cloths pin to bodies and pull on them,
+  and `pleats` make a sheet that hangs gathered.
+- `machine` regions: `keep` (boxes, or round vessels, in a body's frame or the world's, where the water or sand belongs:
+  its vessels and the way between them); the report's `regions.<name>.outsideMax` and `outsideFinal` are the share outside
+  them all, and each region measure gives `fraction`, the share of all the material it holds. A check can say the tea ends
+  in the cup and was never anywhere else.
+- Expressions: `ordered(a, b, ...)`, true when no argument is negative and each is at least the one before (stage times in
+  order).
+- `daedala/sound`: impacts from contact events. `impactSound` strikes two bodies by material (every machine material) and
+  shape (bar, block, plate, disc, shell, sphere): the Hertzian contact time (`hertzContact`) weights both bodies' modes
+  (`strikeModes`: free-free beams with Timoshenko's correction, simply supported plates, Leissa's discs, Rayleigh's shells,
+  Lamb's spheres), hard pairs click and soft ones thud, at an absolute level that grows with speed and mass.
+  `createImpactBank` makes each bucket once for pages that play hundreds of hits. Checked against the hand-worked contact
+  time of a steel ball and a steel bar's first mode.
+- `daedala/director`: an event-driven camera director for pages. From a run's stages (when each started and finished, what
+  to look at, how to shoot it) it plans an opening, one shot per stage with cuts or eases, slow motion eased in and out over
+  the moments asked for, and a closing reveal; `at(r)` gives the camera and the run's time at any playback time, purely, so
+  a page can scrub and replay. `frameShot` frames a set of points; `createTimeline` is the clock on its own.
+
+### Changed
+
+- MPM sand packs: below its contact density (the gathered density over the nodes it is at, 0.62 of packed) a grain carries no
+  pressure, and from there it stiffens as it packs (fully at packed). A loose cloud dropped into a box settles to its packed
+  density (within 8 %, `test/physics/sand-packing.ts`); before, the pressure each grain's arrival built was kept although
+  its neighbours were apart, and it stood as a foam at about 15 % of it (a stream poured into a bucket filled the bucket).
+  The column collapse still meets Lube et al.'s runout (2.75 m against 2.86).
+
+### Security
+
+- `machine`'s `out`, the liquid op's `cache.dir` and the cache op's `dir` are confined: inside the scene's project (links
+  followed) and, through MCP, inside the server's root. A liquid's or sand's name must be one plain name (it names its
+  cache folder). `createCacheWriter` needs a `root` to stay in and removes only a cache's own files from its folder (never
+  the folder, never recursively); caches, tracks and machine.json are written by an exclusive temporary file and a rename,
+  never through a link, a pipe or a device. `writeTracks` takes a `root` (default: its folder); `loadTracksIn` reads tracks
+  in Node through the safe file layer.
+- Tracks from elsewhere: `tracks.json` is checked before its binary is asked for (its `file` must be one plain name), the
+  binary is unpacked to no more than the manifest needs (a gzip bomb is refused as it unpacks), tracks.json is capped, and
+  `checkTracks` (now also run by `tracksFrom`) checks every entry's frames and box and caps what all entries decode to
+  together and how many point sets there are.
+- `createTimeline` and `createDirector` refuse a non-finite duration or step and sample within `TIMELINE_LIMITS` (a very
+  long run is sampled more coarsely); segments and stages are capped.
+
 ## [0.1.1] - 2026-12-13
 
 ### Added

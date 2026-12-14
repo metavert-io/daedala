@@ -1,11 +1,12 @@
 // The interpenetration audit of a machine's run: does anything pass through anything else? Over every recorded frame and
 // halfway between (where a page blends the tracks), every part's colliders (with collideAsDrawn, what it is drawn as) are
-// posed from the run's tracks and tested against every other part's with Rapier's contact query; cloth points and rope
-// beads against the parts too. Pairs made to touch (joined: a pin in its bracket, gears in mesh, two bodies a joint joins)
+// posed from the run's tracks and tested against every other part's: points over each one's surface measured by the
+// other's own distance function (shape-sdf.js); cloth points and rope beads against the parts too. Pairs made to touch (joined: a pin in its bracket, gears in mesh, two bodies a joint joins)
 // are left out. A pair deeper than `limit` fails, unless it is a hard strike's dent: no deeper than impact[0] for no more
 // than impact[1] frames. Plain JavaScript on the Rapier module.
 //
-// auditRun(R, { parts: [{ name, body, kind, shapes, data (Float32Array 7 per frame) }], frames, fps, joined: Set('a|b'),
+// auditRun(R, { parts: [{ name, body, kind, shapes, data (Float32Array 7 per frame) }], frames, fps, partFrames, partFps
+//   (the parts' own rate, when their tracks are recorded between frames too: trackFps), joined: Set('a|b'),
 //   cloths: [{ name, n, frames (Float32Array), exclude: Set(body), radius }], ropes: [{ name, n, data, exclude, radius }],
 //   limit, impact }) -> { ok, limit, worst, parts: [...], cloth: [...], ropes: [...] }
 const qmul = (a, b) => [a[3] * b[0] + a[0] * b[3] + a[1] * b[2] - a[2] * b[1], a[3] * b[1] - a[0] * b[2] + a[1] * b[3] + a[2] * b[0], a[3] * b[2] + a[0] * b[1] - a[1] * b[0] + a[2] * b[3], a[3] * b[3] - a[0] * b[0] - a[1] * b[1] - a[2] * b[2]];
@@ -42,7 +43,7 @@ function poseAt(data, frames, fps, t) {
 }
 
 export function auditRun(R, o) {
-  const { frames, fps, limit = 0.003, impact = [0.004, 3] } = o, joined = o.joined ?? new Set(), spacing = o.spacing ?? 0.002;
+  const { frames, fps, limit = 0.003, impact = [0.004, 3] } = o, pf = o.partFrames ?? frames, pfps = o.partFps ?? fps, joined = o.joined ?? new Set(), spacing = o.spacing ?? 0.002;
   // (every part's shapes measured by their own formulas (shape-sdf.js): Rapier's contact queries go wrong for some small
   // shapes. Each shape: its distance function, points over its surface, where it sits in its part)
   const parts = o.parts.map((p, k) => {
@@ -58,16 +59,16 @@ export function auditRun(R, o) {
       shapes.push({ ...sh, f, pts: flat, n: pts.length, r: Math.max(sh.r, f.r), bc, bh });
     }
     let moving = false; const d = p.data;
-    for (let f = 1; f < frames && !moving; f++) for (let c = 0; c < 7; c++) if (Math.abs(d[f * 7 + c] - d[c]) > 1e-7) { moving = true; break; }
+    for (let f = 1; f < pf && !moving; f++) for (let c = 0; c < 7; c++) if (Math.abs(d[f * 7 + c] - d[c]) > 1e-7) { moving = true; break; }
     const reach = shapes.reduce((a, s) => Math.max(a, Math.hypot(...s.at) + s.r), 0);
     return { ...p, k, shapes, moving, reach };
   }).filter(p => p.shapes.length);
   const times = [];
-  for (let f = 0; f < frames; f++) { times.push(f / fps); if (f + 1 < frames) times.push((f + 0.5) / fps); }
+  for (let f = 0; f < pf; f++) { times.push(f / pfps); if (f + 1 < pf) times.push((f + 0.5) / pfps); }
   // (a part's pose at t, its shapes placed only when it has moved, and a count of the poses it has had, so a pair of parts
   // neither of which has moved since they were last compared is not compared again)
   const place = (p, t) => {
-    const { p: x, q } = poseAt(p.data, frames, fps, t);
+    const { p: x, q } = poseAt(p.data, pf, pfps, t);
     // (a part that has moved less than a twentieth of a millimetre since it was last placed counts as where it was: depths
     // change by no more than that)
     if (p.x && Math.max(Math.abs(x[0] - p.x[0]), Math.abs(x[1] - p.x[1]), Math.abs(x[2] - p.x[2])) < 5e-5 && Math.max(Math.abs(q[0] - p.q[0]), Math.abs(q[1] - p.q[1]), Math.abs(q[2] - p.q[2]), Math.abs(q[3] - p.q[3])) * p.reach < 5e-5) return;
@@ -152,7 +153,7 @@ export function auditRun(R, o) {
         for (let i = 0; i < n; i++) for (let c = 0; c < 3; c++) { lo[c] = Math.min(lo[c], buf[i * 3 + c]); hi[c] = Math.max(hi[c], buf[i * 3 + c]); }
         for (const p of parts) {
           if (L.exclude?.has(p.body)) continue;
-          const x = poseAt(p.data, frames, fps, t).p;
+          const x = poseAt(p.data, pf, pfps, t).p;
           if (x[0] + p.reach < lo[0] || x[0] - p.reach > hi[0] || x[1] + p.reach < lo[1] || x[1] - p.reach > hi[1] || x[2] + p.reach < lo[2] || x[2] - p.reach > hi[2]) continue;
           const near = [];
           for (let i = 0; i < n; i++) if (Math.hypot(buf[i * 3] - x[0], buf[i * 3 + 1] - x[1], buf[i * 3 + 2] - x[2]) <= p.reach + L.radius) near.push(i);
@@ -170,14 +171,15 @@ export function auditRun(R, o) {
     return out;
   };
   const cloth = pointsIn(o.cloths ?? [], 'cloth'), ropes = pointsIn(o.ropes ?? [], 'rope');
-  const fails = w => w.depth > limit && !(w.depth <= impact[0] && w.frames <= 2 * impact[1] + 1);
-  const rows = m => [...m.entries()].filter(([, w]) => w.depth > limit * 0.5).sort((a, b) => b[1].depth - a[1].depth).slice(0, 40)
-    .map(([k, w]) => ({ pair: k, depth: +w.depth.toFixed(5), at: +w.t.toFixed(3), from: +w.first.toFixed(3), to: +w.last.toFixed(3), fails: fails(w) }));
-  const all = [...worst.values(), ...cloth.values(), ...ropes.values()], bad = all.filter(fails);
+  // (impact[1] frames of a strike: twice as many of the parts' samples (a pose and the halfway one) for each recorded frame)
+  const fails = (w, per = 2 * pfps / fps) => w.depth > limit && !(w.depth <= impact[0] && w.frames <= per * impact[1] + 1);
+  const rows = (m, per) => [...m.entries()].filter(([, w]) => w.depth > limit * 0.5).sort((a, b) => b[1].depth - a[1].depth).slice(0, 40)
+    .map(([k, w]) => ({ pair: k, depth: +w.depth.toFixed(5), at: +w.t.toFixed(3), from: +w.first.toFixed(3), to: +w.last.toFixed(3), fails: fails(w, per) }));
+  const bad = [...[...worst.values()].filter(w => fails(w)), ...[...cloth.values(), ...ropes.values()].filter(w => fails(w, 2))];
   const deepest = [...worst.entries(), ...cloth.entries(), ...ropes.entries()].sort((a, b) => b[1].depth - a[1].depth)[0];
   return {
     ok: bad.length === 0 ? 1 : 0, limit, impact, failing: bad.length,
     worst: deepest ? { pair: deepest[0], depth: +deepest[1].depth.toFixed(5), at: +deepest[1].t.toFixed(3) } : null,
-    parts: rows(worst), cloth: rows(cloth), ropes: rows(ropes), poses: times.length,
+    parts: rows(worst), cloth: rows(cloth, 2), ropes: rows(ropes, 2), poses: times.length,
   };
 }

@@ -1,8 +1,8 @@
 // Machines that collide as they are drawn (edition 2's defaults, given here explicitly): colliders made from what a body
 // draws (a cup turned on a lathe holds a ball; a drawn rod stops one; a decoration does not); a small fast ball cannot pass
 // through a thin rod at the speeds a bench machine has; cloth drapes over a body instead of passing through it, and pushes
-// on it; a rope over a drawn pulley wraps it, sags when slack and dangles when cut; and the interpenetration audit catches
-// parts that pass through each other unless they are declared joined.
+// on it; a rope over a drawn pulley wraps it, sags when slack and dangles when cut; a smashed pot's shards stay out of what
+// they meet; and the interpenetration audit catches parts that pass through each other unless they are declared joined.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { graph, cook } from '../../src/index.js';
@@ -127,4 +127,21 @@ test('a slack cord lies over a block, and a cord let go at its far end falls ont
       { name: 'hold', ends: [{ body: 'ball', at: [0.2, 0.3, 0] }, { world: [0.2, 0.3, 0.3] }] }],
     rules: [{ name: 'go', when: { at: 0.3 }, do: [{ cut: 'hold' }] }] });
   assert.deepEqual(d.penetration.ropes.filter(r => r.fails), [], JSON.stringify(d.penetration.ropes));
+});
+
+test('a pot broken by an iron ball: its shards are kept out of the ball, the bench and each other (pieces, trackFps)', async () => {
+  // a turned pot cut into sixteen Voronoi pieces, glued until a 3 kg iron ball at 2 m/s breaks it; its shards spin off.
+  // Rapier alone lets a shard's thin hulls sink 5 to 7 mm into the ball or each other, and 60 poses a second blend a
+  // spinning shard along chords of its arc: with the pieces' own contacts and the tracks at 120 a second, the audit passes
+  const r = await cook(graph('t', g => {
+    const shell = g.generate('shell', { code: ({ kit }) => kit.lathe([[0, 0], [0.03, 0], [0.042, 0.08], [0.036, 0.08], [0.024, 0.006], [0, 0.006]], 20, { mat: 'terracotta' }).move(0, 0.06, 0) });
+    g.machine('run', [g.fracture('pieces', shell, { count: 16, seed: 7 })], { ...ON, seconds: 1.2, rate: 960, trackFps: 120, bodies: [bench,
+      { name: 'stand', kind: 'fixed', at: [0, 0.03, 0], draw: [{ box: [0.04, 0.03, 0.04] }] },
+      { name: 'pot', at: [0, 0, 0], material: 'terracotta', breakable: 20, piecesFrom: 0 },
+      { name: 'ball', at: [0, 0.1, 0.25], velocity: [0, 0, -2], gravityScale: 0, material: 'iron', draw: [{ sphere: 0.03, collide: 'hull', segments: 32, rings: 20, mass: 3 }] }] });
+  }), { cacheDir: tempDir(), keepGoing: true });
+  const d = r.values.get('run').detail.machine;
+  assert.ok(d.events >= 3, `it broke (${d.events} events)`);
+  assert.ok(d.penetration.ok, JSON.stringify(d.penetration.parts.slice(0, 3)));
+  assert.equal(d.penetration.poses, 2 * (1.2 * 120) + 1, 'the audit samples every recorded pose (120 a second) and halfway');
 });

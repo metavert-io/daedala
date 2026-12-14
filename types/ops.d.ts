@@ -1369,6 +1369,8 @@ export interface MachineSettings {
   rate?: number;
   /** Frames recorded per second (tracks, caches, couplings). Must divide rate. Default: 60. */
   fps?: number;
+  /** The parts' poses recorded per second in the tracks (default: fps): a multiple of fps that divides rate. A page blends a part's pose between two recorded ones, and a small part spinning fast (a shard off a smashed pot) cuts a chord through its arc between them: at twice the frames it follows its real path, in slow motion too. The cloth and the ropes are recorded at fps and blended to it. */
+  trackFps?: number;
   /** Default: 9.81. */
   gravity?: number;
   /** Rapier's solver iterations a step. Default: 8. */
@@ -1413,7 +1415,7 @@ export interface MachineSettings {
   couple?: boolean;
   /** A folder (relative to the scene file) to write the run into: tracks/ (every part, cloth and rope, daedala/tracks), machine.json (bodies, stages, hits, events, couplings), liquid/<name>/ and sand/<name>/ (daedala/cache). Written when the node cooks. Default: "". */
   out?: string;
-  /** A body with `draw` (what it looks like: pieces in its frame, see daedala/solvers/machine-drawn) collides as it is drawn: its colliders are made from those pieces (primitives exactly, rings and tubes as capsules, lathes and meshes as convex pieces), so what is seen is what collides. A piece with collide: false is drawn only; a body may not give both draw and shapes. Edition 2: true; edition 1: a body's shapes are its colliders, and draw is only drawn. */
+  /** A body with `draw` (what it looks like: pieces in its frame, see daedala/solvers/machine-drawn) collides as it is drawn: its colliders are made from those pieces (primitives exactly, rings and tubes as capsules, lathes and meshes as convex pieces), so what is seen is what collides; a fractured body's pieces, once broken, are also kept out of each other and of what they meet by their hulls' own planes. A piece with collide: false is drawn only; a body may not give both draw and shapes. Edition 2: true; edition 1: a body's shapes are its colliders, and draw is only drawn. */
   collideAsDrawn?: boolean;
   /** Cloth collides with the bodies (all but those it is pinned to), both ways: its points are kept its thickness off every collider, sliding with friction, and the bodies take the push. Edition 2: true. */
   clothContacts?: boolean;

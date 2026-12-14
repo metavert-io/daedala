@@ -41,6 +41,11 @@ may change the stable interface described in the README, and a patch version (0.
   failing the scene's checks past 3 mm unless declared `joined`). Rapier's ball-against-hull contacts and point projections
   go wrong for some small flat hulls, so lathes collide as boxes and hulls are measured from their own planes
   (`daedala/solvers/hull`). `daedala/solvers/cloth` takes an opt-in `contact` hook.
+- `machine`: a fractured body's pieces, once broken, are kept out of each other and of what they meet by their hulls' own
+  planes as well as by Rapier's contacts (at edition 2, with `collideAsDrawn`): Rapier can report two small thin hulls
+  apart while they overlap, and shards settled into each other. `trackFps` records the parts' poses between frames too (a
+  multiple of `fps`; the cloth and ropes blended to it), so a small part spinning fast, which a page blends along a chord
+  of its arc, follows its real path, and the audit checks it there.
 - `daedala/director`: replays (`options.replays: [{ from, to, at, speed, shot, focus }]`). When the run reaches `at`, it
   waits while a stretch it has already shown plays again, slower, from another angle, between cuts, then goes on; `at(r)`
   gives the earlier sim time and `replay` (its index) there, and `realAt(s)` the first time a moment is shown. None by

@@ -58,9 +58,11 @@
 //   probe(p, radius, near) (the colliders a sphere at p reaches: [{ body, n, depth, at }]: cloth and ropes' contacts),
 //   ownerOf(collider) }
 // spec.joined: [[a, b] | { a, b }]: pairs of bodies made to touch, which never collide with each other.
+// spec.pieceContacts: a breakable body's pieces, once any has broken off, are also kept out of each other and of what
+// they meet by their hulls' own planes (Rapier's contacts between small thin hulls can miss an overlap).
 // A shape may carry massGroup (a name) and its body massGroups: { name: kg }: that mass shared among the group's colliders by
 // volume (a drawn piece made into several colliders keeps the mass it was given).
-import { shapeSdf } from './shape-sdf.js';
+import { shapeSdf, surfacePoints } from './shape-sdf.js';
 const DEG = Math.PI / 180;
 
 // ---------------------------------------------------------------- small vector and quaternion helpers ([x, y, z], [x, y, z, w])
@@ -704,6 +706,96 @@ export function createMachine(R, spec, opts = {}) {
       }
     }
   }
+  // ---------------------------------------------------------------- broken pieces kept out of what they meet (pieceContacts)
+  // Rapier's contacts between the small thin hulls a fractured body's pieces collide as can report two of them apart while
+  // they overlap, and the pieces settle into each other. With spec.pieceContacts, after every step from the first break,
+  // each body that carries pieces (the whole, what is left of it, each piece broken off) is checked against the others near
+  // it with the hulls' own planes (shape-sdf.js): the corners of one inside the other's parts, both ways, and against
+  // anything else near it, its corners inside that and that one's surface inside its parts. The deepest overlap of each
+  // pair is undone: the two are moved apart along the face it went in through, by their inverse masses, and their closing
+  // speed along it is taken away.
+  const pieceLocal = new Map(), otherLocal = new Map();
+  const hullLocal = sh => { let v = pieceLocal.get(sh); if (!v) { v = []; for (let i = 0; i < sh.hull.length; i += 3) v.push([sh.hull[i], sh.hull[i + 1], sh.hull[i + 2]]); pieceLocal.set(sh, v); } return v; };
+  const partOf = col => {
+    const own = colOwner.get(col.handle), sh = own.body.spec.shapes[own.shape], t = V(col.translation()), q = Q(col.rotation()), lo = [Infinity, Infinity, Infinity], hi = [-Infinity, -Infinity, -Infinity];
+    const pts = (sh.hull ? hullLocal(sh) : []).map(v => { const w = vadd(qrot(q, v), t); for (let k = 0; k < 3; k++) { if (w[k] < lo[k]) lo[k] = w[k]; if (w[k] > hi[k]) hi[k] = w[k]; } return w; });
+    return { t, q, qi: qinv(q), sdf: own.sdf, pts, lo, hi };
+  };
+  const meets = (a, b, m = 0) => a.lo[0] - m <= b.hi[0] && b.lo[0] - m <= a.hi[0] && a.lo[1] - m <= b.hi[1] && b.lo[1] - m <= a.hi[1] && a.lo[2] - m <= b.hi[2] && b.lo[2] - m <= a.hi[2];
+  // the deepest point of `pts` (world) inside a part: { depth, n (the part's outward normal there, world) }
+  const deepest = (pts, part, best) => {
+    if (!part.sdf) return best;
+    const lo = part.lo, hi = part.hi;
+    for (const p of pts) {
+      // (only points within the part's bounds can be inside it)
+      if (lo && (p[0] < lo[0] || p[0] > hi[0] || p[1] < lo[1] || p[1] > hi[1] || p[2] < lo[2] || p[2] > hi[2])) continue;
+      const lp = qrot(part.qi, vsub(p, part.t)), d = part.sdf.d(lp); if (-d > best.depth) { best.depth = -d; best.n = qrot(part.q, part.sdf.normal(lp)); }
+    }
+    return best;
+  };
+  const rbInvMass = rb => (rb && rb.isDynamic() ? rb.invMass() : 0);
+  const separate = (A, B, depth, n) => {
+    const wA = rbInvMass(A), wB = rbInvMass(B), W = wA + wB; if (W <= 0) return;
+    const k = depth / W;
+    if (wA) A.setTranslation(RV(vadd(V(A.translation()), vscale(n, k * wA))), true);
+    if (wB) B.setTranslation(RV(vsub(V(B.translation()), vscale(n, k * wB))), true);
+    const vA = V(A.linvel()), vB = wB ? V(B.linvel()) : [0, 0, 0], vn = vdot(vsub(vA, vB), n);
+    if (vn < 0) { const j = -vn / W; if (wA) A.setLinvel(RV(vadd(vA, vscale(n, j * wA))), true); if (wB) B.setLinvel(RV(vsub(vB, vscale(n, j * wB))), true); }
+  };
+  function pieceUnits() {
+    const units = [];
+    for (const e of bodies) {
+      if (!e.pieces || !e.pieces.some(pc => pc.free)) continue;
+      const byRb = new Map();
+      for (const pc of e.pieces) { const rb = pc.free ? pc.rb : e.rb; let u = byRb.get(rb.handle); if (!u) byRb.set(rb.handle, u = { rb, e, parts: [] }); for (const c of pc.cols ?? [pc.col]) u.parts.push(partOf(c)); }
+      for (const u of byRb.values()) { u.lo = [0, 1, 2].map(k => Math.min(...u.parts.map(p => p.lo[k]))); u.hi = [0, 1, 2].map(k => Math.max(...u.parts.map(p => p.hi[k]))); units.push(u); }
+    }
+    return units;
+  }
+  // one pass: every pair's deepest overlap undone; true if anything moved
+  function piecePass(units) {
+    const tol = 2e-4; let moved = false;
+    for (let i = 0; i < units.length; i++) {
+      const A = units[i];
+      // against the other bodies' pieces
+      for (let j = i + 1; j < units.length; j++) {
+        const B = units[j]; if (!meets(A, B, tol) || (A.rb.isSleeping() && B.rb.isSleeping())) continue;
+        if (A.e !== B.e && joinedPairs.has(pairKey(A.e.name, B.e.name))) continue;
+        let best = { depth: tol, n: null };
+        for (const a of A.parts) for (const b of B.parts) if (meets(a, b)) deepest(a.pts, b, best);
+        const fromB = { depth: best.depth, n: null };
+        for (const a of A.parts) for (const b of B.parts) if (meets(a, b)) deepest(b.pts, a, fromB);
+        if (fromB.n) best = { depth: fromB.depth, n: vscale(fromB.n, -1) };
+        if (best.n) { separate(A.rb, B.rb, best.depth, best.n); moved = true; }
+      }
+      // against everything else near it (Rapier's broad phase: not its own body, nothing it is joined to)
+      if (A.rb.isSleeping()) continue;
+      const c0 = [0, 1, 2].map(k => (A.lo[k] + A.hi[k]) / 2), h0 = [0, 1, 2].map(k => (A.hi[k] - A.lo[k]) / 2 + tol), others = [];
+      world.collidersWithAabbIntersectingAabb(RV(c0), RV(h0), col => { const own = colOwner.get(col.handle); if (own && own.body !== A.e && !own.body.pieces && own.sdf && !col.isSensor() && !joinedPairs.has(pairKey(A.e.name, own.body.name))) others.push({ col, own }); return true; });
+      for (const { col, own } of others) {
+        const other = own.body, sh = other.spec.shapes?.[own.shape], t = V(col.translation()), q = Q(col.rotation()), qi = qinv(q), r = own.rs ?? own.r;
+        const part = { t, q, qi, sdf: own.sdf, lo: vsub(t, [r, r, r]), hi: vadd(t, [r, r, r]) };
+        const best = { depth: tol, n: null };
+        for (const a of A.parts) if (meets(a, part)) deepest(a.pts, part, best);
+        if (sh) {
+          // (its surface's points inside the pieces' parts: those within the unit's box, found in the other's own frame)
+          let loc = otherLocal.get(sh); if (!loc) otherLocal.set(sh, loc = surfacePoints(sh, 0.002, 400));
+          const llo = [Infinity, Infinity, Infinity], lhi = [-Infinity, -Infinity, -Infinity];
+          for (const sx of [0, 1]) for (const sy of [0, 1]) for (const sz of [0, 1]) { const w = qrot(qi, vsub([sx ? A.hi[0] : A.lo[0], sy ? A.hi[1] : A.lo[1], sz ? A.hi[2] : A.lo[2]], t)); for (let k = 0; k < 3; k++) { if (w[k] < llo[k]) llo[k] = w[k]; if (w[k] > lhi[k]) lhi[k] = w[k]; } }
+          const wpts = []; for (const v of loc) if (v[0] >= llo[0] && v[0] <= lhi[0] && v[1] >= llo[1] && v[1] <= lhi[1] && v[2] >= llo[2] && v[2] <= lhi[2]) wpts.push(vadd(qrot(q, v), t));
+          if (wpts.length) { const fromB = { depth: best.depth, n: null }; for (const a of A.parts) deepest(wpts, a, fromB); if (fromB.n) { best.depth = fromB.depth; best.n = vscale(fromB.n, -1); } }
+        }
+        if (best.n) { separate(A.rb, other.rb, best.depth, best.n); moved = true; }
+      }
+    }
+    return moved;
+  }
+  const pieceEvery = Math.max(1, Math.round(rate / 240));
+  function pieceContacts() {
+    if (step % pieceEvery) return;
+    // (a few passes, each from where the last left the pieces: one wedged between two things is moved out of both)
+    for (let pass = 0; pass < 3; pass++) { const units = pieceUnits(); if (!units.length || !piecePass(units)) break; }
+  }
   function updateKinematic() {
     for (let i = kinematicMoves.length - 1; i >= 0; i--) {
       const m = kinematicMoves[i], u = Math.min(1, (time + dt - m.t0) / m.T), s = m.ease === 'linear' ? u : u * u * (3 - 2 * u);
@@ -764,6 +856,7 @@ export function createMachine(R, spec, opts = {}) {
     step++; time = step * dt;
     detectHits(dt);
     breakPieces();
+    if (spec.pieceContacts) pieceContacts();
     trackTurns();
     updateMeasures();
   }

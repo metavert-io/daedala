@@ -28,6 +28,7 @@ const machineOp = {
     seconds: { type: 'number', default: 10, min: 0, doc: 'How long to run (s).' },
     rate: { type: 'int', default: 600, min: 60, max: 20000, doc: 'Physics steps per second. Small fast things (a marble on a rail) want 600 or more.' },
     fps: { type: 'int', default: 60, min: 1, max: 1000, doc: 'Frames recorded per second (tracks, caches, couplings). Must divide rate.' },
+    trackFps: { type: 'int', min: 1, max: 20000, doc: "The parts' poses recorded per second in the tracks (default: fps): a multiple of fps that divides rate. A page blends a part's pose between two recorded ones, and a small part spinning fast (a shard off a smashed pot) cuts a chord through its arc between them: at twice the frames it follows its real path, in slow motion too. The cloth and the ropes are recorded at fps and blended to it." },
     gravity: { type: 'number', default: 9.81 },
     iterations: { type: 'int', default: 8, min: 1, max: 64, doc: "Rapier's solver iterations a step." },
     materials: { type: 'object', default: {}, doc: 'Materials of your own, added to the built-in ones (steel, iron, brass, copper, oak, pine, birch, felt, cork, rubber, ceramic, terracotta, glass, wax, paper, leather, linen): { name: { friction, restitution, rolling, density } }.' },
@@ -52,7 +53,7 @@ const machineOp = {
     out: { type: 'string', default: '', doc: 'A folder (relative to the scene file) to write the run into: tracks/ (every part, cloth and rope, daedala/tracks), machine.json (bodies, stages, hits, events, couplings), liquid/<name>/ and sand/<name>/ (daedala/cache). Written when the node cooks.' },
     // ---- edition 2's defaults (src/project/edition.js): collisions and containment on. At edition 1 they are left out, and
     // the machine runs as Daedala 0.1's did.
-    collideAsDrawn: { type: 'bool', editions: { 2: true }, doc: "A body with `draw` (what it looks like: pieces in its frame, see daedala/solvers/machine-drawn) collides as it is drawn: its colliders are made from those pieces (primitives exactly, rings and tubes as capsules, lathes and meshes as convex pieces), so what is seen is what collides. A piece with collide: false is drawn only; a body may not give both draw and shapes. Edition 2: true; edition 1: a body's shapes are its colliders, and draw is only drawn." },
+    collideAsDrawn: { type: 'bool', editions: { 2: true }, doc: "A body with `draw` (what it looks like: pieces in its frame, see daedala/solvers/machine-drawn) collides as it is drawn: its colliders are made from those pieces (primitives exactly, rings and tubes as capsules, lathes and meshes as convex pieces), so what is seen is what collides; a fractured body's pieces, once broken, are also kept out of each other and of what they meet by their hulls' own planes. A piece with collide: false is drawn only; a body may not give both draw and shapes. Edition 2: true; edition 1: a body's shapes are its colliders, and draw is only drawn." },
     clothContacts: { type: 'bool', editions: { 2: true }, doc: 'Cloth collides with the bodies (all but those it is pinned to), both ways: its points are kept its thickness off every collider, sliding with friction, and the bodies take the push. Edition 2: true.' },
     ropeContacts: { type: 'bool', editions: { 2: true }, doc: "Ropes hang as chains of beads as long as the rope: straight when taut, sagging when slack, wrapping their pulleys' wheels and going round what lies in their way (pushing on it); after a cut, their halves fall and dangle. tracks' rope:<name> points are the beads. Edition 2: true; edition 1: a rope's points are its ends and pulleys." },
     contain: { type: 'bool', editions: { 2: true }, doc: "Liquid and sand are kept out of every body whose bounds meet their region's box at its start, not only the walls listed. Edition 2: true." },
@@ -68,6 +69,7 @@ const machineOp = {
     'Small fast bodies (a marble) want ccd: true and a rate of 600 or more, or they pass through thin rails.',
     'Liquid walls must be at least two cells thick (dx) or they leak; sand walls may be as thin as they are drawn (half a cell) with mpm-bodies\' thin walls.',
     'At edition 2 (collideAsDrawn) a body collides as it draws: give draw, not shapes; a decoration piece says collide: false. Parts made to touch go in joined (they never collide), or the audit fails.',
+    'A small part that spins fast (a shard off a smashed pot) wants trackFps: 2 * fps or more: between recorded poses a page (and the audit, halfway) blends it along a chord of its arc, through what it passes close to.',
     'Stage conditions are checked every step: a stage needs a when and (to be ok) its done; window bounds the time it may start.',
   ],
   async cook(ctx, [piecesGeo, scenery], s) {
@@ -141,11 +143,14 @@ const machineOp = {
     // ---- continuous collision for small dynamic bodies (ccd: 'auto')
     const reach = sh => { const a = vlen(sh.at ?? [0, 0, 0]); if (sh.box) return a + vlen(sh.box); if (sh.roundBox) return a + vlen(sh.roundBox.slice(0, 3)) + sh.roundBox[3]; if (sh.sphere !== undefined) return a + sh.sphere; if (sh.cylinder) return a + Math.hypot(...sh.cylinder); if (sh.capsule) return a + sh.capsule[0] + sh.capsule[1]; if (sh.cone) return a + Math.hypot(...sh.cone); const v = sh.hull ?? sh.mesh?.vertices ?? []; let r = 0; for (let k = 0; k < v.length; k += 3) r = Math.max(r, Math.hypot(v[k], v[k + 1], v[k + 2])); return r; };
     if (s.ccd === 'auto') for (let i = 0; i < bodies.length; i++) { const b = bodies[i]; if ((b.kind ?? 'dynamic') === 'dynamic' && !b.ccd && (b.shapes ?? []).length && Math.max(...b.shapes.map(reach)) <= 0.015) bodies[i] = { ...b, ccd: true }; }
-    const spec = { joined: s.joined, gravity: s.gravity, rate: s.rate, iterations: s.iterations, materials: s.materials, bodies, joints: s.joints, ropes: s.ropes, gears: s.gears, racks: s.racks, fuses: s.fuses, heat: s.heat, bellows: s.bellows, water: s.water, triggers: s.triggers, rules: s.rules, stages: s.stages, measures: s.measures, events: s.events,
+    const spec = { joined: s.joined, ...(s.collideAsDrawn ? { pieceContacts: true } : {}), gravity: s.gravity, rate: s.rate, iterations: s.iterations, materials: s.materials, bodies, joints: s.joints, ropes: s.ropes, gears: s.gears, racks: s.racks, fuses: s.fuses, heat: s.heat, bellows: s.bellows, water: s.water, triggers: s.triggers, rules: s.rules, stages: s.stages, measures: s.measures, events: s.events,
       couplingMeasures: [...s.liquids, ...s.sands].flatMap(r => (r.measures ?? []).map(m => m.name)) };
     let M;
     try { M = createMachine(R, spec, { rate: s.rate }); } catch (e) { if (e.code === 'bad_machine') ctx.fail('bad_machine', e.message, { hint: e.hint ?? 'See `daedala describe machine` and `daedala catalog solvers/machine`.' }); throw e; }
     const fps = s.fps, every = s.rate / fps, frames = Math.round(s.seconds * fps) + 1, dtf = 1 / fps;
+    // (trackFps: the parts' poses recorded sub times a frame)
+    const sub = s.trackFps ? s.trackFps / fps : 1, trackFrames = (frames - 1) * sub + 1;
+    if (!Number.isInteger(sub) || sub < 1 || !Number.isInteger(every / sub)) ctx.fail('setting_range', `trackFps ${s.trackFps} must be a multiple of fps (${fps}) that divides rate (${s.rate}).`);
     // (the output folder inside the scene's project, links followed, and through MCP inside the server's root)
     const { root: outRoot, dir: out } = s.out ? opOutDir(ctx, s.out, 'The machine output folder') : { root: null, dir: null };
 
@@ -460,12 +465,13 @@ const machineOp = {
     }
 
     // ---------------------------------------------------------------- the run, frame by frame
-    const parts = M.parts, tracks = parts.map(() => new Float32Array(frames * 7));
+    const parts = M.parts, tracks = parts.map(() => new Float32Array(trackFrames * 7));
     // (ropeContacts: each rope a chain of beads, its shape; else its ends and pulleys)
     const chains = s.ropeContacts && M.ropes.length ? (await import('../solvers/machine-ropes.js')).createRopeChains(M, {}) : null;
     const ropePts = M.ropes.map((r, k) => { const n = chains ? chains.chains[k].n : 2 + r.over.length; return { r, n, data: new Float32Array(frames * n * 3), chain: chains?.chains[k] ?? null }; });
+    const recordParts = i => parts.forEach((p, k) => { const { p: x, q } = p.pose(); tracks[k].set([x[0], x[1], x[2], q[0], q[1], q[2], q[3]], i * 7); });
     const record = f => {
-      parts.forEach((p, k) => { const { p: x, q } = p.pose(); tracks[k].set([x[0], x[1], x[2], q[0], q[1], q[2], q[3]], f * 7); });
+      recordParts(f * sub);
       for (const c of cloths) c.frames.set(c.sim.P, f * c.n * 3);
       for (const rp of ropePts) {
         if (rp.chain) { rp.data.set(rp.chain.P, f * rp.n * 3); continue; }
@@ -490,6 +496,7 @@ const machineOp = {
       for (const r of regions) if (r.state === 'running') await stepRegion(r); else if (r.state === 'standin') for (const [name, v, over] of r.ramps ?? []) M.setMeasure(name, v * Math.min(1, (M.time - r.t0) / over));
       for (let k = 0; k < every; k++) {
         M.step();
+        if (sub > 1 && k + 1 < every && (k + 1) % (every / sub) === 0) recordParts((f - 1) * sub + (k + 1) / (every / sub));
         for (const r of regions) if (r.state === 'waiting' && M.couplings.has(r.startName)) await startRegion(r);
       }
       stepChains();
@@ -520,7 +527,7 @@ const machineOp = {
       const auditParts = parts.map((p, k) => { const e = bodyOf.get(p.body), pc = p.piece >= 0 ? e.pieces?.[p.piece] : null, shapes = pc ? (pc.idx ? pc.idx.map(i => e.spec.shapes[i]) : [e.spec.shapes[p.piece]]) : e.spec.shapes; return { name: p.name, body: p.body, piece: p.piece, shapes, data: tracks[k] }; });
       const freeAt = new Map(M.events.filter(e => e.kind === 'break').map(e => [e.piece, e.t]));
       const A = auditRun(R, {
-        parts: auditParts, frames, fps, joined, limit: audit.limit, impact: audit.impact, freeAt,
+        parts: auditParts, frames, fps, partFrames: trackFrames, partFps: fps * sub, joined, limit: audit.limit, impact: audit.impact, freeAt,
         cloths: cloths.map(c => ({ name: c.name, n: c.n, data: c.frames, exclude: new Set(c.pinBody.filter(Boolean)), radius: 0 })),
         ropes: ropePts.filter(rp => rp.chain).map(rp => ({ name: rp.r.name, n: rp.n, data: rp.data, exclude: rp.chain.exclude, radius: 0 })),
       });
@@ -537,10 +544,12 @@ const machineOp = {
     }
     if (out) {
       mkdirSync(out, { recursive: true });
+      // (at trackFps the cloth's and the ropes' frames are blended to the parts' rate: one rate for the whole file)
+      const toSub = (data, n) => { if (sub === 1) return data; const out = new Float32Array(trackFrames * n * 3), w = n * 3; for (let f = 0; f < frames; f++) { out.set(data.subarray(f * w, (f + 1) * w), f * sub * w); if (f + 1 < frames) for (let j = 1; j < sub; j++) { const a = j / sub, o = (f * sub + j) * w; for (let i = 0; i < w; i++) out[o + i] = data[f * w + i] * (1 - a) + data[(f + 1) * w + i] * a; } } return out; };
       const tm = writeTracks(confine(outRoot, join(out, 'tracks'), { what: 'The tracks folder' }), {
-        fps, frames,
+        fps: fps * sub, frames: trackFrames,
         parts: parts.map((p, k) => ({ name: p.name, body: p.body, piece: p.piece, data: tracks[k] })),
-        points: [...cloths.map(c => ({ name: `cloth:${c.name}`, n: c.n, data: c.frames, cells: [c.nx, c.ny], tris: c.tris })), ...ropePts.map(rp => ({ name: `rope:${rp.r.name}`, n: rp.n, data: rp.data }))],
+        points: [...cloths.map(c => ({ name: `cloth:${c.name}`, n: c.n, data: toSub(c.frames, c.n), cells: [c.nx, c.ny], tris: c.tris })), ...ropePts.map(rp => ({ name: `rope:${rp.r.name}`, n: rp.n, data: toSub(rp.data, rp.n) }))],
       }, { root: outRoot });
       const doc = {
         format: 'daedala-machine', version: 1, fps, frames, seconds: (frames - 1) / fps, rate: s.rate,
@@ -560,7 +569,7 @@ const machineOp = {
     }
 
     // the result: a point per part where it ended
-    const P = new Float32Array(parts.length * 3); parts.forEach((p, k) => P.set(tracks[k].subarray((frames - 1) * 7, (frames - 1) * 7 + 3), k * 3));
+    const P = new Float32Array(parts.length * 3); parts.forEach((p, k) => P.set(tracks[k].subarray((trackFrames - 1) * 7, (trackFrames - 1) * 7 + 3), k * 3));
     const g = Geometry.fromPositions(P);
     g.points.set('name', 'str', 1, parts.map(p => p.name));
     g.detail.machine = report;

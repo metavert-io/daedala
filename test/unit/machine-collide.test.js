@@ -149,3 +149,23 @@ test('a pot broken by an iron ball: its shards are kept out of the ball, the ben
   assert.ok(d.penetration.ok, JSON.stringify(d.penetration.parts.slice(0, 3)));
   assert.equal(d.penetration.poses, 2 * (1.2 * 120) + 1, 'the audit samples every recorded pose (120 a second) and halfway');
 });
+
+test('a piece caught between two bodies closing on it slips out sideways (pieceContacts)', async () => {
+  // two heavy blocks driven together in no gravity, a chip of two thin slabs between them that breaks at the first touch:
+  // with the pieces' own contacts the slabs are squeezed out from between the blocks; without, they stay on the line
+  const { createMachine } = await import('../../src/solvers/machine.js'), { getRapier } = await import('../../src/host/physics.js'), R = await getRapier();
+  const slab = (x0, y0) => { const h = []; for (const x of [x0, x0 + 0.006]) for (const y of [y0, y0 + 0.02]) for (const z of [-0.01, 0.01]) h.push(x, y, z); return h; };
+  const out = pieceContacts => {
+    const M = createMachine(R, { rate: 960, gravity: 0, pieceContacts, bodies: [
+      { name: 'left', at: [-0.022, 0, 0], velocity: [0.3, 0, 0], shapes: [{ box: [0.02, 0.02, 0.02] }], density: 8000 },
+      { name: 'right', at: [0.024, 0, 0], velocity: [-0.3, 0, 0], shapes: [{ box: [0.02, 0.02, 0.02] }], density: 8000 },
+      { name: 'chip', breakable: 1e-9, shapes: [{ hull: slab(-0.003, -0.01), name: 'chip.0' }, { hull: slab(-0.003, 0.0105), name: 'chip.1' }] }] }, { rate: 960 });
+    for (let k = 0; k < 200; k++) M.step();
+    const ys = M.parts.map((p, k) => (p.name.startsWith('chip') ? Math.abs(M.partPose(k).p[1]) : 0));
+    M.free();
+    return Math.max(...ys);
+  };
+  const on = out(true), off = out(false);
+  assert.ok(on > 0.02, `squeezed out past the blocks' sides: ${on}`);
+  assert.ok(off < 0.015, `left on the line without: ${off}`);
+});

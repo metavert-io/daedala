@@ -52,7 +52,8 @@ may change the stable interface described in the README, and a patch version (0.
   planes as well as by Rapier's contacts (at edition 2, with `collideAsDrawn`): Rapier can report two small thin hulls
   apart while they overlap, and shards settled into each other. `trackFps` records the parts' poses between frames too (a
   multiple of `fps`; the cloth and ropes blended to it), so a small part spinning fast, which a page blends along a chord
-  of its arc, follows its real path, and the audit checks it there.
+  of its arc, follows its real path, and the audit checks it there. A piece caught between two moving bodies closing on it slips out sideways. With `contain`, a piece that has broken
+  off is judged, and moves the liquid or sand, by its own body, not by what is left of the one it broke from.
 - `daedala/director`: replays (`options.replays: [{ from, to, at, speed, shot, focus }]`). When the run reaches `at`, it
   waits while a stretch it has already shown plays again, slower, from another angle, between cuts, then goes on; `at(r)`
   gives the earlier sim time and `replay` (its index) there, and `realAt(s)` the first time a moment is shown. None by

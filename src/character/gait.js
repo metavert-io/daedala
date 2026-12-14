@@ -71,7 +71,17 @@ export function walkRatio(dims) { return 0.0068 * dims.leg / 0.92; }
 export function stepAt(dims, speed) { const C = Math.sqrt(Math.max(0.05, speed) * 60 / walkRatio(dims)); return { cadence: C, step: walkRatio(dims) * C, time: 60 / C }; }
 
 // ---------------------------------------------------------------------------------------------- the plan
-export function planGait(path, from, t0, t1, dims, { seed = 1, ground = () => 0, side = null, stanceSide = null } = {}) {
+export function planGait(path0, from, t0, t1, dims, { seed = 1, ground = () => 0, side = null, stanceSide = null } = {}) {
+  // (a path's corners cut twice (Chaikin), as a walker rounds them: the ends kept)
+  let path = path0;
+  for (let it = 0; it < 2 && path.length > 2; it++) {
+    const out = [path[0]];
+    for (let i = 0; i < path.length - 1; i++) {
+      const a = path[i], b = path[i + 1], q = [a[0] * 0.75 + b[0] * 0.25, 0, a[2] * 0.75 + b[2] * 0.25], r = [a[0] * 0.25 + b[0] * 0.75, 0, a[2] * 0.25 + b[2] * 0.75];
+      if (i > 0) out.push(q); if (i < path.length - 2) out.push(r);
+    }
+    out.push(path[path.length - 1]); path = out.map(p => [p[0], ground(p[0], p[2]), p[2]]);
+  }
   const segL = path.slice(1).map((p, i) => Math.hypot(p[0] - path[i][0], p[2] - path[i][2])), L = Math.max(1e-4, segL.reduce((a, b) => a + b, 0));
   const at = s => {
     let acc = 0;

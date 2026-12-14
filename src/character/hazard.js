@@ -6,7 +6,8 @@
 //   hazardGrid({ dims: [nx, ny, nz], min, max, every, values, order, centre, ground }) -> at(p, t)
 //     values: Float32Array of the hazard (e.g. kW/m^2) per point per frame, frames `every` seconds apart; order 'xzy'
 //     (x fastest, then z, then y; y as height over `ground(x, z)`) or 'xyz'. Trilinear in space, linear in time; beyond
-//     the grid, falling off as the square of the distance from `centre` (a radiant source's)
+//     the grid, falling off as the square of the distance from `centre` (a radiant source's), blended between `farFrom`
+//     and `farBy` (m from the centre) into `far(p, t, d)` if given (a far-field model, such as a point source)
 //   farEndGrip(pose, length, at, t, { centre }) -> { along, end }   where to hold a piece so the hand is at its end away
 //     from the hazard (the end where `at` is lower; with a centre, the end farther from it)
 //   safeRelease(pose, { along, at, t, limit, centre, toward, step, min, max, lift }) -> { pose, out, hazard }   the piece's pose
@@ -20,7 +21,7 @@
 const clamp = (x, a, b) => (x < a ? a : x > b ? b : x);
 const qrot = (q, v) => { const [x, y, z, w] = q, ix = w * v[0] + y * v[2] - z * v[1], iy = w * v[1] + z * v[0] - x * v[2], iz = w * v[2] + x * v[1] - y * v[0], iw = -x * v[0] - y * v[1] - z * v[2]; return [ix * w + iw * -x + iy * -z - iz * -y, iy * w + iw * -y + iz * -x - ix * -z, iz * w + iw * -z + ix * -y - iy * -x]; };
 
-export function hazardGrid({ dims, min, max, every, values, order = 'xzy', centre = null, ground = () => 0 }) {
+export function hazardGrid({ dims, min, max, every, values, order = 'xzy', centre = null, ground = () => 0, far = null, farFrom = null, farBy = null }) {
   const [nx, ny, nz] = dims, per = nx * ny * nz, frames = Math.floor(values.length / per);
   const c = centre ?? [(min[0] + max[0]) / 2, min[1], (min[2] + max[2]) / 2];
   const idx = order === 'xzy' ? (i, j, k) => (j * nz + k) * nx + i : (i, j, k) => (k * ny + j) * nx + i;
@@ -41,7 +42,12 @@ export function hazardGrid({ dims, min, max, every, values, order = 'xzy', centr
     const q = [clamp(p[0], min[0], max[0]), clamp(h, min[1], max[1]), clamp(p[2], min[2], max[2])];
     const de = Math.hypot(q[0] - c[0], q[1] - c[1], q[2] - c[2]), dp = Math.hypot(p[0] - c[0], h - c[1], p[2] - c[2]);
     const v = cellAt(f0, q[0], q[1], q[2]) * (1 - a) + cellAt(f1, q[0], q[1], q[2]) * a;
-    return v * Math.min(1, (de / Math.max(dp, 1e-3)) ** 2);
+    const near = v * Math.min(1, (de / Math.max(dp, 1e-3)) ** 2);
+    if (!far) return near;
+    // (a far-field model blended in between farFrom and farBy metres from the centre: e.g. a point source of the fire's
+    // own radiant power past two or three flame diameters)
+    const w = Math.min(1, Math.max(0, (dp - (farFrom ?? de)) / Math.max(1e-3, (farBy ?? de * 2) - (farFrom ?? de)))), ws = w * w * (3 - 2 * w);
+    return near * (1 - ws) + far(p, t, dp) * ws;
   };
 }
 

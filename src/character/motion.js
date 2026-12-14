@@ -175,7 +175,7 @@ export function createPerformer(rig, { actor = 'actor', actions, ground = () => 
         const dYaw = Math.abs(angDiff(yaw0, start.yaw));
         let from = start, tw = a.t0;
         if (dYaw > 0.7) {
-          const turnT = Math.min((a.t1 - a.t0) * 0.35, 0.3 + dYaw * 0.32);
+          const turnT = Math.min((a.t1 - a.t0) * 0.35, 0.25 + dYaw * 0.22);
           const pivot = posture('stand', { base: start.base, yaw: yaw0, dims });
           seg.pivot = { from: start, to: pivot, t0: a.t0, t1: a.t0 + turnT };
           from = pivot; tw = a.t0 + turnT;
@@ -387,7 +387,7 @@ export function createPerformer(rig, { actor = 'actor', actions, ground = () => 
             const stage = { pos: add(relT.pos, add(scale(d_, 0.3), [0, 0.12, 0])), rot: relT.rot };
             const backP = { pos: add(relT.pos, add(scale(d_, 0.3), [0, 0.14, 0])), rot: relT.rot };
             const flinch = x => { x = clamp(x, 0, 1); const e = 1 - (1 - x) ** 3; return e + 0.12 * Math.sin(Math.PI * x) * (1 - x); };
-            const uIn = Math.max(t0p + 0.05, uRel - 0.45 / (a.t1 - a.t0));
+            const uIn = Math.max(t0p + 0.05, uRel - 0.3 / (a.t1 - a.t0));
             if (u < uIn) pose = lerpPose(seg.mark?.[hh] ?? now, stage, ease(u, t0p, uIn));
             else if (u < uRel) pose = lerpPose(stage, relT, ease(u, uIn, uRel));
             else pose = lerpPose(relT, backP, flinch((u - uRel) / 0.12));
@@ -660,16 +660,16 @@ export function createPerformer(rig, { actor = 'actor', actions, ground = () => 
   // (Winter's segment masses, the legs on their feet) is a few centimetres inside the support
   // (the correction is kept from frame to frame and changes no faster than a body shifts its weight; a foot about to lift
   // stops counting as support a quarter second before it does, so the weight is over the other foot in time)
-  const bal = { pitch: 0, lat: 0 };
+  const bal = { pitch: 0, lat: 0, fwd: 0 };
   function balanced(s0, seg, t, dt) {
     const w = s0.balanceW ?? 0;
-    const want = { pitch: 0, lat: 0 };
+    const want = { pitch: 0, lat: 0, fwd: 0 };
     let s = s0;
     if (w > 0) {
       s = cloneState(s0);
       // (when each planted foot next lifts, within a quarter second: the one lifting soonest is not counted, unless both
       // are about to and it is the later of the two)
-      const ks = [0.06, 0.12, 0.18, 0.25], aheads = ks.map(k => seg.at(Math.min(t + k, seg.a.t1 - 1e-4))), pts = [];
+      const ks = [0.06, 0.12, 0.18, 0.25, 0.32], aheads = ks.map(k => { let sg = seg; while (sg.next && t + k >= sg.a.t1) sg = sg.next; return sg.at(Math.min(t + k, sg.a.t1 - 1e-4)); }), pts = [];
       const liftIn = {};
       for (const h of ['L', 'R']) { const i = aheads.findIndex(A => A?.feet?.[h] && (A.feet[h].planted === false || (A.feet[h].lift ?? 0) > 0.004)); liftIn[h] = i < 0 ? Infinity : ks[i]; }
       const latest = Math.max(liftIn.L, liftIn.R);
@@ -684,20 +684,22 @@ export function createPerformer(rig, { actor = 'actor', actions, ground = () => 
         const hull = supportHull(pts), cen = scale(pts.reduce((x, y) => add(x, y), [0, 0, 0]), 1 / pts.length);
         const f = fwdOf(s.yaw), r = rightOf(s.yaw), probe = cloneState(s);
         for (let it = 0; it < 3; it++) {
-          probe.pelvisPitch = s.pelvisPitch + want.pitch; probe.pelvis = add(s.pelvis, scale(r, want.lat));
+          probe.pelvisPitch = s.pelvisPitch + want.pitch; probe.pelvis = add(add(s.pelvis, scale(r, want.lat)), scale(f, want.fwd));
           const com = massCentre(rig, quickPose(probe)), d = insideHull(hull, com), need = 0.03;
           if (d >= need) break;
           const dir = normalize([cen[0] - com[0], 0, cen[2] - com[2]]), e = scale(dir, (need - d) * 1.05);
-          want.pitch = clamp(want.pitch + dot(e, f) * 4.0, -0.2, 0.6); want.lat = clamp(want.lat + dot(e, r) / 0.8, -0.14, 0.14);
+          // (forward and back: half by leaning the trunk, half by moving the hips over the feet; sideways: the hips)
+          want.pitch = clamp(want.pitch + dot(e, f) * 2.2, -0.35, 0.6); want.fwd = clamp(want.fwd + dot(e, f) * 0.55, -0.1, 0.1); want.lat = clamp(want.lat + dot(e, r) / 0.8, -0.14, 0.14);
         }
-        want.pitch *= w; want.lat *= w;
+        want.pitch *= w; want.lat *= w; want.fwd *= w;
       }
     }
-    bal.pitch += clamp(want.pitch - bal.pitch, -2 * dt, 2 * dt);
-    bal.lat += clamp(want.lat - bal.lat, -0.5 * dt, 0.5 * dt);
-    if (Math.abs(bal.pitch) < 1e-5 && Math.abs(bal.lat) < 1e-6) return s;
+    bal.pitch += clamp(want.pitch - bal.pitch, -3 * dt, 3 * dt);
+    bal.lat += clamp(want.lat - bal.lat, -0.7 * dt, 0.7 * dt);
+    bal.fwd += clamp(want.fwd - bal.fwd, -0.6 * dt, 0.6 * dt);
+    if (Math.abs(bal.pitch) < 1e-5 && Math.abs(bal.lat) < 1e-6 && Math.abs(bal.fwd) < 1e-6) return s;
     if (s === s0) s = cloneState(s0);
-    s.pelvisPitch += bal.pitch; s.pelvis = add(s.pelvis, scale(rightOf(s.yaw), bal.lat));
+    s.pelvisPitch += bal.pitch; s.pelvis = add(add(s.pelvis, scale(rightOf(s.yaw), bal.lat)), scale(fwdOf(s.yaw), bal.fwd));
     return s;
   }
   // the body as the state puts it (the legs on their feet, the arms hanging): for the centre of mass
@@ -760,8 +762,11 @@ export function createPerformer(rig, { actor = 'actor', actions, ground = () => 
         return out(p, handRot(h, normalize(add(f, [0, -0.8, 0])), scale(r, -sg), frame));
       }
       case 'clasp': {
-        const p = add(add(W.pos[R.pelvis], scale(f, 0.24)), add([0, 0.13, 0], scale(r, sg * 0.035)));
-        return out(p, handRot(h, normalize(add(scale(r, -sg), scale(f, 0.4))), [0, -1, 0], frame));
+        // hands loosely together in the lap: resting on the tops of the thighs half way along, palms toward each other
+        const hip = scale(add(W.pos[S.L.thigh], W.pos[S.R.thigh]), 0.5), kn = scale(add(W.pos[S.L.shin], W.pos[S.R.shin]), 0.5);
+        const rT = CAPS ? CAPS.caps[CAPS.index.get('thigh' + h)].r / 0.9 : 0.08;
+        const p = add(lerp(hip, kn, 0.6), add([0, rT + 0.035, 0], scale(r, sg * 0.03)));
+        return out(p, handRot(h, normalize(add(scale(r, -sg), add(scale(f, 0.5), [0, -0.3, 0]))), scale(r, -sg), frame));
       }
       case 'warm': {
         // toward the fire at the height of the lap, palms to it, fingers up and a little spread, turning now and then
@@ -781,7 +786,7 @@ export function createPerformer(rig, { actor = 'actor', actions, ground = () => 
         // the brim (or the cap's bill) taken at the front, lifted a touch and set down again
         const hb = R.head, hf = normalize(qrot(W.rot[hb], qrot(qconj(rig.bones[hb].restRot), [0, 0, 1])));
         const lift = Math.sin(Math.PI * smooth((U.u - 0.3) / 0.4)) * 0.015;
-        const p = add(add(W.pos[hb], scale(hf, 0.15)), add([0, 0.1 + lift, 0], scale(r, sg * 0.05)));
+        const p = add(add(W.pos[hb], scale(hf, 0.13)), add([0, 0.1 + lift, 0], scale(r, sg * 0.1)));
         return out(p, handRot(h, normalize(add(hf, [0, 0.2, 0])), [0, -1, 0], frame), gripPose(rig, h, { kind: 'pinch' }), 0.8);
       }
       case 'scratch': {
@@ -829,7 +834,9 @@ export function createPerformer(rig, { actor = 'actor', actions, ground = () => 
   const handNow = { L: null, R: null };
   function solveFrame(t, seg, extra = {}) {
     const idleNow = seg.idle ? idleAt(seg.idle, t) : null;
-    const s = balanced(idleNow ? idleState(seg.at(t), idleNow, t) : seg.at(t), seg, t, 1 / (extra.fps ?? 30));
+    const s0 = balanced(idleNow ? idleState(seg.at(t), idleNow, t) : seg.at(t), seg, t, 1 / (extra.fps ?? 30));
+    // (a lean asked for from outside: back from a fire's heat, say)
+    const s = extra.trunk ? { ...s0, pelvisPitch: s0.pelvisPitch + (extra.trunk.pitch ?? 0), spine: { ...s0.spine, flex: s0.spine.flex + (extra.trunk.flex ?? 0) } } : s0;
     const pose = restPose(rig);
     // pelvis: its anchor, turned to face the state's yaw, pitched and rolled
     const yawq = yawQ(s.yaw + (s.pelvisYaw ?? 0));

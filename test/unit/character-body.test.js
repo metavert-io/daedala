@@ -123,3 +123,23 @@ test('hazard: a grid sampled and extrapolated, the far end held, a release outsi
   assert.ok(Math.abs(e.dose - Math.pow(5, 4 / 3) * 10) < 0.1, `dose ${e.dose}`);
   assert.ok(Math.abs(e.sustainedMax - 5) < 0.05 && Math.abs(e.longestOverPeak - 10) < 0.02 && !e.ok);
 });
+
+test('hazard: a far field blended in past the grid, continuous and falling with distance at every time', () => {
+  // a near field twice a point source's at the grid's edge (a tall flame up close), blended into the point source
+  const dims = [5, 4, 5], min = [-0.6, 0, -0.6], max = [0.6, 1, 0.6], n = 100, values = new Float32Array(n * 3);
+  const Q = [60, 150, 90], ps = (t, d) => 0.35 * Q[Math.min(2, Math.round(t / 10))] / (4 * Math.PI * d * d);
+  for (let f = 0; f < 3; f++) for (let j = 0; j < 4; j++) for (let k = 0; k < 5; k++) for (let i = 0; i < 5; i++) {
+    const x = -0.6 + i * 0.3, z = -0.6 + k * 0.3, y = j / 3, d = Math.max(0.15, Math.hypot(x, y - 0.15, z)); values[f * n + (j * 5 + k) * 5 + i] = 2 * ps(f * 10, d);
+  }
+  const at = hazardGrid({ dims, min, max, every: 10, values, centre: [0, 0.15, 0], far: (p, t, d) => ps(Math.round(t / 10) * 10, d), farFrom: 0.6, farBy: 1.2 });
+  for (const t of [0, 10, 20]) {
+    let prev = Infinity;
+    for (let d = 0.6; d <= 2.0; d += 0.01) {
+      const v = at([d, 0.15, 0], t);
+      assert.ok(v <= prev + 1e-9, `rises at ${d.toFixed(2)} m, t ${t}`);
+      if (d > 0.6 && d < 1.25) assert.ok(prev - v < prev * 0.06, `a jump at ${d.toFixed(2)} m`);
+      prev = v;
+    }
+    assert.ok(Math.abs(at([1.5, 0.15, 0], t) - ps(t, 1.5)) < 1e-9, 'the point source past 1.2 m');
+  }
+});

@@ -157,7 +157,17 @@ may change the stable interface described in the README, and a patch version (0.
   less gained in particles, 0 when every particle is accounted for. Summed as differences of volumes, net and gained of a
   run that kept every particle could differ in their last bits and round, to four places, either side of a value on the
   rounding's edge (80 particles of 0.15 m cells are 0.03375 m^3: 0.0338 against 0.0337), and the checks comparing them
-  (the sea physics test's slab, liquid-lab's notch and pier) failed by chance; they now ask for `imbalance == 0`.
+  (the sea physics test's slab, liquid-lab's notch and pier) failed by chance; they now ask for `imbalance == 0`. A run that
+  ends before it settles takes its start from when the box was filled (it took no particles, an imbalance of all of them).
+- `fracture`: seed points in one place are one seed (they had no plane between them, and both cells were lost: two seeds at a
+  cube's centre left nothing of it). Volumes are worked out about each part's first point, not the origin, and a part still
+  open after mending is cut with the winding it came with (a box 10 km out without its far face was turned inside out).
+- The liquid op: its automatic capacity at sea is the water the box is filled with and room to spare, held to the GPU and
+  the node's values (it checked the room to spare against a fixed 2.7 M and refused boxes the sea fills with 1.8 M
+  particles); a mesh to fill is filled only inside the box (its lattice laid as before, so a mesh inside the box fills as
+  it did); a run of 0 seconds with particles to start no longer crashes reading buffers the GPU did not have yet.
+- The wind example's finest `cell` is 0.035 m: below about 0.031 m the smoke solver's sources were more than one buffer of
+  a GPU's default limits holds, and the run was refused.
 - The liquid at sea (`sea` in the liquid op, `coupleOcean`) comes out the same every time it runs. Two passes depended on
   the order the GPU ran their work in: the relaxation zone's side faces above the sea read the face next to them while
   that face was being written in the same pass, and the cells over the sea's level drew which particles to remove by the
@@ -372,17 +382,24 @@ may change the stable interface described in the README, and a patch version (0.
   fan search, one cap's ear clipping (`EAR_WORK`, then the rest of that cap is a fan, still closed and of the same volume)
   and the whole cut (`FRACTURE_WORK`, `over_limit`; the destruction example uses a thirtieth of it) have bounds, where a
   mesh made to be slow ran for minutes or hours or until memory ran out; where thousands of the cut's segments leave one
-  point their order is found by a sort. The pieces are held to the node's limits as each is added.
+  point their order is found by a sort. The pieces are held to the node's limits as each is added. Each part's polygons
+  are found in one counted pass (as many parts as polygons made 4e10 uncounted looks), and the search for seed points
+  stops at the first past the limit, skipping points outside a part's bounds before a ray is cast.
 - The liquid op's capacity is held to what the GPU holds before anything is allocated (`liquidCapacity`: one storage
   buffer, 48 bytes a particle and 16 a face; 2.8 million particles on WebGPU's default 128 MiB): a capacity given past it,
   or a grid of more faces than one buffer holds, is refused with `too_big` (16 million particles took 2.7 GB of memory
   before the GPU refused them, 100 million crashed the process), and the automatic capacity is held to it. `createLiquid`
-  refuses them as well, and `biggestSets` more than `BIGGEST_SAMPLES` (4 M) samples of the sea's height.
+  refuses them as well, and `biggestSets` more than `BIGGEST_SAMPLES` (4 M) samples of the sea's height. What the particles
+  and the grid hold together (`liquidValues`: 21 numbers a particle, about 14 a face and 24 a cell) is held to the node's
+  values (`over_limit`; `createLiquid`'s `maxValues`), as one buffer within the device's limit is not enough on a device that
+  allows large ones (16 M particles and a 250^3 grid are some 9 GB). A mesh to fill is held to the most particles a liquid
+  may have as it is filled, in a typed array (a 10 m mesh for a 0.6 m box pushed 375 M numbers into a list first).
 - The wind example's `windslices` op bounds what one run may ask for when the graph is built (`WIND_LIMITS`): spinup,
   measure and every at most 3600 s, 100 000 steps, 256 probes and 8 M probe records, the spectra's work, and 16 M cells in
   the grid the slices are resampled onto. A record of fewer than four steps after the spin-up looped without end in its
   shedding spectrum until memory ran out; a record too short for a spectrum now gives a shedding (and a probe's frequency)
-  of null.
+  of null. What a run holds in all is worked out from its buffers (`runValues`) and held to the node's values, and each of
+  the solver's buffers to what the GPU holds in one (within the counts' bounds a run could still ask for some 7 GB).
 
 ## [0.1.1] - 2026-12-13
 

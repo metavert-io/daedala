@@ -559,7 +559,8 @@ export function createPerformer(rig, { actor = 'actor', actions, ground = () => 
               // release at the piece's own release velocity (TOSS_SWING seconds, from rest, evenly speeding up), lets go,
               // follows through a little along the throw and is snatched back from the heat
               const sw = TOSS_SWING, B0g = ground(relT.pos[0], relT.pos[2]);
-              const wind = { pos: sub(relT.pos, scale(v0, sw / 2)), rot: relT.rot }; wind.pos[1] = Math.max(wind.pos[1], B0g + 0.1);
+              // (the wind-up back along the throw's way over the ground only: a steep lob's would be down through the body)
+              const wind = { pos: sub(relT.pos, scale([v0[0], 0, v0[2]], sw / 2)), rot: relT.rot }; wind.pos[1] = Math.max(wind.pos[1], B0g + 0.1);
               const uIn = Math.max(t0p + 0.05, uRel - sw / D), tRel = a.t0 + uRel * D;
               const ft = add(relT.pos, scale(v0, TOSS_FOLLOW / 2));
               if (u < uIn) pose = lerpPose(seg.mark?.[hh] ?? now, wind, ease(u, t0p, uIn));

@@ -8,7 +8,7 @@ import assert from 'node:assert/strict';
 import { mkdirSync, writeFileSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import * as daedala from '../../src/index.js';
-import { graph, cook, clearMemo, loadGraph, getGpu } from '../../src/index.js';
+import { graph, cook, clearMemo, loadGraph, getGpu, activeSet, setParamOverrides } from '../../src/index.js';
 import { editionAt, withEdition } from '../../src/project/edition.js';
 import { checkOp } from '../../src/plugins/define.js';
 import { capture } from '../../src/cli/main.js';
@@ -134,4 +134,110 @@ test('an op of a plugin may default by edition: editions is a setting field like
   assert.equal(warnings.length, 0, JSON.stringify(warnings));
   assert.deepEqual(problems.map(p => p.path).sort(), ['thing.settings.bad.editions.2', 'thing.settings.far.editions']);
   assert.deepEqual(checkOp({ ...op, settings: { on: op.settings.on }, reports: () => [] }, 'thing'), { problems: [], warnings: [] });
+});
+
+// ---------------------------------------------------------------- loads at once
+// Two loads in flight together (the console, the MCP server, Promise.all, a load never awaited) each build their scene with
+// their own file, project, edition, params and plugins, and a graph built in code meanwhile or afterwards gets none of
+// them: nothing a load uses is the process's. A scene another one imports is loaded at its own edition too, never as the
+// module the importing load built.
+const sleepFor = ms => (ms ? `await new Promise(r => setTimeout(r, ${ms}));\n` : '');
+const machineBody = "g.machine('run', [], { seconds: 0.1, bodies: [{ name: 'b', kind: 'fixed', shapes: [{ box: [0.1, 0.1, 0.1 * size] }] }] });";
+// a project at this edition whose params file sets size, with scenes/s.ts (that waits ms before it builds its graph, when given)
+function editionProject(edition, size, { ms = 0, files = {} } = {}) {
+  const dir = tempDir();
+  mkdirSync(join(dir, 'scenes'), { recursive: true });
+  writeFileSync(join(dir, 'daedala.json'), JSON.stringify({ name: `p${edition}`, edition, scenes: ['scenes/*.ts'] }));
+  writeFileSync(join(dir, 'daedala.params.json'), JSON.stringify({ size }));
+  writeFileSync(join(dir, 'scenes', 's.ts'), `import { graph } from 'daedala';\n${sleepFor(ms)}export default graph('s', g => { const size = g.param('size', { type: 'number', default: 1, min: 1 }); ${machineBody} });\n`);
+  for (const [f, t] of Object.entries(files)) { mkdirSync(join(dir, f, '..'), { recursive: true }); writeFileSync(join(dir, f), t); }
+  return trusted(dir);
+}
+const scene = (dir, name = 's') => join(dir, 'scenes', `${name}.ts`);
+// what a graph was built with: its edition, the machine's contain (on at edition 2) and its size param
+const builtWith = G => ({ edition: G.edition, contain: G.nodes.get('run').settings.contain ?? null, size: G.params.get('size')?.value ?? null });
+const own = (edition, size) => ({ edition, contain: edition >= 2 ? true : null, size });
+// a graph built in code: the running script's project's (this repository: edition 1, no params file, so size 1)
+const inCode = () => graph('in_code', g => { const size = g.param('size', { type: 'number', default: 1, min: 1 }); g.machine('run', [], { seconds: 0.1, bodies: [{ name: 'b', kind: 'fixed', shapes: [{ box: [0.1, 0.1, 0.1 * size] }] }] }); });
+const IN_CODE = own(1, 1);
+
+test('two projects loaded at once: each scene is built with its own edition and params, and nothing stays behind', async () => {
+  // the later load finishes last (it waits), and the other way round
+  for (const slowFirst of [false, true]) {
+    const e1 = editionProject(1, 3, { ms: slowFirst ? 60 : 0 }), e2 = editionProject(2, 5, { ms: slowFirst ? 0 : 60 });
+    const [a, b] = await Promise.all([loadGraph(scene(e1)), loadGraph(scene(e2))]);
+    const [c, d] = await Promise.all([loadGraph(scene(editionProject(2, 7, { ms: slowFirst ? 60 : 0 }))), loadGraph(scene(editionProject(1, 4, { ms: slowFirst ? 0 : 60 })))]);
+    assert.deepEqual({ a: builtWith(a), b: builtWith(b), c: builtWith(c), d: builtWith(d), after: builtWith(inCode()) },
+      { a: own(1, 3), b: own(2, 5), c: own(2, 7), d: own(1, 4), after: IN_CODE }, slowFirst ? 'the first load waits' : 'the second load waits');
+  }
+});
+
+test('loads interleaved through Promise.all, each waiting a different time, are each their own project\'s', async () => {
+  const want = [[1, 2, 40], [2, 3, 0], [1, 4, 25], [2, 5, 55], [2, 6, 10], [1, 7, 0], [1, 8, 70], [2, 9, 5]];
+  const dirs = want.map(([edition, size, ms]) => editionProject(edition, size, { ms }));
+  const got = await Promise.all(dirs.map(d => loadGraph(scene(d))));
+  assert.deepEqual([...got.map(builtWith), builtWith(inCode())], [...want.map(([edition, size]) => own(edition, size)), IN_CODE]);
+});
+
+test('a load never awaited, or still running, lends nothing to a graph built in code meanwhile', async () => {
+  const slow = editionProject(2, 5, { ms: 150 });
+  const pending = loadGraph(scene(slow));   // (not awaited yet: its scene is being imported)
+  await new Promise(r => setTimeout(r, 30));
+  const meanwhile = builtWith(inCode());
+  // one that never finishes, never awaited
+  const stuck = editionProject(2, 6, { files: { 'scenes/stuck.ts': "import { graph } from 'daedala';\nawait new Promise(() => {});\nexport default graph('never', g => { g.box('b', { size: [1, 1, 1] }); });\n" } });
+  loadGraph(scene(stuck, 'stuck')).catch(() => {});
+  await new Promise(r => setTimeout(r, 30));
+  const whileStuck = builtWith(inCode());
+  const done = builtWith(await pending);
+  assert.deepEqual({ meanwhile, whileStuck, done, after: builtWith(inCode()) }, { meanwhile: IN_CODE, whileStuck: IN_CODE, done: own(2, 5), after: IN_CODE });
+});
+
+test('the --set values a load starts with are its scene\'s, whatever the process\'s are by the time it builds', async () => {
+  const slow = editionProject(2, 5, { ms: 60 });
+  setParamOverrides({ size: 9 });
+  let pending;
+  try { pending = loadGraph(scene(slow)); } finally { setParamOverrides({}); }
+  const again = loadGraph(scene(editionProject(2, 6, { ms: 30 })));
+  assert.deepEqual([builtWith(await pending), builtWith(await again)], [own(2, 9), own(2, 6)]);
+});
+
+test('a scene another scene imports is loaded at its own edition, not as the module that load built', async () => {
+  // a project at edition 2 whose scene imports the builder of a scene in a project at edition 1
+  const lib = editionProject(1, 3);
+  const user = editionProject(2, 5, { files: { 'scenes/uses.ts': `import { graph } from 'daedala';\nimport other from ${JSON.stringify(scene(lib))};\nexport default graph('uses', g => { const size = g.param('size', { type: 'number', default: 1, min: 1 }); ${machineBody} g.box('n', { size: [other.nodes.size, 1, 1] }); });\n` } });
+  const [u, l] = await Promise.all([loadGraph(scene(user, 'uses')), loadGraph(scene(lib))]);
+  const later = await loadGraph(scene(lib));
+  // and in one project: a load asked for another edition imports a sibling scene, which loaded itself is still its project's
+  const one = editionProject(1, 4, { files: { 'scenes/main.ts': `import { graph } from 'daedala';\nimport './s.ts';\nexport default graph('main', g => { const size = g.param('size', { type: 'number', default: 1, min: 1 }); ${machineBody} });\n` } });
+  const asked = await loadGraph(scene(one, 'main'), { edition: 2 });
+  const sibling = await loadGraph(scene(one));
+  // and a long-lived process: a scene first imported by another, after its project moved to edition 2, is loaded at 2
+  const moved = editionProject(1, 2, { files: { 'scenes/top.ts': `import { graph } from 'daedala';\nimport './s.ts';\nexport default graph('top', g => { g.box('b', { size: [1, 1, 1] }); });\n` } });
+  await loadGraph(scene(moved, 'top'));
+  writeFileSync(join(moved, 'daedala.json'), JSON.stringify({ name: 'p1', edition: 2, scenes: ['scenes/*.ts'] }));
+  trusted(moved);
+  const after = await loadGraph(scene(moved));
+  assert.deepEqual({ u: builtWith(u), l: builtWith(l), later: builtWith(later), asked: builtWith(asked), sibling: builtWith(sibling), after: builtWith(after) },
+    { u: own(2, 5), l: own(1, 3), later: own(1, 3), asked: own(2, 4), sibling: own(1, 4), after: own(2, 2) });
+});
+
+test("two projects' plugins loaded at once: each scene is built against its own project's, the loader's hooks included", async () => {
+  // a project with a plugin of its own (an op and a page module its scene imports as daedala:<plugin>/nodes/<name>), loaded
+  // together with a project that has none
+  const plugin = `import { definePlugin, Geometry } from 'daedala';
+export default definePlugin({ name: 'marks', version: '1.0.0', description: 'a test plugin', nodes: { tint: './tint.js' },
+  ops: [{ name: 'mark', version: 1, category: 'make', summary: 'A point (a test op).', settings: { y: { type: 'number', default: 1 } }, example: "g.mark('m', {})", cook: (ctx, _, s) => Geometry.fromPositions(new Float32Array([0, s.y, 0])) }] });\n`;
+  const withPlugin = editionProject(1, 3, { ms: 20, files: {
+    'plugins/marks/index.js': plugin, 'plugins/marks/tint.js': 'export const tint = 0.5;\n',
+    'scenes/p.ts': `import { graph } from 'daedala';\nimport { tint } from 'daedala:marks/nodes/tint';\nawait new Promise(r => setTimeout(r, 20));\nexport default graph('p', g => { const size = g.param('size', { type: 'number', default: 1, min: 1 }); ${machineBody} g.mark('m', { y: tint }); });\n`,
+  } });
+  const without = editionProject(2, 5, { ms: 40 });
+  const before = activeSet();
+  const [p, q] = await Promise.all([loadGraph(scene(withPlugin, 'p')), loadGraph(scene(without))]);
+  assert.deepEqual({ p: builtWith(p), q: builtWith(q) }, { p: own(1, 3), q: own(2, 5) });
+  assert.equal(p.toJSON().nodes.find(n => n.name === 'm').plugin, 'marks@1.0.0');
+  assert.equal(p.nodes.get('m').settings.y, 0.5, 'its page module, from its own project');
+  assert.equal(q.plugins.plugin('marks'), null, 'the other project never sees it');
+  assert.equal(activeSet(), before, 'loads leave the plugins a script chose alone');
 });

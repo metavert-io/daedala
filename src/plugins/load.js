@@ -24,6 +24,7 @@ import { definePlugin, PLUGIN, PLUGIN_NAME } from './define.js';
 import { activeSet, getCoreSet, setActiveSet, isDefaultActive } from './set.js';
 import { assertRunnable, projectTrust, changesText, runnableProblem } from '../project/trust.js';
 import { runBox } from '../project/context.js';
+import { loadingNow } from '../project/loading.js';
 import { confine, namedIn, nameKey, readJsonInOrNull, realish, realPath } from '../project/confine.js';
 import { SKIP_DIRS, hashPlugin, isTrusted, readLock, readManifestPlugins, readTrust, LOCKFILE, storePathFor, storeSubdir } from './lock.js';
 
@@ -52,6 +53,7 @@ export function installHooks() {
   hooked = true;
   registerHooks({
     resolve(spec, ctx, next) {
+      // (the set of the load resolving this import, when one is: these hooks run in the import's own async context)
       if (spec.startsWith('daedala:')) {
         const m = activeSet()?.module(spec.slice(8));
         if (m) return { url: pathToFileURL(m.file).href, shortCircuit: true, format: undefined };
@@ -454,19 +456,21 @@ export function confinedResolver(dir, entry, name = dir, { pinned = false } = {}
 }
 
 // ------------------------------------------------------------------ activation
-// Make a project's plugins the ones graphs are built against: loadGraph does this for the scene's project. Scripts that
-// build graphs themselves (bake scripts) call `await usePlugins()` (the project holding the working folder) or
-// usePlugins(dir) first. Returns the set.
+// Make a project's plugins the ones graphs built in code are built against, for the process. Scripts that build graphs
+// themselves (bake scripts) call `await usePlugins()` (the project holding the working folder) or usePlugins(dir) first.
+// (A scene loadGraph loads is built against its own project's, held for that load only: project/loading.js.) Returns the
+// set.
 export async function usePlugins(start = process.cwd(), opts) {
   const set = await loadPluginSet(start, opts);
   setActiveSet(set);
   return set;
 }
 
-// graph() calls this when an op is unknown and nothing has chosen a project yet: the working folder's project, once.
+// graph() calls this when an op is unknown and nothing has chosen a project yet: the working folder's project, once. Never
+// inside a load: its scene's ops are its own project's, which the load holds (project/loading.js).
 let autoTried = false;
 export function autoActivate() {
-  if (autoTried || !isDefaultActive()) return false;
+  if (autoTried || !isDefaultActive() || loadingNow()?.plugins) return false;
   autoTried = true;
   const set = loadPluginSetSync(process.cwd());
   if (set === getCoreSet()) return false;

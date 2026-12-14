@@ -6,6 +6,7 @@
 // win, and two plugins cannot both have one. A project that cannot change a plugin marks it namespaced (daedala.json or
 // daedala.plugins.json), and then every op of it is only '<plugin>:<op>'.
 import { DaedalaError } from '../errors.js';
+import { loadingNow } from '../project/loading.js';
 
 const sources = new WeakMap();   // op -> { plugin, version, kind, qualified, codeHash, root }
 
@@ -127,11 +128,13 @@ function collision(what, n, plugin, other, qualified) {
 }
 
 // ------------------------------------------------------------------ the active set
-// The set scenes are built against. loadGraph makes the scene's project's set active before importing it; a script makes
-// its project's active with usePlugins(). Until then it is the core alone.
+// The set graphs are built against. Inside a load, its scene's project's: loadGraph holds it with the rest of that load
+// (project/loading.js), for that load's scene, the modules it imports and the daedala:<plugin>/... modules they name, and
+// never makes it the process's. Outside every load, the set a script chose with usePlugins() (the process's); until then
+// the core alone.
 let coreSet = null, active = null;
 export function setCoreSet(s) { coreSet = s; return s; }
 export const getCoreSet = () => coreSet;
-export const activeSet = () => active ?? coreSet;
+export const activeSet = () => loadingNow()?.plugins ?? active ?? coreSet;
 export function setActiveSet(s) { const prev = active; active = s; return prev; }
 export const isDefaultActive = () => active === null;

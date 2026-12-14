@@ -244,6 +244,18 @@ may change the stable interface described in the README, and a patch version (0.
   `detail.windslices.shedding`: the peak of the spectrum of the velocity across the stream, averaged over the probes
   and over three half-overlapping stretches of the record (Welch's method). With 42 probes in the far wake over 30 s it
   gives 0.19 (0.24 on the mesh before that fix). The tunnel runs 40 s where it ran 15; its slices are as before.
+- Scenes loaded at the same time no longer borrow each other's project. `loadGraph` said which scene it was loading in a
+  variable of the process and made the scene's project's plugins the process's, so two loads in flight together
+  (`Promise.all`, a load never awaited) built one scene with the other's params file and plugins (an op or a
+  `daedala:<plugin>/...` module of the other project, or none of its own), and a graph built in code while a load was
+  running, or after two finished out of order, took that scene's project's edition and params for good. A scene that
+  another scene imports (for its builder functions) was also kept as that load built it, at that load's edition and with its
+  params, and a later load of the scene itself returned it: a sibling of a scene loaded with `{ edition }`, or a scene first
+  imported before its project moved to another edition, came back at the wrong one. Each load's file, edition, plugins and
+  `--set` values are now held for that load only, in an async-local store the scene's modules and the module loader's hooks
+  see and nothing else does, and the scene is always imported under a URL of its own. `loadGraph` no longer changes the
+  plugins of graphs built in code: those are the working folder's project's, or the ones `usePlugins()` chose, as documented.
+  For existing projects: a scene loaded on its own is built as before.
 
 ### Security
 

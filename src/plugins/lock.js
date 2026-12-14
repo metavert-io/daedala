@@ -17,7 +17,7 @@ import { chmodSync, closeSync, existsSync, lstatSync, mkdirSync, readdirSync, re
 import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { DaedalaError } from '../errors.js';
 import { daedalaHome, ensureHome } from '../project/home.js';
-import { confine, inRealFolder, namedIn, openPlainFile, readJsonIn, readPlainFile, realPath } from '../project/confine.js';
+import { confine, fileIn, inRealFolder, namedIn, openPlainFile, readJsonIn, readPlainFile, realPath } from '../project/confine.js';
 import { writeFileExclusive } from '../cache/writer.js';
 
 export const LOCKFILE = 'daedala.plugins.json';
@@ -243,11 +243,11 @@ function sortKeys(v) {
   return v;
 }
 
-// A project's own JSON file (its lockfile, its daedala.json): where it really is, inside the project (confine: links
-// followed, a file and never the folder), written by an exclusive temporary file checked once made and a rename
-// (cache/writer.js writeFileExclusive real).
+// A project's own JSON file (its lockfile, its daedala.json), named directly in its folder: the folder where it really is,
+// the name never followed (confine.js fileIn), written by an exclusive temporary file checked once made and renamed over
+// the name, so a link there is replaced, never written through (cache/writer.js writeFileExclusive real).
 function writeProjectJSON(root, name, value, what, code) {
-  writeFileExclusive(confine(root, name, { what, code, strict: true }), JSON.stringify(value, null, 2) + '\n', { real: true });
+  writeFileExclusive(fileIn(root, name, { what, code }), JSON.stringify(value, null, 2) + '\n', { real: true });
 }
 // Write JSON atomically: Daedala's own files in its home. mode: for a private file (the trust store): the file gets it,
 // and a folder made for it 0700.

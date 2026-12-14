@@ -23,7 +23,8 @@ import { resolveProjectDir } from '../project/registry.js';
 import { findRoot } from '../plugins/load.js';
 import { parseSource } from '../plugins/sources.js';
 import { DaedalaError } from '../errors.js';
-import { isStrictlyInside, readPlainFile, realish } from '../project/confine.js';
+import { isInside, isStrictlyInside, readPlainFile, realish } from '../project/confine.js';
+import { runBox } from '../project/context.js';
 
 export const ACTIONS = ['graph', 'cook', 'inspect', 'render', 'test', 'project', 'bake', 'log', 'cache', 'history', 'outputs', 'params', 'profile', 'plugin', 'catalog'];
 // of the actions with sub-commands, those an agent may use (the first is what no sub-command means)
@@ -215,6 +216,9 @@ export async function call(name, a = {}, who = { source: 'mcp' }, ctx = {}) {
 export async function serve({ root: given } = {}) {
   const pkg = JSON.parse(readFileSync(new URL('../../package.json', import.meta.url), 'utf8'));
   const root = mcpRoot(given);
+  // a server started inside another's root (by a process an MCP call started) works inside it: never with a root above it
+  const active = runBox();
+  if (active && !isInside(realish(active), root)) throw new DaedalaError('outside_root', `--root ${root} is outside the MCP server's root this process runs in (${active}), so no server starts there.`, { hint: 'Give a --root inside it.' });
   // every process a call starts carries the root (context.js boxEnv reads it back): a bake script, a page build and what
   // they run in turn are held to it as the call itself is
   process.env.DAEDALA_BOX = root;

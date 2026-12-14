@@ -11,6 +11,8 @@ import { AsyncLocalStorage } from 'node:async_hooks';
 import { randomBytes } from 'node:crypto';
 import { dirname, join } from 'node:path';
 import { findProjectRoot } from './manifest.js';
+import { DaedalaError } from '../errors.js';
+import { isInside, realish } from './confine.js';
 
 const als = new AsyncLocalStorage();
 let processRun = null;
@@ -57,10 +59,16 @@ export const boxEnv = () => { const b = runBox(); return b ? { [BOX_ENV]: String
 export const looseAllowed = () => !!(als.getStore() ?? {}).allowLoose;
 export function withAllowLoose(fn) { return als.run({ ...(als.getStore() ?? {}), allowLoose: true }, fn); }
 
-// Run fn with this context (source, command, agent; a fresh run id unless one is given). Nested calls inherit.
+// Run fn with this context (source, command, agent; a fresh run id unless one is given). Nested calls inherit. The MCP
+// root only ever narrows: inside one (a call's, or the process's DAEDALA_BOX), a context that gives none (or an empty one)
+// keeps it, and one that gives another must give a folder inside it, else 'outside_root'.
 export function withRunContext(over, fn) {
-  const parent = als.getStore() ?? {};
-  return als.run({ ...parent, run: newRunId(), ...over }, fn);
+  const parent = als.getStore() ?? {}, active = parent.box ?? ENV_BOX, next = { ...parent, run: newRunId(), ...over };
+  if (active) {
+    if (!over?.box) next.box = active;
+    else if (!isInside(realish(active), realish(over.box))) throw new DaedalaError('outside_root', `${over.box} is outside this MCP server's root (${active}), so nothing runs with it as its root.`, { hint: 'Inside an MCP call (and in the processes it starts) the root only narrows: give a folder inside it.' });
+  }
+  return als.run(next, fn);
 }
 
 const isCacheUnderDot = dir => dir && dir.replace(/[\\/]+$/, '').endsWith(join('.daedala', 'cache'));

@@ -104,8 +104,24 @@ export function realish(p) {
 }
 // A path with its folders where they really are (realish) and its last step as named: for a reader of a file no check
 // confined (a git pointer file, a scene found by a walk), so openPlainFile's real check holds the folders and O_NOFOLLOW
-// still refuses a link at the name itself.
-export const inRealFolder = p => join(realish(dirname(resolve(String(p)))), basename(resolve(String(p))));
+// still refuses a link at the name itself. The folders are walked as the path is written, the kernel's way (a `..` after
+// a link is taken from where the link leads, never cut out of the text first); the last step must be a name, not `.` or
+// `..` (a DaedalaError 'bad_path').
+export function inRealFolder(p) {
+  const raw = String(p), abs = isAbsolute(raw) ? raw : `${process.cwd()}${sep}${raw}`, parts = abs.split(SPLIT), name = parts.pop();
+  if (!name || name === '.' || name === '..') throw new DaedalaError('bad_path', `${abs} does not end in a file's name, so it names no file.`);
+  return join(realish(abs.slice(0, abs.length - name.length) || rootOf(abs)), name);
+}
+// A file named directly in a folder, to be written (a project's daedala.json, its plugin lockfile): the folder where it
+// really is (and, through MCP, inside the server's root), the name as named and never followed, so the rename that writes
+// it replaces a link there rather than writing through it (cache/writer.js writeFileExclusive real). name: one plain name.
+export function fileIn(dir, name, { what = 'This file', code = 'bad_file', box = runBox() } = {}) {
+  const n = String(name);
+  if (!n || n === '.' || n === '..' || /[\\/\0]/.test(n)) throw new DaedalaError(code, `${what}: '${n}' is not one plain file name.`);
+  const real = realish(dir);
+  if (box) { const b = realish(box); if (!isInside(b, real)) throw new DaedalaError('outside_root', `${what} (in ${real}) is outside this MCP server's root (${b}), so it is not written.`, { hint: 'Through MCP, every file Daedala touches stays inside the root the user started `daedala mcp --root <dir>` with.' }); }
+  return join(real, n);
+}
 export const isInside = (root, p) => { const r = relative(root, p); return r === '' || (r !== '..' && !r.startsWith(`..${sep}`) && !isAbsolute(r)); };
 // Strictly inside: in root and not root itself. A file Daedala writes is never the folder it must stay in (writing one
 // renames a temporary file beside it over it, and beside the root is outside it).

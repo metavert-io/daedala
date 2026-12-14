@@ -280,7 +280,7 @@ export function createPerformer(rig, { actor = 'actor', actions, ground = () => 
         const hands = T.hand === 'both' ? ['L', 'R'] : ['R'];
         // (standing, in front of the belly; low down, in front of the knees, where the arms have room)
         const low = frame.state.kind === 'crouch' || frame.state.kind === 'kneel';
-        const meet = low ? add(add(kneesOf(frame), scale(fwd, 0.13)), [0, 0.1, 0]) : add(add(shoulderMid, scale(fwd, 0.3)), [0, -0.36, 0]);
+        const meet = low ? add(add(kneesOf(frame), scale(fwd, 0.2)), [0, 0.22, 0]) : add(add(shoulderMid, scale(fwd, 0.3)), [0, -0.36, 0]);
         hands.forEach((h, k) => {
           // (a roasting fork is taken near its handle's end: its local -Y)
           const along = T.hand === 'both' ? (k === 0 ? -1 : 1) * (o.length ?? 0.4) * 0.28 : T.hold === 'stick' ? -(o.length ?? 0.9) / 2 + 0.09 : 0;
@@ -532,7 +532,7 @@ export function createPerformer(rig, { actor = 'actor', actions, ground = () => 
     // without reaching across the body)
     if (hold === 'one-hand' && (frame.state.kind === 'kneel' || frame.state.kind === 'crouch')) {
       const kL = frame.world.pos[R.sides.L.shin], kR = frame.world.pos[R.sides.R.shin], c = scale(add(kL, kR), 0.5);
-      let p = add(add([c[0], Math.max(kL[1], kR[1]) + 0.08, c[2]], scale(fwd, 0.22)), scale(right, s * 0.05));
+      let p = add(add([c[0], Math.max(kL[1], kR[1]) + 0.16, c[2]], scale(fwd, 0.24)), scale(right, s * 0.05));
       // (by a burning fire the bundle is kept back, over the thighs, out of the heat)
       if (hazard?.at && hazard.at(p, frame.t ?? 0) > (hazard.rest ?? 3)) p = add(add(frame.state.pelvis, scale(fwd, 0.3)), add(scale(right, s * 0.16), [0, 0.18, 0]));
       return { pos: p, rot: handRot(h, normalize(add(fwd, [0, -0.2, 0])), scale(right, -s), frame) };

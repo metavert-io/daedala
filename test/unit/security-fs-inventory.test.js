@@ -43,7 +43,7 @@ const ALLOWED = {
   'src/project/log.js': { why: 'the run log where statePath put it (a dangling link followed to where it leads, and checked), read with readPlainFile/readPlainRange and added to with appendPlainFile; rotation renames inside that folder', renameSync: 1, rmSync: 1 },
   'src/project/outputs.js': { why: 'outputs.json where statePath put it (temporary file made afresh); output files hashed through openPlainFile', renameSync: 1, rmSync: 1, writeFileSync: 1 },
   'src/project/params.js': { why: "the params file inside the project (paramsFileIn: confine), written by an exclusive temporary file and a rename", renameSync: 1, rmSync: 1, writeFileSync: 1 },
-  'src/graph/cook.js': { why: "the cache folder statePath returned (resolved once), written by an exclusive temporary file and a rename; cache files read with readPlainFile", renameSync: 1, rmSync: 1, writeFileSync: 1 },
+  'src/graph/cook.js': { why: "the cache folder statePath returned (resolved once), written by an exclusive temporary file and a rename; cache files opened with openPlainFile and read only after their size and header are checked (readCacheFile, DGEO_LIMITS)", renameSync: 1, rmSync: 1, writeFileSync: 1 },
   'src/project/show.js': { why: 'the cache folder where statePath put it, its plain files only', readdirSync: 1 },
   'src/console/preview.js': { why: 'the cache folder where statePath put it, its plain files only (read with readPlainFile, at most PREVIEW_MAX)', readdirSync: 1 },
   'src/project/glob.js': { why: "a project's globs: real folders under its root only (lstat), never through a link, node_modules, .git or .daedala", readdirSync: 1 },

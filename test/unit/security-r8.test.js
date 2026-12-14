@@ -5,12 +5,15 @@
 //     .. that climbs out, a link to a folder outside, a link at the file's own name, and an agent's `set` routed into the
 //     path by a param are all refused before a byte is read or written; inside the project they work as before.
 //   - the writers a program calls itself (writeImage, writeVat, writeImpostor) stay inside an MCP root when called in one.
+//   - a disk cache file is checked by its size and header before its body is read, and held to the cook's limits before
+//     it is kept in memory.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, symlinkSync, writeFileSync } from 'node:fs';
+import { spawnSync } from 'node:child_process';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { graph, cook, writeImage } from '../../src/index.js';
+import { graph, cook, clearMemo, writeImage } from '../../src/index.js';
 import { call } from '../../src/cli/mcp.js';
 import { withRunContext } from '../../src/project/context.js';
 import { rejectsWith, tempDir, trusted } from './helpers.js';
@@ -153,3 +156,60 @@ test('writeImage (and writeVat and writeImpostor, through the same check) stays 
   assert.ok(existsSync(join(away, 'mine.png')));
 });
 
+// ------------------------------------------------------------------ the disk cache: a file's size and header before its body
+// (in a child, whose peak memory says whether the body was read: the files are sparse, so they take no disk)
+const cacheChild = body => spawnSync(process.execPath, ['--input-type=module', '-e', `import { graph, cook, clearMemo } from ${JSON.stringify(INDEX)};
+import { readdirSync, writeFileSync, truncateSync } from 'node:fs';
+import { join } from 'node:path';
+const dir = process.argv[1], cacheDir = join(dir, 'cache');
+const G = () => graph('c', g => { g.box('b', { size: [1, 2, 3] }); });
+await cook(G(), { cacheDir });
+const file = join(cacheDir, readdirSync(cacheDir).find(f => f.endsWith('.dgeo')));
+${body}
+clearMemo();
+const r = await cook(G(), { cacheDir });
+console.log(JSON.stringify({ cached: r.nodes[0].cached, prims: r.values.get('b').primCount, peak: process.resourceUsage().maxRSS * 1024 }));`, tempDir()], { encoding: 'utf8', timeout: 120000 });
+
+test('a cache file larger than a cache file may be is not read: the node cooks again', { skip: process.platform === 'win32' }, () => {
+  const r = cacheChild(`truncateSync(file, ${1.5 * 2 ** 30});`);
+  assert.equal(r.status, 0, r.stderr.slice(-400));
+  const out = JSON.parse(r.stdout.trim().split('\n').pop());
+  assert.equal(out.cached, false, 'cooked again'); assert.equal(out.prims, 6);
+  assert.ok(out.peak < 1e9, `peak memory ${(out.peak / 1e9).toFixed(2)} GB: the file was read`);
+});
+
+test("a cache file whose header lists more than the file holds is refused from its header, before its body is read", { skip: process.platform === 'win32' }, () => {
+  // a header of an empty geometry whose frames claim 4 GB, in a file of 1.5 GB (under the size cap)
+  const r = cacheChild(`const h = JSON.stringify({ points: { count: 0, attribs: [] }, verts: { count: 0, attribs: [] }, prims: { count: 0, attribs: [] }, detail: {},
+  primStart: { ctor: 'Uint32Array', offset: 0, length: 1 }, vertPoint: { ctor: 'Uint32Array', offset: 8, length: 0 }, primClosed: { ctor: 'Uint8Array', offset: 8, length: 0 },
+  fields: [], frames: { fps: 1, times: { ctor: 'Float32Array', offset: 8, length: 1e9 }, attribs: [] } });
+const len = Buffer.alloc(4); len.writeUInt32LE(Buffer.byteLength(h));
+writeFileSync(file, Buffer.concat([Buffer.from('DGEO1\\n'), len, Buffer.from(h)]));
+truncateSync(file, 1.5 * 2 ** 30);`);
+  assert.equal(r.status, 0, r.stderr.slice(-400));
+  const out = JSON.parse(r.stdout.trim().split('\n').pop());
+  assert.equal(out.cached, false, 'cooked again'); assert.equal(out.prims, 6);
+  assert.ok(out.peak < 1e9, `peak memory ${(out.peak / 1e9).toFixed(2)} GB: the file was read`);
+});
+
+test("a disk cache hit is held to the cook's limits before it is kept in memory, and from its header before its body is read", { skip: process.platform === 'win32' }, async () => {
+  // kept in memory only when it is within the limits: a tighter cook's refusal leaves nothing behind
+  const cacheDir = tempDir(), G = () => graph('m', g => { g.box('b', { size: [1, 1, 2] }); });
+  await cook(G(), { cacheDir });
+  clearMemo();
+  await rejectsWith('over_limit', () => cook(G(), { cacheDir, limits: { points: 2 } }));
+  assert.equal((await cook(G(), { cacheDir })).nodes[0].cached, 'disk', 'the refused result was not kept in memory');
+  // a file whose header says it holds 75 million points (900 MB of them, sparse) is refused from its header
+  const r = cacheChild(`const h = JSON.stringify({ points: { count: 75e6, attribs: [{ name: 'P', type: 'f32', size: 3, blob: { ctor: 'Float32Array', offset: 0, length: 225e6 } }] }, verts: { count: 0, attribs: [] }, prims: { count: 0, attribs: [] }, detail: {},
+  primStart: { ctor: 'Uint32Array', offset: 900e6, length: 1 }, vertPoint: { ctor: 'Uint32Array', offset: 900e6 + 8, length: 0 }, primClosed: { ctor: 'Uint8Array', offset: 900e6 + 8, length: 0 }, fields: [], frames: null });
+const len = Buffer.alloc(4); len.writeUInt32LE(Buffer.byteLength(h));
+const head = Buffer.concat([Buffer.from('DGEO1\\n'), len, Buffer.from(h)]), base = head.length + ((8 - (head.length % 8)) % 8);
+writeFileSync(file, head); truncateSync(file, base + 900e6 + 16);
+clearMemo();
+try { await cook(G(), { cacheDir, limits: { points: 1000 } }); console.log(JSON.stringify({ code: 'none' })); } catch (e) { console.log(JSON.stringify({ code: e.code, peak: process.resourceUsage().maxRSS * 1024 })); }
+process.exit(0);`);
+  assert.equal(r.status, 0, r.stderr.slice(-400));
+  const out = JSON.parse(r.stdout.trim().split('\n').pop());
+  assert.equal(out.code, 'over_limit');
+  assert.ok(out.peak < 5e8, `peak memory ${(out.peak / 1e9).toFixed(2)} GB: the body was read`);
+});

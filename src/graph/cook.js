@@ -3,7 +3,7 @@
 // A node's key is the hash of its op, op version, settings and its inputs' keys (Graph.keys). Results are kept in memory
 // for the process and on disk under <graph folder>/.daedala/cache, so a change re-cooks only the nodes downstream of it.
 // Ops marked `sideEffect` (exports) always run. Ops marked `noDiskCache` are kept in memory only.
-import { mkdirSync, renameSync, rmSync, writeFileSync, existsSync } from 'node:fs';
+import { closeSync, mkdirSync, readSync, renameSync, rmSync, writeFileSync, existsSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { asDaedalaError, DaedalaError, fail } from '../errors.js';
 import { Geometry, encode, decode } from '../geo/geometry.js';
@@ -12,7 +12,8 @@ import { registry } from '../ops/index.js';
 import { getGpu, gpuErrorCount } from '../host/gpu.js';
 import { findProjectRoot } from '../project/manifest.js';
 import { startCook } from '../project/track.js';
-import { readPlainFile, statePath } from '../project/confine.js';
+import { openPlainFile, statePath } from '../project/confine.js';
+import { DGEO_LIMITS, dgeoHeader, dgeoHeaderLength, dgeoShape } from '../geo/geometry.js';
 
 const memo = new Map();   // key -> Geometry, for the life of the process
 const memoBytes = new Map();   // key -> its cache file's size, when known
@@ -69,11 +70,18 @@ async function cookNodes(graph, { force, keepGoing, log, cacheDir, targets, trac
     track.nodeStart?.();
     const t0 = performance.now(), gpu0 = gpuErrorCount();
     let value = null, cached = null, bytes = null;
+    // what this node's result may hold: GEO_LIMITS or the cook's own, raised by what the op's settings ask for (op.limits)
+    const held = v => { try { checkGeometry(v, limitsFor(limits, op.limits?.(n.settings)), `${name} (${n.op})`); } catch (e) { throw asDaedalaError(e, name, n.op); } };
     if (!force && !op.sideEffect) {
-      if (memo.has(key)) { value = memo.get(key); cached = 'memory'; bytes = memoBytes.get(key) ?? null; }
+      if (memo.has(key)) { value = memo.get(key); cached = 'memory'; bytes = memoBytes.get(key) ?? null; held(value); }
       else if (!op.noDiskCache && existsSync(file)) {
-        // a plain file Daedala wrote: a link in the cache folder is never followed (it is replaced when the node is stored)
-        try { const buf = readCacheFile(file); value = decode(buf); memo.set(key, value); memoBytes.set(key, bytes = buf.length); cached = 'disk'; } catch { value = null; }
+        // a plain file Daedala wrote: a link in the cache folder is never followed (it is replaced when the node is stored);
+        // its size and header are checked before its body is read (readCacheFile), and anything wrong cooks the node again.
+        // What it holds is held to this cook's limits from its header, before its body is read, and again once decoded,
+        // before it is kept in memory: one over them is never read in full or kept.
+        let buf = null;
+        try { buf = readCacheFile(file, h => held(dgeoShape(h))); value = decode(buf); } catch (e) { if (e?.code === 'over_limit') throw e; value = null; }
+        if (value !== null) { held(value); memo.set(key, value); memoBytes.set(key, bytes = buf.length); cached = 'disk'; }
       }
     }
     if (value === null) {
@@ -94,7 +102,7 @@ async function cookNodes(graph, { force, keepGoing, log, cacheDir, targets, trac
         if (!(value instanceof Geometry)) fail('bad_output', `${n.op} returned ${value?.constructor?.name ?? typeof value}, not Geometry.`, { hint: 'Ops must return a Geometry.' });
         value.validate();
         // no node's output is larger than GEO_LIMITS (or the cook's limits), unless its own settings ask for more (op.limits)
-        checkGeometry(value, limitsFor(limits, op.limits?.(n.settings)), `${name} (${n.op})`);
+        held(value);
       } catch (e) {
         throw asDaedalaError(e, name, n.op);
       }
@@ -102,17 +110,19 @@ async function cookNodes(graph, { force, keepGoing, log, cacheDir, targets, trac
       if (!op.sideEffect) {
         memo.set(key, value);
         if (!op.noDiskCache) {
-          mkdirSync(cacheDir, { recursive: true });
-          const tmp = `${file}.${process.pid}.tmp`, buf = encode(value);
-          rmSync(tmp, { force: true });
-          writeFileSync(tmp, buf, { flag: 'wx' });
-          renameSync(tmp, file);
+          const buf = encode(value);
+          // (a result larger than a cache file may be stays in memory: written, it would never be read back)
+          if (buf.length <= DGEO_LIMITS.bytes) {
+            mkdirSync(cacheDir, { recursive: true });
+            const tmp = `${file}.${process.pid}.tmp`;
+            rmSync(tmp, { force: true });
+            writeFileSync(tmp, buf, { flag: 'wx' });
+            renameSync(tmp, file);
+          }
           memoBytes.set(key, bytes = buf.length);
         }
       }
     }
-    // (a cached result is held to this cook's limits too)
-    if (cached) { try { checkGeometry(value, limitsFor(limits, op.limits?.(n.settings)), `${name} (${n.op})`); } catch (e) { throw asDaedalaError(e, name, n.op); } }
     values.set(name, value);
     const ms = +(performance.now() - t0).toFixed(1);
     nodes.push({ name, op: n.op, key: key.slice(0, 16), ms, cached: cached ?? false, points: value.pointCount, prims: value.primCount });
@@ -124,6 +134,26 @@ async function cookNodes(graph, { force, keepGoing, log, cacheDir, targets, trac
 
 export function clearMemo() { memo.clear(); memoBytes.clear(); }
 
-// a plain file (no link at the last step, no pipe), read in full: a trusted project's own cache, so no cap beyond Node's
-const readCacheFile = file => readPlainFile(file, { max: Number.MAX_SAFE_INTEGER, code: 'bad_cache_file', what: 'A cache file', encoding: null });
+// A cache file: a plain file (no link at the last step, never a pipe or a device), its size checked against
+// DGEO_LIMITS.bytes and its header (length, JSON, every blob inside the file: geometry.js dgeoHeader) before its body is
+// read, so a file that is not one this cook wrote (a huge one, one that claims more than it holds) is refused before
+// anything is allocated for it. Then read in full: decode checks the rest. Anything wrong is bad_cache_file.
+// check(header), when given, is called with the parsed header before the body is read (cook: the node's limits).
+export function readCacheFile(file, check = null) {
+  const what = 'A cache file', { fd, size } = openPlainFile(file, { code: 'bad_cache_file', what });
+  const at = (buf, off, pos, n) => { for (let got = 0, k; got < n; got += k) { k = readSync(fd, buf, off + got, n - got, pos + got); if (!k) fail('bad_cache_file', `${what} (${file}) ended early.`); } };
+  try {
+    if (size > DGEO_LIMITS.bytes) fail('bad_cache_file', `${what} (${file}) is ${size} bytes, more than the ${DGEO_LIMITS.bytes} a cache file may be (DGEO_LIMITS.bytes).`, { hint: 'Delete it (daedala cache --prune); the node cooks again.' });
+    const head = Buffer.alloc(Math.min(size, 10));
+    at(head, 0, 0, head.length);
+    const hl = dgeoHeaderLength(head, size), text = Buffer.alloc(hl);
+    at(text, 0, 10, hl);
+    const { header } = dgeoHeader(text, size);
+    check?.(header);
+    const buf = Buffer.allocUnsafe(size);
+    head.copy(buf, 0); text.copy(buf, 10);
+    at(buf, 10 + hl, 10 + hl, size - 10 - hl);
+    return buf;
+  } finally { closeSync(fd); }
+}
 export { DaedalaError };

@@ -211,6 +211,10 @@ export class Geometry {
 // ---------------------------------------------------------------- binary form (cache files)
 // 'DGEO1\n', u32 header length, JSON header, then 8-byte-aligned blobs listed in the header.
 const MAGIC = Buffer.from('DGEO1\n');
+// What a cache file may be: its bytes in all, and its JSON header's (which holds the detail and the str attributes). A
+// reader checks them, and the header against the file's size, before it reads the body (graph/cook.js readCacheFile); a
+// cook does not write a result larger than this to the disk cache (it is kept in memory for the process only).
+export const DGEO_LIMITS = Object.freeze({ bytes: 2 ** 30, header: 2 ** 28 });
 // (no prototype: a header's ctor 'constructor' or 'toString' names nothing)
 const CTORS = Object.freeze(Object.assign(Object.create(null), { Float32Array, Int32Array, Uint32Array, Uint8Array }));
 
@@ -241,16 +245,59 @@ export function encode(g) {
 // allocated: the header within the file, each blob's type, offset and length within the payload (and all of them together
 // no more than the payload holds: in a file encode wrote they never overlap), the tables and topology consistent. Anything
 // else is bad_cache_file (a cook then cooks the node again).
-export function decode(buf) {
-  if (!buf || buf.length < 10 || !buf.subarray(0, 6).equals(MAGIC)) fail('bad_cache_file', 'Not a Daedala geometry file.');
-  const bad = why => fail('bad_cache_file', `Not a readable Daedala geometry file: ${why}.`, { hint: 'Delete it (daedala cache --prune); the node cooks again.' });
-  const isObj = o => o !== null && typeof o === 'object' && !Array.isArray(o);
-  const hl = buf.readUInt32LE(6);
-  if (10 + hl > buf.length) bad('its header runs past the end');
+const badDgeo = why => fail('bad_cache_file', `Not a readable Daedala geometry file: ${why}.`, { hint: 'Delete it (daedala cache --prune); the node cooks again.' });
+const isObj = o => o !== null && typeof o === 'object' && !Array.isArray(o);
+// A cache file's header length from its first 10 bytes, checked against the file's size and DGEO_LIMITS.header.
+export function dgeoHeaderLength(head, size) {
+  if (!head || head.length < 10 || size < 10 || !head.subarray(0, 6).equals(MAGIC)) fail('bad_cache_file', 'Not a Daedala geometry file.');
+  const hl = head.readUInt32LE(6);
+  if (hl > DGEO_LIMITS.header) badDgeo(`its header is ${hl} bytes, more than the ${DGEO_LIMITS.header} a header may be (DGEO_LIMITS.header)`);
+  if (10 + hl > size) badDgeo('its header runs past the end');
+  return hl;
+}
+// A cache file's header (its JSON text) parsed and checked against a file of `size` bytes before its body is read: every
+// blob it lists is an array type it may be, at an offset and of a length inside the payload, and all of them together no
+// more than the payload holds. Returns { header, base (where the payload starts) }. decode checks the rest.
+export function dgeoHeader(text, size) {
+  const hl = text.length;
   let header;
-  try { header = JSON.parse(buf.subarray(10, 10 + hl).toString()); } catch { bad('its header is not JSON'); }
-  if (!isObj(header)) bad('its header is not an object');
+  try { header = JSON.parse(text.toString()); } catch { badDgeo('its header is not JSON'); }
+  if (!isObj(header)) badDgeo('its header is not an object');
   const base = 10 + hl + ((8 - ((10 + hl) % 8)) % 8);
+  let budget = Math.max(0, size - base);
+  const ref = r => {
+    if (!isObj(r) || typeof r.ctor !== 'string' || !Object.hasOwn(CTORS, r.ctor)) badDgeo(`a blob has the array type ${JSON.stringify(r?.ctor)}`);
+    const C = CTORS[r.ctor];
+    if (!Number.isSafeInteger(r.offset) || !Number.isSafeInteger(r.length) || r.offset < 0 || r.length < 0 || r.offset % C.BYTES_PER_ELEMENT) badDgeo('a blob has a bad offset or length');
+    const n = r.length * C.BYTES_PER_ELEMENT;
+    if (base + r.offset + n > size) badDgeo('a blob runs past the end of the file');
+    if ((budget -= n) < 0) badDgeo('its blobs add up to more than the file holds');
+  };
+  const list = x => (Array.isArray(x) ? x : []);
+  for (const t of [header.points, header.verts, header.prims]) for (const a of list(t?.attribs)) if (isObj(a) && a.type !== 'str') ref(a.blob);
+  for (const k of ['primStart', 'vertPoint', 'primClosed']) ref(header[k]);
+  for (const f of list(header.fields)) for (const l of list(f?.layers)) ref(l?.blob);
+  if (header.frames) { ref(header.frames.times); for (const a of list(header.frames.attribs)) ref(a?.blob); }
+  return { header, base };
+}
+// What a cache file's header (dgeoHeader's) says the geometry holds, in the shape limits.js checkGeometry counts: its
+// tables' counts and each attribute's number of values (a str attribute's own strings), its fields' layers and its frames'
+// arrays by their lengths. Nothing is allocated for the body: a cook holds a cache file to its limits before reading it.
+export function dgeoShape(h) {
+  const list = x => (Array.isArray(x) ? x : []), len = r => ({ length: Number.isSafeInteger(r?.length) && r.length >= 0 ? r.length : 0 });
+  const table = t => ({ count: Number.isSafeInteger(t?.count) ? t.count : 0, map: new Map(list(t?.attribs).map((a, i) => [i, { name: a?.name, type: a?.type, size: a?.size, data: a?.type === 'str' ? list(a.values) : len(a?.blob) }])) });
+  const points = table(h.points), verts = table(h.verts), prims = table(h.prims);
+  return {
+    pointCount: points.count, primCount: len(h.primClosed).length, vertCount: len(h.vertPoint).length, points, verts, prims,
+    fields: new Map(list(h.fields).map((f, i) => [i, { layers: new Map(list(f?.layers).map((l, k) => [k, len(l?.blob)])) }])),
+    frames: h.frames ? { times: len(h.frames.times), attribs: new Map(list(h.frames.attribs).map((a, k) => [k, { size: a?.size, data: len(a?.blob) }])) } : null,
+  };
+}
+
+export function decode(buf) {
+  const bad = badDgeo;
+  const hl = dgeoHeaderLength(buf, buf?.length ?? 0);
+  const { header, base } = dgeoHeader(buf.subarray(10, 10 + hl), buf.length);
   let budget = Math.max(0, buf.length - base);
   const get = (r, only) => {
     if (!isObj(r) || typeof r.ctor !== 'string' || !Object.hasOwn(CTORS, r.ctor) || (only && !only.includes(r.ctor))) bad(`a blob has the array type ${JSON.stringify(r?.ctor)}`);

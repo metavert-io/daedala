@@ -7,8 +7,9 @@
 //     skinWeight } in the rest pose: the median distance of the vertices each segment carries, a core inside the
 //     surface), else a default for an adult. Adjacent segments (sharing a joint) are never tested against each other.
 //     `extra`: what is worn or grows on the body (a hat's crown and brim, a cap's bill, a ponytail): [{ name, bone (a bone
-//     name or index), a: [x, y, z], b: [x, y, z] | hang: m, r, group }] in the bone's rest frame; `hang` instead of b: the
-//     far end that far straight down from a in the world (hair hanging). They are tested against the arms and the legs
+//     name or index), a: [x, y, z], b: [x, y, z] | hang: m, back?, fwd?, r, group }] in the bone's rest frame; `hang`
+//     instead of b: the far end that far from a, straight down in the world, or with `back` (and `fwd`, the face's
+//     forward in the bone's frame) along normalize(-back f.x, -1, -back f.z) of the face's forward f (hair hanging). They are tested against the arms and the legs
 //     only (never the head, the neck, the trunk or each other).
 //   posed(capsules, world) -> [{ name, a, b, r }]     the capsules in the world for a pose's fk
 //   penetrations(capsules, world, { only, limit }) -> [{ a, b, depth, normal, pa, pb }]   pairs that overlap
@@ -112,7 +113,7 @@ export function bodyCapsules(rig, { radii = {}, fit = null, percentile = 0.5, sc
   const worn = new Set();
   for (const e of extra ?? []) {
     const bi = boneOf(e.bone); if (bi < 0) continue;
-    const c = { name: e.name, a: { bone: bi, at: e.a.slice() }, b: e.hang != null ? { bone: bi, at: e.a.slice(), hang: e.hang } : { bone: bi, at: e.b.slice() }, side: null, group: e.group ?? 'worn', r: e.r };
+    const c = { name: e.name, a: { bone: bi, at: e.a.slice() }, b: e.hang != null ? { bone: bi, at: e.a.slice(), hang: e.hang, back: e.back ?? 0, fwd: e.fwd ?? [0, 0, 1] } : { bone: bi, at: e.b.slice() }, side: null, group: e.group ?? 'worn', r: e.r };
     worn.add(caps.length); caps.push(c);
   }
   const idx = new Map(caps.map((c, i) => [c.name, i])), adj = new Set();
@@ -123,7 +124,13 @@ export function bodyCapsules(rig, { radii = {}, fit = null, percentile = 0.5, sc
   return { caps, pairs, index: idx };
 }
 export function posed(C, world) {
-  const end = e => { const p = add(world.pos[e.bone], qrot(world.rot[e.bone], e.shift ? add(e.at, e.shift) : e.at)); return e.hang != null ? [p[0], p[1] - e.hang, p[2]] : p; };
+  const end = e => {
+    const p = add(world.pos[e.bone], qrot(world.rot[e.bone], e.shift ? add(e.at, e.shift) : e.at));
+    if (e.hang == null) return p;
+    if (!e.back) return [p[0], p[1] - e.hang, p[2]];
+    const f = qrot(world.rot[e.bone], e.fwd), d = [-e.back * f[0], -1, -e.back * f[2]], L = length(d);
+    return add(p, scale(d, e.hang / L));
+  };
   return C.caps.map(c => ({ name: c.name, a: end(c.a), b: end(c.b), r: c.r, group: c.group, side: c.side }));
 }
 // the closest points of two segments (Ericson, Real-Time Collision Detection 5.1.9)

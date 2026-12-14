@@ -45,6 +45,10 @@ test('collide: worn things and hair on their bones: tested against the arms only
   const W = fk(rig, restPose(rig)), pc = posed(C, W).find(c => c.name === 'ponytail');
   assert.ok(Math.abs(pc.a[1] - pc.b[1] - 0.2) < 1e-9 && Math.abs(pc.a[0] - pc.b[0]) < 1e-9 && Math.abs(pc.a[2] - pc.b[2]) < 1e-9, 'hangs 0.2 m straight down');
   assert.equal(penetrations(C, W).filter(p => [p.a, p.b].includes('ponytail') || [p.a, p.b].includes('brim0')).length, 0, 'clear in the rest pose');
+  // (hanging down and back from the face's forward: rest forward +z, so the end is behind and below)
+  const C2 = bodyCapsules(rig, { extra: [{ name: 'tail', bone: head, a: [0, 0.1, -0.1], hang: 0.27, back: 0.35, fwd: [0, 0, 1], r: 0.03 }] });
+  const t2 = posed(C2, W).find(c => c.name === 'tail'), d = [t2.b[0] - t2.a[0], t2.b[1] - t2.a[1], t2.b[2] - t2.a[2]];
+  assert.ok(Math.abs(Math.hypot(...d) - 0.27) < 1e-9 && d[1] < -0.25, 'its length, mostly down');
 });
 
 test('collide: the centre of mass (Winter) and the support', () => {

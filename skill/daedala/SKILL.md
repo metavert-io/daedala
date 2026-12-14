@@ -785,7 +785,10 @@ Use these instead of guessing what happened:
   leaves a ring of grit), a light `cluster`, a `rim` of 4 or more texels and `shadow.bias` (about 1 mm) in
   `pavedGround` (a stone's steep foot otherwise stipples under the march and its shadow); then thin by the ground in `density` (reliefMaps' `exposure`: more on
   crests, fewer in hollows) and keep a third on trodden ground, pressed flush, bare only in the lanes. Bigger clasts as
-  `scatterLitter` meshes (`pebbleGeometry` with `cuts`).
+  `scatterLitter` meshes (`pebbleGeometry` with `cuts`). A band where the relief ends, a few metres out: give
+  `pavedGround` `distant` (`ripples: true` carries the march's own ripples on, `undulate` a few millimetres of hummocks
+  where the ground is sand; the ripples' and stones' shadows carry on too). Keep the undulation to millimetres: at a low
+  sun a centimetre blotches the whole ground.
 - **Rivers and lakes:** `daedala/nodes/water`: `flowNormal` carries a `rippleTexture` downstream (two-phase flow map,
   contrast kept through the cycle; a layer's `stretch` gives a river's streaks; fade fine layers with distance by giving a
   node weight), `sceneViewZ` gives the path through the water for `createMedium({ type: 'river' })`'s `beam`/`body`, and

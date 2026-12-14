@@ -12,6 +12,13 @@ may change the stable interface described in the README, and a patch version (0.
   `walk(path, { t0, t1 })` timing each print by its distance along the path); `bake().time`. `daedala/nodes/ground`:
   `timeTexture`, and `pavedGround`'s `marks.time` and `marks.now`, so only the marks made by now show: prints appear as
   they are made and go when the story is wound back. Off by default, and the map's bytes are the same with it on.
+- `daedala/nodes/ground`: `pavedGround`'s `distant`, the relief past the march as shading, so nothing changes where the
+  march fades out: the wind ripples carried on with their exact slope (faded where a ripple is narrower than about two
+  pixels, the sand's ripple shade going to its mean there, so they never shimmer), an undulation of hummocks and scours
+  too small for the mesh (`undulate` says where; two octaves of 0.77 and 0.32 m at a few millimetres by default), and the
+  shadows toward the light by the march's own test on the stones as their mip level has them and on the ripples, as the
+  ripples' mean where they are too fine to draw (checked: the same mean as drawn). Off by default: without it nothing
+  changes.
 - `cloth`: `tension`, pre-tension: the rest lengths shortened by a share, so a sheet pinned where it was laid out pulls
   taut between its holds (a tent's fly over its poles, a sail) instead of only sagging. Checked against a catenary: a strip
   5 % longer than its span hangs to the catenary's sag, and 6 % of tension pulls it nearly straight.

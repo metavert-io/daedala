@@ -240,8 +240,8 @@ export function skinMaterial({ map, tint = [1, 1, 1], stubble = 0, thin = null, 
     // darker; the lips; the mouth's inside; the ducts
     col = mix(col, col.mul(vec3(1.1, 0.84, 0.82)), max(max(noseTip.mul(0.45), wings.mul(0.4)), max(cheeks.mul(0.28), ears.mul(0.4))));
     col = mix(col, col.mul(vec3(1.04, 0.92, 0.9)), chin.mul(0.25));
-    col = mix(col, col.mul(vec3(0.8, 0.72, 0.78)), underEye.mul(close ? 0.55 : 0.4));
-    if (close) col = mix(col, col.mul(vec3(0.9, 0.84, 0.86)), lids.mul(0.35));
+    col = mix(col, col.mul(vec3(0.84, 0.77, 0.8)), underEye.mul(0.4));
+    if (close) col = mix(col, col.mul(vec3(0.93, 0.88, 0.89)), lids.mul(0.18));
     col = mix(col, col.mul(vec3(1.02, 0.7, 0.72)), lips.mul(male > 0.5 ? 0.45 : 0.6));
     if (close) col = mix(col, col.mul(vec3(1.06, 1.0, 0.98)), lipEdge.mul(0.25)).mul(float(1).sub(exp(g.y.sub(F.mouth[1]).div(0.0012).pow(2).negate()).mul(lips).mul(0.35)));
     col = mix(col, vec3(0.09, 0.025, 0.025), inside);
@@ -256,7 +256,7 @@ export function skinMaterial({ map, tint = [1, 1, 1], stubble = 0, thin = null, 
       }
       // the highlights by region: oily forehead and nose, a little on the chin, matte cheeks, wet lips
       rough = rough.sub(tzone.mul(0.16)).add(cheeks.mul(0.06)).sub(lips.mul(0.18)).sub(max(rims, ducts).mul(0.35)).clamp(0.12, 0.9);
-      oil = oil.add(tzone.mul(0.45)).add(chin.mul(0.15)).sub(cheeks.mul(0.1)).add(lips.mul(0.25)).max(0).mul(float(1).sub(inside));
+      oil = oil.add(tzone.mul(0.32)).add(chin.mul(0.12)).sub(cheeks.mul(0.1)).add(lips.mul(0.25)).max(0).mul(float(1).sub(inside));
       coat = lips.mul(0.3).add(max(rims, ducts).mul(0.45)).mul(float(1).sub(inside));
       spec = spec.mul(float(1).sub(inside.mul(0.8)));
       if (debug === 'regions') dbg = vec3(tzone, cheeks, lips);

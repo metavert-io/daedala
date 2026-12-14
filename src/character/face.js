@@ -4,12 +4,14 @@
 // morphs (MakeHuman's CC0 expression units). Plain JavaScript, browser-safe, deterministic.
 //
 //   FACE_CONTROLS                 the controls: blink, blinkL, blinkR, squint, smile, browUp, browInner, browDown, open,
-//                                 wide, round, press, sneer, jaw
+//                                 wide, round, press, sneer, jaw, lidsUp (the upper lids raised: a face's own resting
+//                                 openness, as a morph; let it go as a blink or a squint closes them)
 //   FACE_UNITS                    each control's expression units (MakeHuman's targets/expression/units/<ethnicity>/
 //                                 <unit>.target) and weights; UNIT_NAMES: every unit used
 //   faceAt(t, seed, cues) -> controls     cues: { talking 0..1 (speaking now), listening, mood 0..1 (a resting smile),
 //                                 squint 0..1 (light, smoke, heat), yawn 0..1 (the yawn's envelope), chew 0..1, blow 0..1,
-//                                 effort 0..1, gazeShift 0..1 (a big shift of gaze now: a blink often comes with it) }
+//                                 effort 0..1, gazeShift 0..1 (a big shift of gaze now: a blink often comes with it),
+//                                 lidsUp 0..1 (this face's upper lids raised at rest) }
 //   blinkAt(t, seed, { rate }) -> { L, R }   eyelid closure 0..1 (a fast close, a slower open; doubles and halves)
 //   visemeAt(t, seed, talking) -> { open, wide, round, press, jaw }   mouth shapes for speech, syllable by syllable
 //   applyFace(rig, pose, controls)        the jaw and the lids (upper, lower) as bones (rig.roles: jaw, lidUpper, lidLower)
@@ -27,7 +29,7 @@ const noise1 = (t, seed = 0) => { const i = Math.floor(t), f = t - i, u = f * f 
 const clamp01 = x => (x < 0 ? 0 : x > 1 ? 1 : x);
 const smooth = x => { x = clamp01(x); return x * x * (3 - 2 * x); };
 
-export const FACE_CONTROLS = ['blink', 'blinkL', 'blinkR', 'squint', 'smile', 'browUp', 'browInner', 'browDown', 'open', 'wide', 'round', 'press', 'sneer', 'jaw'];
+export const FACE_CONTROLS = ['blink', 'blinkL', 'blinkR', 'squint', 'smile', 'browUp', 'browInner', 'browDown', 'open', 'wide', 'round', 'press', 'sneer', 'jaw', 'lidsUp'];
 export const FACE_UNITS = {
   blinkL: [['eye-left-closure', 1]], blinkR: [['eye-right-closure', 1]],
   squint: [['eye-left-slit', 0.75], ['eye-right-slit', 0.75], ['eyebrows-left-down', 0.3], ['eyebrows-right-down', 0.3], ['nose-left-elevation', 0.15], ['nose-right-elevation', 0.15]],
@@ -40,6 +42,7 @@ export const FACE_UNITS = {
   round: [['mouth-pursing', 0.6], ['mouth-protusion', 0.5]],
   press: [['mouth-compression', 0.9]],
   sneer: [['nose-left-elevation', 0.6], ['nose-right-elevation', 0.6], ['nose-compression', 0.4]],
+  lidsUp: [['eye-left-opened-up', 1], ['eye-right-opened-up', 1]],
 };
 export const UNIT_NAMES = [...new Set(Object.values(FACE_UNITS).flat().map(([u]) => u))].sort();
 export function unitWeights(c) {
@@ -115,6 +118,8 @@ export function faceAt(t, seed = 1, cues = {}) {
   if (chew > 0) { const ch = Math.max(0, Math.sin(t * 2 * Math.PI * 1.6)); c.jaw = Math.max(c.jaw, chew * ch * 0.09); c.press = Math.max(c.press, chew * (1 - ch) * 0.5); }
   // blowing: lips rounded and pushed out
   if (blow > 0) { c.round = Math.max(c.round, blow); c.jaw = Math.max(c.jaw, blow * 0.04); c.squint = Math.max(c.squint, blow * 0.5); }
+  // the lids' own resting openness, let go as they close
+  c.lidsUp = clamp01((cues.lidsUp ?? 0) * (1 - Math.max(c.blinkL, c.blinkR, c.squint)));
   return c;
 }
 
@@ -149,6 +154,7 @@ export function faceFromBones(rig, quats, t, seed = 1, cues = {}) {
   if (cues.talking == null) { c.open = open * (v.open / tot + 0.2); c.wide = open * v.wide / tot; c.round = open * v.round / tot; c.press = jaw < 0.03 && talking > 0 ? v.press : 0; }
   else c.open = Math.max(c.open, open * 0.8);
   c.jaw = jaw; c.blinkL = lid('L'); c.blinkR = lid('R');
+  c.lidsUp = clamp01((cues.lidsUp ?? 0) * (1 - Math.max(c.blinkL, c.blinkR, c.squint ?? 0) * 1.5));
   // (at rest the lips meet: a light press, less as the jaw opens)
   c.press = Math.max(c.press, 0.45 * (1 - clamp01(open * 3)) * (1 - (c.round ?? 0)));
   return c;

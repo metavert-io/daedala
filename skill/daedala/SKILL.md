@@ -380,7 +380,8 @@ with `daedala guide 5`). This skill is the short version; where they differ, the
   height, length, legs, girth, bone, chest, head, muzzle, skull, muzzleWidth, muzzleDepth, stop, neck `{ length, carriage, girth
   }`, eyes `{ angle }`, ears `{ length, width, type: 'erect' | 'semi' | 'drop', fold }`, tail `{ length, girth, carriage, curl }`;
   or a breed: `dogBreed('german-shepherd' | 'labrador' | 'border-collie' | 'husky' | { mix: { name: weight } }, overrides)` ->
-  `{ proportions, hair, coat, tip, targets }`, and check a dog you change with `dogMeasure(body)` against `targets`), `dogBody(skeleton,
+  `{ proportions, hair, coat, tip, targets }`, and check a dog you change with `dogMeasure(body)` against `targets`; pass the
+  breed's `tip` to `dogFur`, as it tips some of a mask's hairs lighter by where they grow), `dogBody(skeleton,
   { coat: (p, n, tag) => rgb })` (the pattern is the caller's, on the reference dog's points; `dogSkinColor(tag)` for the
   bare parts, `coatNoise` for ragged edges), `dogFur(body, { count, tip })`, `createDogMotion(rig)`. Animals that walk on
   four legs: `character/quadruped` `createQuadruped(rig, spec)` (roles, gaits `{ offsets, duty(v), freq(v), lift }`,

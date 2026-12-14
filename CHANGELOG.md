@@ -252,6 +252,15 @@ may change the stable interface described in the README, and a patch version (0.
   bridge and round the eyes (no line), a cap with goggles, tan points, white (blaze, collar, chest, belly, socks, the tail's
   tip, a pale face), paler undersides, all with soft edges; its `earEdge` colours the ears' edges. `dogCoatTip(spec)`. `dogMotionSpec`
   moves a dropped ear only a little of what it moves an erect one.
+- `daedala/character/dog`: the face from the front a wedge: the muzzle narrower over the bridge and wider at the lips, the
+  upper lips flaring beside a smaller nose leather, fuller cheeks, the neck's top no wider than them; the mask by value
+  (`mask.brown`, `mask.vary`: near-black at the nose and lips, browner over the bridge's top and round the eyes, lighter on
+  the cheeks), with lighter hairs through it (`tips.grizzle`); a short coat short all over and lying closer, over a
+  smoother body; dropped ears with a thick rolled edge and a heavy fold. `dogMotionSpec`: `carriage` (the nose a little
+  lower than the gaze, the eyes making up the rest), `headIdle` (small movements of the head while it holds still), both
+  fading as the muzzle reaches something near; `tailRest` (a tail curled or carried at rest keeps that shape as it moves);
+  a lower neck standing and sitting.
+- `daedala/character/quadruped`: `spec.carriage`, `spec.headIdle` and `spec.tailRest`.
 - `daedala/character/dog`: the head's stop moved back to the inner corners of the eyes (the forehead a ramp, not a bulge
   over them), a deeper muzzle and chin tapering moderately, the throat and the neck behind the jaw filled, the ears set
   further back; ears are built along a bent centreline (folded at the tip, or dropped and lying beside the head, the

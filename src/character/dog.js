@@ -302,7 +302,7 @@ function shapesFor(skel, PR = dogProportions()) {
       // masseter, on the jaw) under it
       // (the cheek one form from under the arch tapering forward into the corner of the mouth)
       cone('head', X(J(0.0452, 0.728, 0.471), sg), X(J(0.0495, 0.724, 0.43), sg), 0.0068, 0.0094),
-      along('jaw', X(J(0.0342, 0.7005, 0.457), sg), [0.0122, 0.043, 0.0215], X([-0.2, -0.16, 1], sg)),
+      along('jaw', X(J(0.0342, 0.7005, 0.457), sg), [0.0136, 0.043, 0.0225], X([-0.2, -0.16, 1], sg)),
       // the socket's outer rim behind the eye (where the lids meet at its outer corner), and its lower rim
       ell('head', X(J(0.0448, 0.7385, 0.4772), sg), [0.0046, 0.0085, 0.0065]), along('head', X(J(0.0398, 0.7265, 0.4872), sg), [0.0036, 0.0095, 0.0038], X([0.75, 0.25, -0.62], sg)),
       // under the eye, where the face runs forward into the muzzle
@@ -310,27 +310,27 @@ function shapesFor(skel, PR = dogProportions()) {
       // the base of the ear: the muscles that raise and turn it, a cushion the ear stands from
       ell('head', X(J(0.0435, 0.7645, 0.406), sg), [0.017, 0.0125, 0.0185]),
       // the upper lip (the flews) over the lower jaw at the side, fullest toward the corner of the mouth; at the front
-      ell('head', X(J(0.0158, 0.692, 0.532), sg), [0.0102, 0.0122, 0.042]), ell('head', X(J(0.0104, 0.693, 0.585), sg), [0.0082, 0.0108, 0.022]),
+      ell('head', X(J(0.0168, 0.6915, 0.534), sg), [0.0112, 0.0124, 0.042]), ell('head', X(J(0.0118, 0.6925, 0.586), sg), [0.0092, 0.011, 0.022]),
       // the whisker pad: a slight swelling on the upper lip's side behind the nose, where the vibrissae grow in rows
-      ell('head', X(J(0.0158, 0.6995, 0.574), sg), [0.0062, 0.0078, 0.019]),
+      ell('head', X(J(0.0172, 0.699, 0.574), sg), [0.0068, 0.008, 0.019]),
     ]),
     // the muzzle: deep at the stop and narrower than the skull, tapering to the nose; in section a rounded wedge, the
     // bridge narrow on top of the broader upper jaw, the lips fuller below
-    cone('head', J(0, 0.736, 0.494), J(0, 0.7255, 0.608), 0.0136, 0.0082),
-    ell('head', J(0, 0.716, 0.515), [0.0228, 0.026, 0.032]), ell('head', J(0, 0.7135, 0.556), [0.019, 0.0225, 0.034]), ell('head', J(0, 0.7112, 0.594), [0.0162, 0.0186, 0.024]),
-    ell('head', J(0, 0.7135, 0.6195), [0.015, 0.0104, 0.0066], TAG.nose),
+    cone('head', J(0, 0.736, 0.494), J(0, 0.7248, 0.608), 0.0136, 0.0082),
+    ell('head', J(0, 0.716, 0.515), [0.0212, 0.026, 0.032]), ell('head', J(0, 0.7135, 0.556), [0.0176, 0.0225, 0.034]), ell('head', J(0, 0.7112, 0.594), [0.0148, 0.0186, 0.024]),
+    ell('head', J(0, 0.7135, 0.6195), [0.0138, 0.0104, 0.0066], TAG.nose),
     // the lower jaw: shallower than the upper, its lower edge rising from the angle of the jaw to a small rounded chin
     // under the incisors (so the muzzle's depth falls from the stop to the nose, not a tube ending in a ball)
     // (in section a U: the two bodies of the jaw either side of the tongue, meeting at the chin; the floor of the mouth
     // between them behind)
-    cone('jaw', J(0, 0.6838, 0.452), J(0, 0.6815, 0.535), 0.0222, 0.0138), ell('jaw', J(0, 0.6812, 0.586), [0.0118, 0.0082, 0.0122]),
+    cone('jaw', J(0, 0.6838, 0.452), J(0, 0.6815, 0.535), 0.0222, 0.0138), ell('jaw', J(0, 0.6826, 0.585), [0.0118, 0.0076, 0.012]),
     ...sides((s, sg) => [cone('jaw', X(J(0.0185, 0.6755, 0.47), sg), X(J(0.0102, 0.6795, 0.582), sg), 0.0094, 0.006)]),
     // (the skin across the floor of the mouth under the tongue, between them)
     ell('jaw', J(0, 0.6748, 0.556), [0.0078, 0.0042, 0.026]),
     // (the throat under the jaw lean: the larynx and the skin over it, no dewlap)
-    ell('neck1', J(0, 0.6615, 0.407), [0.026, 0.0215, 0.042]), cone('neck1', J(0, 0.62, 0.33), J(0, 0.672, 0.368), 0.068, 0.064),
+    ell('neck1', J(0, 0.6615, 0.407), [0.026, 0.0215, 0.042]), cone('neck1', J(0, 0.62, 0.33), J(0, 0.672, 0.368), 0.066, 0.059),
     // (behind the jaw's angle under the ear, the parotid and the muscles there: the cheek runs into the neck, no crease)
-    ...sides((s, sg) => [ell('neck1', X(J(0.03, 0.684, 0.393), sg), [0.024, 0.036, 0.032])]),
+    ...sides((s, sg) => [ell('neck1', X(J(0.027, 0.684, 0.394), sg), [0.021, 0.034, 0.03])]),
     // (the throat filled where the jaw meets the neck: no hollow behind the jaw)
     ell('neck1', J(0, 0.645, 0.372), [0.034, 0.03, 0.04]),
   ];
@@ -625,7 +625,8 @@ function earMesh(skel, s, shape = EAR_SHAPE, fold = 0) {
   const widthAt = u => { const y = cap.y0 + (1 - u) * len; return y < cap.yt ? Math.sqrt(Math.max(0, R * R - (cap.yc - y) ** 2)) : outline(y, H); };
   const depth = u => (0.88 - 0.5 * u) * flat;
   // the leather: about a centimetre at the base in the middle, thinner toward the rim and the tip
-  const thick = (u, e) => (0.0012 + 0.0098 * Math.pow(Math.max(0, 1 - u), 1.8)) * (0.3 + 0.7 * Math.cos(Math.min(1, e) * Math.PI / 2));
+  // (dropped, its edge rolled thick all round and the fold at its root heavy)
+  const thick = (u, e) => Math.max((0.0012 + 0.0098 * Math.pow(Math.max(0, 1 - u), 1.8)) * (0.3 + 0.7 * Math.cos(Math.min(1, e) * Math.PI / 2)), drop * (0.0034 * sm(0.55, 1, e) + 0.005 * sm(0.3, 0, u)));
   const point = (u, a, inner) => {
     // the outer edge bowed out a little more than the inner; the inner edge rolled in low down
     const lat = sm(-0.35, 0.35, a * sg / A), w = Math.max(0.0005, widthAt(u) * (1 + 0.07 * (lat - 0.5) * Math.sin(Math.PI * u)));
@@ -815,14 +816,14 @@ function tongueMesh(skel, shape = TONGUE_SHAPE) {
 function noseShapes(hb) {
   const ell = (c, radii, tag = TAG.nose) => ({ bone: hb, kind: 'ellipsoid', c, radii, tag });
   const parts = [
-    ell(J(0, 0.7138, 0.6195), [0.016, 0.0114, 0.008]), ell(J(0, 0.7196, 0.6125), [0.0118, 0.0062, 0.0092]),
-    ell(J(0.0097, 0.7112, 0.6212), [0.0076, 0.008, 0.007]), ell(J(-0.0097, 0.7112, 0.6212), [0.0076, 0.008, 0.007]),
-    ell(J(0, 0.7052, 0.6185), [0.0105, 0.0058, 0.0068]),
+    ell(J(0, 0.7138, 0.6195), [0.0146, 0.0114, 0.008]), ell(J(0, 0.7196, 0.6125), [0.0108, 0.0062, 0.0092]),
+    ell(J(0.0089, 0.7112, 0.6212), [0.007, 0.008, 0.007]), ell(J(-0.0089, 0.7112, 0.6212), [0.007, 0.008, 0.007]),
+    ell(J(0, 0.7052, 0.6185), [0.0096, 0.0058, 0.0068]),
   ];
   const nostrils = [];
   for (const sg of [1, -1]) {
-    nostrils.push({ kind: 'ellipsoid', c: J(0.0084 * sg, 0.7108, 0.6275), radii: [0.003, 0.0027, 0.004], tag: TAG.nose });
-    nostrils.push({ kind: 'ellipsoid', c: J(0.0111 * sg, 0.7085, 0.6258), radii: [0.0023, 0.0015, 0.0031], tag: TAG.nose });
+    nostrils.push({ kind: 'ellipsoid', c: J(0.0077 * sg, 0.7108, 0.6275), radii: [0.003, 0.0027, 0.004], tag: TAG.nose });
+    nostrils.push({ kind: 'ellipsoid', c: J(0.0102 * sg, 0.7085, 0.6258), radii: [0.0023, 0.0015, 0.0031], tag: TAG.nose });
   }
   const philtrum = { kind: 'ellipsoid', c: J(0, 0.7058, 0.6268), radii: [0.0007, 0.0062, 0.0019], tag: TAG.nose };
   return { parts, nostrils, cuts: [...nostrils, philtrum] };
@@ -845,6 +846,9 @@ export function dogBody(skel = dogSkeleton(), { coat = dogCoatPlain, hair = 1, d
   const ref = dogSkeleton(PR.ears.fold ? { ears: { fold: PR.ears.fold } } : {});
   const S = shapesFor(ref, PR), pieces = [], fine = detail >= 1 ? 1 : 1.6;
   const hairLen = typeof hair === 'number' ? hair : { short: 0.6, medium: 1, long: 1.7 }[hair] ?? 1;
+  // (a short coat is short all over: the ruff, the britches, the feathering and the tail's brush drawn in toward one length,
+  // lying closer; and the body under it smoother, as a smooth-coated dog's is)
+  const smoothCoat = sm(0.35, 0.95, hairLen), L0 = 0.024;
   const bi = n => skel.bones.findIndex(x => x.name === n);
   const finish = (name, B, extra = {}) => {
     const n = B.count, color = new Float32Array(n * 3), groom = new Float32Array(n * 4), lift = new Float32Array(n), density = new Float32Array(n), breath = new Float32Array(n), tag = new Uint8Array(n);
@@ -863,13 +867,14 @@ export function dogBody(skel = dogSkeleton(), { coat = dogCoatPlain, hair = 1, d
       }
       const tg = extra.tagAt ? extra.tagAt(p, nn, Math.round(B.tag[v])) : Math.round(B.tag[v]);
       tag[v] = tg; color.set(coat(p, nn, tg), v * 3);
-      const gr = dogGroom(p, nn, tg); groom.set([...gr.dir, gr.length * hairLen], v * 4); lift[v] = gr.lift; density[v] = gr.density;
+      const gr = dogGroom(p, nn, tg), gl = gr.length > L0 ? L0 + (gr.length - L0) * smoothCoat : gr.length;
+      groom.set([...gr.dir, gl * hairLen], v * 4); lift[v] = gr.lift * mixf(0.55, 1, smoothCoat); density[v] = gr.density;
       breath[v] = name === 'body' ? breathMask(p, nn) : 0;
     }
     pieces.push({ name, positions: B.positions, normals: B.normals, indices: B.indices, skinIndex: Uint16Array.from(B.skinIndex), skinWeight: Float32Array.from(B.skinWeight), tag, color, groom, lift, density, breath, ao: new Float32Array(n).fill(1), thin: new Float32Array(n), count: n, field: B.field ?? null });
   };
   // the trunk, neck, legs and tail
-  finish('body', buildBody({ parts: S.body, cell: 0.0062 * fine, blend: 0.016, skinBlend: 0.03 }));
+  finish('body', buildBody({ parts: S.body, cell: 0.0062 * fine, blend: 0.016 + 0.007 * (1 - smoothCoat), skinBlend: 0.03 }));
   // the head, finer, the mouth cut; its weights: the jaw's below the lips' line ahead of the corners, the head's above
   const H = buildBody({ parts: S.head, cell: 0.0028 * fine, blend: 0.0062, skinBlend: 0.012, cuts: S.cuts });
   const jaw = bi('jaw'), head = bi('head'), neck1 = bi('neck1'), lipLb = bi('lipL'), lipRb = bi('lipR');
@@ -1207,7 +1212,7 @@ function whiskerRoots() {
       out.push({ p: [x, y, z], n, d, len: 0.045 + 0.025 * rnd() - row * 0.004, lift: 0.0 });
     }
     for (let i = 0; i < 3; i++) out.push({ p: [sg * (0.03 + i * 0.003), 0.757, 0.487 - i * 0.004], n: normalize([sg * 0.5, 0.8, 0.2]), d: normalize([sg * 0.4, 0.75, -0.25 + rnd() * 0.2]), len: 0.03 + 0.012 * rnd(), lift: 0 });
-    out.push({ p: [sg * 0.024, 0.705, 0.488], n: normalize([sg, 0, 0]), d: normalize([sg * 0.7, 0.1, -0.6]), len: 0.032, lift: 0 });
+    out.push({ p: [sg * 0.032, 0.705, 0.488], n: normalize([sg, 0, 0]), d: normalize([sg * 0.7, 0.1, -0.6]), len: 0.032, lift: 0 });
   }
   for (let i = 0; i < 4; i++) out.push({ p: [(i - 1.5) * 0.004, 0.664, 0.548 + (i % 2) * 0.004], n: [0, -1, 0], d: normalize([(i - 1.5) * 0.3, -0.85, 0.35]), len: 0.022 + 0.01 * rnd(), lift: 0, chin: true });
   return out;
@@ -1242,8 +1247,8 @@ export function dogMotionSpec(rig, { habits = {} } = {}) {
       trot: { offsets: { LF: 0, RH: 0.03, RF: 0.5, LH: 0.53 }, duty: v => clamp(0.6 - 0.05 * v / k, 0.42, 0.58), freq: v => (1.9 + 0.2 * v / k) / Math.sqrt(k), lift: S(0.075), bob: S(0.011), bobs: 2, roll: 0.012, pitch: -0.02, neck: -0.12, speed: S(1.5), accel: 3.2, minRate: 1.4, minStep: S(0.03) },
     },
     postures: {
-      stand: { height: S(0.505), pitch: [0, 0, 0, 0], neck: [0, 0], head: 0, feet: { fore: { rest: true, u: [0, 0.94, -0.34], toe: [0, -0.42, 0.91], pole: [0, -0.3, -1] }, hind: { rest: true, u: [0, 0.956, -0.29], toe: [0, -0.45, 0.89], pole: [0, 0.2, 1] } } },
-      sit: { height: S(0.19), pitch: [0.9, 0.74, 0.56, 0.3], neck: [0.1, 0.02], head: 0.05, tailLift: -0.35,
+      stand: { height: S(0.505), pitch: [0, 0, 0, 0], neck: [-0.04, 0], head: 0, feet: { fore: { rest: true, u: [0, 0.94, -0.34], toe: [0, -0.42, 0.91], pole: [0, -0.3, -1] }, hind: { rest: true, u: [0, 0.956, -0.29], toe: [0, -0.45, 0.89], pole: [0, 0.2, 1] } } },
+      sit: { height: S(0.19), pitch: [0.9, 0.74, 0.56, 0.3], neck: [0.06, 0], head: 0.02, tailLift: -0.35,
         feet: { fore: { x: S(0.066), z: S(0.01), u: [0, 1, -0.3], toe: [0, -0.35, 0.94], pole: [0, -0.2, -1] }, hind: { x: S(0.102), z: S(0.17), y: S(0.03), u: [0.05, 0.1, -1], toe: [0.05, -0.2, 1], pole: [0.75, 0.35, 1] } } },
       // (on its chest, its hindquarters rolled onto the right hip: the right hind folded under it, its paw forward by the
       // belly; the left hind out to the side, its stifle forward, its paw beside the elbow; the tail curled round)
@@ -1263,6 +1268,10 @@ export function dogMotionSpec(rig, { habits = {} } = {}) {
       'stand-sit': { fore: [0, 0.8], hind: [0.1, 1], trunkBones: [[0.1, 1], [0.08, 0.95], [0.05, 0.9], [0, 0.85]], height: [0.1, 1], hindStep: [0, 0.45], place: [0.1, 1] },
     },
     reach: S(0.9), circleRadius: S(0.36), turnRadius: S(0.3),
+    // (a relaxed dog carries its nose a little down, its eyes doing part of the looking, and its head is never quite still)
+    carriage: -0.13, headIdle: 0.035,
+    // (a tail carried or curled at rest (a breed's) keeps that shape as it moves; a hanging one is posed by its moods)
+    tailRest: (() => { const t0 = rig.bones[rig.index.get('tail0')], t5 = rig.bones[rig.index.get('tail5')]; if (!t0 || !t5) return 0; const d = normalize(sub(t0.tail, t0.head)), hang = Math.atan2(-d[1], -d[2]); return Math.max(sm(-0.02, 0.06, (t5.tail[2] - t0.head[2]) / k / 0.505), sm(0.3, 0.7, Math.abs(hang - 0.738))); })(),
     // (the tongue lolling: lifted at its root, sloping down onto the lower lip, draped over it, its end curling forward)
     tongueLoll: [-0.1, 0.3, 0.72, -0.45],
     look: { yaw: 1.35, up: 0.75, down: -0.95 },

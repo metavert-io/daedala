@@ -559,6 +559,15 @@ export function createQuadruped(rig, spec) {
       lpitch = clamp(Math.atan2(vl[1], Math.hypot(vl[0], vl[2])), spec.look?.down ?? -0.9, spec.look?.up ?? 0.75);
       lyaw = mixf(0, lyaw, look.w); lpitch = mixf(post.head ?? 0, lpitch, look.w);
     }
+    // a relaxed carriage (spec.carriage, radians: the nose a little lower than the gaze, following only part of a look up;
+    // the eyes make up the rest) and small movements while the head holds still (spec.headIdle); both fade when the muzzle
+    // must reach something near (a treat held out), and asleep
+    {
+      const near = look.point ? look.w * sstep(0.7, 0.3, dist(look.point, headPos0)) : 0, keep = asleep ? 0 : 1 - near, before = lpitch;
+      if (spec.carriage) lpitch += (spec.carriage - Math.max(0, lpitch - (post.head ?? 0)) * 0.25) * keep;
+      look.eyeExtra = before - lpitch;
+      if (spec.headIdle && keep > 0) { const a = spec.headIdle * keep; lyaw += a * noise1(t * 0.23, plan.seed * 7 + 3); lpitch += a * 0.6 * noise1(t * 0.31, plan.seed * 7 + 5); }
+    }
     // (lying with its head down: the chin to the forepaws)
     const headDown = body.postName === 'lie' ? (look.down ?? 0) : 0;
     neckBones.forEach((b, k) => {
@@ -684,6 +693,9 @@ export function createQuadruped(rig, spec) {
       let d = normalize(qrot(qaxis(left, -(hang * (k === 0 ? 1 : 0.15) + (H.tailCurl ?? 0.1) * (k - 2) * (k > 2 ? 1 : 0))), backDir));
       if (k === 0) { /* base */ }
       else d = normalize(lerp(qrot(rot[tb[k - 1]], [0, 1, 0]), d, 0.35));
+      // (a tail that rests in a shape of its own, curled over the back or carried out: that shape on the posed croup, by
+      // spec.tailRest, the wag and the mood's lift over it)
+      if (spec.tailRest) { const pr = k === 0 ? rot[par] : rot[tb[k - 1]]; d = normalize(lerp(d, normalize(qrot(qmul(pr, B[b].restLocalRot), [0, 1, 0])), spec.tailRest)); }
       d = normalize(qrot(qaxis([0, 1, 0], sw + (post.tailCurl ?? 0) * (k + 1) * 0.5), d));
       d = normalize(add(d, scale([0, 1, 0], wag.lift * (k === 0 ? 1 : 0.3))));
       // lying: from the croup down to the ground, then along it, curling round toward the side
@@ -839,7 +851,7 @@ export function createQuadruped(rig, spec) {
       }
       ears[s] = { fwd, out, swivel, tip };
     }
-    const eyePitch = asleep ? 0 : clamp(look.point ? 0.05 : 0, -0.2, 0.2);
+    const eyePitch = asleep ? 0 : clamp((look.point ? 0.05 : 0) + (look.eyeExtra ?? 0), -0.25, 0.25);
     // (the corners of the mouth drawn back while it pants: the relaxed smile)
     const smile = clamp(pant * 1.1, 0, 1) * (1 - lick);
     return { lids: { L: clamp(lids, 0, 1), R: clamp(lids, 0, 1) }, jaw, tongueOut, tongueBend, lick, ears, eyePitch, smile };

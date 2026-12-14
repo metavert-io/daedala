@@ -643,7 +643,7 @@ export function createPerformer(rig, { actor = 'actor', actions, ground = () => 
     }
     return q;
   }
-  // (each limb's turn about its shoulder-to-hand line is kept from frame to frame and changes smoothly, at most a tenth of
+  // (each limb's turn about its shoulder-to-hand line is kept from frame to frame and changes smoothly, at most a fifth of
   // a radian a frame, easing back to none once the limb is clear; the turn is measured from where the elbow or knee
   // actually was a frame ago (in the trunk's frame), so a solve whose own elbow jumps does not take the arm with it)
   const swivel = {};
@@ -672,20 +672,20 @@ export function createPerformer(rig, { actor = 'actor', actions, ground = () => 
       const Tbase = T.pos.slice(), PUSH = 0.04;
       const pushTo = (p) => { const dp = sub(p, push0), L = length(dp); return L > PUSH ? add(push0, scale(dp, PUSH / L)) : p; };
       if (kind === 'arm') T.pos = add(Tbase, pushTo(scale(push0, 0.9)));
-      const maxStep = 0.1, base = prev * 0.93, lim = Math.max(kind === 'arm' ? 1.6 : 0.6, Math.abs(prev));
+      const maxStep = 0.2, base = prev * 0.93, lim = Math.max(kind === 'arm' ? 1.6 : 0.6, Math.abs(prev));
       const tryAt = (Tp, angles) => {
         const axis = normalize(sub(Tp.pos, world.pos[root]));
         let best = null;
         for (const ang of angles) {
           const d = pose.d.slice(), wv = { pos: world.pos.slice(), rot: world.rot.slice() };
           const r = solveLimb(rig, { root: pose.root, d }, h, kind, { pos: Tp.pos, rot: Tp.rot, pole: qrot(qaxis(axis, ang), pole0) }, wv);
-          const pn = limbPen(ids, r.world), cost = pn.depth * 20 + Math.abs(ang) * 0.004 + Math.abs(ang - prev) * 0.25 + r.error * 5;
+          const pn = limbPen(ids, r.world), cost = pn.depth * 20 + Math.abs(ang) * 0.004 + Math.abs(ang - prev) * 0.08 + r.error * 5;
           if (!best || cost < best.cost) best = { d, world: r.world, pen: pn, cost, ang };
           if (pn.depth < 0.0015 && r.error < 0.005 && ang === base) break;
         }
         return best;
       };
-      const span = kind === 'arm' ? [0.025, 0.05, 0.075, 0.1] : [0.025, 0.05, 0.075];
+      const span = kind === 'arm' ? [0.05, 0.1, 0.15, 0.2] : [0.05, 0.1, 0.15];
       const A = [base, ...span.flatMap(x => [base + x, base - x])].map(a => clamp(a, prev - maxStep, prev + maxStep)).map(a => clamp(a, -lim, lim));
       let best = tryAt(T, A);
       // (still in: the hand moved out along the contact's normal (away from what the arm is in), then turned again; a

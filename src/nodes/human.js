@@ -558,7 +558,7 @@ export function clothMaterial({ map = null, normalMap = null, aoMap = null, look
     const closing = smoothstep(-0.25, 0.45, side), opening = smoothstep(-0.2, -0.6, side);
     const folds = sin(along.div(lam).mul(2 * Math.PI).add(wob)).mul(amp).mul(closing);
     // (the stretched side: long shallow pull lines along the limb)
-    const pull = sin(g.x.mul(170).add(g.z.mul(170)).add(wob)).mul(0.0004).mul(opening);
+    const pull = sin(g.x.mul(170).add(g.z.mul(170)).add(wob)).mul(0.00012).mul(opening);
     h = h.add(folds.add(pull).mul(act).mul(wt));
     col = col.mul(float(1).sub(act.mul(wt).mul(closing).mul(0.12).mul(sin(along.div(lam).mul(2 * Math.PI).add(wob)).mul(-0.5).add(0.5))));
   }

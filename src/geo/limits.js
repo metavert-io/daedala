@@ -88,6 +88,16 @@ export const WORK_LIMITS = Object.freeze({
   smokeInitial: 2 ** 32,    // smoke's starting velocity: each expression's terms x the faces it is evaluated on
   cornice: 1e12,            // cornice: cell steps, its growths (storms x cells x (10 + cells looked up and back), creep, profile), sections' distances, voxels (cornice.js CORNICE_WORK)
   remesh: 4e7,              // remesh: triangle passes, (iterations + 4, + 1 measured) x the larger of the mesh and what it becomes + 8 a triangle the splits add + voxel smoothing / 16
+  machineShapes: 2 ** 24,   // machine: making its colliders, points made into hulls + triangles cut / 16 + outline corners tried / 512 (machine-drawn.js SHAPE_WORK, counted as they go)
+  machineCloth: 6e9,        // machine's cloths: point passes as cloth's (cloth.js clothWork), every sheet's settling and run, its tethers to its pins with them
+  machineRopes: 2 ** 31,    // machine's ropes: bead passes, steps x 6 rounds x rope points x 2 + (chains) beads x 12 iterations x (frames x 8 substeps + 120 to settle)
+  machineContacts: 5e10,    // machine's cloth and rope contacts: colliders tried point by point, and their planes measured (counted as they go)
+  machinePieces: 2 ** 32,   // machine's broken pieces: pieces placed, pairs and corners tried, and planes measured (counted as they go)
+  machineSand: 2 ** 38,     // machine's sand regions: cell and particle substeps (sim.js mpmWork) + 24 a particle read back and gone through (counted as they start and go)
+  machineLiquid: 2e11,      // machine's liquid regions: cell passes as liquid's (liquidWork), frame by frame as they take their substeps, + 24 a particle read back (counted as they go)
+  machineRegionBodies: 2 ** 46, // machine's liquid and sand regions' boxes: (cells + particles) x boxes, each frame (a sand region's each substep: counted as they go)
+  machineAudit: 2 ** 34,    // machine's interpenetration audit: shapes' points spread, poses, pairs tried and points measured over their planes (counted as they go)
+  machineAuditParticles: 2 ** 28, // machine's audit of its particles: particles, the colliders round them and their planes (counted as they go)
 });
 // The most the cook's own limits.work may multiply them by
 export const WORK_CEILING = 64;

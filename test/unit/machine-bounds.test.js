@@ -159,7 +159,7 @@ test('a rope\'s recorded beads are counted before they are made (ropeContacts: u
   assert.match(e.message, /rope points/);
   const fine = await run({ ...rope, seconds: 0.2 }, { limits: { values: 1e6 } });
   assert.ok(fine.seconds > 0);
-  // (and the chains' own work, bead passes over the run, against MACHINE_WORK.ropes: a cook's work multiplier lowers it)
+  // (and the chains' own work, bead passes over the run, against WORK_LIMITS.machineRopes: a cook's work multiplier lowers it)
   await rejectsWith('over_limit', () => run({ ...rope, seconds: 0.2 }, { limits: { work: 1e-6 }, force: true }));
   assert.throws(() => graph('t', g => g.machine('run', [], { seconds: 0.1, bodies: [bench], ropes: Array.from({ length: MACHINE_LIMITS.ropes + 1 }, (_, i) => ({ name: `r${i}`, ends: [{ world: [0, 1, 0] }, { world: [0, 2, 0] }] })) })), e2 => e2.code === 'setting_range');
 });
@@ -213,7 +213,7 @@ test('through the machine op, the audit, the contacts and the pieces are held to
   const g = graph('t', gg => gg.machine('run', [], two));
   const r = await cook(g, { cacheDir: tempDir(), keepGoing: true, limits: { work: 1e-9 }, force: true });
   const P = r.values.get('run').detail.machine.penetration;
-  assert.equal(P.ok, 0); assert.match(P.stopped, /MACHINE_WORK\.audit/);
+  assert.equal(P.ok, 0); assert.match(P.stopped, /WORK_LIMITS\.machineAudit/);
   assert.ok(r.asserts.some(a => a.node === 'run' && a.ok === false), 'the stopped audit fails the scene\'s check');
   // cloth contacts: a sheet over a block, its colliders tried point by point
   const sheet = { clothContacts: true, seconds: 0.1, bodies: [bench, { name: 'post', kind: 'fixed', at: [0, 0.1, 0], shapes: [{ box: [0.01, 0.1, 0.01] }] }, { name: 'rail', kind: 'fixed', at: [0, 0.3, 0], shapes: [{ box: [0.2, 0.005, 0.005] }] }],

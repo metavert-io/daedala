@@ -79,6 +79,15 @@ const fill = {
 // keeps of it (instancedArray). The mpm op's, and the machine op's sand regions'.
 export const mpmBuffers = (n, NG) => [[4 * n, 'positions'], [4 * n, 'velocities'], [16 * n, 'C matrices and stresses'], [2 * n, 'holds'], [4 * NG, "grid's momentum"], [NG, "grid's friction"], [4 * NG, "grid's velocity"]]
   .flatMap(([v, what]) => [[v, `${what} on the GPU`], [v, `${what} (the array three.js keeps of it)`]]);
+// The work the material point solver does (src/solvers/mpm.js), in cell and particle substeps: every substep of every frame,
+// each grid node once (cleared, updated: a small grid counted as MPM_FLOOR nodes, what a substep's dispatches cost however
+// small it is) and each particle MPM_PARTICLE times (its 27 nodes scattered to twice and gathered from, and moved). The
+// machine op's sand regions'. { units, product }
+export const MPM_FLOOR = 1 << 16, MPM_PARTICLE = 4;
+export function mpmWork({ cells, particles, frames, substeps }) {
+  return { units: frames * substeps * (Math.max(cells, MPM_FLOOR) + MPM_PARTICLE * particles),
+    product: `cell and particle substeps (${frames} frames x ${substeps} substeps x (${cells} cells${cells < MPM_FLOOR ? `, counted as ${MPM_FLOOR},` : ''} + ${particles} particles x ${MPM_PARTICLE}))` };
+}
 
 const mpm = {
   name: 'mpm', version: 4, category: 'simulate',

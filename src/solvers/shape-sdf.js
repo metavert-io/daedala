@@ -4,19 +4,21 @@
 // flat hull is told it is inside it, and a small capsule beside a thin plate that it is 6 mm into it when it stands 6 mm
 // clear. Distances here come from each shape's own formula.
 //
-// shapeSdf(shape) -> { d(p) -> signed distance (m, negative inside), normal(p) -> outward unit normal, r (its reach from
-//   its centre) } for a shape in its own frame (centred at its `at`, turned by its rotation): box, roundBox, sphere, capsule,
-//   cylinder, cone (along y, tip up), hull (its points in the frame it is given in); null for any other (a mesh) and for a
-//   hull of no planes. A hull's planes: hull.js (at most HULL_LIMITS.points points).
-// surfacePoints(shape, spacing, cap) -> [[x, y, z], ...] on its surface, about `spacing` apart, at most `cap` of them (the
-//   ones kept are the only ones made), in the same frame.
+// shapeSdf(shape, work) -> { d(p) -> signed distance (m, negative inside), normal(p) -> outward unit normal, r (its reach
+//   from its centre), cost (what one d(p) takes: a hull's planes, else 1; normal takes six of them) } for a shape in its own
+//   frame (centred at its `at`, turned by its rotation): box, roundBox, sphere, capsule, cylinder, cone (along y, tip up),
+//   hull (its points in the frame it is given in); null for any other (a mesh) and for a hull of no planes. A hull's planes:
+//   hull.js (at most HULL_LIMITS.points points; its points counted on `work`, { add(n) }, when given).
+// surfacePoints(shape, spacing, cap, work) -> [[x, y, z], ...] on its surface, about `spacing` apart, at most `cap` of them
+//   (the ones kept are the only ones made), in the same frame; the runs it spreads them in and the points made counted on
+//   `work` before they are made, when given.
 import { hullPlanes } from './hull.js';
 
 const len3 = (x, y, z) => Math.sqrt(x * x + y * y + z * z);
 const clamp = (x, a, b) => (x < a ? a : x > b ? b : x);
 
-export function shapeSdf(s) {
-  let d, r;
+export function shapeSdf(s, work = null) {
+  let d, r, cost = 1;
   if (s.box || s.roundBox) {
     const h = s.box ?? s.roundBox.slice(0, 3), rr = s.roundBox ? s.roundBox[3] : 0;
     d = p => { const qx = Math.abs(p[0]) - h[0], qy = Math.abs(p[1]) - h[1], qz = Math.abs(p[2]) - h[2]; return len3(Math.max(qx, 0), Math.max(qy, 0), Math.max(qz, 0)) + Math.min(Math.max(qx, qy, qz), 0) - rr; };
@@ -39,8 +41,9 @@ export function shapeSdf(s) {
     const pts = []; for (let i = 0; i < s.hull.length; i += 3) pts.push([s.hull[i], s.hull[i + 1], s.hull[i + 2]]);
     // (a hull of no planes, three points or a line of them, has no inside: no distance function, as for a shape of no kind
     // here (its measure is left to Rapier); with none of its planes every point, however far, would read as infinitely deep)
-    const planes = hullPlanes(pts);
+    const planes = hullPlanes(pts, work);
     if (!planes) return null;
+    cost = Math.max(1, planes.length);
     // inside: the nearest face's plane is the surface's distance; outside: the farthest plane (exact over a face, a little
     // short past an edge or a corner, which is the safe side for a contact)
     d = p => { let m = -Infinity; for (const q of planes) { const v = q.n[0] * p[0] + q.n[1] * p[1] + q.n[2] * p[2] - q.d; if (v > m) m = v; } return m; };
@@ -48,22 +51,27 @@ export function shapeSdf(s) {
   } else return null;
   const e = 2e-5;
   const normal = p => { const nx = d([p[0] + e, p[1], p[2]]) - d([p[0] - e, p[1], p[2]]), ny = d([p[0], p[1] + e, p[2]]) - d([p[0], p[1] - e, p[2]]), nz = d([p[0], p[1], p[2] + e]) - d([p[0], p[1], p[2] - e]), l = len3(nx, ny, nz) || 1; return [nx / l, ny / l, nz / l]; };
-  return { d, normal, r };
+  return { d, normal, r, cost };
 }
 
 // Points over a shape's surface about `spacing` apart, at most `cap` of them: a grid over each face, rings round a round
 // shape, a spiral over a sphere, a hull's own points; when there are more than `cap`, every (count / cap)th of them in that
 // order. They are counted first and only the ones kept are made: the work and the memory are O(cap) plus a few for each
 // ring, however large the shape (a 100 m floor at 2 mm is some 10^10 grid points, of which `cap` are made). Past
-// SURFACE_LIMITS.runs rings and faces (a disc thousands of metres across), the spacing is doubled until they fit.
+// SURFACE_LIMITS.runs rings and faces (a disc thousands of metres across), the spacing is doubled until they fit: the runs a
+// spacing would make are counted first (runCount), so only the spacing kept makes any.
 export const SURFACE_LIMITS = Object.freeze({ runs: 1 << 16 });
-export function surfacePoints(s, spacing = 0.002, cap = 600) {
+export function surfacePoints(s, spacing = 0.002, cap = 600, work = null) {
   for (let sp = spacing, tries = 0; tries < 64; tries++, sp *= 2) {
+    const count = runCount(s, sp);
+    if (!(count <= SURFACE_LIMITS.runs)) continue;
+    work?.add(count);
     const runs = surfaceRuns(s, sp, SURFACE_LIMITS.runs);
     if (!runs) continue;
     const start = []; let total = 0;
     for (const r of runs) { start.push(total); total += r.n; }
     if (!(total <= 2 ** 52)) continue;
+    work?.add(Math.min(total, cap));
     const out = [];
     if (total <= cap) { for (const r of runs) for (let i = 0; i < r.n; i++) out.push(r.at(i)); return out; }
     const step = total / cap;
@@ -75,6 +83,20 @@ export function surfacePoints(s, spacing = 0.002, cap = 600) {
     return out;
   }
   return [];
+}
+// The runs surfaceRuns makes at a spacing, counted without making them (each of its loops' turns, as they run: a loop to a
+// bound that is not a number takes none, one to Infinity more than any limit)
+export function runCount(s, spacing) {
+  const n = (len, min = 2) => Math.max(min, Math.ceil(len / spacing) + 1);
+  const past = (m, from) => (m > from ? m - from : 0);
+  const disc = rad => 1 + past(n(rad, 2), 1);
+  if (s.box || s.roundBox) return 6;
+  if (s.sphere !== undefined) return 1;
+  if (s.capsule) return 1 + 2 * past(n(s.capsule[1] * Math.PI / 2, 2), 0);
+  if (s.cylinder) return 1 + 2 * disc(s.cylinder[1]);
+  if (s.cone) { const [h, rad] = s.cone; return disc(rad) + past(n(Math.hypot(2 * h, rad)) - 1, 0) + 1; }
+  if (s.hull) return 1;
+  return 0;
 }
 // The points as runs { n, at(i) }, in the order they are spread: a face's grid, a ring, a spiral. null past maxRuns.
 function surfaceRuns(s, spacing, maxRuns) {

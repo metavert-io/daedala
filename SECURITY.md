@@ -82,7 +82,9 @@ Daedala runs on your machine with your permissions. Its security model, in plain
   `package.json`) is inside the root, so start the server at the project, as it does by default; and it works from the
   root even when started elsewhere. Git's files outside the root (a `.git` file pointing elsewhere) are not read to show
   a branch. Every path a call names is checked where it really is, and the command then runs on that checked path, not on
-  the text the call gave (so a link or a `..` in it cannot lead the command anywhere the check did not see). What
+  the text the call gave (so a link or a `..` in it cannot lead the command anywhere the check did not see); a path that
+  names a file to write (`--out`) must be inside the root, never the root itself. A process a call starts (a bake, a page
+  build or shot) is held to the same root: what its script reads or writes through Daedala stays inside it. What
   Daedala reads and writes for a
   call stays inside the root too, links followed: the project's params file, its plugin lockfile and the plugins it names
   by a path or finds in a `node_modules` folder (one outside the root is not looked at, hashed or loaded), and everything
@@ -160,8 +162,19 @@ else the scene's own folder; for a graph built in code, the working folder's), l
 through MCP, inside the server's root. That holds whatever put the path in the setting: the scene's own text, a param from
 `--set` or the params file, or an agent's `set`. Files are written by an exclusive temporary file and a rename, never
 through a link, a pipe or a device. `writeImage`, `writeVat` and `writeImpostor`, which a program calls itself, write
-where the program says, except within an MCP call, where they stay inside the root. A cache file's size and header are
-checked, and what it holds is held to the cook's limits, before its body is read (`DGEO_LIMITS`).
+where the program says, except within an MCP call, where they stay inside the root. A file written is never the folder it
+must stay in. A cache file's size and its whole header are checked (the header's text bounded before it is parsed), and
+what it holds is held to the cook's limits, before its body is read (`DGEO_LIMITS`); the console's preview of a node
+reads its cache file the same way, held to `GEO_LIMITS`, so an untrusted project's cache cannot make it take the
+machine's memory.
+
+Paths are compared in one form: each name as the file system holds it. On macOS and Windows, whose volumes ignore case,
+`NODE_MODULES` is `node_modules` and `OUT` is `out` to every check (a package's own trust, a plugin's unhashed folders,
+the folders a page never serves). A reader of a file a project or a caller chose (a model, a cache file, a project's own
+files) opens exactly the path it checked, never resolving it again, and makes sure once it is open that no link came onto
+that path since; the writers of the files ops and scripts make (models, pictures, caches, tracks) make the same sure of
+the temporary file they write. Those checks are what holds against a process changing a project's folders while Daedala
+works in them: at most it makes a read or a write fail, or leaves an empty temporary file where a link it swapped in led.
 
 What a scene's settings ask an op to make is bounded the same way, so a param an agent sets through MCP cannot make a cook
 take the machine's memory or run without end: every setting is held to `SETTING_LIMITS` and its op's own range or shape

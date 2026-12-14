@@ -129,6 +129,65 @@ may change the stable interface described in the README, and a patch version (0.
 
 ### Security
 
+- **On macOS and Windows, a path could spell a folder in another case and pass the checks that compare paths (affects
+  0.1.1).** Their default volumes (APFS, NTFS) ignore case, so `NODE_MODULES` is `node_modules` and `OUT` is `out`, but
+  the checks compared the path's text as the caller wrote it. A file under a package installed in a trusted project ran
+  with that project's trust (and one under an example's `node_modules` as Daedala's own); a pinned plugin could import
+  code from its `out/` folder, which its hash leaves out, name a page module there, or hold a link into it; and the
+  console's page address served a `node_modules` folder in `dist`. Every path is now resolved to one form, each name as
+  the file system holds it (the native realpath, which also settles Unicode forms), and the folder names Daedala refuses
+  (`node_modules`, `out`, `.git`, `.daedala`, `.DS_Store`) are refused in any case on macOS and Windows; elsewhere names
+  match exactly, as before. A project trusted under another spelling of its folder's name stays trusted.
+- **A file Daedala writes is never the folder it must stay in (affects 0.1.1).** Through MCP, `render` with `--out .`
+  passed the root check (the root is inside itself) and wrote its picture beside the root, outside it. A path through MCP
+  that names a file (`--out`) must now be strictly inside the root; `export`'s file, `load`'s model and buffers, and the
+  files `writeImage`, `writeVat` and `writeImpostor` write through MCP are never the project folder or the server's root
+  itself. `render` refuses an `--out` that is a folder, and a picture whose rename fails leaves no temporary file.
+- Readers open exactly the path their check returned: `load` resolved its model's path again before opening it, which
+  followed a link put at the file's name after the check (and the check's `O_NOFOLLOW` was for nothing). Readers of a file
+  a project or a caller chose (a model and its buffers, a cache file, a project's own files, an output being hashed)
+  also make sure, once it is open, that no link came onto any folder of its path since the check (`openPlainFile`'s
+  `real`), and writers make the same sure of the temporary file they write (`writeFileExclusive`'s `real`) before a byte
+  goes in. A process changing the project's folders while Daedala works in them can at most leave an empty temporary file
+  where a link it swapped in led, or make a rename fail.
+- A process an MCP call starts is held to the server's root: a bake (and a page build or shot) gets it as `DAEDALA_BOX`,
+  so what its script writes or reads through Daedala (`writeImage`, `cook`, `export`...) stays inside the root, as the
+  call's own would. The values an agent passes to a bake are the script's to use; what the script does with them itself,
+  not through Daedala, is the project's code, which only runs once the project is trusted.
+- Cache files: the header is checked whole before the body is read (each blob of the type its attribute, topology or
+  field needs and of the length its table says; the topology's arrays agreeing; counts not below zero; a field's dims
+  positive, its cells within `GEO_CEILING.values`, its layers floats). Its JSON text is at most `DGEO_LIMITS.header`
+  (now 32 MiB, from 256 MiB), with at most `DGEO_LIMITS.containers` (2^20) objects and arrays nested at most
+  `DGEO_LIMITS.depth` (256) deep, counted before it is parsed. A cook no longer writes a file its reader would refuse
+  (such a result stays in memory). A field with no layers counts its cells once in the node's limits.
+- **The console's preview of a cached node could take gigabytes from an untrusted project's cache file (affects 0.1.1).**
+  It read up to 512 MiB and decoded it with no limits, then listed every triangle (a polygon of 64 million corners: some
+  1.6 GB). It now reads through the cook's reader (size and header first, held to `GEO_LIMITS` before the body is read,
+  and again once decoded), and keeps only the triangles it shows as it counts them. A preview over the limits answers
+  422 (`over_limit`).
+- Settings: an op's own `check` runs on every setting that has one, whatever its type (`sdf`'s `sign` and `use`,
+  `fieldwrangle`'s `reads` and `writes` were never checked); `SETTING_LIMITS` counts ArrayBuffers, Maps and Sets, and
+  `SETTING_LIMITS.chars` (2^26) bounds the characters of all a setting's strings together.
+- More settings bounded, and more ops check what they make before they allocate it:
+  - `machine`'s `cloths`, `liquids` and `sands` take only the keys the op reads, each in a range: at most 64 cloths, cells
+    at most 512 a side, at most 256 pins, `every` 1 to 512, `substeps` 1 to 1000, `settle` at most 60 s; at most 16 liquid
+    and 16 sand regions, `dx` 1e-4 to 10, `seconds` at most an hour, `particles` at most 16 million, a grid of at most 16
+    (liquid) or 24 (sand) million cells and a fill of at most 2^22 points; the cloths' work (points x substeps x frames)
+    at most 2^34; the recorded frames are checked before they are made. `events.from` is taken again (the solver reads it).
+  - `liquid`: `sea.spinup` at most an hour, `sea.search` at most a day, `sea.gauges` at most 256; `whitewaterOptions` is
+    checked key by key (`count` and `tries` at most 2^24); filling from a mesh tests at most 128 million lattice sites.
+  - `glacier` takes at most 2^22 time steps in a cook (refused before the first when its `years` would need more);
+    `erode.relax` at most 10 million years; `seracs`' `rubble` at most 64.
+  - `pattern`'s `seedSize` at most 256, and its seed spots visit at most 2^28 cells.
+  - `facade`: `height` at most 1000 m, `groundFloor` 100, `fins` 10, `cornice` 100; `window`, `ledge`, `shop` and `roof`
+    each key in a range; a footprint's prim attributes (`height`, `floor`, `window_width`...) are held to the same ranges
+    as the settings they stand for (a height under 1 m or a floor under 2 m is now an error, not a degenerate building);
+    the bays along all walls at most the node's points.
+  - `particles`: at most 256 emitters and 2^32 particles added over a run; `moss`'s `capsules` at most 2^22;
+    `polyps` at most 2^26 places along the branches; `snowbridge` at most 2^28 samples.
+  - Checked against the node's limits before they allocate: `grid`, `sphere`, `box`, `line`, `fill`, `subdivide`,
+    `polyps`, `rockface`, `snowbridge`, `cornice`, `machine`'s frames, the particle pool, `moss`'s surface and shoots,
+    `boids`' column slices; `copytopoints` and `merge` count characters (and `merge` field layers) too.
 - **`export` and `load` could reach outside the project, and an MCP server's root (affects 0.1.1).** `export` wrote its
   `file` where it pointed (an absolute path, a `..` that climbs out, a link) and made the folders on the way; `load` read
   its model the same way. A scene whose path came from a param could be pointed anywhere by an agent's `set` through

@@ -181,8 +181,9 @@ settings check what they are about to make against the node's limits (`ctx.limit
 it; a disk cache file is held to them from its header. The plant, twig, kit and moss builders stop at
 `GEO_LIMITS.builder` points as they grow, and the solvers' step loops count their steps; past any of these a cook fails
 with `over_limit`. Every setting is held to `SETTING_LIMITS` (`src/graph/graph.js`: a list's entries, a string's
-characters, how deep and how large an object, array or any setting is) and an op's object and array settings to their
-own shapes (`src/ops/shapes.js`). Files and
+characters and all its strings' characters together, how deep and how large an object, array or any setting is, the
+entries of a Map or a Set and the bytes of an ArrayBuffer counted too) and an op's settings to its own check, whatever
+their type (object and array settings to their shapes, `src/ops/shapes.js`). Files and
 settings from elsewhere have limits of their own: `PNG_LIMITS`, `MAKEHUMAN_LIMITS`, `CLIP_LIMITS`, `CAMPFIRE_LIMITS`,
 `DESERT_LIMITS` and `DESERT_SCATTER_LIMITS`.
 

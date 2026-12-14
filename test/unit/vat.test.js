@@ -160,6 +160,8 @@ test('the GPU plays what the CPU decodes (soft and rigid), and writeVat writes w
       worstN = Math.max(worstN, Math.hypot(gpuN[i * stride] - c.N[0], gpuN[i * stride + 1] - c.N[1], gpuN[i * stride + 2] - c.N[2]));
     }
     assert.ok(worst < 1e-4, `${name}: the GPU's playback is ${worst} m from the CPU's`);
+    // (drawn as a mesh, the normal is a varying: decoded per vertex, not at each fragment's interpolated point index)
+    assert.ok(vatMod.vatNodes({ vat, time: T.float(0) }).normal.isVaryingNode, `${name}: a mesh's normal is passed from the vertex stage`);
     assert.ok(worstN < 1e-3, `${name}: the GPU's normals are ${worstN} from the CPU's`);
     // the files
     const w = writeVat(r, join(dir, name)), man = JSON.parse(readFileSync(join(dir, `${name}.json`), 'utf8')), bin = readFileSync(join(dir, `${name}.bin`));

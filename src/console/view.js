@@ -168,8 +168,11 @@ export function locatePageFile(root, segs, outputsOf = r => outputFiles(r)) {
   if (!spec) return null;
   let distReal;
   try { distReal = realPath(spec.dist); } catch { distReal = null; }
-  // dist is a folder of the project: a link that leads out of it serves nothing
-  if (distReal && !(distReal.startsWith(realRoot + sep))) distReal = null;
+  // dist is a folder of the project, and where it really is, none of the folders from the project to it is a dot folder,
+  // node_modules, .git or .daedala (by any spelling the file system matches, as clean() reads every path here): a link that
+  // leads out of the project, or into one of those, serves nothing; the file served is then checked from the project's
+  // folder too, so the rule holds for every segment between the project and the file
+  if (distReal && !clean(realRoot, distReal)) distReal = null;
   const rel = segs.join('/');
   let hit = null;
   if (distReal) {
@@ -177,7 +180,7 @@ export function locatePageFile(root, segs, outputsOf = r => outputFiles(r)) {
     try {
       if (statSync(f).isDirectory()) f = join(f, 'index.html');
       const real = realPath(f);
-      if (clean(distReal, real)) { const opened = openReal(real); if (opened) hit = { file: real, opened, immutable: segs.includes('assets') && hashed(basename(real)) }; }
+      if (clean(distReal, real) && clean(realRoot, real)) { const opened = openReal(real); if (opened) hit = { file: real, opened, immutable: segs.includes('assets') && hashed(basename(real)) }; }
     } catch { /* not in dist */ }
   }
   // a declared output in the page's public folder (web/public/data/x.bin for data/x.bin, with dist web/dist: what the

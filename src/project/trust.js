@@ -133,8 +133,9 @@ export function runnableProblem(path, opts = {}) {
 // the page's commands, and the addresses a page shot (and a thumbnail from the page) opens in a browser and fetches: a
 // pulled change that points preview or url somewhere else is shown and asked about, as a new command is. (Appended, and
 // added only when present: a project with neither keeps the fingerprint it had.) dist and entry are not here: they only
-// choose which of the project's own files a browser is served, inside its real root, never dot files, node_modules,
-// .git or .daedala, never a link out (console/view.js locatePageFile); those files' contents are the project's code, which
+// choose which of the project's own files a browser is served, inside its real root, never dot files or folders,
+// node_modules, .git or .daedala from the project's folder down, never a link out (console/view.js locatePageFile, and
+// manifest.js refuses a dist or entry that names one); those files' contents are the project's code, which
 // no fingerprint covers, so their folder's name would add nothing a change to the files themselves could not do.
 const PAGE_COMMANDS = ['build', 'shot', 'run', 'dev', 'preview', 'url'];
 const PLUGIN_EXT = ['.js', '.mjs', '.ts'];

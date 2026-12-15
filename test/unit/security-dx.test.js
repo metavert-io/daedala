@@ -5,14 +5,22 @@
 //   - load keeps the file's names clipped and counts them, so a small file that places one long-named mesh many times
 //     cannot make its result's detail large; emptiesOf has no prototype for a name to reach.
 //   - The machine finds a pivot as its own entry, builds each input's names once and counts that; its bodies are bounded.
+//   - A page's dist or entry never names a dot folder, node_modules, .git or .daedala, by its text or through a link, so
+//     neither the console's page address nor a shot serves one (the fingerprint can leave dist and entry out).
+//   - load's parts filter reads a name clipped, so a long name placed many times costs nothing to pass over.
+//   - A shot's errors, hints and details never name the served address, its port or its secret, whichever engine or path.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
-import { mkdirSync, writeFileSync } from 'node:fs';
+import http from 'node:http';
+import { chmodSync, mkdirSync, symlinkSync, writeFileSync } from 'node:fs';
+import { createRequire } from 'node:module';
 import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { graph, cook, Geometry } from '../../src/index.js';
 import { fingerprint, projectTrust, trustReview, reviewLines } from '../../src/project/trust.js';
-import { pageShot } from '../../src/project/pageshot.js';
+import { validateManifest } from '../../src/project/manifest.js';
+import { pageShot, findChrome } from '../../src/project/pageshot.js';
 import { call } from '../../src/cli/mcp.js';
 import { emptiesOf } from '../../src/geo/pieces.js';
 import { GLTF_LIMITS } from '../../src/ops/load.js';
@@ -163,4 +171,30 @@ test('machine: a pivot is an own entry of its input\'s empties (toString, extras
   const lots = Array.from({ length: MACHINE_LIMITS.bodies + 1 }, (_, k) => ({ name: `b${k}`, kind: 'fixed', draw: [{ box: [0.1, 0.1, 0.1], collide: false }] }));
   const e = await rejectsWith('setting_range', () => cook(graph('lots', g => { g.machine('run', [], { seconds: 0.05, collideAsDrawn: false, bodies: lots }); }), { cacheDir: tempDir() }));
   assert.match(e.message, /MACHINE_LIMITS\.bodies/);
+});
+
+// ------------------------------------------------------------------ a page's dist never names a hidden folder
+test('page.dist and page.entry never name a dot folder, node_modules, .git or .daedala: refused by their text, served nothing through a link', async () => {
+  for (const [dist, entry] of [['.git', 'config'], ['.daedala', 'log.jsonl'], ['node_modules/x', 'index.html'], ['web/NODE_MODULES/x', 'index.html'], ['web/.cache', 'index.html'], ['web/dist', '.env'], ['web/dist', 'a/.git/config']]) {
+    assert.match(validateManifest({ name: 'p', page: { dist, entry } }).map(p => p.message).join('; '), /never served from a dot folder or file, node_modules/, `${dist} ${entry}`);
+  }
+  assert.deepEqual(validateManifest({ name: 'p', page: { dist: './web/dist', entry: 'index.html' } }), []);
+  // a shot of such a page: the manifest is refused before anything is served
+  const dir = tempDir();
+  mkdirSync(join(dir, '.git'));
+  writeFileSync(join(dir, '.git', 'config'), '[remote "origin"]\n\turl = https://user:secret@example.com/x.git\n');
+  manifest(dir, { name: 'git', page: { dist: '.git', entry: 'config' } });
+  trusted(dir);
+  await rejectsWith('bad_manifest', () => pageShot(dir, {}));
+  // a dist whose text is plain but which is a link into the project's .git (or node_modules): nothing of it is served
+  for (const target of ['.git', 'node_modules/pkg']) {
+    const p = tempDir();
+    mkdirSync(join(p, target), { recursive: true });
+    writeFileSync(join(p, target, 'index.html'), '<p>not a page</p>');
+    mkdirSync(join(p, 'web'));
+    symlinkSync(join(p, target), join(p, 'web', 'dist'));
+    manifest(p, { name: 'linked', page: { dist: 'web/dist' } });
+    trusted(p);
+    await rejectsWith('page_not_built', () => pageShot(p, {}));
+  }
 });

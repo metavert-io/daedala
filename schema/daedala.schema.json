@@ -47,8 +47,8 @@
         "run": { "type": "string", "description": "The command that starts the dev server." },
         "shot": { "type": "string", "description": "A command that takes a headless screenshot." },
         "build": { "type": "string", "description": "The command that builds the page into static files, run in the project folder (for example \"npx vite build web\")." },
-        "dist": { "type": "string", "pattern": "^(?!/)(?!.*(^|/)\\.\\.(/|$)).*$", "description": "The folder the build writes, relative to the project (for example \"web/dist\"): served as static files." },
-        "entry": { "type": "string", "pattern": "^(?!/)(?!.*(^|/)\\.\\.(/|$)).*$", "description": "The page inside dist (default index.html)." }
+        "dist": { "type": "string", "pattern": "^(?!/)(?!.*(^|/)\\.(?!/|$))(?!.*(^|/)[Nn][Oo][Dd][Ee]_[Mm][Oo][Dd][Uu][Ll][Ee][Ss](/|$)).*$", "description": "The folder the build writes, relative to the project (for example \"web/dist\"): served as static files. Never a dot folder (.git, .daedala...) or node_modules, nor inside one." },
+        "entry": { "type": "string", "pattern": "^(?!/)(?!.*(^|/)\\.(?!/|$))(?!.*(^|/)[Nn][Oo][Dd][Ee]_[Mm][Oo][Dd][Uu][Ll][Ee][Ss](/|$)).*$", "description": "The page inside dist (default index.html): never a dot file, nor in a dot folder or node_modules." }
       }
     },
     "edition": { "type": "integer", "minimum": 1, "maximum": 2, "description": "Which edition of Daedala's defaults the scenes are written against: 1 (Daedala 0.1's; also when this is left out) or 2 (collisions and containment on). New projects get the newest; an existing project moves only when its person asks (`daedala project edition --set N`)." },

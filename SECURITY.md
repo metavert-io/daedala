@@ -51,7 +51,9 @@ Daedala runs on your machine with your permissions. Its security model, in plain
     you trust it again. Editing a scene or a plugin's code does not change the fingerprint: they are the project's code,
     and the fingerprint is what runs, not what that code does in turn (package.json scripts, a bundler's config). Nor do
     `page.dist` and `page.entry`: they only choose which of the project's own files a browser is served, inside its real
-    folder (never dot files, `node_modules`, `.git` or `.daedala`, never a link out), and those files are its code too.
+    folder (never a dot file or folder, `node_modules`, `.git` or `.daedala`, on the way to dist or below it, never a link
+    out: a manifest whose dist or entry names one is refused, and so is a dist that leads into one), and those files are
+    its code too.
   - Daedala's own examples (the built-in projects it registers the first time it lists your projects) and its test
     scenes are trusted as part of the install: Daedala's folder, its `examples/` and its `test/`, nothing else put in
     it, and not a package installed under them (`npm install` in an example makes `node_modules/<name>` a project of its

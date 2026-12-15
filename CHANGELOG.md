@@ -10,7 +10,9 @@ may change the stable interface described in the README, and a patch version (0.
 changed once and runs nothing until it is trusted again (`daedala project trust <dir>` shows the addresses): a page shot
 and a thumbnail from the page open those addresses, so they are now part of what is trusted. `daedala init --manifest`
 writes `page.preview` from a project's preview script, so projects made that way are among them. A project with neither
-keeps its trust as it is.
+keeps its trust as it is. A `daedala.json` whose `page.dist` or `page.entry` names a dot folder or file (`.output/public`),
+`node_modules`, `.git` or `.daedala` is refused: point it at the build's output in a plain folder (the console and a page
+shot never serve from those, through a link either).
 
 ### Added
 
@@ -570,6 +572,8 @@ keeps its trust as it is.
   are, and a name that is not a string is none (`mesh <n>`); the names the result keeps in its detail (parts, empties and
   their extras, materials) are counted against the node's limits (`GEO_LIMITS.chars`), so a small file that places one
   long-named mesh many times cannot make the result's detail large. Node and mesh indices must be whole numbers.
+- The console's page address (and `daedala shot`) never serves a page whose dist is, or leads through a link into, a dot
+  folder, `node_modules`, `.git` or `.daedala`; such a `page.dist` or `page.entry` is refused in `daedala.json`.
 - `machine`: at most `MACHINE_LIMITS.bodies` (16,384) bodies, whatever they collide as; a body drawn only was not counted.
 
 ## [0.1.2] - 2026-12-14

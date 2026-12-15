@@ -10,7 +10,7 @@ import { readdirSync, realpathSync, statSync } from 'node:fs';
 import { dirname, join, relative, resolve, sep } from 'node:path';
 import { DaedalaError } from '../errors.js';
 import { SKIP_DIRS, expandGlobs } from './glob.js';
-import { readManifest } from './manifest.js';
+import { hiddenPageSegment, readManifest } from './manifest.js';
 import { daedalaFor } from './copy.js';
 import { assertRunnable } from './trust.js';
 import { confine } from './confine.js';
@@ -27,6 +27,10 @@ export function pageSpec(root, manifest) {
   const dist = resolve(root, page.dist), entry = typeof page.entry === 'string' && page.entry ? page.entry.replace(/^\.?\/+/, '') : 'index.html';
   const entryFile = resolve(dist, entry);
   if (!inside(root, dist) || dist === root || !inside(dist, entryFile)) throw new DaedalaError('bad_manifest', `page.dist and page.entry must name a folder and a file inside ${root}.`, { hint: 'For example "dist": "web/dist", "entry": "index.html".' });
+  // (never a dot folder or file, node_modules, .git or .daedala on the way: manifest.js refuses them, and so does this for
+  // a manifest that did not go through it)
+  const hidden = hiddenPageSegment(relative(root, dist)) ?? hiddenPageSegment(entry);
+  if (hidden) throw new DaedalaError('bad_manifest', `page.dist and page.entry may not name '${hidden.slice(0, 64)}': a page is never served from a dot folder or file, node_modules, .git or .daedala.`, { hint: 'For example "dist": "web/dist", "entry": "index.html".' });
   return { build: typeof page.build === 'string' && page.build.trim() ? page.build : null, dist, entry, entryFile };
 }
 

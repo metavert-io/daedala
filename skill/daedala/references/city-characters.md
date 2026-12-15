@@ -70,8 +70,9 @@ settings and functions in full.
   the look over the last moments (`spec.lookKernel`), so `attention` must give the points as they were at the time it is
   asked (a moving thing's point a function of that time, not of the frame's), and `events` the last few seconds' (an
   event's point may be a function of the time, for a sound that moves); habits `glanceEvery` (seconds, or by mood),
-  `glanceMin`, `glanceStay`. Judge a head by its jerks at 60 frames a second (a change of velocity in a frame), not its
-  speed. Measure planted feet on the rig's own fk (what is drawn), not on the targets. Fur on any skinned creature: `daedala/nodes/fur` `furRoots(pieces, { count,
+  `glanceMin`, `glanceStay`. Pass `rate` (story seconds a real second as the page plays it, e.g. a tour's time-lapse):
+  the habits and the look keep to the viewer's time. Judge a head, a tail and a jaw by their jerks at 60 frames a second
+  of real time (a change of velocity in a frame), not their speed. Measure planted feet on the rig's own fk (what is drawn), not on the targets. Fur on any skinned creature: `daedala/nodes/fur` `furRoots(pieces, { count,
   groom (maps per vertex or a field), color, tip, clump })` then `furStrands({ data, skeleton })` (one draw; `setCount`
   for the level of detail, `U.pixel` from the camera each frame); the skin under it `furBaseMaterial()` with the grooming
   in the geometry's `tangent`. Locks (clump) are what make a coat read as hair; strands as wide as a few real hairs.

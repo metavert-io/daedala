@@ -21,6 +21,12 @@ shot never serve from those, through a link either).
   event's `point` may be a function of the time (a sound that moves: the head follows the one who got up); `pose`
   returns `gaze` (`{ yaw, pitch, tilt, focus, near }`, the head's own angles from the body); `spec.lookKernel` (the
   look's timing, below).
+- `character/quadruped`: `pose(plan, t, { rate })`, the story's rate as a page plays it (story seconds a real second,
+  default 1). Faster than life (a time-lapse) the animal's habits (glances, blinks, the ears' flicks and perks, tilts,
+  licks, panting in bouts, the tail's wag and its bouts, the breath, a lifted forepaw, a dozing animal's twitches) run at
+  the time the viewer sees (`t / rate`), its look's kernel and samples and the eases of its moods and of sleep are `rate`
+  times as long in story time, and its actions keep to the story: at 18x a turn that took 0.3 s of the story landed in one
+  frame, and the tail wagged at 36 Hz. At a given rate a pose is a function of the time alone.
 
 - `character/hand`: a handle held diagonally across the palm: `gripOffset`'s `oblique` (radians) turns a power grip's
   axis about the palm's normal, its index end toward the fingers; `gripAxis` (that axis), `turnInPalm` (a hold turned so
@@ -359,6 +365,11 @@ shot never serve from those, through a link either).
   one begun before the last has ended adds to it, with quintic ramps; the ears' perk is the last two's; the tail's bouts
   ease from one strength to the next and its moods' lift with how far it is moving. The head's small movements drift
   more slowly (0.13 and 0.17 Hz).
+- `character/quadruped`: the tail's wag rate, sweep, bouts and carriage, how hard it pants and the lids' set ease over a
+  second from one mood to the next (the wag's phase carried on); lying down the tail goes over to its lying shape as the
+  hindquarters go down; licks, panting bouts and the tail's bouts that overlap take over from each other without a jump;
+  the base of the tail hangs from the croup at most to straight down (sitting, it pointed forward under the body); a
+  lifted forepaw, a lick and chewing start and end at rest.
 
 - `character/motion`: a long thing carried by its handle, seated, is held further along the thigh as the trunk leans
   forward over it (`STICK_LEAN`), and getting into or out of a chair its standing carry is taken from where the shoulder
@@ -653,6 +664,10 @@ shot never serve from those, through a link either).
   walk left it. The weight shifting of a dog at rest fades out and in round a move instead of switching at a change of
   posture; lying, the slope under the body and the rest a look returns to change with how far down it is, not at the
   halfway point; the trunk's bow lying down starts and ends at rest. The steps and their times are as before.
+- `character/quadruped`: getting up from a sit the tail no longer whips round through the front to the other side (its
+  tip at 1,600 m/s^2); the tail kept above the ground comes off it and down onto it without a jolt, its heading never read
+  off a direction pointing nearly straight down; the panting after a move no longer drops as the next one starts; the
+  jaw no longer jumps 0.3 rad as chewing begins.
 
 - `nodes/human`: `clothMaterial`'s folds (`wrinkles`) no longer draw black dashes where a garment's folding regions meet
   (along a jacket's hem over the lap, a sleeve, the top of the trousers). The region is an index per vertex; read at the

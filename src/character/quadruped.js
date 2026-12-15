@@ -12,7 +12,9 @@
 //     gaze: { yaw, pitch, tilt (the head's from the body, radians), focus (0..1: how much it is on something), near } }
 //   The head follows what it looks at over the last moments (spec.lookKernel, 0.75 s), so attention(t) is asked for
 //   times a little before the frame's, and must give each point where it was then; events: the last few seconds'
-//   (each held 1.6 s + strength), a point or a function of the time (something that moves).
+//   (each held 1.6 s + strength; at a rate, 0.75 rate s + 4 back), a point or a function of the time (something that
+//   moves). rate: story seconds a real second as the page plays it (default 1): faster than life, the animal's habits,
+//   its moods' eases and its look keep to the viewer's time (see perRate), its actions to the story's.
 //
 // Activities (in time order): { t, kind: 'sit' | 'stand' | 'lie', at: [x, z], facing: [x, z], mood } (sit: its forepaws
 // either side of `at`; lie: its chest over `at`; mood: 'eager' | 'begging' | 'content' | 'sleepy'), { t, kind: 'visit',
@@ -91,6 +93,8 @@ const softLimit = (x, lim) => { const k = 0.75 * lim, ax = Math.abs(x); return a
 const softRange = (x, lo, hi) => (x >= 0 ? softLimit(x, hi) : -softLimit(-x, -lo));
 // max(0, x) without its corner
 const smax0 = (x, e = 0.04) => (x + Math.sqrt(x * x + e * e)) / 2 - e / 2;
+// the largest of some values without a corner, a value of nothing adding nothing: their 6-norm (accumulate x^6, then pmax)
+const pmax = sum6 => Math.pow(sum6, 1 / 6);
 // the look's kernel over the last moments: a bell (u^3 (1 - u)^3 on [0, 1]); a step in what it looks at, averaged under it,
 // is a turn whose speed rises and falls in a bell, its acceleration starting and ending at nothing
 const lookKernel = u => (u <= 0 || u >= 1 ? 0 : u * u * u * (1 - u) * (1 - u) * (1 - u));
@@ -459,16 +463,17 @@ export function createQuadruped(rig, spec) {
         continue;
       }
     }
-    // (sleep carried over the segments: one after a dozing hold wakes from where that left off; each knows the integral of
-    // sleepiness before it)
-    let I = 0;
+    // (each segment its place in the plan, when the last move before it ended and the next after it starts, whether it
+    // follows a dozing hold; the moods' changes over the plan, each eased from the last)
+    const moods = [];
     for (let i = 0; i < segs.length; i++) {
       const s = segs[i], pr = segs[i - 1];
-      if (pr && pr.doze && pr.kind === 'hold') { const lv = sleepiness(pr, s.t0); if (lv > 0) s.wake = { level: lv }; }
-      s.sleepI0 = I;
+      s.index = i;
       s.lastMoveEnd = pr ? (pr.kind === 'move' ? pr.t1 : pr.lastMoveEnd) : -Infinity;
-      if (pr && pr.mood !== s.mood) s.moodFrom = pr.mood;
-      if (Number.isFinite(s.t1)) I += sleepIntegralIn(s, s.t1);
+      if (pr && pr.doze && pr.kind === 'hold') s.wakes = true;
+      const m = s.mood ?? 'content';
+      if (!moods.length) moods.push({ t: -Infinity, from: m, to: m });
+      else if (moods[moods.length - 1].to !== m) moods.push({ t: s.t0, from: moods[moods.length - 1].to, to: m });
     }
     for (let i = segs.length - 1, next = Infinity; i >= 0; i--) { segs[i].nextMoveStart = next; if (segs[i].kind === 'move') next = segs[i].t0; }
     // habits' schedules over the whole plan
@@ -479,7 +484,7 @@ export function createQuadruped(rig, spec) {
       pant: schedule(seed * 7 + 2, 1 / 22, lo, tB),
       lick: schedule(seed * 7 + 3, 1 / (H.lickEvery ?? 11), lo, tB),
       tilt: schedule(seed * 7 + 4, 1 / (H.tiltEvery ?? 26), lo, tB),
-      glance: glances(segs, seed, lo, tB),
+      glanceRaw: glanceSchedule(seed, lo, tB),
       ear: schedule(seed * 7 + 6, 1 / (H.earEvery ?? 7), lo, tB),
       shift: schedule(seed * 7 + 8, 1 / (H.pawLiftEvery ?? 30), lo, tB),
       twitch: schedule(seed * 7 + 9, 1 / (H.twitchEvery ?? 23), lo, tB),
@@ -487,27 +492,73 @@ export function createQuadruped(rig, spec) {
       wagBout: schedule(seed * 7 + 11, 1 / 9, lo, tB),
       earTwitch: schedule(seed * 7 + 12, 1 / (H.earTwitchEvery ?? 6), lo, tB),
     };
-    return { segs, sched, seed, ground };
+    const out = { segs, sched, seed, ground, moods };
+    sched.glance = perRate(out, 1).glances;
+    return out;
   }
   // the glances: a moment now and then when it may look at something else, as often as its mood has it (habits.glanceEvery:
-  // seconds, or seconds by mood), never sooner than habits.glanceMin after the last (a look is held a moment at least)
-  function glances(segs, seed, lo, tB) {
-    const gE = H.glanceEvery ?? 3.2, every = m => (typeof gE === 'number' ? gE : gE[m] ?? gE.default ?? 3.2);
-    const fast = typeof gE === 'number' ? gE : Math.min(...Object.values(gE)), min = H.glanceMin ?? 0.6, P0 = { segs };
-    const out = []; let last = -Infinity;
-    for (const e of schedule(seed * 7 + 5, 1 / fast, lo, tB)) {
-      if (e.r3 >= fast / every(segAt(P0, e.t).mood ?? 'content')) continue;
-      if (e.t - last < min) continue;
-      out.push(e); last = e.t;
+  // seconds, or seconds by mood), never sooner than habits.glanceMin after the last (a look is held a moment at least).
+  // The schedule is drawn at the quickest mood's rate and thinned by the mood at each moment (perRate).
+  const glanceEvery = H.glanceEvery ?? 3.2, glanceFast = typeof glanceEvery === 'number' ? glanceEvery : Math.min(...Object.values(glanceEvery));
+  const glanceSchedule = (seed, lo, tB) => schedule(seed * 7 + 5, 1 / glanceFast, lo, tB);
+  // ---- the rate a page plays the story at. A page that runs the story faster than life (a time-lapse) would show every
+  // habit (a blink, a glance, an ear's flick, a tilt, the tail's wag, a pant) and every turn of the head in a frame or
+  // two. So the life in the animal runs in the time the viewer sees: pose(plan, t, { rate }) reads its habits at
+  // tau = t / R (R = max(1, rate): as often and as long as they are in life, seen at that rate), widens its look's kernel
+  // and its eases by R in story time (the same in the viewer's time), and keeps its actions (its moves, sitting, lying
+  // down) in story time. At a given rate a pose is a function of the time alone; slower than life (rate < 1) it is the
+  // story's own. What depends on the rate is worked out once per rate and kept on the plan: the glances kept (moods read
+  // at the story's time), sleep's level and integral carried over the segments, the tail's wag phase over the moods.
+  function perRate(plan, R) {
+    const C = plan.perRate ??= new Map();
+    let o = C.get(R); if (o) return o;
+    if (C.size > 32) C.clear();
+    const segs = plan.segs, every = m => (typeof glanceEvery === 'number' ? glanceEvery : glanceEvery[m] ?? glanceEvery.default ?? 3.2);
+    const glances = []; let last = -Infinity;
+    for (const e of plan.sched.glanceRaw) {
+      if (e.r3 >= glanceFast / every(segAt(plan, e.t * R).mood ?? 'content')) continue;
+      if (e.t - last < (H.glanceMin ?? 0.6)) continue;
+      glances.push(e); last = e.t;
     }
-    return out;
+    o = { glances, wake: new Array(segs.length).fill(0), I0: new Array(segs.length).fill(0), wag0: new Array(plan.moods.length).fill(0) };
+    C.set(R, o);
+    let I = 0;
+    for (let i = 0; i < segs.length; i++) {
+      const sg = segs[i];
+      if (sg.wakes) o.wake[i] = sleepiness(plan, segs[i - 1], sg.t0, R);
+      o.I0[i] = I;
+      if (Number.isFinite(sg.t1)) I += sleepIntegralIn(plan, sg, sg.t1, R);
+    }
+    if (plan.moods.length > 1) o.wag0[1] = wagRate(plan.moods[0].to) * plan.moods[1].t;
+    for (let k = 2; k < plan.moods.length; k++) o.wag0[k] = o.wag0[k - 1] + wagCycles(plan.moods[k - 1], plan.moods[k].t, R);
+    return o;
+  }
+  // (a mood's value eased from the last mood's over MOOD_EASE s, R times that in story time: f(mood) -> number)
+  const MOOD_EASE = 1;
+  function moodMix(plan, t, R, f) {
+    const M = plan.moods, k = indexAt(M, t), e = M[Math.max(0, k)];
+    if (!e || e.from === e.to) return f(e?.to ?? 'content');
+    return mixf(f(e.from), f(e.to), sstep5(e.t, e.t + MOOD_EASE * R, t));
+  }
+  // (the tail's wag cycles from the start of a mood's stretch to t, its rate eased from the last mood's)
+  const wagRate = m => (H.wag?.[m] ?? { rate: 1.5 }).rate;
+  function wagCycles(e, t, R) {
+    if (!Number.isFinite(e.t)) return 0;
+    const D = MOOD_EASE * R, x = Math.max(0, t - e.t), u = clamp(x / D, 0, 1), a = wagRate(e.from), b = wagRate(e.to);
+    return a * x + (b - a) * (D * q5int(u) + Math.max(0, x - D));
+  }
+  function wagPhase(plan, t, R) {
+    const M = plan.moods, k = Math.max(0, indexAt(M, t)), e = M[k];
+    // (before the first change: the first mood's rate from the time's origin)
+    const cyc = k === 0 ? wagRate(e.to) * t : perRate(plan, R).wag0[k] + wagCycles(e, t, R);
+    return 2 * Math.PI * cyc / R;
   }
   const segAt = (plan, t) => { const S = plan.segs; let lo = 0, hi = S.length - 1; while (lo < hi) { const m = (lo + hi + 1) >> 1; if (S[m].t0 <= t) lo = m; else hi = m - 1; } return S[lo]; };
 
   // ---- the body at time t: where the pelvis is, the trunk's pitches, the feet's places and how the legs hold them
-  function bodyAt(plan, t) {
+  function bodyAt(plan, t, R = 1) {
     const sg = segAt(plan, t), ground = plan.ground;
-    if (sg.kind === 'hold') return holdBody(plan, sg, t);
+    if (sg.kind === 'hold') return holdBody(plan, sg, t, R);
     if (sg.kind === 'trans') return transBody(plan, sg, t);
     return moveBody(plan, sg, t);
   }
@@ -518,16 +569,17 @@ export function createQuadruped(rig, spec) {
     legMode: { fore: u < 0.5 ? a.feet.fore : b.feet.fore, hind: u < 0.5 ? a.feet.hind : b.feet.hind },
     w: { a, b, u },
   });
-  function holdBody(plan, sg, t) {
+  function holdBody(plan, sg, t, R = 1) {
     const post = P[sg.posture];
     const sideMode = (k, f) => ({ ...f, ...(f[k[0]] ?? {}) });
     const feet = {}; for (const k of LEGS) feet[k] = { at: sg.feet[k], planted: true, mode: sideMode(k, isFore(k) ? post.feet.fore : post.feet.hind) };
-    // a forepaw lifted and set down again on the same spot now and then (eager or begging, sitting)
+    // a forepaw lifted and set down again on the same spot now and then (eager or begging, sitting; a habit, so in the
+    // viewer's time: tau = t / R), lifting and setting down without a jolt
     if (sg.posture === 'sit' && (sg.mood === 'eager' || sg.mood === 'begging')) {
-      const { prev } = around(plan.sched.shift, t);
-      if (prev && prev.t >= sg.t0 && t - prev.t < 0.9) {
-        const k = prev.r < 0.5 ? 'LF' : 'RF', u = (t - prev.t) / 0.9;
-        feet[k] = { ...feet[k], planted: u <= 0 || u >= 1, lift: Math.sin(Math.PI * u) * (0.04 + prev.r2 * 0.03), forward: Math.sin(Math.PI * u) * 0.03 };
+      const tau = t / R, { prev } = around(plan.sched.shift, tau);
+      if (prev && prev.t * R >= sg.t0 && tau - prev.t < 0.9 && (!Number.isFinite(sg.t1) || (prev.t + 0.9) * R <= sg.t1)) {
+        const k = prev.r < 0.5 ? 'LF' : 'RF', u = (tau - prev.t) / 0.9, h = Math.sin(Math.PI * u) ** 2;
+        feet[k] = { ...feet[k], planted: u <= 0 || u >= 1, lift: h * (0.04 + prev.r2 * 0.03), forward: h * 0.03 };
       }
     }
     return { posture: post, postName: sg.posture, place: sg.place, yaw: sg.yaw, feet, seg: sg, moving: 0 };
@@ -608,12 +660,14 @@ export function createQuadruped(rig, spec) {
   }
 
   // ---- the whole pose: the body, then the life in it (the head where it looks, the face, the ears, the tail, the breath)
-  function pose(plan, t, { attention = null, events = [] } = {}) {
-    const ground = plan.ground, body = bodyAt(plan, t), sg = body.seg, post = body.posture;
+  function pose(plan, t, { attention = null, events = [], rate = 1 } = {}) {
+    // (the time its habits run in: the viewer's, at a rate faster than life)
+    const R = Number.isFinite(rate) && rate > 1 ? rate : 1, C = { t, tau: t / R, R };
+    const ground = plan.ground, body = bodyAt(plan, t, R), sg = body.seg, post = body.posture;
     const mood = sg.mood ?? 'content', asleep = sg.doze && sg.kind === 'hold' && t > (sg.since ?? sg.t0) + (H.settle ?? 14);
     // (how far into sleep: 0 awake, rising to 1 over the two seconds after it drops off; what changes as it falls asleep
     // changes over these, not at once)
-    const sleep = sleepiness(sg, t);
+    const sleep = sleepiness(plan, sg, t, R);
     // the pelvis: over the ground at the posture's height, the trunk pitched with the slope under the feet
     const yaw = body.yaw, place = body.place, qy = qaxis([0, 1, 0], yaw);
     const fwd = qrot(qy, [0, 0, 1]), left = qrot(qy, [1, 0, 0]);
@@ -621,22 +675,22 @@ export function createQuadruped(rig, spec) {
     const lying = body.lying ?? (body.postName === 'lie' ? 1 : 0);
     const slope = Math.atan2(gF - gH, 0.4) * mixf(1, 0.3, lying);
     // breathing: slow awake, slower and deeper asleep, fast and shallow panting; a sigh now and then asleep
-    const pantNow = pantLevel(plan, t, mood, body, sg);
-    const br = breathing(plan, t, sg, sleep, pantNow);
+    const pantNow = pantLevel(plan, C, body, sg);
+    const br = breathing(plan, C, sg, sleep, pantNow);
     const rootPos = [place[0], gH + post.height + br.lift * 0.3, place[1]];
     // weight shifting from side to side while it sits or stands
-    const shift = noise1(t * 0.18, plan.seed * 3 + 1) * 0.6 * (1 - sleep) * settled(sg, t);
+    const shift = noise1(C.tau * 0.18, plan.seed * 3 + 1) * 0.6 * (1 - sleep) * settled(sg, t, R);
     const T = trunkFrames(post, rootPos, yaw, (body.roll ?? 0) + (post.roll ?? 0), (body.bend ?? 0) + shift * 0.05, { pitch: post.pitch.map((_, i) => (i === 0 ? slope : slope * 0.5) + br.lift * (i === post.pitch.length - 1 ? 0.5 : 0)) });
     const rot = new Array(B.length), pos = new Array(B.length);
     roles.trunk.forEach((b, k) => { rot[b] = T.rot[k]; pos[b] = T.pos[k]; });
     const chestPos = T.pos[T.pos.length - 1], chestRot = T.rot[T.rot.length - 1];
     // the neck and the head: the head turned to what it attends to, within its reach; a tilt now and then
-    const tilt = headTilt(plan, t) * (1 - sleep);
+    const tilt = headTilt(plan, C) * (1 - sleep);
     let p = add(chestPos, qrot(chestRot, [0, len[chest], 0]));
     const neckBones = roles.neck, nN = neckBones.length;
     // the head's wanted heading: yaw and pitch from the body's forward
     const headPos0 = (() => { let q = p; for (let k = 0; k < nN; k++) q = add(q, scale(qrot(qmul(qy, qaxis([1, 0, 0], -(post.neck[k] ?? 0))), restDir[neckBones[k]]), len[neckBones[k]])); return q; })();
-    const look = lookAt(plan, t, attention, events, { headPos0, fwd, left, place, rest: post.head ?? 0, lying, rootPos, sg, sleep });
+    const look = lookAt(plan, t, attention, events, { headPos0, fwd, left, place, rest: post.head ?? 0, lying, rootPos, sg, sleep, R });
     let lyaw = look.yaw, lpitch = look.pitch;
     // a relaxed carriage (spec.carriage, radians: the nose a little lower than the gaze, following only part of a look up;
     // the eyes make up the rest) and small movements while the head holds still (spec.headIdle); both fade when the muzzle
@@ -645,7 +699,7 @@ export function createQuadruped(rig, spec) {
       const keep = (1 - sleep) * (1 - look.near), before = lpitch;
       if (spec.carriage) lpitch += (spec.carriage - smax0(lpitch - (post.head ?? 0)) * 0.25) * keep;
       look.eyeExtra = before - lpitch;
-      if (spec.headIdle && keep > 0) { const a = spec.headIdle * keep; lyaw += a * noise1(t * 0.13, plan.seed * 7 + 3); lpitch += a * 0.6 * noise1(t * 0.17, plan.seed * 7 + 5); }
+      if (spec.headIdle && keep > 0) { const a = spec.headIdle * keep; lyaw += a * noise1(C.tau * 0.13, plan.seed * 7 + 3); lpitch += a * 0.6 * noise1(C.tau * 0.17, plan.seed * 7 + 5); }
     }
     // (lying with its head down: the chin to the forepaws)
     const headDown = lying * sleep;
@@ -665,11 +719,11 @@ export function createQuadruped(rig, spec) {
     const headRot = rot[roles.head];
     // the legs
     const feetOut = [];
-    for (const k of LEGS) legPose(k, body, rot, pos, T, ground, feetOut, t, sleep, plan, br);
+    for (const k of LEGS) legPose(k, body, rot, pos, T, ground, feetOut, C.tau, sleep, plan, br);
     // the tail
-    tailPose(rot, pos, T, body, mood, sleep, t, plan, post);
+    tailPose(rot, pos, T, body, mood, sleep, C, plan, post, lying);
     // the face: jaw, tongue, lids, eyes, ears (local turns from the rest)
-    const face = faceAt(plan, t, mood, asleep, pantNow, body, look, sg, sleep);
+    const face = faceAt(plan, C, mood, asleep, pantNow, body, look, sg, sleep);
     const local = (i, q) => { rot[i] = qnorm(qmul(qmul(rot[B[i].parent], B[i].restLocalRot), q)); };
     const fill = i => { if (!rot[i]) local(i, [0, 0, 0, 1]); };
     for (let i = 0; i < B.length; i++) {
@@ -755,22 +809,31 @@ export function createQuadruped(rig, spec) {
   }
   // the tail: from the croup, by the posture (down when it stands, along the ground when it sits or lies), swinging by
   // mood (a sweep along the ground sitting), thumping once asleep now and then
-  function tailPose(rot, pos, T, body, mood, sleep, t, plan, post) {
+  function tailPose(rot, pos, T, body, mood, sleep, C, plan, post, lying = 0) {
     const tb = roles.tail; if (!tb.length) return;
     const qy = qaxis([0, 1, 0], body.yaw), left = qrot(qy, [1, 0, 0]), fwd = qrot(qy, [0, 0, 1]);
     const par = B[tb[0]].parent;
     let p = childPos(tb[0], pos[par], rot[par]);
-    const wag = wagAt(plan, t, mood, sleep, body);
-    const lying = body.postName === 'lie', sitting = body.postName === 'sit';
-    // the base: how far it hangs below the line of the back (radians from the back's backward direction)
+    const wag = wagAt(plan, C, sleep, body);
+    // the base: how far it hangs below the line of the back (radians from the back's backward direction; its carriage
+    // eased from one mood's to the next)
     const backDir = scale(qrot(rot[par], [0, 1, 0]), -1);
-    const hang = (post.tailLift !== undefined ? -post.tailLift : 0) + (H.tailCarriage?.[mood] ?? 0.9) - 0.25 * (body.moving ?? 0);
+    const hang = (post.tailLift !== undefined ? -post.tailLift : 0) + moodMix(plan, C.t, C.R, m => H.tailCarriage?.[m] ?? 0.9) - 0.25 * (body.moving ?? 0);
+    // (lying down its shape goes over to the lying one as the hindquarters go down; the curl it lies in, the lying
+    // posture's, all along)
+    const curl = post.tailCurl ?? P.lie?.tailCurl ?? 0;
     const gnd = plan.ground;
     tb.forEach((b, k) => {
       const share = (k + 1) / tb.length;
       const sw = wag.sweep(k) * (0.45 + share * 0.8);
       let d = normalize(qrot(qaxis(left, -(hang * (k === 0 ? 1 : 0.15) + (H.tailCurl ?? 0.1) * (k - 2) * (k > 2 ? 1 : 0))), backDir));
-      if (k === 0) { /* base */ }
+      if (k === 0) {
+        // (the base hangs down from the croup at most to straight down, never on under the body: sitting, the pelvis tipped
+        // up, it would point forward between the hind legs, and the tail, folded onto the ground from there, swung round
+        // through the front to the other side as the dog got up)
+        const bk = [-fwd[0], -fwd[2]], along = d[0] * bk[0] + d[2] * bk[1], side = d[0] * left[0] + d[2] * left[2], a = Math.atan2(-d[1], along), cap = 1.2;
+        if (a > cap) { const a2 = cap + 0.32 * (1 - Math.exp(-(a - cap) / 0.32)), c = Math.cos(a2), sn = Math.sin(a2), m = Math.hypot(along, d[1]); d = normalize([bk[0] * c * m + left[0] * side, -sn * m, bk[1] * c * m + left[2] * side]); }
+      }
       else d = normalize(lerp(qrot(rot[tb[k - 1]], [0, 1, 0]), d, 0.35));
       // (a tail that rests in a shape of its own, curled over the back or carried out: that shape on the posed croup, by
       // spec.tailRest, the wag and the mood's lift over it)
@@ -778,14 +841,22 @@ export function createQuadruped(rig, spec) {
       d = normalize(qrot(qaxis([0, 1, 0], sw + (post.tailCurl ?? 0) * (k + 1) * 0.5), d));
       d = normalize(add(d, scale([0, 1, 0], wag.lift * (k === 0 ? 1 : 0.3))));
       // lying: from the croup down to the ground, then along it, curling round toward the side
-      if (lying && post.tailCurl) {
-        const back = normalize([-fwd[0], 0, -fwd[2]]), turn = (post.tailCurl) * Math.max(0, k - 0.5) * (H.tailCurlSide ?? 1);
+      if (lying > 0 && curl) {
+        const back = normalize([-fwd[0], 0, -fwd[2]]), turn = curl * Math.max(0, k - 0.5) * (H.tailCurlSide ?? 1);
         const flat = qrot(qaxis([0, 1, 0], turn + sw * 0.3), back);
-        d = k === 0 ? normalize(add(scale(flat, 0.55), [0, -0.83, 0])) : normalize(add(flat, [0, (gnd(p[0], p[2]) + 0.02 - p[1]) / len[b], 0]));
+        const dl = k === 0 ? normalize(add(scale(flat, 0.55), [0, -0.83, 0])) : normalize(add(flat, [0, (gnd(p[0], p[2]) + 0.02 - p[1]) / len[b], 0]));
+        d = lying >= 1 ? dl : normalize(lerp(d, dl, sstep5(0, 1, lying)));
       }
-      // kept above the ground: a tail on the ground lies along it (and sweeps it)
-      const np = add(p, scale(d, len[b])), gy = gnd(np[0], np[2]) + 0.025 - k * 0.002;
-      if (np[1] < gy) { const flat = normalize([d[0], 0, d[2]]); d = normalize(add(flat, [0, (gy - p[1]) / len[b], 0])); }
+      // kept above the ground: a tail on the ground lies along it (and sweeps it), coming off it and down onto it without a
+      // jolt (its height over the ground a smooth maximum with the ground's)
+      const np = add(p, scale(d, len[b])), gy = gnd(np[0], np[2]) + 0.025 - k * 0.002, over = np[1] - gy;
+      {
+        // (its height kept, its heading over the ground kept too, or, where it points nearly straight down, the way back
+        // from the body: never a heading read off a direction that has hardly any)
+        const y = gy + (over + Math.sqrt(over * over + 0.0004)) / 2, vy = clamp((y - p[1]) / len[b], -1, 1);
+        const hl = Math.hypot(d[0], d[2]), wB = sstep(0.02, 0.25, hl), hx = (hl > 1e-9 ? d[0] / hl : 0) * wB - fwd[0] * (1 - wB), hz = (hl > 1e-9 ? d[2] / hl : 0) * wB - fwd[2] * (1 - wB), hn = Math.hypot(hx, hz) || 1, c = Math.sqrt(1 - vy * vy);
+        d = [hx / hn * c, vy, hz / hn * c];
+      }
       rot[b] = frameXY(left, d); pos[b] = p;
       p = add(p, scale(d, len[b]));
     });
@@ -793,55 +864,63 @@ export function createQuadruped(rig, spec) {
   // ---- habits
   // (how settled it is, for the small movements of standing or sitting still: 1 but for the half second either side of a
   // move, 0 on the move)
-  function settled(sg, t) {
+  function settled(sg, t, R = 1) {
     if (sg.kind === 'move') return 0;
-    const a = sg.lastMoveEnd, b = sg.nextMoveStart;
-    return Math.min(Number.isFinite(a) ? sstep5(a, a + 0.5, t) : 1, Number.isFinite(b) ? 1 - sstep5(b - 0.5, b, t) : 1);
+    const a = sg.lastMoveEnd, b = sg.nextMoveStart, D = Math.min(0.5 * R, 2);
+    return Math.min(Number.isFinite(a) ? sstep5(a, a + D, t) : 1, Number.isFinite(b) ? 1 - sstep5(b - D, b, t) : 1);
   }
-  function pantLevel(plan, t, mood, body, sg) {
-    if (sg.doze) return 0;
-    // after running it pants hard for a while; eager and begging it pants in bouts
-    let level = 0;
-    const moved = plan.segs.filter(s => s.kind === 'move' && s.t0 <= t).slice(-1)[0];
-    if (moved) level = Math.max(level, (1 - sstep(moved.t1 + 10, moved.t1 + 50, t)) * (t >= moved.t0 ? 1 : 0) * (moved.gait === 'trot' ? 1 : 0.5));
-    const base = H.pant?.[mood] ?? 0;
+  // how hard it pants: after running hard for a while (coming on over its first two seconds), in bouts by mood (the mood's
+  // level eased from the last's; the bouts in the viewer's time), easing off once it lies down to doze
+  function pantLevel(plan, C, body, sg) {
+    const { t, tau, R } = C;
+    // (each move's own: coming on as it sets off, easing off a while after it stops; each bout's; the hardest of them, taken
+    // over without a jump as one comes on while another goes off)
+    let sum6 = 0;
+    for (const m of plan.segs) if (m.kind === 'move' && m.t0 <= t && t < m.t1 + 50) sum6 += ((1 - sstep(m.t1 + 10, m.t1 + 50, t)) * sstep5(m.t0, m.t0 + 2 * R, t) * (m.gait === 'trot' ? 1 : 0.5)) ** 6;
+    const base = moodMix(plan, t, R, m => H.pant?.[m] ?? 0);
     if (base > 0) {
-      const { prev } = around(plan.sched.pant, t);
-      const on = prev ? (t - prev.t) < 8 + prev.r * 14 ? (prev.r2 < base ? 1 : 0.15) : 0 : 0;
-      const ramp = prev ? Math.min(sstep(prev.t, prev.t + 1.2, t), 1 - sstep(prev.t + 7 + prev.r * 14, prev.t + 8 + prev.r * 14, t)) : 0;
-      level = Math.max(level, on * ramp * (0.7 + 0.3 * base));
+      // (each bout coming on and easing off; one begun before the last has ended takes over from it where it is higher)
+      const L = plan.sched.pant;
+      for (let i = indexAt(L, tau); i >= 0 && tau - L[i].t < 22; i--) {
+        const e = L[i], hold = 8 + e.r * 14, ramp = Math.min(sstep(e.t, e.t + 1.2, tau), 1 - sstep(e.t + hold - 1, e.t + hold, tau));
+        // (a bout's strength by how much the mood pants, eased as the mood changes)
+        const on = 0.15 + 0.85 * sstep(e.r2 - 0.08, e.r2 + 0.08, base);
+        sum6 += (on * ramp * (0.7 + 0.3 * base)) ** 6;
+      }
     }
+    let level = pmax(sum6);
+    if (sg.doze) level *= 1 - sstep5(sg.t0, sg.t0 + 3 * R, t);
     return clamp(level, 0, 1);
   }
   // breathing: its rate and depth from awake to asleep as it drops off (the phase carried on, so the chest never jumps)
-  function breathing(plan, t, sg, sleep, pant) {
-    const rA = H.breathsAwake ?? 24, rS = H.breathsAsleep ?? 16, depth = mixf(0.005, 0.009, sleep);
-    let chest = Math.sin(2 * Math.PI / 60 * (rA * t + (rS - rA) * sleepIntegral(sg, t))) * depth;
+  function breathing(plan, C, sg, sleep, pant) {
+    const { t, tau, R } = C, rA = H.breathsAwake ?? 24, rS = H.breathsAsleep ?? 16, depth = mixf(0.005, 0.009, sleep);
+    let chest = Math.sin(2 * Math.PI / 60 * (rA * t + (rS - rA) * sleepIntegral(plan, sg, t, R)) / R) * depth;
     // a sigh: a deep breath in, held, a long breath out
     let lift = 0;
     if (sleep > 0) {
-      const { prev } = around(plan.sched.sigh, t);
-      if (prev) { const x = t - prev.t; if (x < 4.5) { const s = (x < 1.6 ? sstep(0, 1.6, x) : 1 - sstep(2, 4.5, x)) * sleep; chest += s * 0.012; lift = s; } }
+      const { prev } = around(plan.sched.sigh, tau);
+      if (prev) { const x = tau - prev.t; if (x < 4.5) { const s = (x < 1.6 ? sstep(0, 1.6, x) : 1 - sstep(2, 4.5, x)) * sleep; chest += s * 0.012; lift = s; } }
     }
-    if (pant > 0) chest = mixf(chest, Math.sin(t * 2 * Math.PI * (H.pantRate ?? 3.2)) * 0.0045, pant);
+    if (pant > 0) chest = mixf(chest, Math.sin(tau * 2 * Math.PI * (H.pantRate ?? 3.2)) * 0.0045, pant);
     return { chest, lift: lift * 0.03 };
   }
   // ---- sleep: dropping off over two seconds once it has dozed `settle` seconds in a dozing hold, waking (in what follows
-  // it) over half a second. sleepiness(sg, t): 0 awake .. 1 asleep; sleepIntegral(sg, t): its integral over the plan up
-  // to t (for the breath's phase), from what plan() wrote on each segment (sleepI0, wake)
+  // it) over half a second (R times those in story time). sleepiness: 0 awake .. 1 asleep; sleepIntegral: its integral over
+  // the plan up to t (for the breath's phase)
   const SLEEP_IN = 2, SLEEP_OUT = 0.5;
   const q5int = u => u * u * u * u * (u * (u - 3) + 2.5);   // the integral of the quintic step from 0 to u
-  function sleepiness(sg, t) {
-    if (sg.doze && sg.kind === 'hold') { const on = (sg.since ?? sg.t0) + (H.settle ?? 14); return sstep5(on, on + SLEEP_IN, t); }
-    if (sg.wake) return sg.wake.level * (1 - sstep5(sg.t0, sg.t0 + SLEEP_OUT, t));
+  function sleepiness(plan, sg, t, R) {
+    if (sg.doze && sg.kind === 'hold') { const on = (sg.since ?? sg.t0) + (H.settle ?? 14); return sstep5(on, on + SLEEP_IN * R, t); }
+    if (sg.wakes) return perRate(plan, R).wake[sg.index] * (1 - sstep5(sg.t0, sg.t0 + SLEEP_OUT * R, t));
     return 0;
   }
-  function sleepIntegralIn(sg, t) {
-    if (sg.doze && sg.kind === 'hold') { const on = (sg.since ?? sg.t0) + (H.settle ?? 14), u = clamp((t - on) / SLEEP_IN, 0, 1); return SLEEP_IN * q5int(u) + Math.max(0, t - on - SLEEP_IN); }
-    if (sg.wake) { const u = clamp((t - sg.t0) / SLEEP_OUT, 0, 1); return sg.wake.level * SLEEP_OUT * (u - q5int(u)); }
+  function sleepIntegralIn(plan, sg, t, R) {
+    if (sg.doze && sg.kind === 'hold') { const on = (sg.since ?? sg.t0) + (H.settle ?? 14), D = SLEEP_IN * R, u = clamp((t - on) / D, 0, 1); return D * q5int(u) + Math.max(0, t - on - D); }
+    if (sg.wakes) { const D = SLEEP_OUT * R, u = clamp((t - sg.t0) / D, 0, 1); return perRate(plan, R).wake[sg.index] * D * (u - q5int(u)); }
     return 0;
   }
-  const sleepIntegral = (sg, t) => (sg.sleepI0 ?? 0) + sleepIntegralIn(sg, t);
+  const sleepIntegral = (plan, sg, t, R) => perRate(plan, R).I0[sg.index] + sleepIntegralIn(plan, sg, t, R);
   // ---- where it looks. The raw look at a moment (rawLook): what it is taking or going to, else the latest thing it
   // heard or saw move (events: each { t, point, strength }, a turn toward it held 1.6 s + strength; point: a place, or a
   // function of the time for something that moves), else one of the things it is offered (attention(t): [{ point,
@@ -852,7 +931,7 @@ export function createQuadruped(rig, spec) {
   // in a bell (lookSpan, 0.34 s, end to end); a moving thing is followed a little behind (about half the span), not held to
   // its every jiggle; and the pose stays a function of the time alone. A look beyond the neck's reach (spec.look.yaw)
   // eases onto it, and further round fades to the head's rest, so a thing passing behind it never flips the head over.
-  function rawLook(plan, s, attention, events) {
+  function rawLook(plan, s, attention, events, R = 1) {
     const sg = segAt(plan, s);
     if (sg.doze && sg.kind === 'hold' && s > (sg.since ?? sg.t0) + (H.settle ?? 14)) return { point: null, w: 0 };
     if (sg.take && s >= sg.take.t - 0.6) return { point: sg.take.point, w: 1 };
@@ -861,7 +940,8 @@ export function createQuadruped(rig, spec) {
     for (const e of events) { const x = s - e.t; if (x >= 0 && x < 1.6 + (e.strength ?? 1) && (!ev || e.t >= ev.t)) ev = e; }
     if (ev) { const p = typeof ev.point === 'function' ? ev.point(s) : ev.point; if (p) return { point: p, w: 1 }; }
     const cands = attention ? attention(s) ?? [] : [];
-    const L = plan.sched.glance, gi = indexAt(L, s);
+    // (the glances in the viewer's time)
+    const L = perRate(plan, R).glances, gi = indexAt(L, s / R);
     if (gi >= 0 && cands.length) {
       // (at a glance it may keep to what it was looking at (habits.glanceStay: how likely), else picks by weight)
       const tot = cands.reduce((a, c) => a + (c.weight ?? 1), 0), stay = H.glanceStay ?? 0;
@@ -885,16 +965,22 @@ export function createQuadruped(rig, spec) {
   const lookSpan = Math.max(...LK.map(k => k.span));
   const lookWeight = x => { let w = 0; for (const k of LK) w += k.weight / k.span * lookKernel(x / k.span); return w; };
   function lookAt(plan, t, attention, events, F) {
-    const span = lookSpan, h = spec.lookStep ?? 1 / 30, Y = spec.look?.yaw ?? 1.3, up = spec.look?.up ?? 0.75, down = spec.look?.down ?? -0.9;
+    // (at a rate faster than life the kernel is R times as wide in story time, and its samples R times as far apart: the
+    // head turns and follows in the viewer's time as it does in life)
+    const R = F.R ?? 1, span = lookSpan * R, h = (spec.lookStep ?? 1 / 30) * R, Y = spec.look?.yaw ?? 1.3, up = spec.look?.up ?? 0.75, down = spec.look?.down ?? -0.9;
     // (the rest ahead: two metres out, low)
     const f = F.fwd, restPt = [F.rootPos[0] + f[0] * 2, mixf(0.3, 0.15, F.lying), F.rootPos[2] + f[2] * 2];
     // (the head's base in the body's frame now, to place it on the body as it was at each moment)
     const o = [F.headPos0[0] - F.place[0], F.headPos0[2] - F.place[1]], oF = o[0] * f[0] + o[1] * f[2], oL = o[0] * F.left[0] + o[1] * F.left[2];
     let sK = 0, sYaw = 0, sPitch = 0, sNear = 0, sFocus = 0, last = null;
-    for (let k = Math.ceil((t - span) / h); k <= Math.floor(t / h); k++) {
-      const s = k * h, K = lookWeight(t - s);
+    // (each sample weighed as the raw look read straight between it and its neighbours would be under the kernel: the
+    // kernel taken at quarter steps under each sample's hat, so the look follows smoothly however far apart the samples;
+    // a sample's step later, so it is weighed only once it is past)
+    const sampleWeight = x => { let w = 0; for (let j = -3; j <= 3; j++) w += (1 - Math.abs(j) / 4) * lookWeight((x - j * h / 4) / R); return w; };
+    for (let k = Math.ceil((t - span) / h) - 2; k <= Math.floor(t / h); k++) {
+      const s = k * h, K = sampleWeight(t - s - h);
       if (K <= 0) continue;
-      const r = rawLook(plan, s, attention, events);
+      const r = rawLook(plan, s, attention, events, R);
       last = r;
       const P = r.point ?? restPt, v = sub(P, F.headPos0), x = dot(v, F.left), z = dot(v, f), hz = Math.hypot(x, z);
       // the angles from the body now (so a look holds on its mark as the body moves under it)
@@ -920,29 +1006,33 @@ export function createQuadruped(rig, spec) {
     return { yaw: sYaw / sK, pitch: sPitch / sK, near: sNear / sK, focus: sFocus / sK, point: last?.point ?? null };
   }
   // a tilt of the head now and then (eager or begging, by the mood when it began; one begun before the last has ended adds
-  // to it), its ramps quintic
-  function headTilt(plan, t) {
-    const L = plan.sched.tilt; let out = 0;
-    for (let i = indexAt(L, t); i >= 0 && t - L[i].t < 3; i--) {
-      const e = L[i], m = segAt(plan, e.t).mood;
+  // to it), its ramps quintic; in the viewer's time
+  function headTilt(plan, C) {
+    const L = plan.sched.tilt, { tau, R } = C; let out = 0;
+    for (let i = indexAt(L, tau); i >= 0 && tau - L[i].t < 3; i--) {
+      const e = L[i], m = segAt(plan, e.t * R).mood;
       if (!(m === 'eager' || m === 'begging')) continue;
       const d = 1.2 + e.r * 1.6;
-      out += bump5(t - e.t, d, 0.3, 0.4) * (e.r2 < 0.5 ? -1 : 1) * (0.22 + e.r3 * 0.2);
+      out += bump5(tau - e.t, d, 0.3, 0.4) * (e.r2 < 0.5 ? -1 : 1) * (0.22 + e.r3 * 0.2);
     }
     return softLimit(out, 0.6);
   }
-  // the tail's sweep (each bone's, k from the root, radians) and lift: awake by mood, in bouts (each bout's strength
-  // eased from the last's), less on the move; asleep a little, thumping now and then; between them as it drops off
-  function wagAt(plan, t, mood, sleep, body) {
-    const moving = body.moving ?? 0;
+  // the tail's sweep (each bone's, k from the root, radians) and lift: awake by mood (its rate, sweep and bouts eased from
+  // one mood's to the next, the phase carried on), in bouts (each bout's strength eased from the last's), less on the
+  // move; asleep a little, thumping now and then; between them as it drops off. In the viewer's time.
+  function wagAt(plan, C, sleep, body) {
+    const { t, tau, R } = C, moving = body.moving ?? 0;
     let thump = 0;
-    if (sleep > 0) { const { prev } = around(plan.sched.twitch, t); if (prev && prev.r3 < 0.3) { const x = t - prev.t; thump = x < 0.8 ? Math.max(0, Math.sin(Math.PI * x / 0.4)) * 0.6 : 0; } }
-    const W = H.wag?.[mood] ?? { amp: 0.2, rate: 1.5 };
-    const i = indexAt(plan.sched.wagBout, t), L = plan.sched.wagBout, level = e => (e ? (e.r < (W.bouts ?? 0.6) ? 1 : 0.25) : 0.4);
-    const bout = i < 0 ? 0.4 : mixf(level(L[i - 1]), level(L[i]), sstep(L[i].t, L[i].t + 0.5, t));
-    const amp = W.amp * mixf(0.35, 1, bout) * mixf(1, 0.6, moving), phase = t * 2 * Math.PI * W.rate;
+    if (sleep > 0) { const { prev } = around(plan.sched.twitch, tau); if (prev && prev.r3 < 0.3) { const x = tau - prev.t; thump = x < 0.8 ? Math.sin(Math.PI * x / 0.4) ** 2 * 0.6 : 0; } }
+    const Wm = m => H.wag?.[m] ?? { amp: 0.2, rate: 1.5 };
+    const ampM = moodMix(plan, t, R, m => Wm(m).amp), bouts = moodMix(plan, t, R, m => Wm(m).bouts ?? 0.6);
+    const i = indexAt(plan.sched.wagBout, tau), L = plan.sched.wagBout, level = e => (e ? 0.25 + 0.75 * sstep(e.r - 0.08, e.r + 0.08, bouts) : 0.4);
+    // (each bout eased over half a second from where the last left it, even if that had not yet got there)
+    let bout = level(L[i - 3]);
+    for (let j = i - 2; j <= i; j++) if (j >= 0) bout = mixf(bout, level(L[j]), sstep(L[j].t, L[j].t + 0.5, tau));
+    const amp = ampM * mixf(0.35, 1, bout) * mixf(1, 0.6, moving), phase = wagPhase(plan, t, R);
     return {
-      sweep: k => mixf(amp * Math.sin(phase - k * 0.5), thump > 0 ? 0 : 0.02 * Math.sin(t - k * 0.5), sleep),
+      sweep: k => mixf(amp * Math.sin(phase - k * 0.5), 0.02 * Math.sin(tau - k * 0.5) * (1 - thump / 0.6), sleep),
       lift: mixf(0.15 * moving, thump, sleep),
     };
   }
@@ -951,34 +1041,43 @@ export function createQuadruped(rig, spec) {
     if (!prev || prev.r3 >= 0.75 || LEGS[Math.floor(prev.r * 4)] !== leg) return 0;
     const x = t - prev.t; return x < 0.5 ? Math.sin(Math.PI * x / 0.25) * Math.exp(-x * 4) * 0.5 : 0;
   }
-  function faceAt(plan, t, mood, asleep, pant, body, look, sg, sleep) {
+  // the face: its habits (blinks, licks, pants, the ears' flicks) in the viewer's time (C.tau), its moods eased
+  function faceAt(plan, C, mood, asleep, pant, body, look, sg, sleep) {
+    const { t, tau, R } = C;
     // the lids: shut asleep (with a flutter now and then), a blink every few seconds awake, a little heavier when content;
     // as it drops off, from the one to the other
-    let lids = mood === 'sleepy' ? 0.35 : mood === 'content' ? 0.12 : 0.02;
+    let lids = moodMix(plan, t, R, m => (m === 'sleepy' ? 0.35 : m === 'content' ? 0.12 : 0.02));
     if (sleep < 1) {
-      const { prev } = around(plan.sched.blink, t);
-      if (prev) { const x = t - prev.t; if (x < 0.22) lids = Math.max(lids, Math.sin(Math.PI * x / 0.22)); }
+      const { prev } = around(plan.sched.blink, tau);
+      if (prev) { const x = tau - prev.t; if (x < 0.22) lids = Math.max(lids, Math.sin(Math.PI * x / 0.22)); }
       // settling down to sleep: the lids grow heavy over the minute after lying down
       if (sg.doze && sg.since !== undefined) lids = Math.max(lids, sstep(0, H.settle ?? 14, t - sg.since) * 0.85);
     }
     if (sleep > 0) {
       let shut = 1;
-      const { prev } = around(plan.sched.twitch, t);
-      if (prev && prev.r3 >= 0.75 && prev.r3 < 0.85 && t - prev.t < 0.6) shut = 1 - 0.12 * Math.sin(Math.PI * (t - prev.t) / 0.6);
+      const { prev } = around(plan.sched.twitch, tau);
+      if (prev && prev.r3 >= 0.75 && prev.r3 < 0.85 && tau - prev.t < 0.6) shut = 1 - 0.12 * Math.sin(Math.PI * (tau - prev.t) / 0.6);
       lids = mixf(lids, shut, sleep);
     }
     // the jaw: panting open (a little more on each breath out), chewing what it was given, shut asleep
-    const pc = 0.5 + 0.5 * Math.sin(t * 2 * Math.PI * (H.pantRate ?? 3.2));
+    const pc = 0.5 + 0.5 * Math.sin(tau * 2 * Math.PI * (H.pantRate ?? 3.2));
     let jaw = pant * ((H.pantJaw ?? 0.3) + 0.08 * pc);
     let tongueOut = pant * (0.75 + 0.25 * pc), lick = 0;
-    if (sg.take && t >= sg.take.t && t < sg.take.until + 3) { const x = t - sg.take.t; jaw = Math.max(jaw, x < 0.4 ? sstep(0, 0.2, x) * 0.3 : Math.max(0, Math.sin((x - 0.4) * 2 * Math.PI * 2.2)) * 0.18 * (1 - sstep(2.5, 4, x))); }
-    // licking its lips: the tongue out and up over the nose, once or twice (begging, there being food)
-    if (!asleep && (mood === 'begging' || (sg.take && t < sg.take.until + 6))) {
-      const { prev } = around(plan.sched.lick, t);
-      if (prev) { const x = t - prev.t, n = prev.r < 0.5 ? 1 : 2, d = 0.45 * n; if (x < d) { lick = Math.sin(Math.PI * ((x / 0.45) % 1)); jaw = Math.max(jaw * (1 - lick), 0.1 * lick); tongueOut = Math.max(tongueOut * (1 - lick), lick); } }
+    // taking what it is given: the jaw open as it arrives, then chewing (each bite a smooth open and close), easing off
+    if (sg.take && t >= sg.take.t) {
+      const x = t - sg.take.t;
+      if (x < 4.5) { const chew = 0.3 * bump5(x, 0.7, 0.2, 0.3) + 0.18 * Math.sin(Math.PI * 2.2 * (x - 0.4)) ** 2 * sstep5(0.4, 0.6, x) * (1 - sstep5(2.5, 4, x)); jaw = (jaw + chew + Math.hypot(jaw - chew, 0.02)) / 2; }
+    }
+    // licking its lips: the tongue out and up over the nose, once or twice (begging, there being food; as much as it begs)
+    const lickW = moodMix(plan, t, R, m => (m === 'begging' ? 1 : 0)) * (1 - sleep);
+    if (lickW > 0) {
+      // (one begun before the last has ended taking over from it where it is higher)
+      const LL = plan.sched.lick; let sum6 = 0;
+      for (let i = indexAt(LL, tau); i >= 0 && tau - LL[i].t < 0.9; i--) { const e = LL[i], x = tau - e.t, n = e.r < 0.5 ? 1 : 2; if (x < 0.45 * n) sum6 += Math.sin(Math.PI * x / 0.45) ** 12; }
+      if (sum6 > 0) { lick = lickW * Math.min(1, pmax(sum6)); jaw = mixf(jaw, 0.1, lick); tongueOut = mixf(tongueOut, 1, lick); }
     }
     // a dozing dog's lips and jaw twitching now and then
-    if (sleep > 0) { const { prev } = around(plan.sched.twitch, t); if (prev && prev.r3 >= 0.85 && t - prev.t < 0.4) jaw = mixf(jaw, 0.04 * Math.sin(Math.PI * (t - prev.t) / 0.2), sleep); }
+    if (sleep > 0) { const { prev } = around(plan.sched.twitch, tau); if (prev && prev.r3 >= 0.85 && tau - prev.t < 0.4) jaw = mixf(jaw, 0.04 * Math.sin(Math.PI * (tau - prev.t) / 0.2) ** 2, sleep); }
     // the tongue's bones: lying in the jaw, out over the teeth and curling down when panting, up over the nose licking
     // (spec.tongueLoll: each bone's bend fully out, root first, if given; hanging out, the tongue swings with each pant by
     // habits.tongueSway, more toward its tip)
@@ -992,32 +1091,32 @@ export function createQuadruped(rig, spec) {
     });
     // the ears: by mood (eased from the last mood's over a moment), perked toward what it hears, a flick now and then,
     // each ear turning on its own; asleep laid back, between the two as it drops off
-    const earsOf = m => H.ears?.[m] ?? { fwd: 0, out: 0.1 }, ue = sg.moodFrom && sg.moodFrom !== mood ? sstep5(sg.t0, sg.t0 + 0.8, t) : 1;
-    const base = { fwd: mixf(earsOf(sg.moodFrom ?? mood).fwd, earsOf(mood).fwd, ue), out: mixf(earsOf(sg.moodFrom ?? mood).out, earsOf(mood).out, ue) };
+    const earsOf = m => H.ears?.[m] ?? { fwd: 0, out: 0.1 };
+    const base = { fwd: moodMix(plan, t, R, m => earsOf(m).fwd), out: moodMix(plan, t, R, m => earsOf(m).out) };
     const EA = { fwd: H.earsAsleep?.fwd ?? -0.35, out: H.earsAsleep?.out ?? 0.35, tip: H.earsAsleep?.tip ?? 0 }, awake = 1 - sleep;
     const ears = {};
-    const EL = plan.sched.ear, ie = indexAt(EL, t);
+    const EL = plan.sched.ear, ie = indexAt(EL, tau);
     for (const s of ['L', 'R']) {
       let fwd = mixf(base.fwd, EA.fwd, sleep), out = mixf(base.out, EA.out, sleep), swivel = 0, tip = EA.tip * sleep;
       if (awake > 0) {
         // (the last two: one may begin before the last has ended)
         for (let i = ie; i >= 0 && i > ie - 2; i--) {
-          const e = EL[i], x = t - e.t, d = 1.2 + e.r * 2;
+          const e = EL[i], x = tau - e.t, d = 1.2 + e.r * 2;
           if (x > d) continue;
           // one ear turned back to listen behind, or both perked forward
           if (e.r2 < 0.45) { if ((e.r3 < 0.5) === (s === 'L')) swivel += bump(x, d, 0.15, 0.4) * 0.7 * awake; }
           else { fwd += bump(x, d, 0.12, 0.5) * 0.25 * awake; out -= bump(x, d, 0.12, 0.5) * 0.12 * awake; }
         }
       }
-      if (sleep > 0) { const p2 = EL[ie]; if (p2 && (p2.r3 < 0.5) === (s === 'L') && t - p2.t < 0.35) { swivel += Math.sin(Math.PI * (t - p2.t) / 0.35) * 0.6 * sleep; fwd += Math.sin(Math.PI * (t - p2.t) / 0.35) * 0.3 * sleep; } }
+      if (sleep > 0) { const p2 = EL[ie]; if (p2 && (p2.r3 < 0.5) === (s === 'L') && tau - p2.t < 0.35) { swivel += Math.sin(Math.PI * (tau - p2.t) / 0.35) * 0.6 * sleep; fwd += Math.sin(Math.PI * (tau - p2.t) / 0.35) * 0.3 * sleep; } }
       // (perked a little while it watches something)
       fwd += 0.08 * sstep(0.6, 0.95, look.focus ?? 0) * awake;
       if (awake > 0) {
         // the leather gives: the tip flexing a little as the head moves, bouncing at the trot
-        tip += awake * (H.earGive ?? 0) * (noise1(t * 1.7, plan.seed * 5 + (s === 'L' ? 1 : 2)) + (body.moving ? 1.6 * body.moving * Math.sin((body.cycle ?? 0) * 4 * Math.PI) : 0));
+        tip += awake * (H.earGive ?? 0) * (noise1(tau * 1.7, plan.seed * 5 + (s === 'L' ? 1 : 2)) + (body.moving ? 1.6 * body.moving * Math.sin((body.cycle ?? 0) * 4 * Math.PI) : 0));
         // a twitch now and then: one ear flicked back and forth in a fifth of a second
-        const tw = around(plan.sched.earTwitch, t).prev;
-        if (tw && (tw.r < 0.5) === (s === 'L')) { const x = t - tw.t; if (x < 0.22) { const k = Math.sin(Math.PI * x / 0.11) * Math.exp(-x * 9) * sstep(0, 0.03, x); swivel += 0.45 * k * awake; fwd -= 0.15 * Math.abs(k) * awake; } }
+        const tw = around(plan.sched.earTwitch, tau).prev;
+        if (tw && (tw.r < 0.5) === (s === 'L')) { const x = tau - tw.t; if (x < 0.22) { const k = Math.sin(Math.PI * x / 0.11) * Math.exp(-x * 9) * sstep(0, 0.03, x); swivel += 0.45 * k * awake; fwd -= 0.15 * Math.abs(k) * awake; } }
       }
       ears[s] = { fwd, out, swivel, tip };
     }

@@ -1335,7 +1335,7 @@ export interface LoadSettings {
   file: string;
   /** Uniform scale applied after the file's own transforms (glTF is in metres). Default: 1. */
   scale?: number;
-  /** Only mesh nodes whose name contains this text (case ignored); empty: all. Default: "". */
+  /** Only mesh nodes whose name contains this text (case ignored; a name is its first 256 characters, as detail.load.parts keeps it); empty: all. Default: "". */
   parts?: string;
   /** Merge points at the same position within each part (closes meshes the file splits at uv or normal seams). The point's uv and N come from one of the merged corners; where the corners' differ, each corner keeps its own as a vertex attribute (vert uv, vert N). Default: false. */
   weld?: boolean;

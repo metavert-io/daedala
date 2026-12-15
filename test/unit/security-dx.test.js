@@ -198,3 +198,17 @@ test('page.dist and page.entry never name a dot folder, node_modules, .git or .d
     await rejectsWith('page_not_built', () => pageShot(p, {}));
   }
 });
+
+// ------------------------------------------------------------------ load's parts filter reads clipped names
+test('load: a parts filter that matches nothing passes over a long name placed many times quickly', { timeout: 60000 }, async () => {
+  const dir = tempDir(), file = join(dir, 'long.gltf');
+  dagGltf(file, { levels: 12, name: 'A'.repeat(4000000), meshName: 'm' });   // 4,096 visits of one 4,000,000-character name
+  const t0 = performance.now();
+  await rejectsWith('empty_file', () => cook(graph('lp', g => { g.load('x', { file, parts: 'arm' }); }), { cacheDir: tempDir() }));
+  const ms = performance.now() - t0;
+  assert.ok(ms < 10000, `it read each name once, clipped: ${ms.toFixed(0)} ms`);
+  // matching is on the clipped name (its first GLTF_LIMITS.name characters)
+  const f2 = join(dir, 'tail.gltf');
+  dagGltf(f2, { levels: 1, name: `${'A'.repeat(GLTF_LIMITS.name)}arm`, meshName: 'm' });
+  await rejectsWith('empty_file', () => cook(graph('lp2', g => { g.load('y', { file: f2, parts: 'arm' }); }), { cacheDir: tempDir() }));
+});

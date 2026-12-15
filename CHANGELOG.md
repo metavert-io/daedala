@@ -571,7 +571,8 @@ shot never serve from those, through a link either).
 - `load`: a part's name (its node's, else its mesh's) is a string of at most 256 characters, as material and empty names
   are, and a name that is not a string is none (`mesh <n>`); the names the result keeps in its detail (parts, empties and
   their extras, materials) are counted against the node's limits (`GEO_LIMITS.chars`), so a small file that places one
-  long-named mesh many times cannot make the result's detail large. Node and mesh indices must be whole numbers.
+  long-named mesh many times cannot make the result's detail large; its `parts` filter matches a name's first 256
+  characters. Node and mesh indices must be whole numbers.
 - The console's page address (and `daedala shot`) never serves a page whose dist is, or leads through a link into, a dot
   folder, `node_modules`, `.git` or `.daedala`; such a `page.dist` or `page.entry` is refused in `daedala.json`.
 - `machine`: at most `MACHINE_LIMITS.bodies` (16,384) bodies, whatever they collide as; a body drawn only was not counted.

@@ -215,7 +215,7 @@ const load = {
   settings: {
     file: { type: 'string', required: true, doc: "Path to the .glb or .gltf, relative to the scene file's folder, inside its project (links followed; through MCP, inside the server's root)." },
     scale: { type: 'number', default: 1, doc: 'Uniform scale applied after the file\'s own transforms (glTF is in metres).' },
-    parts: { type: 'string', default: '', doc: 'Only mesh nodes whose name contains this text (case ignored); empty: all.' },
+    parts: { type: 'string', default: '', doc: 'Only mesh nodes whose name contains this text (case ignored; a name is its first 256 characters, as detail.load.parts keeps it); empty: all.' },
     weld: { type: 'bool', default: false, doc: "Merge points at the same position within each part (closes meshes the file splits at uv or normal seams). The point's uv and N come from one of the merged corners; where the corners' differ, each corner keeps its own as a vertex attribute (vert uv, vert N)." },
   },
   reads: [], writes: ['P', 'N?', 'uv? (f32x2)', 'vert uv? and N? (weld, where corners differ)', 'prim part (i32)', 'prim mat? (str)', 'detail.load (parts, skipped, materials?, empties?)'],
@@ -299,7 +299,8 @@ const load = {
         keepChars(name.length, "its empties' names");
         empties.push({ name, ...decompose(M, s.scale), ...(extras !== undefined ? { extras } : {}) });
       }
-      if (node.mesh !== undefined && (!want || (typeof node.name === 'string' ? node.name : '').toLowerCase().includes(want))) {
+      // (the parts filter reads the name as the result keeps it, clipped: never the whole of a long name, once a visit)
+      if (node.mesh !== undefined && (!want || (nameOf(node.name) ?? '').toLowerCase().includes(want))) {
         const mesh = Number.isInteger(node.mesh) && node.mesh >= 0 ? J.meshes?.[node.mesh] : undefined;
         if (!mesh || !Array.isArray(mesh.primitives)) ctx.fail('bad_file', `${path}: node ${k} names mesh ${String(node.mesh).slice(0, 40)}, which is missing.`);
         const id = parts.length, Nm = normalMatrix(M), start = points;

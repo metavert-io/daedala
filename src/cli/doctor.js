@@ -18,6 +18,7 @@ const WITHOUT_GPU = 'Without a GPU, the ops that run on it (shallow, smoke, mpm,
 const BY_PLATFORM = {
   darwin: [
     'macOS uses Metal, which every Mac from 2016 on has. Apple Silicon is what Daedala is tested on.',
+    'A process sandbox hides Metal: an agent\'s sandboxed terminal (Codex, Gemini, Claude Code with its sandbox on) or a container has no GPU device to open. Run the command outside the sandbox (allow it to reach the GPU, or run it yourself in a terminal).',
     'Inside a virtual machine or a CI runner the GPU is often not passed through: run on the Mac itself.',
     'Update macOS (System Settings > General > Software Update); then run `daedala doctor` again.',
   ],
@@ -35,24 +36,27 @@ const BY_PLATFORM = {
 };
 
 // advice for an error from getGpu(): { reason, summary, meaning, steps[] }
-export function gpuAdvice(error, platform = process.platform) {
+// (on an Apple Silicon Mac every machine has Metal: no adapter there most likely means a sandbox or a virtual machine
+// keeps the process from the GPU, which the summary says first)
+export function gpuAdvice(error, platform = process.platform, arch = process.arch) {
   const reason = error?.details?.reason ?? 'unknown';
   const general = BY_PLATFORM[platform] ?? ['Daedala\'s GPU parts need WebGPU through Dawn (the npm package "webgpu"), which ships for macOS, Linux and Windows on x64 and arm64.'];
   const steps = {
     turned_off: ['DAEDALA_NO_GPU is set in the environment: unset it (or set it to 0) to use the GPU.'],
-    no_package: [`The "webgpu" package (Dawn) did not load. Run \`npm install\` again, in the project that uses Daedala or in Daedala itself, and check that it has a build for ${platform}-${process.arch}.`, ...general],
+    no_package: [`The "webgpu" package (Dawn) did not load. Run \`npm install\` again, in the project that uses Daedala or in Daedala itself, and check that it has a build for ${platform}-${arch}.`, ...general],
     no_adapter: general,
     no_device: ['A GPU was found but would not start. Update its driver, close other programs that hold much GPU memory, and run `daedala doctor` again.', ...general],
     webgl: ['three.js found no WebGPU and fell back to WebGL, which Daedala cannot use. Update three and webgpu with `npm install`.'],
   }[reason] ?? general;
+  const sandboxed = reason === 'no_adapter' && platform === 'darwin' && arch === 'arm64';
   const summary = {
     turned_off: 'the GPU is turned off by DAEDALA_NO_GPU',
     no_package: 'the WebGPU package for Node would not load',
-    no_adapter: 'no GPU adapter: WebGPU found no GPU it can use',
+    no_adapter: sandboxed ? 'no GPU adapter: on an Apple Silicon Mac this most likely means a sandbox or a virtual machine keeps this process from Metal' : 'no GPU adapter: WebGPU found no GPU it can use',
     no_device: 'a GPU was found but it did not start',
     webgl: 'three.js fell back to WebGL',
   }[reason] ?? 'WebGPU did not start';
-  return { reason, summary, meaning: WITHOUT_GPU, steps };
+  return { reason, summary, meaning: WITHOUT_GPU, ...(sandboxed ? { sandboxedLikely: true } : {}), steps };
 }
 
 // the doctor's text, from its report

@@ -9,7 +9,8 @@ import { createPerformer } from '../../src/character/motion.js';
 import { bodyCapsules, penetrations } from '../../src/character/collide.js';
 import { handFrame } from '../../src/character/hand.js';
 import * as Seat from '../../src/character/seat.js';
-import { dist, sub, add, dot, scale, normalize, qrot, qframe, lerp } from '../../src/character/math.js';
+import { dist, sub, add, dot, scale, normalize, qrot, qframe, qconj, lerp } from '../../src/character/math.js';
+import { fk, restPose } from '../../src/character/rig.js';
 
 const rig = createRig(humanoidSkeleton({ height: 1.75 }), { roles: ROLES_MAKEHUMAN });
 const S = rig.roles.sides;
@@ -206,30 +207,39 @@ test('motion: after the last blow on a fire, the braced hands come up off the gr
   assert.ok(fastest < 2, `a hand left the ground at ${fastest.toFixed(1)} m/s (${at.toFixed(2)} s)`);
 });
 
-test('motion: a matchbox put away goes into the pocket\'s mouth at the front of the hip, the fingers pointing down the thigh and into it', () => {
+test('motion: a matchbox put away goes into the front pocket\'s mouth below the hip\'s crease, on the thigh\'s front, the fingers pointing down the thigh and into it', () => {
   const box = { pose: { pos: [0.25, 0.01, 0.45], quat: [0, 0, 0, 1] }, length: 0.055, diameter: 0.028, type: 'prop' };
-  const acts = [
-    { t0: 0, t1: 0.9, kind: 'kneel', target: { at: [0, 0], facing: [0, 1], knee: 'R' } },
-    { t0: 0.9, t1: 2.2, kind: 'pick', target: { prop: 'box', hand: 'R', hold: 'one-hand' } },
-    { t0: 2.2, t1: 4.0, kind: 'wait', target: {} },
-  ];
-  const P = createPerformer(rig, { actions: acts, objects: { box }, start: { pos: [0, -0.1], facing: [0, 1] }, seed: 3, capsules: C, stow: [{ item: 'box', t: 3.2 }] });
-  const mid = S.R.fingers.middle[0];
-  let knuckles = Infinity, along = -Infinity, into = -Infinity;
-  P.run({ t0: 0, t1: 4.0, fps: 30, onFrame: (t, pose, info) => {
-    if (Math.abs(t - 3.2) > 0.02) return;
-    const w = info.world, hip = w.pos[S.R.thigh], knee = w.pos[S.R.shin], down = normalize(sub(knee, hip));
-    knuckles = dist(w.pos[mid], hip);
-    // (the fingers: from the hand's root to its knuckles, pointing down along the thigh, and tipped into it: the
-    // knuckles nearer the thigh's line than the wrist)
-    const fing = normalize(sub(w.pos[mid], w.pos[S.R.hand]));
-    along = dot(fing, down);
-    const off = p => { const d = sub(p, hip); return dist(d, scale(down, dot(d, down))); };
-    into = off(w.pos[S.R.hand]) - off(w.pos[mid]);
-  } });
-  assert.ok(knuckles < 0.16, `the knuckles ${(knuckles * 100).toFixed(0)} cm from the hip joint: not at the pocket's mouth`);
-  assert.ok(along > 0.5, `the fingers point only ${along.toFixed(2)} down the thigh`);
-  assert.ok(into > 0.005, `the fingers tipped ${(into * 100).toFixed(1)} cm into the thigh: lying on top of it`);
+  // (kneeling on either knee: the pocket on the thigh that is down, and on the one raised, its front facing up)
+  for (const knee of ['R', 'L']) {
+    const acts = [
+      { t0: 0, t1: 0.9, kind: 'kneel', target: { at: [0, 0], facing: [0, 1], knee } },
+      { t0: 0.9, t1: 2.2, kind: 'pick', target: { prop: 'box', hand: 'R', hold: 'one-hand' } },
+      { t0: 2.2, t1: 4.0, kind: 'wait', target: {} },
+    ];
+    const P = createPerformer(rig, { actions: acts, objects: { box }, start: { pos: [0, -0.1], facing: [0, 1] }, seed: 3, capsules: C, stow: [{ item: 'box', t: 3.2 }] });
+    const mid = S.R.fingers.middle[0], W0 = fk(rig, restPose(rig)), restT = W0.rot[S.R.thigh];
+    let knuckles = Infinity, along = -Infinity, into = -Infinity, front = -Infinity, side = Infinity;
+    P.run({ t0: 0, t1: 4.0, fps: 30, onFrame: (t, pose, info) => {
+      if (Math.abs(t - 3.2) > 0.02) return;
+      const w = info.world, hip = w.pos[S.R.thigh], knee_ = w.pos[S.R.shin], down = normalize(sub(knee_, hip));
+      knuckles = dist(w.pos[mid], hip);
+      // (on the thigh's front, not its side: the knuckles out from the thigh's line toward the thigh's own front (as it
+      // stands at rest, turned with it) further than toward its outside (the side of the hip, under a jacket's hem,
+      // read as a hand at the hip, not into a pocket))
+      const toT = v => qrot(w.rot[S.R.thigh], qrot(qconj(restT), v)), kd = sub(w.pos[mid], hip), perp = sub(kd, scale(down, dot(kd, down)));
+      front = dot(perp, toT([0, 0, 1])); side = Math.abs(dot(perp, toT([-1, 0, 0])));
+      // (the fingers: from the hand's root to its knuckles, pointing down along the thigh, and tipped into it: the
+      // knuckles nearer the thigh's line than the wrist)
+      const fing = normalize(sub(w.pos[mid], w.pos[S.R.hand]));
+      along = dot(fing, down);
+      const off = p => { const d = sub(p, hip); return dist(d, scale(down, dot(d, down))); };
+      into = off(w.pos[S.R.hand]) - off(w.pos[mid]);
+    } });
+    assert.ok(knuckles < 0.22, `${knee} knee down: the knuckles ${(knuckles * 100).toFixed(0)} cm from the hip joint: not at the pocket's mouth`);
+    assert.ok(front > 0.05 && front > side, `${knee} knee down: the knuckles ${(front * 100).toFixed(0)} cm toward the thigh's front and ${(side * 100).toFixed(0)} cm toward its side: not on its front`);
+    assert.ok(along > 0.5, `${knee} knee down: the fingers point only ${along.toFixed(2)} down the thigh`);
+    assert.ok(into > 0.005, `${knee} knee down: the fingers tipped ${(into * 100).toFixed(1)} cm into the thigh: lying on top of it`);
+  }
 });
 
 test('motion: kneeling, a hand resting by the thigh that is down is where it rests: no arm held straight and short of a rest out of its reach', () => {
@@ -438,6 +448,29 @@ test('seat: sitting down, a hand rests a little over an armrest\'s strap and a l
   assert.ok(H.pos[1] - straight[1] > 0.04, `coming off the thigh only ${((H.pos[1] - straight[1]) * 100).toFixed(1)} cm over the straight way`);
 });
 
+test('seat: sitting down slowly, the hands reach the armrests as the hips go down, not before; off a thigh a hand lifts first, then goes over', () => {
+  const frame = { state: { yaw: 0 }, restHand: { L: { pos: [0.3, 0.66, 0.05], rot: [0, 0, 0, 1] }, R: { pos: [-0.3, 0.66, 0.05], rot: [0, 0, 0, 1] } },
+    roles: rig.roles, world: { pos: Array.from({ length: rig.count }, () => [0, 0.5, 0.2]) } };
+  const withArms = Seat.chairOf({ at: [0, 0.45, 0], facing: [0, 1], armrest: { out: 0.3, up: 0.2, fwd: 0.08 }, yaw: 0 });
+  const bare = Seat.chairOf({ at: [0, 0.45, 0], facing: [0, 1], yaw: 0 });
+  // (a sit-down of 1.5 s with a second seated after it: the seat taken at the window's end, the settling after it)
+  const T = Seat.sitTiming(1.5, 2);
+  assert.ok(T.late && T.on > 0.9 && T.end > 1.5, JSON.stringify(T));
+  // (the reach to the armrests: not there yet when the steps back end, there by the time the hips are half way down)
+  const hy = u => (u - T.hips0) / (T.on - T.hips0);
+  assert.ok((Seat.hands(withArms, 'sit', T.stepR[1], 'L', frame, { timing: T })?.w ?? 0) < 0.2, 'the hand on its way to the armrest before the feet have stepped back');
+  const uOn = T.reach[0] + T.reach[1];
+  assert.ok(Seat.hands(withArms, 'sit', uOn, 'L', frame, { timing: T }).w > 0.95 && hy(uOn) > 0.4 && hy(uOn) < 0.7, `on the armrest at u ${uOn}, the hips ${(hy(uOn) * 100).toFixed(0)}% of the way down`);
+  // (off the thigh after the seat is taken: the first part of the way straight up off it, then over to where it rests)
+  const p0 = Seat.hands(bare, 'sit', T.thighsOff[0] - 1e-6, 'L', frame, { useArms: false, above: 0.07, timing: T }).pos;
+  const uEarly = T.thighsOff[0] + 0.25 * T.thighsOff[1], H = Seat.hands(bare, 'sit', uEarly, 'L', frame, { useArms: false, above: 0.07, timing: T });
+  const across = Math.hypot(H.pos[0] - p0[0], H.pos[2] - p0[2]), up = H.pos[1] - p0[1];
+  assert.ok(across < 0.005 && up > 0.02, `coming off the thigh ${(across * 100).toFixed(1)} cm across it and ${(up * 100).toFixed(1)} cm up`);
+  // (and it ends where it rests)
+  const last = Seat.hands(bare, 'sit', T.thighsOff[0] + T.thighsOff[1] - 1e-4, 'L', frame, { useArms: false, above: 0.07, timing: T });
+  assert.ok(!last || dist(last.pos, frame.restHand.L.pos) < 0.005, 'not at its rest by the end of its way');
+});
+
 test('motion: a toss thrown with one hand swings back out to that hand\'s side, clear of the waist, and through the release on the throw\'s line', () => {
   const stickO = { pose: { pos: [0.35, 0.02, -0.92], quat: qframe([1, 0, 0], [0, 1, 0]) }, length: 0.45, diameter: 0.04, type: 'stick' };
   const place = { pos: [0, 0.1, 0], quat: qframe(normalize([0.25, 0.35, -1]), [0, 1, 0]) };
@@ -462,3 +495,42 @@ test('motion: a toss thrown with one hand swings back out to that hand\'s side, 
   assert.ok(wide > 0.03, `the swing only ${(wide * 100).toFixed(1)} cm off the throw's line`);
 });
 const length3 = v => Math.hypot(v[0], v[1], v[2]);
+
+test('motion: food eaten is gone from the hand once the meal is finished, not carried for the rest of the evening', () => {
+  const frank = { pose: { pos: [0.25, 0.45, 0.45], quat: [0, 0, 0, 1] }, length: 0.14, diameter: 0.023, type: 'food' };
+  const P = createPerformer(rig, { actions: [
+    { t0: 0, t1: 1.6, kind: 'pick', target: { prop: 'frank', hand: 'R', hold: 'one-hand' } },
+    { t0: 1.6, t1: 9.6, kind: 'eat', target: { food: 'frank', bites: 4 } },
+    { t0: 9.6, t1: 11, kind: 'wait', target: {} },
+  ], objects: { frank }, start: { pos: [0, 0], facing: [0, 1] }, seed: 5 });
+  let heldWhileEating = false, heldAfter = false;
+  P.run({ t0: 0, t1: 11, fps: 30, onFrame: (t, pose, info) => {
+    const held = info.holds.some(x => x.item === 'frank');
+    if (t > 2 && t < 7) heldWhileEating ||= held;
+    if (t > 9.6 - 1.5 + 0.02) heldAfter ||= held;
+  } });
+  assert.ok(heldWhileEating, 'the food was never in the hand while eating');
+  assert.ok(!heldAfter, 'the food is still in the hand after the last bite');
+});
+
+test('motion: a split held in both hands moves at a heavier pace than a light thing: its hands no faster than WORK_SPEED_HEAVY about the body', () => {
+  const split = { pose: { pos: [0.1, 0.05, 0.5], quat: qframe([1, 0, 0], [0, 1, 0]) }, length: 0.45, diameter: 0.14, type: 'split' };
+  const place = { pos: [-0.9, 0.45, 0.7], quat: qframe([0, 0, 1], [0, 1, 0]) };
+  const P = createPerformer(rig, { actions: [
+    { t0: 0, t1: 0.9, kind: 'crouch', target: { at: [0, 0], facing: [0, 1] } },
+    { t0: 0.9, t1: 2.4, kind: 'pick', target: { pieces: ['split'], hand: 'both', hold: 'two-hands' } },
+    { t0: 2.4, t1: 3.3, kind: 'stand', target: {} },
+    { t0: 3.3, t1: 4.0, kind: 'turn', target: { facing: [-1, 0.3] } },
+    { t0: 4.0, t1: 6.0, kind: 'place', target: { piece: 'split', hand: 'both', pose: place } },
+  ], objects: { split }, start: { pos: [0, -0.1], facing: [0, 1] }, seed: 9, capsules: C });
+  let last = null, fastest = 0, at = 0;
+  P.run({ t0: 0, t1: 6, fps: 30, onFrame: (t, pose, info) => {
+    // (each hand from the pelvis, while the split is held and neither hand is setting it down)
+    const pel = info.world.pos[rig.roles.pelvis], rel = ['L', 'R'].map(h => sub(info.world.pos[S[h].hand], pel));
+    const held = info.holds.some(x => x.item === 'split'), settling = info.hands.L.target.settle || info.hands.R.target.settle;
+    if (last && held && !settling && (info.seg.a.kind === 'place' || info.seg.a.kind === 'pick')) for (let k = 0; k < 2; k++) { const v = speedOf(rel[k], last[k], 1 / 30); if (v > fastest) { fastest = v; at = t; } }
+    last = rel;
+  } });
+  // (1.5 m/s about the posture's own pelvis; measured about the pelvis bone, which the trunk's reach moves, a little more)
+  assert.ok(fastest < 1.7, `a hand holding the split moved ${fastest.toFixed(2)} m/s at ${at.toFixed(2)} s`);
+});

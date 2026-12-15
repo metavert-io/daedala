@@ -6,7 +6,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createRig, ROLES_MAKEHUMAN, humanoidSkeleton, localQuats } from '../../src/character/rig.js';
-import { createPerformer } from '../../src/character/motion.js';
+import { createPerformer, swivelTurns, SWIVEL_LIMIT, SWIVEL_UNWIND } from '../../src/character/motion.js';
 import { clipRecorder, packClip, unpackClip, createSampler } from '../../src/character/clip.js';
 import { dist, sub, dot, normalize, pmul, qangle, qframe } from '../../src/character/math.js';
 
@@ -262,4 +262,31 @@ test('motion: seated, a hand going up to the back of the neck goes out round the
   }
   assert.ok(n > 100, 'fidgets at the head happened');
   assert.ok(worst < 0.003, `an arm ${(worst * 100).toFixed(1)} cm into the neck, the head or the hair (${at})`);
+});
+
+test('motion: an elbow kept clear of the body never winds round its arm: the kept turn is bounded, and a turn past the bound unwinds', () => {
+  // a synthetic winding: each frame the limb's own solve turns 0.03 rad further from where the elbow was kept (a hand's
+  // target circling slowly round the shoulder), and the turn chosen is the one nearest where the elbow was (holding it
+  // still is what a contact rewards); over ten seconds the kept turn may not pass the arm's limit
+  let kept = 1.2, most = 0;
+  for (let k = 0; k < 300; k++) {
+    const prev = kept + 0.03, turns = swivelTurns(prev, 'arm', kept);
+    kept = turns.reduce((b, a) => (Math.abs(a - prev) < Math.abs(b - prev) ? a : b));
+    most = Math.max(most, Math.abs(kept));
+  }
+  assert.ok(most <= SWIVEL_LIMIT.arm + 1e-9, `the kept turn wound to ${most.toFixed(2)} rad (limit ${SWIVEL_LIMIT.arm})`);
+  // wound 160 degrees round (as a crouch with small contacts held for minutes left it), it comes back to the limit at
+  // SWIVEL_UNWIND a frame though the solve goes on turning away, held as still as it may be all the way
+  kept = 160 * Math.PI / 180; const kept0 = kept;
+  let frames = 0;
+  while (kept > SWIVEL_LIMIT.arm + 1e-9 && frames < 200) {
+    const turns = swivelTurns(kept + 0.03, 'arm', kept);
+    const next = turns.reduce((b, a) => (Math.abs(a - kept - 0.03) < Math.abs(b - kept - 0.03) ? a : b));
+    assert.ok(kept - next <= SWIVEL_UNWIND + 1e-9, `unwound ${(kept - next).toFixed(3)} rad in one frame (a jump of the elbow)`);
+    kept = next; frames++;
+  }
+  assert.ok(frames <= Math.ceil((kept0 - SWIVEL_LIMIT.arm) / SWIVEL_UNWIND) + 1, `still wound past the limit after ${frames} frames`);
+  // the other way round too, and a leg's knee by its own limit
+  assert.ok(Math.min(...swivelTurns(-2.5, 'arm')) >= -2.5 + SWIVEL_UNWIND - 1e-9);
+  assert.ok(Math.max(...swivelTurns(0.6, 'leg').map(Math.abs)) <= SWIVEL_LIMIT.leg + 1e-9);
 });

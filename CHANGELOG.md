@@ -495,6 +495,41 @@ may change the stable interface described in the README, and a patch version (0.
   an overlap under 3 mm is let be (a millimetre bought a 0.2 rad flick of the elbow, chasing a pinned hand's contact
   with the head from frame to frame); a precise hand's elbow turn goes on from the last frame's, a change paying for the
   elbow's travel (chosen afresh each frame it flipped between two near-equal turns, several centimetres at the elbow).
+- `character/seat`: sitting down at a person's pace (`sitTiming(d, tail)`). Given time seated after it, the seat is taken
+  at the end of the sit's own window (`SEAT_ON_LATE`) and the settling back runs on into what follows (`SIT_SETTLE`,
+  1.1 s): about 2.4 s from the first step back to settled for a 1.5 s window (2 to 3 s in Kralj et al. 1990 and Ashford
+  and De Souza 2000), the hips going down over about a second, easing in and slowing to the seat (Mourey et al. 1998),
+  the trunk leaning about as far as it does rising (`SIT_PITCH`, `SIT_FLEX`: 41 degrees; it was 60 in 0.55 s, the head
+  at the knees) and the head held nearly level, still in space as Mourey et al. found it (`SIT_HEAD`: the neck takes back
+  70% of the lean). When one foot has only a little way to go (`PIVOT_MAX`, 9 cm), it turns on its ball where it stands
+  while the other steps back, the weight over it the while, and the body turns over the step and a little after at a
+  turn's pace; else the two steps back have a moment on both feet between
+  them, the weight crossing from one foot to the other over it (straight from one step to the next, the weight was
+  still over a foot as it lifted, and the hips swung 20 cm across in a tenth of a second). The hands reach the armrests
+  by the time the hips are half way down; on and off a thigh, a hand lifts first, then goes over (`liftedWay`,
+  `OFF_LIFT`). `sitState`, `hands` and `phasesOf` take the timing; without time after it, the sit is as it was.
+- `character/motion`: sitting down, the settling back runs on into a seated action after it (a wait, a fork held to the
+  fire, a meal); a hand holding something (a roasting fork) goes on carrying it, sitting down or getting up, and only the
+  free hands' armrests count as support (on the armrest, the fork swung round behind the chair); food eaten leaves the
+  hand with the last bite (`EAT_DONE`: carried on, it was a thing in each hand for the rest of the evening, and getting
+  up it went to the knee instead of the armrest); seated with the ankles crossed, the legs go out only as far as they
+  reach from the hips (`ANKLES_SPARE`: further, the hips came down through the seat to the feet, 22 cm on a shorter
+  figure); the hat fidget takes the front edge of the brim or the cap's bill where the worn capsules have it, between
+  finger and thumb (it aimed 10 cm over the head along the world's up); a pocket's mouth is on the thigh's front below
+  the hip's crease, slid down the thigh past the trunk when the thigh is raised, the hand comes to it from in front and
+  its fingers point the way the body faces, laid along the thigh and tipped into it (at the hip joint, pushed out of the
+  pelvis, it was the side of the hip; down a raised thigh turned out to the side, the hand was turned back on its wrist
+  and its fingers went 9 cm into the thigh); a thing taken in a hand-over is held in the fingers as the hand means to
+  hold it (`take`: held where it happened to be against a hand whose wrist fell short of the hand-over's turn, a matchbox
+  sat 14 cm off the hand all evening); a split or a log in both hands moves at a heavier pace (`WORK_SPEED_HEAVY`);
+  getting ready to stand, a hand going from an armrest to a thigh lifts over it, and seated, the hands going to lean on
+  the knees or to the lap go up over the thighs (`lifted`), the leaning hands 8 cm apart and a little higher over the
+  knees (`LEAN_UP`).
+- `character/motion`, keeping limbs out of the body: an elbow's (or a knee's) kept turn is bounded (`SWIVEL_LIMIT`) and
+  a turn past the bound comes back at `SWIVEL_UNWIND` a frame from the last turn chosen (`swivelTurns(prev, kind,
+  last)`). The bound used to grow with the turn the elbow had, measured from each frame's own solve: as a hand's target
+  circled slowly through minutes of small contacts, the kept turn wound round 160 degrees and the upper arm came up
+  beside the neck.
 
 - MPM sand packs: below its contact density (the gathered density over the nodes it is at, 0.62 of packed) a grain carries no
   pressure, and from there it stiffens as it packs (fully at packed). A loose cloud dropped into a box settles to its packed

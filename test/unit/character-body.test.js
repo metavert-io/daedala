@@ -6,11 +6,11 @@ import assert from 'node:assert/strict';
 import { createRig, ROLES_MAKEHUMAN, humanoidSkeleton, fk, restPose, localQuats } from '../../src/character/rig.js';
 import { createPerformer } from '../../src/character/motion.js';
 import { bodyCapsules, posed, penetrations, segSeg, massCentre, supportHull, insideHull, clipPenetration, worldFromLocal, radiusToward, pairDepth } from '../../src/character/collide.js';
-import { chairOf, SEAT_OFF, SEAT_ON } from '../../src/character/seat.js';
+import { chairOf, SEAT_OFF, SEAT_ON_LATE } from '../../src/character/seat.js';
 import { breathAt, swayAt, idlePlan, idleAt, FIDGETS } from '../../src/character/idle.js';
 import { hazardGrid, farEndGrip, safeRelease, exposure, tossArc, tossTime, GRAVITY } from '../../src/character/hazard.js';
 import { clipRecorder, packClip, unpackClip, createSampler } from '../../src/character/clip.js';
-import { qaxis, qframe, qrot, dist, add, sub, scale, normalize, lerp } from '../../src/character/math.js';
+import { qaxis, qframe, qrot, qconj, dist, add, sub, scale, normalize, lerp } from '../../src/character/math.js';
 
 const rig = createRig(humanoidSkeleton({ height: 1.75 }), { roles: ROLES_MAKEHUMAN });
 const S = rig.roles.sides;
@@ -109,11 +109,22 @@ test('seat: into a chair and out of it, the weight over the feet while the seat 
     { t0: 2.1, t1: 4.1, kind: 'sit', target: {} },
     { t0: 4.1, t1: 5.7, kind: 'stand', target: { from: 'sit' } },
   ], start: { pos: [0, 0.42], facing: [0, -1] }, seed: 4 });
-  let worst = Infinity, phases = [], seatOff = null, contact = null, lean = 0;
+  let worst = Infinity, phases = [], seatOff = null, contact = null, lean = 0, sitLean = 0, headDown = 0, stepped = null, settled = null, lastY = null, vPeak = 0, vLate = 0;
   P.run({ t0: 0, t1: 5.7, fps: 30, onFrame: (t, pose, info) => {
     const a = info.seg.a.kind, st = info.state;
-    // (standing up: the trunk, from the pelvis to the neck, leans forward from upright no further than about 50 degrees)
-    if (a === 'stand') { const p = info.world.pos[rig.roles.pelvis], n = info.world.pos[rig.roles.neck[0] >= 0 ? rig.roles.neck[0] : rig.roles.head], d = [n[0] - p[0], n[1] - p[1], n[2] - p[2]]; lean = Math.max(lean, Math.acos(d[1] / Math.hypot(...d)) * 180 / Math.PI); }
+    // (standing up: the trunk, from the pelvis to the neck, leans forward from upright no further than about 50 degrees;
+    // sitting down, about as far: the same trunk paths both ways)
+    const p = info.world.pos[rig.roles.pelvis], n = info.world.pos[rig.roles.neck[0] >= 0 ? rig.roles.neck[0] : rig.roles.head], d = [n[0] - p[0], n[1] - p[1], n[2] - p[2]], ang = Math.acos(d[1] / Math.hypot(...d)) * 180 / Math.PI;
+    if (a === 'stand') lean = Math.max(lean, ang);
+    if (t < 4.1 && st.phase === 'lowering') sitLean = Math.max(sitLean, ang);
+    // (and the head nearly level, still in space (Mourey et al. 1998): its forward no further down than 20 degrees)
+    if (t < 4.1 && st.phase === 'lowering') { const hb = rig.roles.head, f = qrot(info.world.rot[hb], qrot(qconj(rig.bones[hb].restRot), [0, 0, 1])); headDown = Math.max(headDown, -Math.asin(Math.max(-1, Math.min(1, f[1]))) * 180 / Math.PI); }
+    // (sitting down: from the first step back to settled in the chair, and the hips' speed down: at most, and over the
+    // last tenth of a second before the seat)
+    if (st.phase === 'step back' && stepped == null) stepped = t;
+    if (t < 4.1 && st.phase === 'seated' && settled == null) settled = t;
+    if (lastY != null && t < 4.1 && st.phase === 'lowering') { const v = (lastY - p[1]) * 30; vPeak = Math.max(vPeak, v); if (t > 0.6 + SEAT_ON_LATE * 1.5 - 0.1) vLate = Math.max(vLate, v); }
+    lastY = p[1];
     if (st.phase && phases[phases.length - 1] !== st.phase) phases.push(st.phase);
     if (a === 'stand' && !st.seated && seatOff == null) seatOff = (t - 4.1) / 1.6;
     if (a === 'sit' && info.seg.chair && st.seated && contact == null) contact = (t - 0.6) / 1.5;
@@ -125,9 +136,42 @@ test('seat: into a chair and out of it, the weight over the feet while the seat 
   } });
   assert.deepEqual(phases.filter(p => ['step back', 'lowering', 'settling back', 'seated', 'flexion', 'momentum transfer', 'extension', 'stabilisation'].includes(p)),
     ['step back', 'lowering', 'settling back', 'seated', 'flexion', 'momentum transfer', 'extension', 'stabilisation']);
-  assert.ok(Math.abs(seatOff - SEAT_OFF) < 0.05 && Math.abs(contact - SEAT_ON) < 0.05, `seat off at ${seatOff}, taken at ${contact}`);
+  // (with the wait after it seated, the seat is taken at the end of the sit's window and the settling runs on into the wait)
+  assert.ok(Math.abs(seatOff - SEAT_OFF) < 0.05 && Math.abs(contact - SEAT_ON_LATE) < 0.05, `seat off at ${seatOff}, taken at ${contact}`);
+  // (sitting down at a person's pace: 2 to 3 s from standing to settled (Kralj et al. 1990; Ashford and De Souza 2000), the
+  // hips going down no faster than walking pace and slowing to the seat (Mourey et al. 1998))
+  assert.ok(settled - stepped >= 2 && settled - stepped <= 3, `sat down in ${(settled - stepped).toFixed(2)} s`);
+  assert.ok(vPeak < 0.8 && vLate < 0.4 * vPeak, `the hips went down at ${vPeak.toFixed(2)} m/s at most, ${vLate.toFixed(2)} m/s just before the seat`);
+  assert.ok(sitLean < 50, `sitting down, the trunk leaned ${sitLean.toFixed(0)} degrees from upright (folded over)`);
+  assert.ok(headDown < 20, `sitting down, the head bowed ${headDown.toFixed(0)} degrees`);
   assert.ok(worst > -0.03, `the centre of mass ${(-worst * 100).toFixed(1)} cm outside the support`);
   assert.ok(lean < 50, `standing up, the trunk leaned ${lean.toFixed(0)} degrees from upright (folded over)`);
+});
+
+test('seat: backing into a chair with one foot nearly there already, that foot turns where it stands and the other steps: the hips never swing from one foot to the other', () => {
+  const at = [0, 0.44, 0], chair = { at, facing: [0, 1], armrest: { out: 0.3, up: 0.2, fwd: 0.08 } };
+  // (standing with the back half turned to the chair, the left foot 4 cm from where it will be, the right 18 cm)
+  const P = createPerformer(rig, { actions: [
+    { t0: 0, t1: 0.5, kind: 'wait', target: {} },
+    { t0: 0.5, t1: 2.0, kind: 'sit', target: { at, facing: [0, 1], seat: 'c', armrest: chair.armrest } },
+    { t0: 2.0, t1: 4.0, kind: 'sit', target: {} },
+  ], start: { pos: [0.05, 0.42], facing: [0.7, 0.7] }, seed: 4 });
+  const lifts = { L: 0, R: 0 }, wasDown = { L: true, R: true };
+  let fastest = 0, last = null, worst = Infinity, landed = null;
+  P.run({ t0: 0, t1: 4, fps: 30, onFrame: (t, pose, info) => {
+    if (info.seg.a.kind !== 'sit' || !info.seg.chair) return;
+    let up = false;
+    for (const h of ['L', 'R']) { const down = info.feet[h]?.planted !== false; if (wasDown[h] && !down) lifts[h]++; if (!wasDown[h] && down) landed = t; wasDown[h] = down; up ||= !down; }
+    // (the hips across the chair's facing, frame to frame, from the step's lift to a fifth of a second after it lands:
+    // crossing from one foot to the other they swung 20 cm across in a tenth of a second)
+    const p = info.world.pos[rig.roles.pelvis];
+    if (last && (up || (landed != null && t - landed < 0.2))) fastest = Math.max(fastest, Math.abs(p[0] - last[0]) * 30);
+    last = p.slice();
+    if (!info.state.seated) { const pts = []; for (const s of ['L', 'R']) if (info.feet[s]?.planted !== false) { const f = info.world.pos[S[s].foot]; pts.push([f[0] - 0.06, 0, f[2] - 0.06], [f[0] + 0.06, 0, f[2] - 0.06], [f[0] - 0.06, 0, f[2] + 0.16], [f[0] + 0.06, 0, f[2] + 0.16]); } worst = Math.min(worst, insideHull(supportHull(pts), massCentre(rig, info.world))); }
+  } });
+  assert.ok(lifts.L + lifts.R === 1, `the feet lifted ${lifts.L} and ${lifts.R} times (one step back, the other foot turning where it stands)`);
+  assert.ok(fastest < 0.6, `the hips moved across at ${fastest.toFixed(2)} m/s while stepping`);
+  assert.ok(worst > -0.03, `the centre of mass ${(-worst * 100).toFixed(1)} cm outside the support`);
 });
 
 test('idle: breathing at a rest rate, a sway, fidgets that vary and never repeat back to back, all functions of t', () => {

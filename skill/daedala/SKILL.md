@@ -423,8 +423,11 @@ with `daedala guide 5`). This skill is the short version; where they differ, the
   does: `gaitAngles(rig, world, rootRot)` per frame, `compareGait(strides)` -> r, RMS, peaks per joint (expect r > 0.9).
   Chairs (`character/seat`): a `sit` with `{ at, facing, armrest: { out, up, fwd } }` and a `stand` out of it run
   Schenkman's phases (feet drawn back and bottom forward in the last second seated, nose over toes, seat-off at 34%,
-  hips and knees extending together; sitting: a step back, a reach for the armrests, the seat taken at 72%); seated
-  hands rest along the chair's arms. Balance: a state with `balanceW` keeps the centre of mass (`character/collide`
+  hips and knees extending together; sitting: two steps back, a reach for the armrests, the seat taken at 72%); seated
+  hands rest along the chair's arms. Sitting down is slower than standing up (2-3 s to settled): followed by a seated
+  action (a wait, `rotate-stick`, `eat`), the seat is taken at the end of the sit's window and the settling back runs
+  1.1 s into that action (`sitTiming`), so give a sit 1.5 s and the action after it the rest. A hand holding something
+  keeps it and stays off the armrests. Balance: a state with `balanceW` keeps the centre of mass (`character/collide`
   `massCentre`, Winter's segments) 3 cm inside the support, anticipating a foot's lift, rate-limited. Idle life
   (`character/idle`, used for every wait over 6 s): `breathAt(t, seed)` (12-16 a minute, the chest and shoulders rise),
   `swayAt`, `idlePlan(t0, t1, seed, { posture, warmth })` + `idleAt` (shifts, leaning in with the elbows on the knees,
@@ -456,14 +459,14 @@ with `daedala guide 5`). This skill is the short version; where they differ, the
   taken in both hands is taken from above, each wrist out on its own side. `skewer { prop, food }` loads a roasting fork:
   its hand slides up the shaft, the other takes the food from where it lies and pushes it onto the tines (give the food
   an object with a pose). A thing to be put away rather than set down (a matchbox after the match) goes in
-  `stow: [{ item, t }]`: the hand takes it to the trouser pocket and the hold ends at t (otherwise it stays in the hand
+  `stow: [{ item, t }]`: the hand takes it to the front trouser pocket (on the thigh's front) and the hold ends at t (otherwise it stays in the hand
   for good and is carried as that hand's bundle). Sticks taken one by one from a bundle in the other hand are held out
   to the taking hand and pushed out of the bundle first; tosses also try release points beside the line to the thrower
   and prefer launches of 40 degrees or less; kneeling or squatting they are also let go from higher up (the chest), so a
   near-upright piece in a teepee comes down over the others on an easy lob instead of nearly straight up from the knee
   (if the heat allows, setting it down by hand, `mode` `'drop'`, is better still). The hands keep to a person's pace on
   their own (a reach no faster than 2.4 m/s about the pelvis), rests and fidgets stay within the arm's reach, a hand
-  braced on the ground comes off it over a while, and `stow` puts a thing into the pocket's mouth at the hip; a figure
+  braced on the ground comes off it over a while, and `stow` puts a thing into the pocket's mouth on the thigh's front; food eaten leaves the hand with the last bite; a figure
   with a `group: 'hair'` capsule hanging down its back scratches the side of its head. Give the motion `capsules` and it
   also keeps the limbs clear halfway between frames, as a clip's playback blends them. Check exposure with
   `exposure(samples, { peak, peakFor, sustained, window })` (peak, longest over the peak, the windowed average, the

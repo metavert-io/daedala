@@ -83,14 +83,15 @@ export const CAMPFIRE_LIMITS = Object.freeze({ pieces: 256, length: 5, diameter:
  * order (i < j) wins. Every pair is a candidate, as it always was (each pair's c and m worked out the same way, and a pair
  * whose c is no lower than the best so far skipped, as it could not win); whether a candidate is above every point is
  * read from the upper hull of the points (its envelope F(m) = max (y - 1e-6 - m u) over the hull's corners): a candidate
- * a corner rises over fails at that corner exactly as it would in a pass over every point, one clear of every corner by a
- * margin far above rounding passes, and only one within that margin of touching is checked point by point. So the line
- * is the one the plain search over every pair and point (cubic in the points: a 5 m stick on a solid takes some 1,700)
- * finds, to the bit, in about the square of the points. tally (optional): its `looks` counts the points looked at.
+ * a corner rises over fails at that corner exactly as it would in a pass over every point, one clear of the corners by
+ * a margin above every rounding the reading can make passes, and only one within that margin is checked point by point.
+ * So the line is the one the plain search over every pair and point (cubic in the points: a 5 m stick on a solid takes
+ * some 1,700) finds, to the bit, in about the square of the points. tally (optional): its `looks` counts the points
+ * looked at.
  */
 export function restLine(us, ys, tally = null) {
   const N = us.length;
-  // (each pair's line as the plain search works it out; and that search, for points that are not all finite)
+  // (each pair's line as the plain search works it out; and that search, which every case the hull cannot read goes to)
   const lineOf = (i, j) => { const m = (ys[j] - ys[i]) / (us[j] - us[i]); return { m, c: ys[i] - m * us[i] }; };
   const under = (c, m, k) => !(c + m * us[k] < ys[k] - 1e-6);
   const plain = () => {
@@ -104,24 +105,45 @@ export function restLine(us, ys, tally = null) {
     }
     return best;
   };
+  // (every number the reading below forms is a difference of two of these, a product of a slope with one, or a sum of two
+  // such, each at most twice the largest in size: past an eighth of the largest double they could overflow, Infinity -
+  // Infinity, so such points, and any not finite, go to the plain search)
+  const BIG = Number.MAX_VALUE / 8;
   let scale = 1;
-  for (let k = 0; k < N; k++) { if (!Number.isFinite(us[k]) || !Number.isFinite(ys[k])) return plain(); scale = Math.max(scale, 1 + Math.abs(us[k]) + Math.abs(ys[k])); }
-  // the upper hull of (u, y - 1e-6), left to right (of points at one u, the highest), and its edges' slopes (falling)
+  for (let k = 0; k < N; k++) { if (!(Math.abs(us[k]) <= BIG && Math.abs(ys[k]) <= BIG)) return plain(); scale = Math.max(scale, 1 + Math.abs(us[k]) + Math.abs(ys[k])); }
+  // the upper hull of (u, y - 1e-6) left to right (of points at one u, the highest), each edge's slope kept beside it: a
+  // corner goes while the edge from it to the new point does not fall below the edge before it, so the slopes fall strictly
+  // by construction (one definition for the hull and its slopes: the corner found for a slope is the one it reads)
+  const yp = k => ys[k] - 1e-6;
   const order = Array.from({ length: N }, (_, k) => k).sort((a, b) => us[a] - us[b] || ys[b] - ys[a]);
-  const hull = [];
+  const hull = [], slope = [];
   for (const k of order) {
-    if (hull.length && us[hull[hull.length - 1]] === us[k]) continue;
-    while (hull.length >= 2) {
-      const a = hull[hull.length - 2], b = hull[hull.length - 1];
-      if ((us[b] - us[a]) * ((ys[k] - 1e-6) - (ys[a] - 1e-6)) - ((ys[b] - 1e-6) - (ys[a] - 1e-6)) * (us[k] - us[a]) >= 0) hull.pop(); else break;
+    const H0 = hull.length;
+    if (H0 && us[hull[H0 - 1]] === us[k]) continue;
+    let sk = H0 ? (yp(k) - yp(hull[H0 - 1])) / (us[k] - us[hull[H0 - 1]]) : 0;
+    while (hull.length >= 2 && !(sk < slope[slope.length - 1])) {
+      hull.pop(); slope.pop();
+      sk = (yp(k) - yp(hull[hull.length - 1])) / (us[k] - us[hull[hull.length - 1]]);
     }
+    if (hull.length) slope.push(sk);
     hull.push(k);
   }
-  const H = hull.length, slope = [];
-  for (let t = 0; t + 1 < H; t++) slope.push(((ys[hull[t + 1]] - 1e-6) - (ys[hull[t]] - 1e-6)) / (us[hull[t + 1]] - us[hull[t]]));
+  const H = hull.length;
+  for (let t = 0; t < slope.length; t++) if (!Number.isFinite(slope[t]) || (t && !(slope[t] < slope[t - 1]))) return plain();
+  // how far any point stands over the hull's edges, as read here (a corner dropped is under the edge that replaced it but
+  // for rounding, and those roundings can add up along a run of near-straight corners): the margin takes it in
+  let over = 0;
+  if (H >= 2) for (let q = 0, t = 0; q < N; q++) {
+    const k = order[q];
+    while (t < H - 2 && us[hull[t + 1]] <= us[k]) t++;
+    const a = hull[t], e = yp(k) - (yp(a) + slope[t] * (us[k] - us[a]));
+    if (e > over) over = e;
+  }
+  // (the margin: what points stand over the edges, and far more than the rounding of the slopes, the corners' values, the
+  // edges' heights and a candidate's own check can add, some 60 units in the last place of the scale)
+  const margin = Math.max(1e-12 * scale, over + 256 * Number.EPSILON * scale);
   // (the corner a line of slope m first touches from above: the first whose edge on to the right falls at m or more)
   const corner = m => { let lo = 0, hi = H - 1; while (lo < hi) { const mid = (lo + hi) >> 1; if (slope[mid] <= m) hi = mid; else lo = mid + 1; } return lo; };
-  const margin = 1e-12 * scale;
   let best = null;
   for (let i = 0; i < N; i++) for (let j = i + 1; j < N; j++) {
     if (Math.abs(us[j] - us[i]) < 1e-9) continue;
@@ -130,7 +152,7 @@ export function restLine(us, ys, tally = null) {
     if (best && !(c < best.c)) continue;
     const v = corner(m);
     let ok = true, top = -Infinity;
-    for (let t = Math.max(0, v - 1); t <= Math.min(H - 1, v + 1); t++) { const k = hull[t]; if (!under(c, m, k)) { ok = false; break; } top = Math.max(top, (ys[k] - 1e-6) - m * us[k]); }
+    for (let t = Math.max(0, v - 1); t <= Math.min(H - 1, v + 1); t++) { const k = hull[t]; if (!under(c, m, k)) { ok = false; break; } top = Math.max(top, yp(k) - m * us[k]); }
     if (tally) tally.looks += 3;
     if (!ok) continue;
     if (!(c - top >= margin)) { if (tally) tally.looks += N; for (let k = 0; k < N; k++) if (!under(c, m, k)) { ok = false; break; } }

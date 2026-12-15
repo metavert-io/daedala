@@ -183,3 +183,54 @@ test('solids: a long thin piece falling onto a solid lies as before, and an op\'
   // (its 1,675 samples squared, the seven along it and the fine ones over the solid, told once for its one search)
   assert.ok(a.total - b.total >= 1675 ** 2 - 49, `${a.total - b.total} more for the solid`);
 });
+
+// Two samples at nearly one u (a few units in the last place apart) make an edge of the hull far steeper or shallower
+// than its neighbours. The hull was built by one test (a cross product) and its slopes by another (each edge's own), and
+// for such an edge the two disagreed: the slopes stopped falling, the search for the corner a line touches landed on the
+// wrong side, a far corner went unchecked, and a line 5.8 cm under a sample was taken. The slopes now come from the edges
+// the hull keeps and fall strictly by construction.
+test('restLine: a near-duplicate pair at a peak hides no corner (the line is the plain search\'s)', async () => {
+  const { restLine } = await import('../../src/solvers/campfire.js');
+  const us = [-1.75, -0.75, 0.25, 0.25 + 5 * 2 ** -54, 1.25], ys = [1e-6, 0.721, 1.5 + 1e-6, 1.5 + 1e-6 + 2 ** -52, 1e-6];
+  const want = plainRestLine(us, ys), got = restLine(us, ys);
+  assert.ok(want && got && Object.is(got.c, want.c) && Object.is(got.m, want.m), `${JSON.stringify(got)} vs ${JSON.stringify(want)}`);
+  for (let k = 0; k < us.length; k++) assert.ok(!(got.c + got.m * us[k] < ys[k] - 1e-6), `sample ${k} over the line`);
+});
+
+// Thousands of seeded cases built to break the hull's reading: near-duplicate us (a few ulps apart, or equal), points at
+// one u, the repro's shape with random sizes, slopes at +-0.9, straight runs, ties, points 1e-6 over a line, tiny and large
+// scales and points past an eighth of the largest double (which go to the plain search). Each the plain search's line, to
+// the bit.
+test('restLine: near-duplicate samples, straight runs, extreme slopes and scales: the plain search\'s line, to the bit', async () => {
+  const { restLine } = await import('../../src/solvers/campfire.js');
+  let s = 20261215; const rnd = () => { s = (s * 1103515245 + 12345) >>> 0; return s / 4294967296; };
+  const F = new Float64Array(1), B = new BigInt64Array(F.buffer);
+  const ulps = (x, n) => { F[0] = x; B[0] += BigInt(n); return F[0]; };   // (x moved n units in its last place)
+  const same = (xs, ys) => { const a = plainRestLine(xs, ys), b = restLine(xs, ys); return (a === null && b === null) || (a && b && Object.is(a.c, b.c) && Object.is(a.m, b.m)); };
+  let cases = 0; const bad = [];
+  // the repro's shape: a far corner L, a point under the chord L-P, a peak P with its twin a few ulps on, a far point R
+  for (let r = 0; r < 3000; r++) {
+    const sc = [1, 4, 0.25, 16, 1 / 16, 1024][r % 6];
+    const u0 = (0.05 + rnd()) * sc, h = (0.5 + 2 * rnd()) * sc, dL = (1 + 2 * rnd()) * sc, sL = 0.5 + 0.38 * rnd(), yL = h - sL * dL;
+    const xs = [u0 - dL, u0 - dL / 2, u0, ulps(u0, 1 + Math.floor(rnd() * 8)), u0 + (0.5 + rnd()) * sc];
+    const ys = [yL + 1e-6, yL + 1e-6 + sL * dL / 2 * (0.9 + 0.09 * rnd()), h + 1e-6, ulps(h + 1e-6, Math.floor(rnd() * 7) - 2), h - 1.4 * sc + 1e-6];
+    cases++; if (!same(xs, ys)) bad.push(['peak', r]);
+  }
+  // general: scattered, on a slope of +-0.9, straight runs, caps, ties, peaks; each point perhaps with a near twin
+  for (let r = 0; r < 4000; r++) {
+    const sc = [1, 1, 1e-3, 1e3, 1e6, 1e-6, 1e12, 1e300, 2e307][r % 9], N = 3 + Math.floor(rnd() * 20), kind = r % 6, xs = [], ys = [];
+    for (let k = 0; k < N; k++) {
+      const u = Math.round((rnd() - 0.5) * 16) / 4 * sc, w = u / sc;
+      const y = sc * [rnd(), 0.3 + (r % 2 ? 0.9 : -0.9) * w, 0.5 + 0.4 * w, 1 - 0.05 * w * w, Math.round(rnd() * 4) / 4, 1.5 - Math.abs(w) * (0.6 + 0.6 * rnd())][kind];
+      xs.push(u); ys.push(y);
+      const d = rnd();
+      if (d < 0.35 && u !== 0) { xs.push(ulps(u, (1 + Math.floor(rnd() * 8)) * (rnd() < 0.5 ? 1 : -1))); ys.push(y === 0 ? 1e-300 : ulps(y, Math.floor(rnd() * 9) - 4)); }
+      else if (d < 0.5) { xs.push(u); ys.push(y + (rnd() - 0.5) * 1e-6 * sc); }
+      else if (d < 0.6) { xs.push(u + 5e-10 * sc); ys.push(y + 1e-6); }
+    }
+    for (let k = xs.length - 1; k > 0; k--) { const j = Math.floor(rnd() * (k + 1)); [xs[k], xs[j]] = [xs[j], xs[k]]; [ys[k], ys[j]] = [ys[j], ys[k]]; }
+    cases++; if (!same(xs, ys)) bad.push([kind, r]);
+  }
+  assert.equal(cases, 7000);
+  assert.deepEqual(bad, [], `${bad.length} of ${cases} differ: ${JSON.stringify(bad.slice(0, 5))}`);
+});

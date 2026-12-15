@@ -108,7 +108,7 @@ export const WORK_LIMITS = Object.freeze({
   glacier: 1.2e10,          // glacier: cell steps, its time steps x max(cells, 1,024), every run's (counted as they go)
   settle: 2 ** 35,          // settle: its tries (eight, and one a sphere placed) and looks in its hash (one a cell, one a sphere in it) (counted as they go)
   bake: 2 ** 36,            // bake: samples, the triangles' boxes + cells x (16,384 + 2 x triangles in an atlas) + texels x (channels + 8 + 6 an occlusion look)
-  campfire: 2 ** 35,        // campfire: segment pairs, steps x (segments^2 + 64 x segments + 1,024 + wind and blow rows) for the most its fuel makes, + 40 a pair each time its view factors are made (counted as they are)
+  campfire: 2 ** 35,        // campfire: segment pairs, steps x (segments^2 + 64 x segments + 1,024 + wind and blow rows) for the most its fuel makes, + 40 a pair each time its view factors are made, + a falling piece's samples squared each time it is laid on solids (counted as they are)
   gravel: 2 ** 33,          // streambed's gravel: stones looked at round each stone as the stones are moved apart, and nine cells each (counted a round at a time)
   roofs: 2 ** 34,           // facade's roofs: corners looked at in their ear clipping, a pass over the corners and each corner tested inside an ear (counted as they go)
   succession: 2 ** 34,      // succession: patch steps, years x (patches x (species + 16 + species^2 / 8) + 8 a plant + each flying species' seed rain transforms)

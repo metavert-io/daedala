@@ -131,3 +131,55 @@ test('solids: a piece that falls against one rests on it and against its edge, n
   assert.deepEqual(far.pieces[0].poses, free.pieces[0].poses);
   assert.throws(() => createCampfire({ fuel: stick(), solids: 3 }), /solids must be a function/);
 });
+
+// Where a falling piece lies on the solids was found by trying every pair of its samples and checking every sample against
+// each pair's line: cubic in the samples, and a long thin piece over a solid has some 1,700 (a 5 m stick 6 mm across), so a
+// fall took seconds (and up to 26 such searches as it slid back). restLine reads the check from the samples' upper hull
+// and picks the same pair, to the bit: here against that plain search, on samples shaped as solids make them and on
+// awkward ones (all level, on a slope, a cap, a cup, ties, points 1e-6 over a line, near-equal us).
+const plainRestLine = (xs, ys) => {
+  const N = xs.length; let best = null;
+  for (let i = 0; i < N; i++) for (let j = i + 1; j < N; j++) {
+    if (Math.abs(xs[j] - xs[i]) < 1e-9) continue;
+    const m = (ys[j] - ys[i]) / (xs[j] - xs[i]), c = ys[i] - m * xs[i];
+    if (Math.abs(m) > 0.9) continue;
+    let ok = true; for (let k = 0; k < N; k++) if (c + m * xs[k] < ys[k] - 1e-6) { ok = false; break; }
+    if (ok && (!best || c < best.c)) best = { c, m };
+  }
+  return best;
+};
+test('restLine: the same line as the plain search over every pair, in about the square of the samples', async () => {
+  const { restLine } = await import('../../src/solvers/campfire.js');
+  let s = 12345; const rnd = () => { s = (s * 1103515245 + 12345) >>> 0; return s / 4294967296; };
+  // (samples as lineAt makes them: seven along the piece, then fine ones over the solids, out to its ends)
+  const piece = (L, n, top, bed = () => 0) => { const xs = [], ys = []; for (let k = 0; k < 7; k++) { const u = (k / 6 - 0.5) * L * 0.92; xs.push(u); ys.push(Math.max(bed(u), top(u))); } for (let k = 0; k <= n; k++) { const u = -L / 2 + L * k / n, y = top(u); if (y > bed(u)) { xs.push(u); ys.push(y); } } return [xs, ys]; };
+  const cases = [
+    piece(5, 300, () => 0.4), piece(5, 300, u => 0.4 + 0.3 * u), piece(5, 300, u => 0.4 + 1.3 * u), piece(3, 250, u => 0.2 - 0.1 * u * u),
+    piece(3, 250, u => 0.05 * u * u), piece(2, 200, u => (u < -0.3 ? 0.4 : -Infinity), () => 0.003), piece(2, 200, u => (u > 0.1 && u < 0.5 ? 0.2 : -Infinity)),
+    piece(1.2, 150, u => 0.06 * Math.abs(Math.sin(5 * u)) + 0.01), piece(0.6, 120, u => (Math.abs(u) < 0.2 ? 0.05 : 0.04)),
+    [[0, 1, 2, 3], [0, 1e-6, 0, 2e-6]], [[0, 1, 2], [0, 0.5 + 1e-6, 1]], [[0, 0, 1, 1e-17, 2], [0, 0.2, 0.1, 0.3, 0]], [[0], [1]], [[], []],
+    [[0, 1, 2, 3], [5, 5, 5, 5]], [[0, 1e-10, 2], [0, 1, 0]],
+  ];
+  for (let r = 0; r < 300; r++) { const n = 2 + Math.floor(rnd() * 40), xs = [], ys = []; for (let k = 0; k < n; k++) { xs.push(Math.round((rnd() - 0.5) * 8 * (r % 3 ? 1 : 64)) / (r % 3 ? 4 : 256)); ys.push(r % 4 ? rnd() * 0.5 : Math.round(rnd() * 4) / 8 + (rnd() < 0.3 ? 1e-6 : 0)); } cases.push([xs, ys]); }
+  for (const [xs, ys] of cases) {
+    const want = plainRestLine(xs, ys), got = restLine(xs, ys);
+    if (want === null) { assert.equal(got, null); continue; }
+    assert.ok(got && Object.is(got.c, want.c) && Object.is(got.m, want.m), `${JSON.stringify(got)} vs ${JSON.stringify(want)} over ${xs.length} samples`);
+  }
+  // (points looked at: the plain search looks at every point for every pair that passes, some N^3 / 2 over a level solid)
+  for (const top of [() => 0.4, u => 0.2 - 0.1 * u * u, u => 0.05 * u * u, u => 0.4 + 0.3 * u]) {
+    const [xs, ys] = piece(5, 1667, top), tally = { looks: 0 }, N = xs.length;
+    restLine(xs, ys, tally);
+    assert.ok(tally.looks <= 4 * N * N, `${tally.looks} looks for ${N} samples`);
+  }
+});
+
+test('solids: a long thin piece falling onto a solid lies as before, and an op\'s count is told its samples', () => {
+  const work = () => { let t = 0; return { add(n) { t += n; }, get total() { return t; } }; };
+  const fire = (solids, w) => { const f = createCampfire({ fuel: [{ id: 's', type: 'stick', length: 5, diameter: 0.006, tPlace: 0, pose: lying([0.5, 1, 0]) }], solids, seed: 2, ...(w ? { work: w } : {}) }); f.advance(4); return f; };
+  const a = work(), b = work(), on = fire(() => 0.4, a), off = fire((x, z) => (x > 50 ? 0.4 : -Infinity), b);
+  assert.equal(on.pieces[0].poses.length, 2, 'it fell');
+  assert.ok(Math.abs(on.pieces[0].pos[1] - 0.403) < 1e-9, `on the solid: ${on.pieces[0].pos[1]}`);
+  // (its 1,675 samples squared, the seven along it and the fine ones over the solid, told once for its one search)
+  assert.ok(a.total - b.total >= 1675 ** 2 - 49, `${a.total - b.total} more for the solid`);
+});

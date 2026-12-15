@@ -99,7 +99,10 @@ may change the stable interface described in the README, and a patch version (0.
   axis and out to its ends clears their surface, and where it would have to rise or lie steeper than it can it slides back
   toward the fire's middle; a piece resting on one counts it as a support. Without solids, or with none under a falling
   piece, every fall is exactly as before. Checked by a stick dropped half over a block: without the solid it lies through
-  the block, with it it rests on the block's edge, clear by its own radius, its other end on the ground.
+  the block, with it it rests on the block's edge, clear by its own radius, its other end on the ground. The line it
+  lies along is read from its samples' upper hull (`restLine`): the same pair of samples as trying every pair against
+  every sample, in about the square of the samples rather than the cube (a 5 m stick 6 mm across has some 1,700 over a
+  solid); an op's `work` count is told the samples squared.
 - `daedala/nodes/ground`: `pavedGround`'s `distant`, the relief past the march as shading, so nothing changes where the
   march fades out: the wind ripples carried on with their exact slope (faded where a ripple is narrower than about two
   pixels, the sand's ripple shade going to its mean there, so they never shimmer), an undulation of hummocks and scours

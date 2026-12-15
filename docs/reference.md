@@ -315,7 +315,7 @@ budget in `WORK_LIMITS` (`src/geo/limits.js`), each in its op's own units:
 | `glacier` | glacier: cell steps, its time steps x max(cells, 1,024), every run's (counted as they go) | 1.2 x 10^10 |
 | `settle` | settle: its tries (eight, and one a sphere placed) and looks in its hash (one a cell, one a sphere in it) (counted as they go) | 2^35 |
 | `bake` | bake: samples, the triangles' boxes + cells x (16,384 + 2 x triangles in an atlas) + texels x (channels + 8 + 6 an occlusion look) | 2^36 |
-| `campfire` | campfire: segment pairs, steps x (segments^2 + 64 x segments + 1,024 + wind and blow rows) for the most its fuel makes, + 40 a pair each time its view factors are made (counted as they are) | 2^35 |
+| `campfire` | campfire: segment pairs, steps x (segments^2 + 64 x segments + 1,024 + wind and blow rows) for the most its fuel makes, + 40 a pair each time its view factors are made, + a falling piece's samples squared each time it is laid on solids (counted as they are) | 2^35 |
 | `gravel` | streambed's gravel: stones looked at round each stone as the stones are moved apart, and nine cells each (counted a round at a time) | 2^33 |
 | `roofs` | facade's roofs: corners looked at in their ear clipping, a pass over the corners and each corner tested inside an ear (counted as they go) | 2^34 |
 | `succession` | succession: patch steps, years x (patches x (species + 16 + species^2 / 8) + 8 a plant + each flying species' seed rain transforms) | 2^34 |

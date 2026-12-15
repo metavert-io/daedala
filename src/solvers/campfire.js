@@ -52,6 +52,7 @@
 // surface at (x, z), -Infinity where there are none. A piece that falls rests on them (a ball of the piece's radius along
 // its axis, out to its ends, clear of their surface), slid back toward the fire's middle where it would have to rise or
 // stand too steep to lie there; without solids, or where they are not under a falling piece, the falls are as before.
+// restLine(us, ys) -> { c, m } | null: the lowest line a piece can lie along over the heights ys at us (below).
 import { rng } from '../rand.js';
 import { loopGuard } from '../geo/limits.js';
 
@@ -76,6 +77,68 @@ export const WOOD_TYPES = Object.freeze({
 export const CAMPFIRE_LIMITS = Object.freeze({ pieces: 256, length: 5, diameter: 1, bundleSegments: 16, time: 1e6, dt: [1e-3, 1], recorded: 1 << 24, steps: 1 << 23 });
 
 /** Throws unless f is a piece a fire can lay: a known type, a length and diameter within CAMPFIRE_LIMITS, a pose. */
+/**
+ * The lowest line through two of the points (us[i], ys[i]) that every point lies under (within 1e-6), its slope at most
+ * 0.9 either way: { c (its height at u = 0), m (its slope) }, or null for none. Of lines equally low, the first pair in
+ * order (i < j) wins. Every pair is a candidate, as it always was (each pair's c and m worked out the same way, and a pair
+ * whose c is no lower than the best so far skipped, as it could not win); whether a candidate is above every point is
+ * read from the upper hull of the points (its envelope F(m) = max (y - 1e-6 - m u) over the hull's corners): a candidate
+ * a corner rises over fails at that corner exactly as it would in a pass over every point, one clear of every corner by a
+ * margin far above rounding passes, and only one within that margin of touching is checked point by point. So the line
+ * is the one the plain search over every pair and point (cubic in the points: a 5 m stick on a solid takes some 1,700)
+ * finds, to the bit, in about the square of the points. tally (optional): its `looks` counts the points looked at.
+ */
+export function restLine(us, ys, tally = null) {
+  const N = us.length;
+  // (each pair's line as the plain search works it out; and that search, for points that are not all finite)
+  const lineOf = (i, j) => { const m = (ys[j] - ys[i]) / (us[j] - us[i]); return { m, c: ys[i] - m * us[i] }; };
+  const under = (c, m, k) => !(c + m * us[k] < ys[k] - 1e-6);
+  const plain = () => {
+    let best = null;
+    for (let i = 0; i < N; i++) for (let j = i + 1; j < N; j++) {
+      if (Math.abs(us[j] - us[i]) < 1e-9) continue;
+      const { m, c } = lineOf(i, j);
+      if (Math.abs(m) > 0.9) continue;
+      let ok = true; for (let k = 0; k < N; k++) if (!under(c, m, k)) { ok = false; break; }
+      if (ok && (!best || c < best.c)) best = { c, m };
+    }
+    return best;
+  };
+  let scale = 1;
+  for (let k = 0; k < N; k++) { if (!Number.isFinite(us[k]) || !Number.isFinite(ys[k])) return plain(); scale = Math.max(scale, 1 + Math.abs(us[k]) + Math.abs(ys[k])); }
+  // the upper hull of (u, y - 1e-6), left to right (of points at one u, the highest), and its edges' slopes (falling)
+  const order = Array.from({ length: N }, (_, k) => k).sort((a, b) => us[a] - us[b] || ys[b] - ys[a]);
+  const hull = [];
+  for (const k of order) {
+    if (hull.length && us[hull[hull.length - 1]] === us[k]) continue;
+    while (hull.length >= 2) {
+      const a = hull[hull.length - 2], b = hull[hull.length - 1];
+      if ((us[b] - us[a]) * ((ys[k] - 1e-6) - (ys[a] - 1e-6)) - ((ys[b] - 1e-6) - (ys[a] - 1e-6)) * (us[k] - us[a]) >= 0) hull.pop(); else break;
+    }
+    hull.push(k);
+  }
+  const H = hull.length, slope = [];
+  for (let t = 0; t + 1 < H; t++) slope.push(((ys[hull[t + 1]] - 1e-6) - (ys[hull[t]] - 1e-6)) / (us[hull[t + 1]] - us[hull[t]]));
+  // (the corner a line of slope m first touches from above: the first whose edge on to the right falls at m or more)
+  const corner = m => { let lo = 0, hi = H - 1; while (lo < hi) { const mid = (lo + hi) >> 1; if (slope[mid] <= m) hi = mid; else lo = mid + 1; } return lo; };
+  const margin = 1e-12 * scale;
+  let best = null;
+  for (let i = 0; i < N; i++) for (let j = i + 1; j < N; j++) {
+    if (Math.abs(us[j] - us[i]) < 1e-9) continue;
+    const { m, c } = lineOf(i, j);
+    if (Math.abs(m) > 0.9) continue;
+    if (best && !(c < best.c)) continue;
+    const v = corner(m);
+    let ok = true, top = -Infinity;
+    for (let t = Math.max(0, v - 1); t <= Math.min(H - 1, v + 1); t++) { const k = hull[t]; if (!under(c, m, k)) { ok = false; break; } top = Math.max(top, (ys[k] - 1e-6) - m * us[k]); }
+    if (tally) tally.looks += 3;
+    if (!ok) continue;
+    if (!(c - top >= margin)) { if (tally) tally.looks += N; for (let k = 0; k < N; k++) if (!under(c, m, k)) { ok = false; break; } }
+    if (ok) best = { c, m };
+  }
+  return best;
+}
+
 export function checkPiece(f, where = 'fuel') {
   const L = CAMPFIRE_LIMITS, bad = msg => { throw new Error(`campfire: ${where}: ${msg}`); };
   if (!f || typeof f !== 'object') bad('not a piece');
@@ -408,16 +471,9 @@ export function createCampfire(o = {}) {
         for (let k = 0; k <= n; k++) { const u = -L / 2 + L * k / n, x = cx + hx * u, z = cz + hz * u, sr = solidRest(x, z, rp); if (sr > bedTop(x, z) + rp) { onSolid = true; xs.push(u); ys.push(sr); } }
       }
       // the lowest line above every (u, y) that passes over u = 0 (the upper hull's edge spanning the middle), its slope held
-      const N = xs.length;
-      let best = null;
-      for (let i = 0; i < N; i++) for (let j = i + 1; j < N; j++) {
-        if (Math.abs(xs[j] - xs[i]) < 1e-9) continue;
-        const m = (ys[j] - ys[i]) / (xs[j] - xs[i]), c = ys[i] - m * xs[i];
-        if (Math.abs(m) > 0.9) continue;
-        let ok = true; for (let k = 0; k < N; k++) if (c + m * xs[k] < ys[k] - 1e-6) { ok = false; break; }
-        if (ok && (!best || c < best.c)) best = { c, m };
-      }
-      return { best, ys, onSolid };
+      // (an op's count told every pair of samples, on the solids: the samples squared)
+      if (o.work && solidTop) o.work.add(xs.length * xs.length);
+      return { best: restLine(xs, ys), ys, onSolid };
     };
     let cx = p.pos[0] + (bed.x - p.pos[0]) * pull, cz = p.pos[2] + (bed.z - p.pos[2]) * pull;
     let fit = lineAt(cx, cz);

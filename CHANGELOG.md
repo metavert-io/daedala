@@ -16,6 +16,12 @@ shot never serve from those, through a link either).
 
 ### Added
 
+- `character/quadruped`: habits `glanceEvery` may give seconds by mood (`{ eager: 4, content: 12 }`), `glanceMin` (the
+  least hold between glances, 0.6 s by default) and `glanceStay` (how likely a glance keeps to what it watches); an
+  event's `point` may be a function of the time (a sound that moves: the head follows the one who got up); `pose`
+  returns `gaze` (`{ yaw, pitch, tilt, focus, near }`, the head's own angles from the body); `spec.lookKernel` (the
+  look's timing, below).
+
 - `character/hand`: a handle held diagonally across the palm: `gripOffset`'s `oblique` (radians) turns a power grip's
   axis about the palm's normal, its index end toward the fingers; `gripAxis` (that axis), `turnInPalm` (a hold turned so
   in the palm, about the point of it the palm holds), `palmPoint`.
@@ -337,6 +343,23 @@ shot never serve from those, through a link either).
 
 ### Changed
 
+- `character/quadruped`: the head follows its look as a dog's does. The raw look (what it takes, what it heard, what it
+  glances at, its rest) is read every 1/30 s over the last 0.75 s and averaged under a kernel (a 0.32 s bell and a
+  0.75 s one, 65/35), in angles from the body as it is now: a change of what it looks at is a quick turn whose speed
+  rises and falls in a bell, most of it in about a quarter of a second; a moving thing is followed a little behind,
+  not held to its every jiggle; the pose stays a function of the time (seeking and playing agree). `attention(t)` is
+  asked for those past moments, so it must give the points as they were then. A look beyond the neck's reach eases onto
+  `look.yaw` and, further round, fades toward rest (judged from the body as it was at that moment), so a thing passing
+  behind the dog no longer throws the head from one side to the other. Before, a sound or a glance switched the head in
+  a frame: over a dog's evening at 60 frames a second, 228 places where the head's velocity jumped (angular
+  accelerations to 9,700 rad/s^2), none after (the peak 98 rad/s^2, 6.4 rad/s).
+- `character/quadruped`: dropping off to sleep eases over two seconds (the lids, the ears laid back, the head laid down,
+  the breath slowing with its phase carried on, the relaxed carriage and the small movements fading), and waking in what
+  follows over half a second; the ears ease from one mood's set to the next; a tilt keeps going if the mood changes and
+  one begun before the last has ended adds to it, with quintic ramps; the ears' perk is the last two's; the tail's bouts
+  ease from one strength to the next and its moods' lift with how far it is moving. The head's small movements drift
+  more slowly (0.13 and 0.17 Hz).
+
 - `character/motion`: a long thing carried by its handle, seated, is held further along the thigh as the trunk leans
   forward over it (`STICK_LEAN`), and getting into or out of a chair its standing carry is taken from where the shoulder
   is over the hips with the trunk upright: sitting down the chest came down onto the handle's end, and the hand swung
@@ -620,6 +643,16 @@ shot never serve from those, through a link either).
   `page.dev` (the addresses a page shot and a thumbnail from the page open).
 
 ### Fixed
+
+- `character/quadruped`: on the move the body no longer jumps. Near the end of a path the heading was read along a
+  chord shortened to nothing (the path is now carried on past its ends), so the spine's bend snapped to its limit and
+  back (the head's base 8 cm in a frame); the heading eases from the one it starts with and onto the one it ends with,
+  and is read along a longer chord, so the turning rate eases where an arc meets a straight; the speed along the path is
+  carried smoothly between its centimetre samples (it was held a centimetre at a time); the spine's bend eases onto its
+  limit. A sit after a walk no longer jumps the body onto its forepaws' place (4 cm in a frame): it starts from where the
+  walk left it. The weight shifting of a dog at rest fades out and in round a move instead of switching at a change of
+  posture; lying, the slope under the body and the rest a look returns to change with how far down it is, not at the
+  halfway point; the trunk's bow lying down starts and ends at rest. The steps and their times are as before.
 
 - `nodes/human`: `clothMaterial`'s folds (`wrinkles`) no longer draw black dashes where a garment's folding regions meet
   (along a jacket's hem over the lap, a sleeve, the top of the trousers). The region is an index per vertex; read at the

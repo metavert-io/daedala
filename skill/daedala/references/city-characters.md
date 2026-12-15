@@ -99,7 +99,8 @@ settings and functions in full.
   rolls each planted foot heel-flat-ball-toes without sliding, swings the other along the published hip/knee curves
   (`GAIT_NORMS`, `norm(name, phase)`: Perry, Winter, Kadaba), sets the pelvis's height from the standing knee's curve
   (coming down into each landing within the landing leg's reach, not dropping as the foot lands) and its tilt, drop and
-  turn, the thorax against it, the arms with the opposite leg. Measure a walk as a gait lab does: `gaitAngles(rig, world, rootRot)` per frame, `compareGait(strides)` -> r, RMS, peaks per joint (expect r > 0.9).
+  turn, the thorax against it, the arms with the opposite leg. Measure a walk as a gait lab does: `gaitAngles(rig,
+  world, rootRot)` per frame, `compareGait(strides)` -> r, RMS, peaks per joint (expect r > 0.9).
   Chairs (`character/seat`): a `sit` with `{ at, facing, armrest: { out, up, fwd } }` and a `stand` out of it run
   Schenkman's phases (feet drawn back and bottom forward in the last second seated, nose over toes, seat-off at 34%,
   hips and knees extending together; sitting: two steps back, a reach for the armrests, the seat taken at 72%); seated

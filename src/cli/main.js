@@ -1,7 +1,7 @@
 // The daedala command. Every command takes --json and then prints exactly one JSON object:
 //   { "ok": true, ... }   or   { "ok": false, "error": { "code", "message", "node"?, "op"?, "hint"?, "details"? } }
 // Exit status: 0 success, 1 failure (error or failed check), 2 bad command line.
-import { mkdirSync, writeFileSync, readdirSync, statSync, lstatSync, readFileSync, existsSync, renameSync } from 'node:fs';
+import { readdirSync, statSync, lstatSync, readFileSync, existsSync } from 'node:fs';
 import { basename, dirname, join, resolve, relative, extname, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { pluginMain } from '../plugins/cli.js';
@@ -15,9 +15,9 @@ import { MANIFEST, inferManifest, writeManifest, findProjectRoot as findProjectR
 import { thumbnailInfo } from '../project/thumbnail.js';
 import { addProject, removeProject, listProjects, discoverProjects, resolveProjectDir, tidyRegistry } from '../project/registry.js';
 import { showProject } from '../project/show.js';
-import { declaredSource, runBox, withAllowLoose, withRunContext } from '../project/context.js';
-import { confine, fileIn, isInside, isStrictlyInside, readJsonInOrNull, readPlainRange, realish } from '../project/confine.js';
-import { writeFileExclusive } from '../cache/writer.js';
+import { declaredSource, rootReal, runBox, underMcp, withAllowLoose, withRunContext } from '../project/context.js';
+import { confine, fileIn, isInside, isStrictlyInside, makeFolder, readJsonInOrNull, readPlainRange, realish } from '../project/confine.js';
+import { folderToFill, writeFileExclusive, writeFilesIn } from '../cache/writer.js';
 import { readLog, followLog, formatEvent, parseSince, flushLogs } from '../project/log.js';
 import { runBake } from '../project/bake.js';
 import { cacheReport, pruneCache, indexFileFor, parseSize, cacheCap, formatSize } from '../project/cacheindex.js';
@@ -28,8 +28,9 @@ import { readManifest as readProjectManifest } from '../project/manifest.js';
 import { setParamOverrides, parseAssignment, paramsFileFor, paramsFileIn, readParamsFile, writeParams } from '../project/params.js';
 import { expandGlobs } from '../project/glob.js';
 import { editionAt, isEdition, LATEST_EDITION, EDITIONS } from '../project/edition.js';
-import { commandOf, parseCore } from './argv.js';
-import { assertRunnable, projectTrust, requireTrusted, reviewLines, trustProject, trustReview, trustRootOf } from '../project/trust.js';
+import { commandOf, mcpRefusal, parseCore } from './argv.js';
+import { assertRunnable, plainText, projectTrust, quotePath, requireTrusted, reviewLines, trustPreview, trustProject, trustReview, trustRootOf } from '../project/trust.js';
+import { consent } from './consent.js';
 
 const pkg = JSON.parse(readFileSync(join(dirname(fileURLToPath(import.meta.url)), '..', '..', 'package.json'), 'utf8'));
 
@@ -45,10 +46,10 @@ const HELP = `daedala ${pkg.version}: procedural 3D and physics simulation for a
   daedala test <scene|folder>...       run every assert; known failures are reported, not failed
   daedala doctor                       check Node, the GPU and WebGPU; says what to do when something is missing
   daedala project list                 the registered projects (a folder that is gone is marked missing)
-  daedala project add <dir>            register a project, trusting it (--no-trust: register only); remove <dir|name>
+  daedala project add <dir>            register a project (it trusts nothing: project trust does); remove <dir|name>
                                        unregisters it (its files stay)
   daedala project trust [dir]          what a project runs (its commands, scenes and plugins), then trust it: until then
-                                       nothing of a project you did not make or add runs here (--yes: no question)
+                                       nothing of a project you did not make runs here (--yes: no question)
   daedala project show [dir|name]      its manifest, scenes, bakes, outputs, params, page and cache
   daedala project discover [roots...]  find projects (default roots: ~/Projects, ~/github); --add registers them, --depth <n>
   daedala project tidy                 one entry per real folder; git worktrees listed under their main checkout (--dry-run)
@@ -77,8 +78,10 @@ const HELP = `daedala ${pkg.version}: procedural 3D and physics simulation for a
   daedala history [graph]              graph snapshots: every graph cooked here, or one graph's nodes and what changed each
                                        time (--at <hash> an older version; --key <key> which graph version made a cache key;
                                        --diff <hash> [--to <hash>] two versions compared: nodes, keys, settings and cook times)
-  daedala init <dir>                   start a project: daedala.json, a scene with checks, README, notes for agents
-  daedala init --manifest <dir>        write only daedala.json for an existing project (inferred from package.json)
+  daedala init <dir>                   start a project: daedala.json, a scene with checks, README, notes for agents;
+                                       it shows what the project will run and asks before it is made and trusted (--yes)
+  daedala init --manifest <dir>        write only daedala.json for an existing project (inferred from package.json); it
+                                       shows the commands it takes from there and asks before it writes and trusts (--yes)
   daedala demo [dir]                   render a gallery of the bundled examples to <dir>/index.html (default ./daedala-demo)
   daedala skill                        where the agent skill is, and how to install it
   daedala catalog [words]              everything Daedala can do: ops, solvers, nodes, page modules, commands, plugins and
@@ -103,7 +106,9 @@ const HELP = `daedala ${pkg.version}: procedural 3D and physics simulation for a
   Project commands (project show, bake, log, cache, outputs, params, history) work on the project holding the current
   folder, or --project <dir|name>. --set name=value (repeatable) gives a param for this run (graph, cook, inspect, render,
   test, params).
-  Scenes run only in a project trusted here (\`daedala project trust\`); a file in no project runs only with --allow-loose.`;
+  Scenes run only in a project trusted here (\`daedala project trust\`); a file in no project runs only with --allow-loose.
+  Every command that trusts (project trust, init, plugin trust, plugin add and install --trust, plugin new) first shows
+  what it will trust, then asks in a terminal; --yes answers for you, and with neither nothing is written.`;
 
 // the command line's options: one reading of it, shared with the console and plugins (argv.js)
 const parseArgs = parseCore;
@@ -119,22 +124,32 @@ async function main(argv) {
   if (['--version', '-v'].includes(argv.find(a => a !== '--json'))) argv = ['version', ...argv.filter(a => !['--version', '-v'].includes(a))];
   // the command is the first word (argv.js: a command line that starts with an option is help, or an error)
   const { cmd } = commandOf(argv);
+  // inside an MCP call, or in a process one started (it carries the call's root: a bake script, a page build or shot, or
+  // what they run), every command line is held to what the call itself may run: the same actions, none of the options
+  // that trust or that answer yes for the person (argv.js mcpRefusal), whoever reads it (the CLI in that process, a
+  // plugin's command running another). Trusting, adding and making stay the person's acts.
+  if (underMcp()) { const no = mcpRefusal(argv); if (no) throw Object.assign(no, { exitCode: 2 }); }
   // `console ...` runs the web console (src/console), with options of its own
   if (cmd === 'console') {
     const { consoleMain } = await import('../console/cli.js');
     return consoleMain(argv.slice(1), { out });
   }
   // `plugin ...`, and commands plugins add, take options of their own: they go first
-  const viaPlugin = await pluginMain(argv, { out, runCore: main, coreCommands: coreCommands() });
+  const viaPlugin = await pluginMain(argv, { out, say: t => sink(`${t}\n`), interactive: () => sink === stdoutSink, runCore: main, coreCommands: coreCommands() });
   if (viaPlugin !== undefined) return viaPlugin;
   const args = parseArgs(argv);
   // (`project edition --set N`: --set there is the edition to move to, not a param)
   const editionCmd = args._[0] === 'project' && args._[1] === 'edition';
   setParamOverrides(editionCmd ? {} : Object.fromEntries((args.set ?? []).map(parseAssignment)));
-  // --allow-loose: a file in no project may run, on the command line only (MCP and the console refuse the option)
-  if (args['allow-loose'] && declaredSource() !== 'cli') throw usage('--allow-loose is for the command line only');
+  // --allow-loose: a file in no project may run, on the person's command line only (MCP and the console refuse the option,
+  // and so does the command line inside an MCP root: a process an MCP call started)
+  if (args['allow-loose'] && (declaredSource() !== 'cli' || runBox())) throw usage(runBox() ? '--allow-loose is not taken inside an MCP root (a process an MCP call started): a file in no project never runs there' : '--allow-loose is for the command line only');
   try { return await (args['allow-loose'] ? withAllowLoose(() => command(args)) : command(args)); } finally { setParamOverrides({}); }
 }
+
+// A command that trusts shows what it will trust, then waits for the person's yes before it writes anything (consent.js):
+// the review on this command's output, the question only when that output is the terminal.
+const agree = (args, review, question) => consent({ cmd: args._[0], sub: args._[1] ?? null, words: args._, opts: args, kind: 'core' }, { review, question, say: t => sink(`${t}\n`), interactive: sink === stdoutSink });
 
 async function command(args) {
   const [cmd, ...rest] = args._;
@@ -230,15 +245,16 @@ async function command(args) {
       // server's root (never the root itself, which the temporary file written beside it would leave)
       try { if (statSync(file).isDirectory()) throw new DaedalaError('bad_out', `--out ${file} is a folder; the picture is a file.`, { hint: 'Give a file name, e.g. --out out/picture.png.' }); } catch (e) { if (e instanceof DaedalaError) throw e; }
       const box = runBox();
-      if (box && !isStrictlyInside(realish(box), file)) throw new DaedalaError('outside_root', `The picture (${file}) is not a file inside this MCP server's root (${box}), so it is not written.`, { hint: `Give --out a file inside ${box}.` });
+      if (box && !isStrictlyInside(rootReal(box), file)) throw new DaedalaError('outside_root', `The picture (${file}) is not a file inside this MCP server's root (${box}), so it is not written.`, { hint: `Give --out a file inside ${box}.` });
       // the arguments and where the picture goes are checked first, before anything cooks or renders: bad input fails
       // the same way with a GPU or without one
       const r = await cook(g, { targets: [rest[1]] });
       const img = await render(r.values.get(rest[1]), { view, width: w, height: h, color: args.color, frame: args.frame !== undefined ? Number(args.frame) : undefined, checker: args.checker !== undefined ? Number(args.checker) : undefined });
-      mkdirSync(dirname(file), { recursive: true });
+      // (its folder made where it was resolved, each folder in its real parent: never through a link that came onto it since)
+      makeFolder(dirname(file), { what: "The picture's folder", code: 'bad_out' });
       // written beside it and renamed over it (a link already at that name is replaced, never written through; a failed
       // rename leaves no temporary file), the folder checked again as it is written (real: the path realish gave)
-      writeFileExclusive(fileIn(dirname(file), basename(file), { what: 'The picture' }), img.png, { real: true });
+      writeFileExclusive(fileIn(dirname(file), basename(file), { what: 'The picture', real: true }), img.png, { real: true });
       out(args, { ok: true, file, width: img.width, height: img.height, views: img.views, color: img.range }, `${file}${img.range ? `  (${img.range.attrib} ${img.range.of}: ${img.range.min.toPrecision(4)} .. ${img.range.max.toPrecision(4)})` : ''}`);
       return 0;
     }
@@ -313,10 +329,18 @@ async function command(args) {
         if (existsSync(join(dir, MANIFEST)) && !args.force) throw new DaedalaError('manifest_exists', `${join(dir, MANIFEST)} already exists.`, { hint: 'Edit it, or add --force to write a new one over it.' });
         // (a folder that already holds a project ran its scenes as edition 1, a project without a manifest; it stays there
         // until its person moves it: daedala project edition --set 2 --dry-run)
-        const inferred = inferManifest(dir, { daedalaVersion: pkg.version }), m = { name: inferred.name, edition: 1, ...inferred }, file = writeManifest(dir, m);
-        // the person who writes a project's manifest trusts it (project/trust.js)
-        const trust = trustReview(dir, trustProject(dir, { via: 'init' }));
-        out(args, { ok: true, dir, file, manifest: m, trust }, `wrote ${file}\n${JSON.stringify(m, null, 2)}\ntrusted here: its commands, scenes and plugins may run`);
+        const inferred = inferManifest(dir, { daedalaVersion: pkg.version }), m = { name: inferred.name, edition: 1, ...inferred }, text = JSON.stringify(m, null, 2) + '\n';
+        // the person who writes a project's manifest trusts it (project/trust.js), once they have seen what it will run
+        // (the commands taken from package.json's scripts, and those scripts, its scenes and plugins) and said yes: nothing
+        // is written before (consent.js)
+        const review = trustPreview(dir, { overlay: { [MANIFEST]: text } });
+        if (!await agree(args, [`daedala.json, from what is in ${dir}:`, ...text.trimEnd().split('\n').map(l => `  ${plainText(l)}`), ...reviewLines(review)].join('\n'), `Write ${join(dir, MANIFEST)} and trust ${plainText(review.name)} here?`)) {
+          out(args, { ok: true, dir, written: false, trusted: false, needs: 'yes', manifest: m, review }, `Nothing written. To write it and trust it: daedala init --manifest ${quotePath(rest[0])}${args.force ? ' --force' : ''} --yes`);
+          return 0;
+        }
+        const file = writeManifest(dir, m);
+        const trust = trustReview(dir, trustProject(dir, { via: 'init', expect: review }));
+        out(args, { ok: true, dir, file, manifest: m, trust }, `wrote ${file}; trusted here: its commands, scenes and plugins may run`);
         return 0;
       }
       if (existsSync(dir) && readdirSync(dir).length) throw new DaedalaError('not_empty', `${dir} exists and is not empty.`, { hint: 'Give a new folder, or an empty one; for an existing project, `daedala init --manifest <dir>` writes only daedala.json.' });
@@ -332,16 +356,26 @@ async function command(args) {
         'AGENTS.md': AGENT_NOTES,
         '.gitignore': 'node_modules/\n.daedala/\nout/\n',
       };
-      for (const [f, text] of Object.entries(files)) { mkdirSync(dirname(join(dir, f)), { recursive: true }); writeFileSync(join(dir, f), text); }
-      // a project made here is this person's: trusted as it is made (project/trust.js)
-      trustProject(dir, { via: 'init' });
+      // a project made here is this person's: trusted as it is made (project/trust.js), once they have seen what it will
+      // run and said yes; nothing is made before (consent.js)
+      const review = trustPreview(dir, { overlay: files });
+      if (!await agree(args, reviewLines(review).join('\n'), `Make ${name} in ${dir} and trust it here?`)) {
+        out(args, { ok: true, dir, made: false, trusted: false, needs: 'yes', review }, `Nothing made. To make it and trust it: daedala init ${quotePath(rest[0])} --yes`);
+        return 0;
+      }
+      // (in the folder the person named, new or empty: each file at its own name in its real folder, never through a link)
+      writeFilesIn(dir, files, { what: 'The new project', followLink: true });
+      trustProject(dir, { via: 'init', expect: review });
       out(args, { ok: true, dir, files: Object.keys(files), next: ['npm install', 'npx daedala test scenes'] }, `made ${dir}: ${Object.keys(files).join(', ')}\nnext: cd ${rest[0]} && npm install && npx daedala test scenes`);
       return 0;
     }
 
     case 'demo': {
       const dir = resolve(rest[0] ?? 'daedala-demo'), root = resolve(dirname(fileURLToPath(import.meta.url)), '..', '..');
-      mkdirSync(dir, { recursive: true });
+      // (the folder first, before anything cooks: never a link at its own name or, below the working folder, on the way to
+      // it, which a repository could have shipped to lead the demo's files into a folder of yours; each file then written
+      // at its own name in it, never through a link: cache/writer.js writeFilesIn)
+      folderToFill(dir, { what: 'The demo folder', make: false });
       const items = [
         ['examples/hello/scenes/hello.ts', 'scene', 'persp', 'Procedural basics: terrain, scattered rocks, a swept vine and a GPU ripple'],
         ['test/physics/dam-break.ts', 'flow', 'persp', "Shallow water: a dam break against Ritter's exact solution"],
@@ -356,11 +390,11 @@ async function command(args) {
       for (const [scene, node, view, caption, color] of items) {
         const g = await loadGraph(join(root, scene)), r = await cook(g, { targets: [node] });
         const img = await render(r.values.get(node), { view, width: 900, height: 600, ...(color ? { color } : {}) }), file = `${node}-${view}.png`;
-        writeFileSync(join(dir, file), img.png); shown.push({ scene, node, file, caption });
+        writeFilesIn(dir, { [file]: img.png }, { what: 'The demo folder' }); shown.push({ scene, node, file, caption });
         if (!args.json) process.stderr.write(`rendered ${scene} ${node}\n`);
       }
       const html = `<!doctype html><meta charset="utf-8"><title>Daedala demo</title><style>body{background:#0d0f14;color:#e6e9ef;font:15px system-ui;margin:32px}figure{display:inline-block;margin:0 18px 26px 0;vertical-align:top;width:900px;max-width:100%}img{width:100%;border-radius:8px}figcaption{margin-top:6px;opacity:.85}code{opacity:.6}</style><h1>Daedala</h1><p>Procedural 3D and physics for agents. Each picture below was cooked and rendered headless by <code>daedala demo</code>.</p>${shown.map(s => `<figure><img src="${s.file}"><figcaption>${s.caption}<br><code>${s.scene} · ${s.node}</code></figcaption></figure>`).join('')}`;
-      writeFileSync(join(dir, 'index.html'), html);
+      writeFilesIn(dir, { 'index.html': html }, { what: 'The demo folder' });
       out(args, { ok: true, dir, index: join(dir, 'index.html'), items: shown }, `${join(dir, 'index.html')} (${shown.length} renders)`);
       return 0;
     }
@@ -451,10 +485,11 @@ async function command(args) {
       }
       if (sub === 'add') {
         if (!more.length) throw usage('project add needs a folder');
-        // adding a project by hand vouches for it: it is trusted as it is now, unless --no-trust (the console's list of
-        // found projects registers them that way)
-        const r = more.map(d => { const x = addProject(d); return { ...x, trust: trustReview(x.project.dir, args['no-trust'] ? projectTrust(x.project.dir) : trustProject(x.project.dir, { via: 'add' })) }; });
-        out(args, { ok: true, results: r }, r.map(x => `${x.added ? 'added' : 'already registered'}: ${x.project.name} ${x.project.dir}${x.trust.trusted ? '' : `  (not trusted: \`daedala project trust ${x.project.dir}\`)`}`).join('\n'));
+        // adding a project registers it and trusts nothing, as discovery does: trusting it is `daedala project trust`, which
+        // shows what it runs first and asks (consent.js), or the console's dialog. (--no-trust, which once kept add from
+        // trusting, is still taken; it changes nothing.)
+        const r = more.map(d => { const x = addProject(d); return { ...x, trust: trustReview(x.project.dir) }; });
+        out(args, { ok: true, results: r }, r.map(x => `${x.added ? 'added' : 'already registered'}: ${x.project.name} ${x.project.dir}${x.trust.trusted ? '' : `  (not trusted: \`daedala project trust ${quotePath(x.project.dir)}\` shows what it runs and asks)`}`).join('\n'));
         return 0;
       }
       if (sub === 'trust') {
@@ -462,11 +497,9 @@ async function command(args) {
         if (!existsSync(dir) || !statSync(dir).isDirectory()) throw new DaedalaError('not_found', `${dir} is not a folder.`);
         const now = projectTrust(dir), review = trustReview(dir, now), lines = reviewLines(review);
         if (now.trusted) { out(args, { ok: true, trusted: true, changed: false, review }, `${lines.join('\n')}\nnothing to do: it is trusted as it is`); return 0; }
-        let yes = !!args.yes;
-        if (!yes && !args.json && sink === stdoutSink) { sink(lines.join('\n') + '\n'); yes = await askYes(`Trust ${review.name} and let it run here?`); }
-        if (!yes) { out(args, { ok: true, trusted: false, needs: 'yes', review }, `${args.json || sink !== stdoutSink ? `${lines.join('\n')}\n` : ''}Not trusted. To trust it: daedala project trust ${dir} --yes`); return 0; }
-        const after = trustReview(dir, trustProject(dir, { via: 'trust' }));
-        out(args, { ok: true, trusted: true, changed: now.state === 'changed', review: after }, `${args.yes && !args.json ? `${lines.join('\n')}\n` : ''}trusted ${review.name}: its scenes, plugins and the commands above may run here`);
+        if (!await agree(args, lines.join('\n'), `Trust ${plainText(review.name)} and let it run here?`)) { out(args, { ok: true, trusted: false, needs: 'yes', review }, `Not trusted. To trust it: daedala project trust ${quotePath(dir)} --yes`); return 0; }
+        const after = trustReview(dir, trustProject(dir, { via: 'trust', expect: now }));
+        out(args, { ok: true, trusted: true, changed: now.state === 'changed', review: after }, `trusted ${plainText(review.name)}: its scenes, plugins and the commands above may run here`);
         return 0;
       }
       if (sub === 'remove') {
@@ -611,7 +644,7 @@ async function command(args) {
             srcAt = confine(root, src, { what: "The project's copy of Daedala's src folder", linked: true, hint: linkHint });
             confine(root, dirname(srcAt), { what: "The folder holding the project's copy of Daedala's src", linked: true, hint: linkHint });
           }
-          if (box && !isInside(realish(box), srcAt)) throw new DaedalaError('outside_root', `The Daedala that cooks here (${srcAt}) is outside this MCP server's root (${box}), so its files are not read.`, { hint: 'Run `daedala cache --prune --stale` on the command line, or give --daedala <dir> inside the root.' });
+          if (box && !isInside(rootReal(box), srcAt)) throw new DaedalaError('outside_root', `The Daedala that cooks here (${srcAt}) is outside this MCP server's root (${box}), so its files are not read.`, { hint: 'Run `daedala cache --prune --stale` on the command line, or give --daedala <dir> inside the root.' });
           let isDir = false;
           try { isDir = statSync(srcAt).isDirectory(); } catch { /* not there */ }
           if (!isDir) throw new DaedalaError('not_found', `No Daedala src folder at ${src}.`, { hint: '--daedala <dir> names the Daedala checkout that cooks in this project.' });
@@ -772,14 +805,6 @@ function sceneTrusted(file) {
   return at;
 }
 const withTrust = p => { if (p.missing) return p; try { const t = projectTrust(p.dir); return { ...p, trust: t.state }; } catch { return p; } };
-async function askYes(question) {
-  if (!process.stdin.isTTY || !process.stdout.isTTY) return false;
-  const { createInterface } = await import('node:readline');
-  const rl = createInterface({ input: process.stdin, output: process.stdout });
-  const answer = await new Promise(res => rl.question(`${question} [y/N] `, res));
-  rl.close();
-  return /^y(es)?$/i.test(answer.trim());
-}
 // (a file checked by assertRunnable first: looked into where it really is, as a plain file, its first 4 MB)
 // (f where it really is, the path test checked: read as it is, and still that file once open)
 const hasDefaultExport = f => { try { return /export\s+default\b/.test(readPlainRange(realish(f), { bytes: 4 * 1024 * 1024, what: 'A scene file', real: true }).buf.toString('utf8')); } catch { return true; } };
@@ -791,7 +816,8 @@ export async function run(argv, who = {}) {
   const cmd = Array.isArray(argv) && typeof argv[0] === 'string' && !argv[0].startsWith('-') ? argv[0] : undefined;
   // a command the console started in a process of its own is the console's (it only ever narrows what may run)
   const source = who.source ?? (process.env.DAEDALA_SOURCE === 'console' ? 'console' : 'cli');
-  try { return await withRunContext({ source, agent: who.agent, command: cmd ?? null, ...(who.run ? { run: who.run } : {}), ...(who.box ? { box: who.box } : {}) }, () => main(argv)); } catch (e) {
+  try {
+    return await withRunContext({ source, agent: who.agent, command: cmd ?? null, ...(who.run ? { run: who.run } : {}), ...(who.box ? { box: who.box } : {}) }, () => main(argv)); } catch (e) {
     const err = e instanceof DaedalaError ? e : new DaedalaError('crash', String(e?.message ?? e), { details: { stack: String(e?.stack ?? '').split('\n').slice(0, 6).join('\n') } });
     if (json) sink(JSON.stringify({ ok: false, error: err.toJSON() }) + '\n');
     else process.stderr.write(`error ${err.code}${err.node ? ` in '${err.node}'` : ''}: ${err.message}${err.hint ? `\n  hint: ${err.hint}` : ''}${err.details?.pointer ? `\n${err.details.pointer}` : ''}\n`);

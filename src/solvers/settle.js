@@ -12,11 +12,13 @@
 // if nothing fits it is left out. Fixed things (placed by hand) go first and are never moved or shrunk.
 //
 // fitShape(P: Float32Array xyz, { cells, pad }) -> { spheres: [[x, y, z, r]], foot: [[x, y, z]], height, radius, min, max }
-// settle(things, shapes, { ground: (x, z) -> y, tol, float, bury, maxTilt (rad), shrink, jitter, reach, seed })
+// settle(things, shapes, { ground: (x, z) -> y, tol, float, bury, maxTilt (rad), shrink, jitter, reach, seed, work })
 //   things: [{ p: [x, y, z], q: [x, y, z, w] (orientation), s (scale), shape (index), priority, clearance (m), fixed,
 //   minScale (share), onGround }] -> { things (each with p, q, s, kept, shrunk, moved, tilted), report }
-// measure(things, shapes, { ground, tol, float, bury, limit (pairs listed, 50) }) -> { overlaps, worst, pairs: [[i, j, depth]], floating,
+// measure(things, shapes, { ground, tol, float, bury, limit (pairs listed, 50), work }) -> { overlaps, worst, pairs: [[i, j, depth]], floating,
 //   buried }
+// work (optional, an op's: geo/limits.js workCounter): its add(n) is told the work as it goes, each try at a size and place
+// (eight, and one a sphere placed) and each look in the hash (one a cell, one a sphere in it); a page passes none
 
 // ---- quaternions and vectors
 const qmul = (a, b) => [a[3] * b[0] + a[0] * b[3] + a[1] * b[2] - a[2] * b[1], a[3] * b[1] - a[0] * b[2] + a[1] * b[3] + a[2] * b[0], a[3] * b[2] + a[0] * b[1] - a[1] * b[0] + a[2] * b[3], a[3] * b[3] - a[0] * b[0] - a[1] * b[1] - a[2] * b[2]];
@@ -66,13 +68,16 @@ const place = (t, sh) => ({
 // they fit, else by text; lists keep their insertion order, so answers do not depend on the key.
 function sphereHash(cell) {
   const map = new Map(), F = 65536, W = 131072, out = [0, -1];
+  let seen = 0;
   const key = (a, b, c) => (a > -F && a < F && b > -F && b < F && c > -F && c < F ? ((a + F) * W + (b + F)) * W + (c + F) : `${a},${b},${c}`);
   return {
     add(s, owner, clearance) {
       const x = s[0], y = s[1], z = s[2], r = s[3], e = [x, y, z, r, owner, clearance];
       const a0 = Math.floor((x - r) / cell), b0 = Math.floor((y - r) / cell), c0 = Math.floor((z - r) / cell), a1 = Math.floor((x + r) / cell), b1 = Math.floor((y + r) / cell), c1 = Math.floor((z + r) / cell);
-      for (let a = a0; a <= a1; a++) for (let b = b0; b <= b1; b++) for (let c = c0; c <= c1; c++) { const k = key(a, b, c), l = map.get(k); if (l) l.push(e); else map.set(k, [e]); }
+      for (let a = a0; a <= a1; a++) for (let b = b0; b <= b1; b++) for (let c = c0; c <= c1; c++) { seen++; const k = key(a, b, c), l = map.get(k); if (l) l.push(e); else map.set(k, [e]); }
     },
+    // the cells and spheres looked at since the last call
+    looked() { const k = seen; seen = 0; return k; },
     // the deepest overlap of a sphere with anything else's (its clearance and theirs taken), and whose: [depth, owner] in an
     // array reused by the next call. Given tol, only depths above it are asked for: a sphere too far away to overlap by
     // more than tol is passed over on its squared distance (with room to spare for rounding), so the answer is exact
@@ -81,7 +86,8 @@ function sphereHash(cell) {
       const x = s[0], y = s[1], z = s[2], r = s[3], bound = tol > -Infinity; let worst = -Infinity, who = -1;
       const a0 = Math.floor((x - r) / cell), b0 = Math.floor((y - r) / cell), c0 = Math.floor((z - r) / cell), a1 = Math.floor((x + r) / cell), b1 = Math.floor((y + r) / cell), c1 = Math.floor((z + r) / cell);
       for (let a = a0; a <= a1; a++) for (let b = b0; b <= b1; b++) for (let c = c0; c <= c1; c++) {
-        const list = map.get(key(a, b, c)); if (!list) continue;
+        seen++; const list = map.get(key(a, b, c)); if (!list) continue;
+        seen += list.length;
         for (let q = 0; q < list.length; q++) {
           const o = list[q]; if (o[4] === self) continue;
           const dx = x - o[0], dy = y - o[1], dz = z - o[2], reach = r + o[3] + Math.max(clearance, o[5]);
@@ -130,7 +136,8 @@ function setOnGround(t, sh, ground, o) {
 function slerpId(q, k) { const w = Math.min(1, Math.max(-1, q[3])), a = Math.acos(w) * k, s = Math.sin(Math.acos(w)); if (s < 1e-6) return [0, 0, 0, 1]; const f = Math.sin(a) / s; return [q[0] * f, q[1] * f, q[2] * f, Math.cos(a)]; }
 
 export function settle(things, shapes, o = {}) {
-  const opt = { tol: o.tol ?? 0.01, float: o.float ?? 0.03, bury: o.bury ?? 0.15, embed: o.embed ?? 0.03, maxTilt: o.maxTilt ?? 0.6, shrink: o.shrink ?? 0.88, jitter: o.jitter ?? 6, reach: o.reach ?? 0.35, ground: o.ground ?? null };
+  const opt = { tol: o.tol ?? 0.01, float: o.float ?? 0.03, bury: o.bury ?? 0.15, embed: o.embed ?? 0.03, maxTilt: o.maxTilt ?? 0.6, shrink: o.shrink ?? 0.88, jitter: o.jitter ?? 6, reach: o.reach ?? 0.35, ground: o.ground ?? null, work: o.work ?? null };
+  const work = opt.work;
   const rand = rng(o.seed ?? 1);
   const maxR = Math.max(...shapes.map(sh => Math.max(...sh.spheres.map(s => s[3])))) * Math.max(...things.map(t => t.s ?? 1), 1);
   const hash = sphereHash(Math.max(maxR, 0.05));
@@ -146,6 +153,8 @@ export function settle(things, shapes, o = {}) {
       const tries = [[0, 0]]; for (let k = 0; k < opt.jitter; k++) { const a = rand() * 2 * Math.PI, r = (0.3 + 0.7 * rand()) * opt.reach * sh.radius * base.s; tries.push([Math.cos(a) * r, Math.sin(a) * r]); }
       outer: for (const [ox, oz] of tries) {
         for (let s = base.s; s >= minS - 1e-9; s *= opt.shrink) {
+          // (every try counts, one that cannot stand where it is too: a least scale of 0 shrinks without end)
+          if (work) work.add(8 + sh.spheres.length + hash.looked());
           const t = { p: [base.p[0] + ox, base.p[1], base.p[2] + oz], q: base.q.slice(), s, tilted: false };
           if (ongr) { if (!setOnGround(t, sh, opt.ground, opt)) continue; }
           else if (ox || oz) continue;   // (things on a mesh, not the ground, are not moved)
@@ -160,6 +169,7 @@ export function settle(things, shapes, o = {}) {
     if (!done) { things[i].kept = false; rep.rejected++; continue; }
     Object.assign(things[i], { p: done.p, q: done.q, s: done.s, kept: true, shrunk: done.s / base.s, moved: done.p[0] !== base.p[0] || done.p[2] !== base.p[2], tilted: !!done.tilted });
     for (const sp of place(things[i], sh).spheres) hash.add(sp, i, clr);
+    if (work) work.add(hash.looked());
     rep.kept++;
   }
   return { things, report: { ...rep, ...measure(things.filter(t => t.kept), shapes, opt) } };
@@ -171,9 +181,10 @@ export function measure(things, shapes, o = {}) {
   const tol = o.tol ?? 0.01, maxR = Math.max(0.05, ...shapes.map(sh => Math.max(...sh.spheres.map(s => s[3])))) * Math.max(1, ...things.map(t => t.s ?? 1));
   const hash = sphereHash(maxR), placed = things.map(t => place(t, shapes[t.shape ?? 0]));
   placed.forEach((w, i) => { for (const sp of w.spheres) hash.add(sp, i, 0); });
+  if (o.work) o.work.add(hash.looked());
   const pairs = new Map();
   // (two fixed things overlapping are the author's doing: not counted)
-  placed.forEach((w, i) => { for (const sp of w.spheres) { const [d, j] = hash.deepest(sp, 0, i, tol); if (j >= 0 && d > tol && !(things[i].fixed && things[j].fixed)) { const k = i < j ? `${i},${j}` : `${j},${i}`; pairs.set(k, Math.max(pairs.get(k) ?? 0, d)); } } });
+  placed.forEach((w, i) => { for (const sp of w.spheres) { const [d, j] = hash.deepest(sp, 0, i, tol); if (j >= 0 && d > tol && !(things[i].fixed && things[j].fixed)) { const k = i < j ? `${i},${j}` : `${j},${i}`; pairs.set(k, Math.max(pairs.get(k) ?? 0, d)); } } if (o.work) o.work.add(hash.looked()); });
   let floating = 0, buried = 0;
   if (o.ground) things.forEach((t, i) => {
     if (t.onGround === false || t.onGround === 0) return;

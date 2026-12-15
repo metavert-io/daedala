@@ -6,6 +6,7 @@ import { pickField, sampler } from './code.js';
 import { buildPlant, PRESETS, SPECIES, PART, MAT, SPRAYS, DESERT_LIMITS } from '../geo/desert.js';
 import { desertScatter, nearestNeighbour, DESERT_SPECIES, DESERT_SCATTER_LIMITS } from '../solvers/desertscatter.js';
 import * as SH from './shapes.js';
+import { nodeMemory } from '../geo/limits.js';
 
 const desertplant = {
   name: 'desertplant', version: 1, category: 'grow',
@@ -112,7 +113,7 @@ const desertscatter = {
     };
     const sp = Object.fromEntries(s.species.map(n => { if (!Object.hasOwn(DESERT_SPECIES, n)) ctx.fail('setting_value', `desertscatter: unknown species '${n}'.`, { hint: `Species: ${Object.keys(DESERT_SPECIES).join(', ')}.` }); return [n, DESERT_SPECIES[n]]; }));
     const r = desertScatter({ area, at: env, species: sp, seed: s.seed, density: s.density, densities: s.densities, competition: s.competition, between: s.between, nurse: s.nurse });
-    const n = r.plants.length, P = new Float32Array(n * 3), A = k => new Float32Array(n);
+    const n = r.plants.length, P = new Float32Array(n * 3), mem = ctx.alloc ? ctx : nodeMemory(ctx.limits, 'desertscatter'), A = () => mem.alloc(Float32Array, n, "the plants' attributes");
     const spc = A(), size = A(), variant = A(), scale = A(), yaw = A(), nurse = A(), colony = A();
     r.plants.forEach((p, i) => {
       P[i * 3] = p.x; P[i * 3 + 1] = p.y; P[i * 3 + 2] = p.z; spc[i] = p.species; size[i] = p.size; scale[i] = p.scale; yaw[i] = p.yaw; nurse[i] = p.nurse; colony[i] = p.colony;

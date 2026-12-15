@@ -57,9 +57,18 @@ daedala init my-scene && cd my-scene && npm install
 ```
 
 ```text
+my-scene  /Users/you/my-scene
+  status   not trusted here yet
+  runs
+    scenes  scenes/**/*.ts
+  Trusting it lets its scenes, its plugins and these commands run here with your access to your files.
+Make my-scene in /Users/you/my-scene and trust it here? [y/N] y
 made /Users/you/my-scene: package.json, daedala.json, scenes/start.ts, README.md, AGENTS.md, .gitignore
 next: cd my-scene && npm install && npx daedala test scenes
 ```
+
+It shows what the project will run before it makes it, and asks. In a script, or from an agent, `--yes` answers; with no
+terminal and no `--yes` it makes nothing and says so.
 
 It holds:
 
@@ -222,14 +231,15 @@ A folder with a `daedala.json` is a project:
 }
 ```
 
-`daedala init --manifest .` writes one for an existing folder. The `page` block says how the project's page is built into
-static files (`build`, a command run in the project's folder), where they go (`dist`, a folder inside the project) and
-which file opens it (`entry`, `index.html` when left out); `run` and `dev` are its development server. Build pages with
-relative asset paths (Vite's `base: './'`), so they work under any address. `daedala build-page` builds one, and the
-console serves it (section 8). If the project's scenes find Daedala through a loader of
-their own, add `"cli"`: the command that runs Daedala's command line there (for example `"node --import
-./tools/register.mjs tools/daedala-cli.mjs"`); the console runs the scenes through it. What the project's cooks leave behind lives in its
-`.daedala/` folder, and these commands read it:
+`daedala init --manifest .` writes one for an existing folder, from its package.json: it shows the manifest, the
+commands it took from the scripts and the scripts themselves, and asks before it writes and trusts it. The `page` block
+says how the project's page is built into static files (`build`, a command run in the project's folder), where they go
+(`dist`, a folder inside the project) and which file opens it (`entry`, `index.html` when left out); `run` and `dev` are
+its development server. Build pages with relative asset paths (Vite's `base: './'`), so they work under any address.
+`daedala build-page` builds one, and the console serves it (section 8). If the project's scenes find Daedala through a
+loader of their own, add `"cli"`: the command that runs Daedala's command line there (for example `"node --import
+./tools/register.mjs tools/daedala-cli.mjs"`); the console runs the scenes through it. What the project's cooks leave
+behind lives in its `.daedala/` folder, and these commands read it:
 
 | command | what it tells you |
 |---|---|
@@ -271,9 +281,9 @@ const rock = g.sphere('rock', { radius, rows: 8, cols: 12 });
 and its worktrees appear under it as branches. `daedala project tidy` folds older entries into that shape.
 
 **Trust.** A project's scenes, its own plugins and its manifest's commands run only in a project you trust on this
-machine. One you make with `daedala init`, or add by hand with `daedala project add <dir>`, is trusted. One found by
-`project discover`, or cloned from someone else, is not: nothing of it runs (not even its plugins through `daedala find`)
-until you trust it.
+machine. One you make with `daedala init` is trusted, once you have seen what it runs and said yes. One you add with
+`daedala project add <dir>`, find with `project discover`, or clone from someone else is only registered: nothing of it
+runs (not even its plugins through `daedala find`) until you trust it.
 
 ```sh
 daedala project trust ../cloned-thing     # what it runs (its commands, scenes, plugins); then it asks
@@ -281,6 +291,10 @@ daedala project trust ../cloned-thing     # what it runs (its commands, scenes, 
 
 When what a project runs changes (a pull adds a bake, a plugin folder appears), it asks to be trusted again; editing a
 scene does not. The console asks the same in a dialog that lists the commands.
+
+Every command that trusts (`project trust`, `init`, `plugin trust`, `plugin new`, and `plugin add` or `install` with
+`--trust`) shows what it will trust first, then asks. `--yes` answers for you; with no terminal and no `--yes`, nothing
+is written.
 
 A scene file in no project at all (no `daedala.json` or `package.json` above it, not in your registry) runs only when you
 say so: `daedala cook ~/Downloads/try.ts --allow-loose`. Through the console or an agent it never runs.
@@ -327,7 +341,8 @@ daedala project edition --set 2             # write it to daedala.json
 then bake again, run the tests, and look at what the audit says. Daedala never moves a project by itself. A script can build
 one graph at another edition, `graph(name, build, { edition })` or `loadGraph(file, { edition })`, for that graph only.
 
-A machine's sizes are held to `MACHINE_LIMITS` and its work to `MACHINE_WORK` (`daedala/solvers/machine-limits`), sized
+A machine's sizes are held to `MACHINE_LIMITS` (`daedala/solvers/machine-limits`) and its work to the `machine...` keys of
+`WORK_LIMITS` (`src/geo/limits.js`), sized
 at ten times what the largest machine made with Daedala asks: a draw piece's segments and outlines, a hull's points, the
 colliders in all, a region's boxes, a rope's beads, the contacts, the broken pieces and the audit. Past one, the cook fails
 with `over_limit` and says which; the audit instead stops where it is, fails its check and keeps the run
@@ -347,7 +362,7 @@ daedala plugin new ivy                                   # scaffold your own: an
 ```
 
 A plugin runs with full access to your files, so trust only what you have read. If a plugin's files change after you
-trusted it, it is refused until you run `daedala plugin trust <name>` again.
+trusted it, it is refused until you run `daedala plugin trust <name>` again, which shows which files changed and asks.
 
 ## 8. The console
 

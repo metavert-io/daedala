@@ -28,7 +28,9 @@
 // -> { step(dt, substeps), fill(spec), emit(spec), setBodies(list), readBodyForces(), readback(), readGrid(), stats(),
 //      velocityNode(p), densityNode(p), buffers, U, hooks, tsl helpers for coupling (spawn, kill, cell, face, particleId) }
 //   (refused before anything is allocated: more particles or faces than one storage buffer of the device holds)
-// liquidCapacity(device) -> { particles, faces, bytes }: the most one liquid may hold on that device
+// liquidCapacity(device) -> { particles, faces, whitewater, bytes }: the most one liquid may hold on that device
+// liquidValues({ particles, nx, ny, nz, whitewater }): the numbers it holds in all, one copy of each buffer
+// fillLattice(spec, spacing, B): the lattice a fill lays and the dispatches it takes, counted without laying it out
 import * as THREE from 'three/webgpu';
 import {
   Fn, If, Loop, float, int, vec2, vec3, vec4, ivec3, instancedArray, instanceIndex, uniform, uniformArray, atomicAdd, atomicSub, atomicLoad,
@@ -48,19 +50,35 @@ const AIR = 0, LIQUID = 1, SOLID = 2;
 
 // What one liquid may hold on a device (its limits; WebGPU's defaults when there is none yet): every buffer within what one
 // storage binding and one buffer may hold (maxStorageBufferBindingSize, maxBufferSize: 128 and 256 MiB unless the device
-// asked for more). The largest are the particles' affine vectors (three vec4s a particle, 48 bytes) and the faces' velocities
-// (a vec4 a face, 16 bytes; about three faces a cell). createLiquid refuses more before it allocates anything.
+// asked for more). The largest are the particles' affine vectors (three vec4s a particle, 48 bytes), the faces' velocities
+// (a vec4 a face, 16 bytes; about three faces a cell) and whitewater's positions and velocities (a vec4 each of its pool,
+// liquid-whitewater.js). createLiquid refuses more particles or faces before it allocates anything; the liquid op refuses
+// a whitewater pool past it.
 export function liquidCapacity(device) {
   const L = device?.limits ?? {}, B = Math.min(L.maxStorageBufferBindingSize ?? 2 ** 27, L.maxBufferSize ?? 2 ** 28);
-  return { particles: Math.floor(B / 48), faces: Math.floor(B / 16), bytes: B };
+  return { particles: Math.floor(B / 48), faces: Math.floor(B / 16), whitewater: Math.floor(B / 16), bytes: B };
 }
 
-// The numbers one liquid holds in all (each once on the CPU and once on the GPU): 21 a particle (position, velocity, the
-// affine vectors, the free list), about 14 a face (velocities, sums) and 24 a cell (density, type, solid, pressure, the
-// multigrid's levels). One buffer within the device's limit is not enough on a device that allows large ones.
-export function liquidValues({ particles, nx, ny, nz }) {
+// The numbers one liquid holds in all, one copy of each buffer (each is held once on the GPU and once more in the array
+// three.js keeps of it: the liquid op counts both, liquidMemory): 21 a particle (position, velocity, the affine vectors, the
+// free list), about 14 a face (velocities, sums) and 24 a cell (density, type, solid, pressure, the multigrid's levels), and
+// 11 a particle of whitewater's pool when there is one (position and velocity, kind, size, and the merging's gas:
+// particles.js). One buffer within the device's limit is not enough on a device that allows large ones.
+export function liquidValues({ particles, nx, ny, nz, whitewater = 0 }) {
   const NC = nx * ny * nz, NF = (nx + 1) * ny * nz + nx * (ny + 1) * nz + nx * ny * (nz + 1);
-  return particles * 21 + NF * 14 + NC * 24;
+  return particles * 21 + NF * 14 + NC * 24 + whitewater * 11;
+}
+
+// A fill's lattice as fill() lays it: a box ({ min, max }) or a sphere's box ({ sphere: { centre, radius } }) at the rest
+// spacing: its corner, its points along each axis and in all, and the dispatches of at most B points it takes (whole layers,
+// rows of a layer or runs of a row; none for a lattice of no points). Counted without laying it out, so the liquid op prices
+// a fill of any size before it is made. -> { lo, n: [n0, n1, n2], total, dispatches }
+export function fillLattice(spec, spacing, B = 1 << 20) {
+  const lo = spec.sphere ? spec.sphere.centre.map(v => v - spec.sphere.radius) : spec.min, hi = spec.sphere ? spec.sphere.centre.map(v => v + spec.sphere.radius) : spec.max;
+  const n = [0, 1, 2].map(c => Math.max(0, Math.round((hi[c] - lo[c]) / spacing))), [n0, n1, n2] = n, total = n0 * n1 * n2;
+  const dispatches = total === 0 ? 0 : total <= B ? 1 : n0 * n1 <= B ? Math.ceil(n2 / Math.max(1, Math.floor(B / (n0 * n1))))
+    : n0 <= B ? n2 * Math.ceil(n1 / Math.max(1, Math.min(n1, Math.floor(B / n0)))) : n2 * n1 * Math.ceil(n0 / Math.min(n0, B));
+  return { lo, n, total, dispatches };
 }
 
 export function createLiquid(renderer, o) {
@@ -853,21 +871,42 @@ export function createLiquid(renderer, o) {
   // ---- setting up and adding liquid
   function fill(spec) {
     // a box (min, max) or a sphere (centre, radius), filled on the lattice of the rest spacing (jittered), at a velocity
-    const lo = spec.sphere ? spec.sphere.centre.map(v => v - spec.sphere.radius) : spec.min, hi = spec.sphere ? spec.sphere.centre.map(v => v + spec.sphere.radius) : spec.max;
-    const n = [0, 1, 2].map(c => Math.max(0, Math.round((hi[c] - lo[c]) / spacing)));
-    const total = n[0] * n[1] * n[2];
+    const B = o.fillBatch ?? 1 << 20, { lo, n, total } = fillLattice(spec, spacing, B);
     E.lo.value.set(...lo); E.n.value.set(n[0], n[1], n[2]); E.shape.value = spec.sphere ? 1 : 0; E.jitter.value = spec.jitter ?? 0.5;
     if (spec.sphere) { E.centre.value.set(...spec.sphere.centre); E.radius.value = spec.sphere.radius; }
     E.vel.value.set(...(spec.velocity ?? [0, 0, 0]));
-    const B = o.fillBatch ?? 1 << 20;
-    if (total > B) throw new Error(`fill: ${total} lattice points; at most ${B} per call (split the box)`);
-    E.count.value = total; E.seed.value = (seed = (seed + 1) % 100003) + 0.5;
-    renderer.compute([fillPass, fixTop]); touched = true;
+    // (a fill takes at most the capacity's particles: a lattice of more than eight times that (a sphere's box is under twice
+    // its volume) is refused, as is one that is not a count, before anything is dispatched)
+    if (!(total <= 8 * NP + B)) throw new Error(`fill: ${total} lattice points, more than eight times the ${NP} particles this liquid may hold (fill a smaller box, or give it a larger capacity)`);
+    // (a lattice of no points dispatches nothing; it takes the draw of the seed its dispatch took, so the fills after it are
+    // jittered as they were)
+    if (total === 0) { seed = (seed + 1) % 100003; return 0; }
+    // (a lattice past what one dispatch fills is filled a block at a time: whole layers of it, or rows of a layer, or runs of
+    // a row, each block's corner on the same lattice, so every point is where one fill of the whole would put it)
+    const blocks = [];
+    if (total <= B) blocks.push([[0, 0, 0], n]);
+    else {
+      const [n0, n1, n2] = n;
+      const dz = Math.max(1, Math.floor(B / (n0 * n1))), dy = Math.max(1, Math.min(n1, Math.floor(B / n0))), dX = Math.min(n0, B);
+      for (let k = 0; k < n2; k += dz) {
+        if (n0 * n1 <= B) { blocks.push([[0, 0, k], [n0, n1, Math.min(dz, n2 - k)]]); continue; }
+        for (let j = 0; j < n1; j += dy) {
+          if (n0 <= B) { blocks.push([[0, j, k], [n0, Math.min(dy, n1 - j), 1]]); continue; }
+          for (let i = 0; i < n0; i += dX) blocks.push([[i, j, k], [Math.min(dX, n0 - i), 1, 1]]);
+        }
+      }
+    }
+    for (const [at, size] of blocks) {
+      E.lo.value.set(...lo.map((v, c) => v + at[c] * spacing)); E.n.value.set(size[0], size[1], size[2]);
+      E.count.value = size[0] * size[1] * size[2]; E.seed.value = (seed = (seed + 1) % 100003) + 0.5;
+      renderer.compute([fillPass, fixTop]); touched = true;
+    }
     return total;
   }
   function emit(spec) {
     // n particles at random in a box ({ centre, half }) or a disc ({ centre, radius, axis, depth }), at a velocity
-    let left = Math.max(0, Math.floor(spec.n ?? 0));
+    // (never more than the capacity's particles in one call: no more slots than that are ever free)
+    let left = Math.min(NP, Math.max(0, Math.floor(spec.n ?? 0)));
     const B = o.emitBatch ?? 1 << 16;
     while (left > 0) {
       const n = Math.min(left, B);

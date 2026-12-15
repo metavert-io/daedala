@@ -319,8 +319,8 @@ test('catalog: every kind, each with a description and its usage; fuzzy search; 
   assert.equal(cli(['catalog', 'erode', '--json']).json.entry.name, 'erode', 'a name alone gives that entry in full');
   assert.match(cli(['catalog', 'erode']).out, /^erode \(op, fields\)/);
   assert.equal(cli(['catalog', '--kind', 'nope', '--json']).code, 2);
-  const mcp = readFileSync(fileURLToPath(new URL('../../src/cli/mcp.js', import.meta.url)), 'utf8');
-  assert.match(mcp, /'plugin', 'catalog'\]/);
+  // catalog is one of the MCP server's actions (the one list every front end reads, cli/argv.js)
+  assert.ok((await import('../../src/cli/mcp.js')).ACTIONS.includes('catalog'));
 });
 
 test('the guide: printed whole or by section', () => {

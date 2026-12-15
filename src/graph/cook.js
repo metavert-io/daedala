@@ -6,16 +6,16 @@
 // An op whose result carries checks of its own (the machine's interpenetration audit) gives `reports(value, settings)`:
 // called for every result, cooked now or taken from a cache, so a check that failed fails every `daedala test` that reads
 // it, not only the one that cooked it.
-import { closeSync, mkdirSync, readSync, existsSync } from 'node:fs';
+import { closeSync, readSync, existsSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { asDaedalaError, DaedalaError, fail } from '../errors.js';
 import { Geometry, encode, decode } from '../geo/geometry.js';
-import { checkGeometry, limitsFor } from '../geo/limits.js';
+import { checkGeometry, limitsFor, nodeMemory } from '../geo/limits.js';
 import { registry } from '../ops/index.js';
 import { getGpu, gpuErrorCount } from '../host/gpu.js';
 import { findProjectRoot } from '../project/manifest.js';
 import { startCook } from '../project/track.js';
-import { confine, fileIn, openPlainFile, realish, statePath } from '../project/confine.js';
+import { confine, fileIn, makeFolder, openPlainFile, realish, statePath } from '../project/confine.js';
 import { runBox } from '../project/context.js';
 import { inGraphLoad } from '../project/loading.js';
 import { writeFileExclusive } from '../cache/writer.js';
@@ -36,7 +36,8 @@ export function cacheDirFor(graph) {
 //   force: ignore every cache and cook everything again
 //   keepGoing: record failed assertions and continue (used by `daedala test`); other errors still stop the cook
 //   limits: { points, prims, vertices, values, chars } in place of GEO_LIMITS for every node of this cook, and a ceiling
-//           no op's own settings raise them past (src/geo/limits.js)
+//           no op's own settings raise them past; work: a multiplier for every op's work budget (WORK_LIMITS: the steps,
+//           iterations and frames its settings ask for), at most WORK_CEILING (64) (src/geo/limits.js)
 // Returns { values: Map(name -> Geometry), nodes: [{ name, op, key, ms, cached }], asserts: [...] }
 // A graph cooks in its own load (project/loading.js inGraphLoad): its file (else that of the load it was built in),
 // edition, plugins and --set values, as it was built. What its ops do as they cook (import a daedala:<plugin>/... module
@@ -118,6 +119,10 @@ async function cookNodes(graph, { force, keepGoing, log, cacheDir, targets, trac
         keepGoing,
         limits: nodeLimits,   // what the result may hold: an op checks what it is about to allocate against them (plannedFits)
       };
+      // what the node may hold while it cooks: its typed arrays (ctx.alloc) and what a solver or the GPU will allocate for
+      // it (ctx.reserve), counted before they are made (geo/limits.js nodeMemory)
+      const mem = nodeMemory(nodeLimits, `${n.op} '${name}'`);
+      ctx.alloc = mem.alloc; ctx.reserve = mem.reserve;
       try {
         value = await op.cook(ctx, inputs, n.settings);
         if (!(value instanceof Geometry)) fail('bad_output', `${n.op} returned ${value?.constructor?.name ?? typeof value}, not Geometry.`, { hint: 'Ops must return a Geometry.' });
@@ -135,10 +140,12 @@ async function cookNodes(graph, { force, keepGoing, log, cacheDir, targets, trac
           // (a result larger than a cache file may be stays in memory: written, it would never be read back)
           // (only a file its reader would take back: within DGEO_LIMITS, its header's text and structure included)
           if (buf.length <= DGEO_LIMITS.bytes && fitsDgeo(buf)) {
-            mkdirSync(cacheDir, { recursive: true });
+            // (made where cook() checked it, each missing folder in its real parent: a link come onto the path since is refused,
+            // never made through)
+            makeFolder(cacheDir, { what: 'The cache folder', code: 'bad_cache_file' });
             // (by an exclusive temporary file and a rename, the folder checked again as it is written: it is the real
             // path statePath or realish gave)
-            writeFileExclusive(fileIn(cacheDir, `${key}.dgeo`, { what: 'A cache file' }), buf, { real: true });
+            writeFileExclusive(fileIn(cacheDir, `${key}.dgeo`, { what: 'A cache file', real: true }), buf, { real: true });
           }
           memoBytes.set(key, bytes = buf.length);
         }

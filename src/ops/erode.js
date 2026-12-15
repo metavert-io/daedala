@@ -2,6 +2,28 @@
 // sediment in fans and basins; slopes steeper than the talus angle slump back to it.
 import { pickField } from './fields.js';
 import { settle, trapGpuErrors } from '../host/gpu.js';
+import { plannedFits, plannedWork } from '../geo/limits.js';
+
+// The work an erosion run does (geo/limits.js WORK_LIMITS.erode), in cell steps: every cell, every iteration (its seven
+// passes), and ERODE_AFTER steps' worth for the start, the read-back and the layers after it; a small field counts as
+// ERODE_FLOOR cells (each iteration's dispatches take their time whatever the grid). { units, product }
+const ERODE_FLOOR = 1 << 16, ERODE_AFTER = 32;
+export function erodeWork(cells, iterations) {
+  return { units: Math.max(cells, ERODE_FLOOR) * (iterations + ERODE_AFTER), product: `cell steps (${cells} cells${cells < ERODE_FLOOR ? `, counted as ${ERODE_FLOOR},` : ''} x (${iterations} iterations + ${ERODE_AFTER}))` };
+}
+
+// What the erosion solver allocates for n cells, buffer by buffer, in values (src/solvers/erode.js createErode, readback):
+// the bed, water and sediment twice each and the discharge (one a cell, copied or new), the outflow, and its two halves
+// (vec4s), the velocity (a vec2), each cell's softness and rain (a vec2): each on the GPU and in the array three.js keeps of
+// it; read back, the bed, water, sediment and discharge, and the copies sliced from them.
+function erodeBuffers(n) {
+  const both = (v, what) => [[v, `${what} on the GPU`], [v, `${what} (the array three.js keeps of it)`]];
+  const out = [];
+  for (const what of ['bed', "bed's second buffer", 'water', "water's second buffer", 'sediment', "sediment's second buffer", 'discharge']) out.push(...both(n, what));
+  out.push(...both(4 * n, 'outflow'), ...both(4 * n, 'outflow (first half)'), ...both(4 * n, 'outflow (second half)'), ...both(2 * n, 'velocity'), ...both(2 * n, "cells' softness and rain"));
+  for (const what of ['bed', 'water', 'sediment', 'discharge']) out.push([n, `${what} read back`], [n, `${what}'s copy`]);
+  return out;
+}
 
 const erode = {
   name: 'erode', version: 1, category: 'fields',
@@ -37,10 +59,21 @@ const erode = {
     const [, f] = pickField(ctx, g, s.field);
     if (!f.layers.has('height')) ctx.fail('missing_layer', "erode needs the field's 'height' layer.", { hint: `Layers here: ${[...f.layers.keys()].join(', ')}.` });
     const layer = (what, name) => (f.layers.has(name) ? f.layer(name) : ctx.fail('missing_layer', `${what} names the layer '${name}', which the field does not have.`, { hint: `Layers here: ${[...f.layers.keys()].join(', ')}.` }));
-    const [nx, nz] = f.dims, n = nx * nz, dx = f.dx, bed0 = Float32Array.from(f.layer('height'));
-    const rainMap = s.rainLayer ? Float32Array.from(layer('rainLayer', s.rainLayer), v => Math.max(v, 0) * s.rain) : null;
-    const softness = s.softnessLayer ? Float32Array.from(layer('softnessLayer', s.softnessLayer), v => Math.max(v, 0)) : null;
-    const water0 = new Float32Array(n);
+    const [nx, nz] = f.dims, n = nx * nz, dx = f.dx;
+    // the work, before anything is made or the GPU is asked for (erodeWork)
+    const work = erodeWork(n, s.iterations);
+    plannedWork(ctx.limits, 'erode', work.units, { where: 'erode', product: work.product, ask: 'Fewer iterations, or a coarser field' });
+    // what the field comes out with (the layers it has and the ones erosion adds) and what the cook holds while it runs (the
+    // solver's buffers on the GPU and read back, the start's layers and the erosion layer), before any is made or the GPU is
+    // asked for
+    const adds = ['water', 'sediment', 'discharge', 'erosion'].filter(k => !f.layers.has(k)).length;
+    plannedFits(ctx.limits, { values: (f.layers.size + adds) * n }, `erode (${f.layers.size + adds} layers of ${nx} x ${nz} cells)`);
+    for (const [v, what] of erodeBuffers(n)) ctx.reserve(v, `the erosion solver's ${what} (${nx} x ${nz} cells)`);
+    const cellLayer = (what, src, fn) => { const a = ctx.alloc(Float32Array, n, `erode's ${what}`); if (src) for (let i = 0; i < n; i++) a[i] = fn(src[i]); return a; };
+    const bed0 = cellLayer('starting bed', f.layer('height'), v => v);
+    const rainMap = s.rainLayer ? cellLayer('rain', layer('rainLayer', s.rainLayer), v => Math.max(v, 0) * s.rain) : null;
+    const softness = s.softnessLayer ? cellLayer('softness', layer('softnessLayer', s.softnessLayer), v => Math.max(v, 0)) : null;
+    const water0 = cellLayer('starting water');
     for (let i = 0; i < n; i++) if (bed0[i] < s.seaLevel) water0[i] = s.seaLevel - bed0[i];
     const gpu = await ctx.gpu();
     const { createErode } = await import('../solvers/erode.js');
@@ -51,7 +84,7 @@ const erode = {
       r = await sim.readback();
     });
     let mass0 = 0, mass = 0, eroded = 0, deposited = 0, maxSlope = 0;
-    const erosion = new Float32Array(n);
+    const erosion = cellLayer('erosion layer');
     for (let i = 0; i < n; i++) {
       if (!Number.isFinite(r.bed[i]) || !Number.isFinite(r.water[i])) ctx.fail('sim_diverged', `The erosion became ${r.bed[i]} / ${r.water[i]} at cell ${i}.`, { hint: 'Use a smaller dt, or lower dissolve and deposit.' });
       mass0 += bed0[i]; mass += r.bed[i] + r.sediment[i];

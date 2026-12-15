@@ -8,10 +8,30 @@ import { meshTree, fieldTriangles, triGeo } from './occlusion.js';
 import { rayBVH } from '../geo/bvh.js';
 import { pointNormals } from './modify.js';
 import { occlusionHash } from '../geo/occlude.js';
-import { plannedFits } from '../geo/limits.js';
+import { nodeMemory, plannedFits, plannedWork } from '../geo/limits.js';
+import { windSolverBuffers } from './wind.js';
+import { meshTriangles } from './obstacles.js';
 
 // the most cells the wind's box may have: the wind op's own largest (its grids and the solver's live on the GPU)
 const WIND_MAX_CELLS = 24e6;
+
+// What the snowpack allocates for N cells, buffer by buffer, in values (src/solvers/snowpack.js createSnowpack, readback,
+// totals): per cell the ground (copied), the snow's state twice and its slab and drift twice (vec4s), the snow in transport
+// twice, the surface wind and exposure (a vec4), the depth, and the shedding both ways (vec4s): each on the GPU and in the
+// array three.js keeps of it; the texture pages draw, on the GPU only (half-float RGBA: two values a cell; three.js keeps no
+// copy of a storage texture). Read back: the state, the slab, the transport and the surface, and the thirteen layers sorted
+// from them (a value a cell each); twice, since the end's are held while the totals read them all back again.
+export function snowpackBuffers(N) {
+  const both = (v, what) => [[v, `${what} on the GPU`], [v, `${what} (the array three.js keeps of it)`]];
+  const read = when => [[4 * N, `state read back (${when})`], [4 * N, `slab and drift read back (${when})`], [N, `snow in transport read back (${when})`], [4 * N, `surface wind and exposure read back (${when})`],
+    ...['swe', 'density', 'age', 'crust', 'slab', 'scour', 'deposit', 'mobile', 'depth', 'exposure', 'windX', 'windZ', 'sep'].map(k => [N, `${k} read back (${when})`])];
+  return [
+    ...both(N, 'ground'), ...both(4 * N, 'state'), ...both(4 * N, "state's second buffer"), ...both(4 * N, 'slab and drift'), ...both(4 * N, "slab and drift's second buffer"),
+    ...both(N, 'snow in transport'), ...both(N, "snow in transport's second buffer"), ...both(4 * N, 'surface wind and exposure'), ...both(N, 'depth'),
+    ...both(4 * N, 'shedding'), ...both(4 * N, "shedding's second buffer"), [2 * N, 'texture'],
+    ...read('the end'), ...read('the totals'),
+  ];
+}
 
 const common = {
   field: { type: 'string', default: '', doc: 'Which field (default: the only one).' },
@@ -42,6 +62,12 @@ const common = {
   sun: { type: 'vec3', default: [0, 0.8, 0.6], doc: "The sun's mean direction for melt (the season's midday sun; +z is south)." },
 };
 
+// The snowpack's work, as its run does it: steps of dt over the hours, each a pass over the field's cells (and at least
+// SNOW_CELLS_FLOOR's worth: a small field's step costs its dispatches all the same). Held to WORK_LIMITS.snowSteps.
+export const SNOW_CELLS_FLOOR = 65536;
+export const snowSteps = s => Math.round(s.hours * 3600 / s.dt);
+export const snowWork = (steps, cells) => steps * Math.max(cells, SNOW_CELLS_FLOOR);
+
 // the height-field run: the wind (if any), then the snowpack for `hours`
 async function runField(ctx, src, s, drift) {
   const g = src.clone();
@@ -63,6 +89,18 @@ async function runField(ctx, src, s, drift) {
   // (and the layers the field comes out with, the ones it has and the ones the run adds, one number a cell each)
   const adds = ['snow', 'swe', 'density', 'age', 'crust', 'slab', 'exposure', 'change', 'scour', 'deposit', ...(box ? ['windX', 'windZ', 'sep'] : [])].filter(k => !f.layers.has(k)).length;
   plannedFits(ctx.limits, { values: (f.layers.size + adds) * N }, `${drift ? 'drift' : 'snowcover'} (${f.layers.size + adds} layers of ${nx} x ${nz} cells)`);
+  // (the work: every step over every cell, held to its budget before anything is made or the GPU is asked for; a small
+  // field still costs each step its dispatches, as much as 65,536 cells)
+  const steps = snowSteps(s);
+  plannedWork(ctx.limits, 'snowSteps', snowWork(steps, N), { where: drift ? 'drift' : 'snowcover', product: `steps x cells (${steps} steps of ${s.dt} s over ${s.hours} hours, x ${N} cells${N < SNOW_CELLS_FLOOR ? `, counted as ${SNOW_CELLS_FLOOR}` : ''})`, ask: 'Fewer hours, a longer dt or a coarser field' });
+  // (and what it holds while it runs, before anything is made or the GPU is asked for: the wind solver's buffers for its box
+  // (none read back), and the snowpack's for the field, with the arrays three.js keeps of them and what is read back)
+  const mem = ctx.alloc ? ctx : nodeMemory(ctx.limits, drift ? 'drift' : 'snowcover');
+  if (box) for (const [v, what] of windSolverBuffers(box.WX, box.WY, box.WZ, false, { readback: false })) mem.reserve(v, `the wind solver's ${what} (a box of ${box.WX} x ${box.WY} x ${box.WZ} cells)`);
+  for (const [v, what] of snowpackBuffers(N)) mem.reserve(v, `the snowpack's ${what} (${nx} x ${nz} cells)`);
+  // (and the arrays handed to them, which they copy: the wind's ground, a value a column of its box, and the snow at the start)
+  if (box) mem.reserve(box.WX * box.WZ, "the wind's ground (a value a column of its box)");
+  mem.reserve(N, 'the snow at the start');
   const gpu = await ctx.gpu();
   const { createWind } = await import('../solvers/wind.js');
   const { createSnowpack } = await import('../solvers/snowpack.js');
@@ -83,7 +121,6 @@ async function runField(ctx, src, s, drift) {
   pack.U.windSpeed.value = s.windSpeed;
   pack.U.drift.value = drift ? 1 : 0;
   pack.U.gustOn.value = 0;
-  const steps = Math.round(s.hours * 3600 / s.dt);
   let start, end, r;
   const t0 = performance.now();
   await trapGpuErrors(gpu, 'the snowpack', async () => {
@@ -122,10 +159,64 @@ async function runField(ctx, src, s, drift) {
   return g;
 }
 
+// The mesh run's rays (geo/limits.js WORK_LIMITS.snowRays, whatever the hours): from every point, `rays` flake paths, each
+// tested against every occluder until one blocks it; and four for each triangle put in an occluder's ray tree (a height
+// field's made into triangles first: about a microsecond and a half each, a ray a few hundred nanoseconds).
+// occluders: [{ nt (its triangles) }]
+export const snowRayWork = (points, rays, occluders) => points * rays * occluders.length + 4 * occluders.reduce((t, q) => t + q.nt, 0);
+// the cells of a height field fieldTriangles (occlusion.js) makes its points of within a box, every cell: [columns, rows]
+const fieldCells = (f, box) => {
+  const [nx, nz] = f.dims;
+  const i0 = Math.max(0, Math.floor((box[0] - f.origin[0]) / f.dx)), i1 = Math.min(nx - 1, Math.ceil((box[3] - f.origin[0]) / f.dx));
+  const k0 = Math.max(0, Math.floor((box[2] - f.origin[2]) / f.dx)), k1 = Math.min(nz - 1, Math.ceil((box[5] - f.origin[2]) / f.dx));
+  return [i1 >= i0 ? i1 - i0 + 1 : 1, k1 >= k0 ? k1 - k0 + 1 : 1];
+};
+// What a ray tree over nt triangles holds once built (geo/bvh.js buildBVH): its triangles reordered, their order, its nodes'
+// bounds and links (at most two nodes a triangle); and what is made and dropped as it is built: the triangles it is built
+// from, their centres and boxes, the nodes' arrays before they are cut to size, and the polygons as triangles (or a height
+// field's points and corners in plain arrays and its triangles' topology). In values, array by array.
+const treeKept = nt => [[9 * nt, 'triangles'], [nt, 'order'], [12 * nt + 6, 'bounds'], [4 * nt + 2, 'links']];
+const treeBuilding = (nt, verts) => [[9 * nt, 'triangles it is built from'], [3 * nt, "triangles' centres"], [6 * nt, "triangles' boxes"], [12 * nt + 12, "nodes' bounds"], [4 * nt + 4, "nodes' links"],
+  ...(verts === undefined ? [[4 * nt, 'polygons as triangles']] : [[9 * verts, "height field's points"], [20 * nt, "height field's corners (plain arrays)"], [4.25 * nt + 1, "height field's topology"], [4 * nt, 'its triangles']])];
+const sum = list => list.reduce((t, [v]) => t + v, 0);
+
 // the mesh run: per point, flake paths back up through a uniform wind against the scene's triangles
 function runMesh(ctx, inputs, s) {
   const [target, ...rest] = inputs;
-  const g = target.clone(), n = g.pointCount, P = g.P;
+  const n = target.pointCount;
+  // (the work: every point's density settled in steps of ten minutes over the hours, held to its budget first)
+  const settles = Math.ceil(s.hours * 3600 / 600);
+  plannedWork(ctx.limits, 'snowMesh', n * settles, { where: 'snowcover', product: `point-settling steps (${n} points x ${settles} steps of ten minutes over ${s.hours} hours)`, ask: 'Fewer hours, or fewer points' });
+  // (and the rays, whatever the hours: the occluders planned before any is built, as addGeo below builds them: each input's
+  // closed polygons, and its height fields within the points' bounds grown by the distance)
+  {
+    const P0 = target.P, b = [Infinity, Infinity, Infinity, -Infinity, -Infinity, -Infinity];
+    for (let i = 0; i < n * 3; i += 3) for (let c = 0; c < 3; c++) { b[c] = Math.min(b[c], P0[i + c]); b[3 + c] = Math.max(b[3 + c], P0[i + c]); }
+    const m = s.distance, grown = [b[0] - m, b[1] - m, b[2] - m, b[3] + m, b[4] + m, b[5] + m], plan = [];
+    const planGeo = (geo, label) => {
+      if (geo.primCount) { const nt = meshTriangles(geo); if (nt) plan.push({ nt, label }); }
+      for (const [k, f] of geo.fields) if (f.kind === 'height' && f.layers.has('height')) { const [cols, rows] = fieldCells(f, grown), nt = 2 * (cols - 1) * (rows - 1); if (nt) plan.push({ nt, verts: cols * rows, label: `${label}.${k}` }); }
+    };
+    planGeo(target, 'the mesh'); rest.forEach((geo, i) => planGeo(geo, `input ${i + 2}`));
+    const built = plan.reduce((t, q) => t + q.nt, 0);
+    plannedWork(ctx.limits, 'snowRays', snowRayWork(n, s.rays, plan), { where: 'snowcover', product: `ray casts (${n} points x ${s.rays} rays x ${plan.length} occluders, and four for each of their ${built} triangles put in a ray tree)`, ask: 'Fewer rays, fewer points, or occluders with fewer triangles (a height field cut nearer the points: a shorter distance)' });
+    // (what it makes: the mesh with its normals, if it has none, and the four attributes, one number a point each)
+    let held = 0;
+    for (const t of [target.points, target.verts, target.prims]) for (const a of t.map.values()) held += a.data.length;
+    for (const f of target.fields.values()) { if (!f.layers.size) held += f.count ?? 0; for (const d of f.layers.values()) held += d.length; }
+    if (target.frames) { held += target.frames.times?.length ?? 0; for (const a of target.frames.attribs?.values() ?? []) held += a.data.length; }
+    held += (target.points.has('N') ? 0 : 3 * n) + ['snow', 'swe', 'density', 'exposure'].filter(k => !target.points.has(k)).length * n;
+    plannedFits(ctx.limits, { values: held }, `snowcover (the mesh's ${held} values with its snow)`);
+    // (and what it holds while it casts them, before any tree is built: every tree as it is kept, and the largest one's
+    // building once: they are built one at a time)
+    if (plan.length) {
+      const mem = ctx.alloc ? ctx : nodeMemory(ctx.limits, 'snowcover');
+      for (const q of plan) for (const [v, what] of treeKept(q.nt)) mem.reserve(v, `${q.label}'s ray tree (${q.nt} triangles): its ${what}`);
+      const big = plan.reduce((a, q) => (sum(treeBuilding(q.nt, q.verts)) > sum(treeBuilding(a.nt, a.verts)) ? q : a));
+      for (const [v, what] of treeBuilding(big.nt, big.verts)) mem.reserve(v, `${big.label}'s ray tree as it is built (${big.nt} triangles): the ${what}`);
+    }
+  }
+  const g = target.clone(), P = g.P;
   let N; if (g.points.has('N')) N = g.points.data('N'); else { N = pointNormals(g); g.points.set('N', 'f32', 3, N); }
   let box = [Infinity, Infinity, Infinity, -Infinity, -Infinity, -Infinity];
   for (let i = 0; i < n * 3; i += 3) for (let c = 0; c < 3; c++) { box[c] = Math.min(box[c], P[i + c]); box[3 + c] = Math.max(box[3 + c], P[i + c]); }

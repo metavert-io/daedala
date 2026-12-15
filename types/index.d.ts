@@ -99,7 +99,11 @@ export interface CookOptions {
   cacheDir?: string;
   /** Record failed assertions and go on (as `daedala test` does). */
   keepGoing?: boolean;
-  /** Limits in place of GEO_LIMITS for every node of this cook (an op's own settings may still ask for more); past them a cook fails with over_limit. work: a multiplier for every work budget (the machine's MACHINE_WORK), above 0 and at most 64. */
+  /**
+   * Limits in place of GEO_LIMITS for every node of this cook (an op's own settings may still ask for more, never past
+   * them); past them a cook fails with over_limit. `work` multiplies every op's work budget (WORK_LIMITS: the steps,
+   * iterations and frames its settings ask for), at most 64; no setting or param reaches it.
+   */
   limits?: { points?: number; prims?: number; vertices?: number; values?: number; chars?: number; work?: number };
   log?: (...args: unknown[]) => void;
 }

@@ -6,6 +6,7 @@ import { fail } from '../errors.js';
 import { pointNormals } from './modify.js';
 import { toView, rasterize } from '../geo/raster.js';
 import * as PL from '../geo/plants.js';
+import { nodeMemory } from '../geo/limits.js';
 
 const CM = 0.01;
 // the largest cell the twig op draws (m a side): the biggest preset's is 0.60
@@ -33,12 +34,13 @@ export function shapeToGeometry(shape, { levels = 2, cell = null } = {}) {
   return g;
 }
 
-/** Share of a cell (frame [-w/2, 0, w/2, h] in cm) that the shape covers, seen from the front: texels over half covered. */
-function coverageOf(shape, w, h, res = 200) {
-  const nq = shape.q.length / 4, tris = new Uint32Array(nq * 6);
+/** Share of a cell (frame [-w/2, 0, w/2, h] in cm) that the shape covers, seen from the front: texels over half covered.
+ * mem: the node's account its triangles are counted on. */
+function coverageOf(shape, w, h, mem, res = 200) {
+  const nq = shape.q.length / 4, tris = mem.alloc(Uint32Array, nq * 6, "the shape's triangles");
   for (let k = 0; k < nq; k++) { const q = shape.q.slice(k * 4, k * 4 + 4); tris.set([q[0], q[1], q[2], q[0], q[2], q[3]], k * 6); }
   const rw = Math.round(res * Math.min(1, w / h)), rh = Math.round(res * Math.min(1, h / w));
-  const r = rasterize({ pts: toView(shape.co, 'front'), tris, triPrim: new Uint32Array(nq * 2), frame: [-w / 2, 0, w / 2, h], w: rw, h: rh, samples: 2 });
+  const r = rasterize({ pts: toView(shape.co, 'front'), tris, triPrim: mem.alloc(Uint32Array, nq * 2, "the shape's triangles' prims"), frame: [-w / 2, 0, w / 2, h], w: rw, h: rh, samples: 2 });
   let c = 0; for (const a of r.alpha) if (a > 0.5) c++;
   return c / r.alpha.length;
 }
@@ -97,13 +99,14 @@ const twig = {
     const range = s.coverage.length === 2 ? s.coverage : s.steer ? P.coverage : null;
     let rich = s.rich, shape = build(rich), cov = null;
     if (range) {
-      const seen = new Map([[rich, coverageOf(shape, w, h)]]), mid = (range[0] + range[1]) / 2;
+      const mem = ctx.alloc ? ctx : nodeMemory(ctx.limits, 'twig');
+      const seen = new Map([[rich, coverageOf(shape, w, h, mem)]]), mid = (range[0] + range[1]) / 2;
       for (let it = 0; it < 8; it++) {
         const c = seen.get(rich);
         if (c >= range[0] && c <= range[1]) break;
         let next = rich + (c < range[0] ? 1 : -1);
         if (seen.has(next) || it === 7) { next = [...seen].reduce((b, e) => (Math.abs(e[1] - mid) < Math.abs(b[1] - mid) ? e : b))[0]; if (next !== rich) { rich = next; shape = build(rich); } break; }
-        rich = next; shape = build(rich); seen.set(rich, coverageOf(shape, w, h));
+        rich = next; shape = build(rich); seen.set(rich, coverageOf(shape, w, h, mem));
       }
       cov = seen.get(rich);
     }

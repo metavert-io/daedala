@@ -76,7 +76,7 @@ function AddFolder({ onDone }: { onDone: () => void }) {
   const submit = async (e: FormEvent) => {
     e.preventDefault(); if (!dir.trim()) return;
     setBusy(true); setErr(null);
-    try { const r = await runOk<{ results: { added: boolean; project: { name: string } }[] }>(['project', 'add', dir.trim()]); toast({ kind: 'ok', text: r.results[0].added ? `Added ${r.results[0].project.name}` : `${r.results[0].project.name} was already registered` }); invalidate('projects'); onDone(); }
+    try { const r = await runOk<{ results: { added: boolean; project: { name: string } }[] }>(['project', 'add', dir.trim()], { confirm: true }); toast({ kind: 'ok', text: r.results[0].added ? `Added ${r.results[0].project.name}` : `${r.results[0].project.name} was already registered` }); invalidate('projects'); onDone(); }
     catch (x) { setErr(x); } finally { setBusy(false); }
   };
   return (
@@ -88,7 +88,7 @@ function AddFolder({ onDone }: { onDone: () => void }) {
           <Action kind="primary" type="submit" icon="plus" busy={busy} cli={cli(['project', 'add', dir.trim() || '<dir>'])}>Add project</Action>
         </div>
       </div>
-      <p className="hint">Adding a folder by hand trusts it: its scenes, its own plugins and the commands in its daedala.json may run here. Projects found by Discover are added without trust.</p>
+      <p className="hint">Adding a folder registers it and trusts nothing, like Discover. Before anything of it runs, the console shows what it runs (its scenes, its own plugins and the commands in its daedala.json) and asks you to trust it.</p>
       <ErrorNote error={err} />
     </form>
   );

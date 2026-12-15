@@ -33,7 +33,7 @@ const creature = {
     g.points.set('pivot', 'f32', 3, Float32Array.from(c.pivot, v => v * s.length));
     let mn = [Infinity, Infinity, Infinity], mx = [-Infinity, -Infinity, -Infinity];
     for (let i = 0; i < n; i++) for (let k = 0; k < 3; k++) { mn[k] = Math.min(mn[k], P[i * 3 + k]); mx[k] = Math.max(mx[k], P[i * 3 + k]); }
-    g.detail.creature = { preset: s.preset, kind: c.kind, mode: c.mode, length: mx[0] - mn[0], height: mx[1] - mn[1], width: mx[2] - mn[2], fins: [...new Set(Array.from(c.fin))].sort(), ...(c.eye ? { eye: c.eye.map(v => v * s.length), gill: c.gillAt, rays: c.rays } : {}) };
+    g.detail.creature = { preset: s.preset, kind: c.kind, mode: c.mode, length: mx[0] - mn[0], height: mx[1] - mn[1], width: mx[2] - mn[2], fins: [...new Set(c.fin)].sort(), ...(c.eye ? { eye: c.eye.map(v => v * s.length), gill: c.gillAt, rays: c.rays } : {}) };
     return g;
   },
 };

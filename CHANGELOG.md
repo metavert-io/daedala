@@ -275,6 +275,194 @@ may change the stable interface described in the README, and a patch version (0.
 
 ### Security
 
+- **Code in an MCP process could widen or clear the process's root (not in 0.1.1: the shared root holder is new in this
+  release).** The holder every copy of Daedala in a process reads its MCP root from took any value by its
+  text: a link inside the root that leads to `/` widened it once resolved, and an empty or relative path cleared it or tied
+  it to the working folder. It now resolves what it is given by the native realpath, keeps only a folder as the file
+  system names it (or a root nothing is inside, which nothing changes after), and refuses anything but an absolute path.
+  The checks take the run's root as it was resolved, never resolving it again (a folder it was narrowed to, swapped for a
+  link to `/` afterwards, led them out); a run's root that is not there yet is a root nothing is inside; and a child
+  process is given the root only while it is still the folder the file system names.
+- **A setting could make a cook run for hours or days (affects 0.1.1).** Every loop a setting (or a setting times the
+  input) can make long now counts its work from the settings and input, before it starts or as it goes, and is held to a
+  budget in `WORK_LIMITS` (`src/geo/limits.js`; the table in docs/reference.md): the snow ops and drift (and snowcover on a
+  mesh's rays and trees), the streets walk and worn paths, colonize, rope, cables, crag (its flows and its meshing),
+  shallow and smoke (and their sources over cells, smoke's starting velocity and probes), strands, liquid, the obstacles'
+  rays (liquid, smoke, wind), wind's lee and shelter, streampower, erode, pattern, combustion, particles, boids, the
+  kernel op, cloth, rigid, sdf, sim's fill and mpm, occlusion, weather, lightning, stone, cornice, remesh, route and
+  shortestpath over a field, glacier (its steps, crevasses and seracs' corridors), firespread's firebrands, coral,
+  heightfield, blast and shortestpath expressions, smooth, treeskeleton, ocean, uplift, settle, bake, campfire,
+  streambed's gravel, facade's roofs, succession, the city ops (traffic, centrality, the economy, parcels, streets'
+  growth, the straight skeleton) and the machine (its shapes, cloth, ropes, contacts, pieces, sand and liquid regions,
+  their boxes, its audit and its steps). Each is sized so the most it allows takes one to three minutes here and at least
+  ten times the largest real scene, or, where ten times that takes longer by itself, the ten times. A run past it fails
+  with `over_limit` and the product's numbers; a run of no length no longer skips the loops that ran anyway. The counts
+  are the op's own, never a clock, so cache keys are unchanged. The one raise is a script's `cook(g, { limits: { work: N }
+  })`, at most 64 (`WORK_CEILING`); no setting and no MCP `set` reaches it. The machine's own budgets (`MACHINE_WORK`, new in this release) are
+  folded into `WORK_LIMITS`. `colonize` builds its child lists in one pass (its setup was quadratic) and stops at the
+  first iteration that changes nothing; its geometry is unchanged and `detail.colonize.iterations` says how many ran
+  (`asked`: how many were asked for).
+- **liquid's budget counted every frame at the most substeps it may take.** It now counts the substeps a run takes: the
+  fewest every frame takes before anything is made, then each one past those as it is taken, stopping the run as soon as
+  the budget is spent (it depends on the settings and the simulation, never on a clock). `WORK_LIMITS.liquid` is 2.5 x
+  10^11 cell passes, about eleven times the largest real run (liquid-lab's notch); before, a run ten times past that notch
+  at the most substeps could run some 15 to 20 minutes, now some 4 to 11. A liquid's sea is held as the ocean op holds its
+  own (`ocean.components` 4 to 512, `swellComponents` at most 64, known keys only), each sea side named once, and the search
+  for the biggest sets is counted with the run. A jet's `start`, `stop` and `radius` and a fill's `radius` must be numbers
+  (a jet that started at a word made the run's need NaN, which no capacity check refused, so a fill of any size or a jet
+  of any flow ran on a capacity of 4,096), a need that is not a count fails closed, and the solver emits at most its
+  capacity in one call and refuses a fill of more than eight times it. The mesh a liquid fills has its ray tree counted
+  first. A liquid takes at most 64 jets and 256 fills. A jet is counted for the frames it is on, a whole frame each, as
+  the run turns it on (it was counted for `stop - start`: ten thousand jets on for 1e-36 s needed some two thousand
+  particles, then each emitted through every substep of its frame, some 62 million dispatches); what the jets emit
+  together in a frame is held to the capacity; what they emit each substep (its dispatches and particles) is counted with
+  the run's work, before it runs and with each substep a frame takes past the fewest, as are the fills' lattices and
+  dispatches; and a fill of no lattice points dispatches nothing (it dispatched a million threads). The machine's liquid
+  regions count their jets' emission, each frame before it is run, against their particles and their work budget, and a
+  machine jet's radius must be above 0 and its dir not zero.
+- **remesh counted a mesh with a point that is not a number, or long slivers, as a few triangles (affects 0.1.1).** A point
+  that is not finite is refused (`bad_input`); the estimate is at least the triangles' sides over the edge length; one
+  that is not a count fails closed; and the isotropic passes count their splits as they happen, against the work budget
+  and the node's account. **rime** had no budget and no account: its rays (`WORK_LIMITS.rimeRays`), its trees and what it
+  adds are counted first, and its height fields cut to where a ray can reach (the same results). A point whose normal or
+  start is not a number (a mesh through `transform` with scale 0) casts no ray and takes no rime: its ray opened every box
+  of the ray tree and tested every triangle, a million points against a million triangles some 10^12 tests within the
+  budget, and its rime was NaN. The ray tree answers no hit at once for an origin or a direction that is not finite. The
+  allocation scan finds `Array.from`, `Buffer.from` and `concat` and `createTexture`, and an op that calls an allocating
+  helper (a ray tree, a field's triangles, a clone...) must count it.
+- **Ops allocated what their settings or inputs asked before checking it (affects 0.1.1).** Every op and solver, the
+  machine and its regions included, now counts what it will hold in its node's account before it is made:
+  `ctx.alloc(Type, n, what)` makes a typed array once it fits, `ctx.reserve(n, what)` counts what a solver or the GPU is
+  about to allocate (every GPU buffer twice: on the GPU and in the array three.js keeps of it), no one array past the
+  node's output limit and all of them at most four times it; the outputs are held by `plannedFits` first. A test reads
+  every allocation in `src/ops` and `src/solvers` (typed arrays, plain arrays of a length, buffers, GPU buffers and
+  textures, fields' layers, attribute tables' copies) and holds each to a list with why: in an op, an array is made raw
+  only at a fixed size or as part of the output, and working arrays sized by the input go through the account (before,
+  occlusion held some 2 GB of copies of its input that nothing counted). Settings that had no maximum now have one where
+  no real use comes near it: `snap` at most 1000 (network, blocks), succession's species overrides at most 4096, an
+  L-system rule at most 64 choices, a machine rope at most 256 pulleys and 2^21 hull points in all. Outputs within the
+  limits are unchanged, byte for byte.
+- **Trusting a project or plugin from the command line wrote first and showed what runs after, or never asked (affects
+  0.1.1).** One rule now holds for every command that trusts (`src/cli/consent.js`): it prints what will run (a project's
+  commands and the npm scripts behind them, its scenes and plugins; a plugin's files, what it contributes and what changed
+  since it was last trusted), then takes a yes: `[y/N]` in a terminal, or `--yes`; without one it writes nothing and says
+  how. `init` and `init --manifest` show what they would write and run before writing; `project add` only registers
+  (`project trust` trusts; `--no-trust` is still taken and does nothing); `plugin trust` shows before it writes; `plugin
+  new`, `add` and `install` take the same answer (`--trust` still answers for `add` and `install`). A project or plugin
+  that changed while its review was shown is refused (`project_changed`, `plugin_changed`). Reviews print control,
+  escape, bidi and zero-width characters as escapes. The console's `confirm: true` reaches the command as `--yes`.
+  Scripts and agents that ran `daedala init <dir>` need `--yes` now.
+- **Six project and op folders were made with a plain recursive mkdir (affects 0.1.1).** The cook's cache folder, the
+  cache index's, the run log's, the outputs record's `.daedala`, export's and the tracks folder are made through
+  `makeFolder`, so a link put on their path after the check is refused (`bad_cache_file`, `bad_cache_index`, `bad_log`,
+  `bad_outputs`, `bad_out`). The machine's out folder is made the same way.
+- **Crashes and wrong cells found on the way (affects 0.1.1).** hydrology on a field of more than about 120,000 cells
+  with no outlet, or with more than about 120,000 rivers, and the economy past about 125,000 decades overflowed the stack
+  (`op_crashed`); they cook. The straight skeleton fails cleanly (`ok: false`, roofs fall back to flat) on a degenerate
+  polygon instead of throwing. A liquid fill of more than 1,048,576 lattice points crashed the op; it is filled a block
+  at a time. The obstacles' cells for liquid and smoke, and the wind op's, read as outside inside a mesh more than a
+  kilometre tall (the ray up stopped there); they read as solid now: a wind or liquid scene with such an obstacle changes.
+  remesh's voxel mode copied the whole input's points for every connected piece before seeing there were more than 32
+  (some 90 GB for 50,000 loose triangles); it stops counting at 33 and copies each piece's own points.
+- **liquid counted part of a run only after making it (affects 0.1.1).** Whitewater's pool was left out of what a run and
+  one GPU buffer hold (a pool past 8.4 million allocated some 370 MB, then the GPU refused it); a mesh was filled on its
+  whole bounds' lattice with rays that stopped at a kilometre; its obstacles were made before its grid was checked. The
+  pool is counted and held to one buffer (`too_big`), the grid is checked first, only the lattice inside the box is
+  filled (each site with the jitter it always had), rays pass the mesh's top, and a fill stops at what the node and the
+  GPU hold.
+- **fracture matched given seeds part by part, undercharged its rays and lost digits far from the origin (affects
+  0.1.1).** The seeds are sorted into cells once, every ray is counted against its budget (which follows the cook's
+  `limits.work`), and volumes and centres are worked out about a point near each piece (100 km out a centre was hundreds
+  of metres off). The destruction example's cut is identical, point for point.
+- **The console trusted a project it added without asking (affects 0.1.1).** Its API wanted `confirm: true` only for
+  `project trust`, `plugin trust` and `plugin add`/`install --trust`, but `project add` and `init --manifest` trust what
+  they name. One rule now says which command lines trust (`trusts` in `src/cli/argv.js`, also `init` and `plugin new`);
+  the console asks for every one, and the MCP refusal refuses them. A test finds every caller of `trustProject` and
+  `trustPlugin` and checks the command lines that reach it ask first.
+- **`daedala demo` could write where a link on the way to its folder led, and `plugin new` outside its project (affects
+  0.1.1).** With `out -> ~/somewhere`, `daedala demo out/daedala-demo` wrote there, and a trailing slash was followed
+  through a link at the name; a `plugins/` that was a link out was written into and called the project's. No step below
+  the working folder of a folder demo fills may now be a link, each folder is made one at a time in a folder still the
+  one checked (`mkdirIn`), a file's folders must be plain names (no `\` or NUL), and `plugin new` keeps `plugins/` inside
+  the project.
+- **Daedala's home files were written through a fixed temporary name (affects 0.1.1).** The trust stores, registry,
+  console config and sign-ins were written via `<file>.<pid>.tmp` without an exclusive open (a link left there was
+  written through), and the console's runtime file straight through a link at its name. Each is now written by
+  `writeFileExclusive`, 0600 from the start.
+- A process an MCP call started keeps its root in one frozen holder every copy of Daedala in it reads (a script that
+  removed `DAEDALA_BOX` and imported the project's own `node_modules/daedala` was no longer held); page builds and shots
+  start with the run context preloaded, as bakes do; a run is held to the narrowest of its call's root and its process's.
+  Inside a root, `project discover` searches the root and refuses a folder outside it, and `project show` and thumbnails
+  look at nothing outside it.
+- `writeFileExclusive` looks again just before the rename and, on POSIX, after it through its descriptor, emptying a file
+  that ended up with another name or elsewhere; a temporary file that held data is never removed through a link. A graph's
+  versions folder is made only in the graphs folder as checked.
+- The scans of `src/` count folders made, mode changes, links and writes through a descriptor, and see `node:fs` reached
+  by `process.getBuiltinModule`, a template import, destructuring, brackets, an inline require or a re-export; they read
+  `.mjs` and accept a file named by `fileIn` only in the same function.
+- **Through MCP, `plugin run` could hand a plugin's command a path outside the root (affects 0.1.1).** The server's check
+  and the command read the command line two ways: the check passed over a value that started with `--`, and the command
+  line the call ran had its `--json` taken out after the check, so `--out --json /elsewhere` was checked as `--out
+  --json` and ran as `--out /elsewhere`; `--out=--/../../elsewhere` was not checked at all and resolves outside (the same
+  for `--dir` and `--daedala`). Both now use one reading (`readCommandArgs` in `src/cli/argv.js`): Daedala's own options
+  (`--json`, `--project`) come out first wherever they stand, then each of the command's options takes its value one
+  way, and the call is checked as the very command line it runs (its `--json` already at the end). Every checked path is
+  put back at the word it came from (`commandOf` gives each word's place), never looked for again by its text, so two
+  options with the same text (`render --out pic.png --daedala pic.png`) can no longer swap their checked paths.
+- **A plugin's command through MCP could write through a link inside the root (affects 0.1.1).** Its `--out` was followed
+  all the way and handed on as where the link led, so a link at `out/pic.png` to `.git/config` (or to another project's
+  file under the root) had the command overwrite that file. An `--out` that is a link is now refused (`bad_out`): a
+  command may write with `node:fs` itself, which would write through it. Through MCP, `render`'s `--out` that ends in no
+  file's name (`pic.png/`, `pic.png/.`, `..`) is refused (`bad_path`) instead of being followed through a link at the
+  name, and an option's value that is itself an option (`--out --json`) is refused as no path.
+- **`daedala demo` wrote through links (affects 0.1.1).** It wrote its pictures and `index.html` with a plain write into
+  `daedala-demo/` (or the folder named), following a link a repository shipped there (`daedala-demo/index.html` to
+  `~/.bashrc`), in a folder it never required to be trusted. Its files, and those `daedala init` and `plugin new` make, are
+  now written by `writeFilesIn`: each at its own name in its real folder (a link there is replaced, never written
+  through), every folder it makes a plain folder. Demo's folder may not be a link (`bad_out`, before anything cooks).
+- **Graph snapshots could be written into the project itself through a link at `.daedala/graphs` (affects 0.1.1).** With
+  `.daedala/graphs -> ..`, cooking a graph named `daedala` replaced the project's `daedala.json` and pruned the `.json`
+  files of a project folder named like a graph. The graphs folder and each graph's versions folder must now be plain
+  folders at their own names in the real `.daedala` (a trusted project's `.daedala` linked to another disk still works);
+  a snapshot is skipped otherwise.
+- **The console's page address sent a page's file by opening its path again after the check (affects 0.1.1).** A file (or
+  a folder of it) swapped for a link between the check and the send was followed, and a pipe put there hung a thread.
+  `/view` now opens the file it checked with `openPlainFile` (`real`: no link at its name, a plain file, and once open its
+  path still the one checked) and streams from that descriptor; ranges, 304s and HEAD close it.
+- **The run log's rotation followed a link at `log.jsonl` and moved or removed files without looking (affects 0.1.1).** A
+  `log.jsonl` that is a link was measured through it (and rotated away), and the files were removed and renamed by name
+  with no check between. The log is measured as the file at its own name; rotation looks at all its files first and
+  rotates only plain files, each removed or renamed (`removePlainFile`, `renamePlainFile`) just after it and its folder
+  are looked at again. Old cache entries, stale temporary files and old graph versions are removed the same way.
+- **More ops count what they make before they allocate it (affects 0.1.1).** `wind` counts the volume it writes at `dx`
+  up the column as well as its box (each at most 24 million cells; a fine `dx` under a coarse `dy` asked for some 400 GB),
+  and its layers and the volume's against the node's limits before the GPU is asked for. `cables` counts every cable's
+  nodes (and the frames it records, whatever `bakeFps` is) before it builds them, at most `GEO_LIMITS.builder`. `strands`
+  checks roots x nodes, `sdf` its volume and `smoke` its grid and the probes' record against the node's limits before
+  anything is made. `shallow` picks at most 100,000 substeps a frame (the most a person may give; the automatic choice had
+  no cap and could ask for billions), checks its layers against the node's limits, and waits for the GPU once 2,048
+  substeps are queued.
+- `cache --prune --stale` reads a project's copy of Daedala only from the folder it resolved: each of its files is opened
+  with `openPlainFile`'s check once open, so a folder of it swapped for a link while it is read is refused (affects 0.1.1,
+  where it was read as listed).
+- A process an MCP call started does only what the call may. Its command line (a bake script running `daedala`, or a
+  plugin's command running another) refuses what MCP refuses: `--allow-loose`, `--trust`, `--yes`, trusting or adding a
+  project or a plugin, `init`, `console` (`not_allowed`); `plugin show` there never looks at (runs) a plugin's code the
+  person has not trusted. A bake script started by `daedala bake` takes the root before any of its own code runs (the
+  preload loads the run context), so its code removing `DAEDALA_BOX` first changes nothing when it uses that copy of
+  Daedala; the MCP server's own process holds its root too (`lockBox`), outside any call's context.
+- The run's context is read as its own properties, in an object with no prototype: an own `__proto__` key given to
+  `withRunContext`, or `Object.prototype.box` set by code in the process, no longer lifts or widens the MCP root.
+- `writeFileExclusive` refuses a temporary file that has another name (a hard link made to it from elsewhere, which would
+  keep the data after the rename): before a byte goes in, and again after (the file is emptied and the write refused). It
+  removes its temporary file again only while that name still names the file it made, never a file of that name where a
+  swapped-in link leads. `fileIn` takes `real: true` for a folder a check already resolved: held to that, never resolved
+  again (one swapped for a link since is refused rather than followed).
+- The scans of `src/` cover more: raw writes are found as the code makes them (names imported from `node:fs` or
+  `node:fs/promises`, `fs.x` and `fs.promises.x`, a run-time import of `node:fs`; every call that writes, renames, removes,
+  copies, links or truncates) and allowed only for Daedala's home, its plugin store and its private temporary files; a
+  file read as a stream is read from the descriptor its check opened; every reader holds its path to its check (`real:
+  true`), and every `fileIn` says whether its folder was already checked.
 - `machine`: what a machine may ask for and the work its run may do are bounded (`daedala/solvers/machine-limits`). Its
   bodies' shapes and draw pieces are checked when the graph is built (`MACHINE_LIMITS`: a piece's segments, rings, radial
   and collider segments, a torus's arc, a lathe's profile of at most 512 points, a tube's points, an extrusion's outline
@@ -283,7 +471,7 @@ may change the stable interface described in the README, and a patch version (0.
   machine has; a fractured input's pieces and triangles). A rope's beads (up to 400 a rope with `ropeContacts`) are counted
   before its recorded points are allocated; before, it counted two points a rope, and a long run could allocate a hundred
   times what `plannedFits` allowed. A liquid or sand region may be given at most 16,384 boxes and a sand region 4,096
-  substeps a frame, checked before a GPU is asked for. The work found as the run goes is counted against `MACHINE_WORK`
+  substeps a frame, checked before a GPU is asked for. The work found as the run goes is counted against the machine's budgets in `WORK_LIMITS`
   (cloth and rope contacts, broken pieces, the regions' boxes, a sand region's substeps, the ropes' beads, the audit and its
   particles), each budget at least ten times what the largest machine made with Daedala so far asks; a script raises them all
   with `cook(g, { limits: { work: N } })`, at most 64, and no scene setting can. A shape's surface points are made without
@@ -328,8 +516,8 @@ may change the stable interface described in the README, and a patch version (0.
   and the run log, git's pointer files, thumbnails, scene listings and the picture MCP's `render` sends back are read
   with `openPlainFile`'s check once open; the run log is added to only once its file is checked open, and rotated only
   while its folder is still the one checked. A test holds `src/` to it: every reader says whether it holds its path to
-  that check, and raw writes appear only where Daedala writes its own home, its plugin store, a private temporary file,
-  or the command line's own output where the person said.
+  that check, and raw writes appear only where Daedala writes its own home, its plugin store or a private temporary
+  file.
 - More ops count what they make before they allocate it: `snowcover` and `drift` count the wind's box before the GPU is
   asked for (at most 24 million cells, the wind op's own cap; its layers within the node's values); the `streets` walk
   checks its ground grid against the node's limits and counts its trips (at most `GEO_LIMITS.builder` with the draws

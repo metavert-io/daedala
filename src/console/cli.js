@@ -11,12 +11,14 @@
 // Codes are printed whole only without --json; every --json result, and the server's log in JSON, mask them. The console's
 // token is never printed, nor put in a URL or a process's arguments.
 import { spawn } from 'node:child_process';
-import { readFileSync, writeFileSync, renameSync, chmodSync, mkdtempSync, rmSync } from 'node:fs';
+import { readFileSync, writeFileSync, mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { basename, dirname, join } from 'node:path';
 import { DaedalaError } from '../errors.js';
 import { configFile, createPairingCode, createSigninCode, isLoopback, listDevices, loadConfig, mask, maskLink, revokeDevice, rotateToken, signinLink, splitHost } from './auth.js';
 import { knownUrls } from './urls.js';
+import { fileIn } from '../project/confine.js';
+import { writeFileExclusive } from '../cache/writer.js';
 
 export const CONSOLE_HELP = `daedala console: a web app for your Daedala projects
 
@@ -92,8 +94,8 @@ function editConfig(fn) {
   const cfg = loadConfig(), file = configFile();
   const raw = JSON.parse(readFileSync(file, 'utf8'));
   fn(raw);
-  const tmp = `${file}.${process.pid}.tmp`;
-  writeFileSync(tmp, JSON.stringify(raw, null, 1) + '\n', { mode: 0o600 }); chmodSync(tmp, 0o600); renameSync(tmp, file);
+  // (0600, by an exclusive temporary file at a name no one can guess, renamed over it: never through a link)
+  writeFileExclusive(fileIn(dirname(file), basename(file), { what: "The console's config", box: null, real: false }), JSON.stringify(raw, null, 1) + '\n', { real: true, mode: 0o600 });
   return { ...cfg, ...raw };
 }
 

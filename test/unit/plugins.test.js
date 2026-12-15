@@ -209,7 +209,7 @@ test('tampering: changed files are refused until trusted again; install fetches 
   assert.equal(lockOf().plugins.near.source.type, 'path');
   writeFileSync(join(elsewhere, 'index.js'), pluginSource({ name: 'near', version: '1.0.1', ops: [op('near', { height: 5 })] }));
   assert.equal((await listPlugins(dir)).plugins.find(p => p.name === 'near').status, 'changed');
-  const tr = await run('plugin', 'trust', 'near', '--project', dir, '--json');
+  const tr = await run('plugin', 'trust', 'near', '--project', dir, '--yes', '--json');   // (it shows what changed and asks; no terminal here: --yes)
   assert.equal(tr.result.changed, true); assert.deepEqual(tr.result.review.changed.changed, ['index.js']);
   assert.equal(lockOf().plugins.near.version, '1.0.1');
   assert.equal((await listPlugins(dir)).plugins.find(p => p.name === 'near').status, 'ok');
@@ -274,7 +274,7 @@ test('npm: plugin packages installed with npm are found but not loaded until add
   const pkgFile = join(dir, 'node_modules', 'daedala-plugin-dots', 'package.json');
   writeFileSync(pkgFile, JSON.stringify({ name: 'daedala-plugin-dots', version: '2.2.0', type: 'module', main: 'index.js' }));
   assert.equal((await listPlugins(dir)).plugins.find(p => p.name === 'dots').status, 'changed');
-  assert.equal((await run('plugin', 'trust', 'dots', '--project', dir, '--json')).code, 0);
+  assert.equal((await run('plugin', 'trust', 'dots', '--project', dir, '--yes', '--json')).code, 0);
   assert.equal(JSON.parse(readFileSync(join(dir, 'daedala.plugins.json'), 'utf8')).plugins.dots.source.version, '2.2.0');
 });
 
@@ -326,14 +326,14 @@ test('commands and presets from a plugin', async () => {
 // ------------------------------------------------------------------ scaffolding and the example
 test('plugin new scaffolds a plugin that passes its own checks; the example plugin passes its checks', async () => {
   const dir = join(realpathSync(tempDir()), 'ripples');
-  const r = await run('plugin', 'new', 'ripples', '--dir', dir, '--json');
+  const r = await run('plugin', 'new', 'ripples', '--dir', dir, '--yes', '--json');   // (it trusts the folder it makes: --yes)
   assert.equal(r.code, 0);
   for (const f of ['package.json', 'index.js', 'ops/ripples.js', 'nodes/contour.js', 'checks/ripples.ts', 'test/contour.test.js', 'README.md']) assert.ok(r.result.files.includes(f), f);
   const t = await run('plugin', 'test', '--project', dir, '--json');
   assert.equal(t.code, 0, JSON.stringify(t.result)); assert.equal(t.result.passed, 6);
   // inside a project it goes to plugins/<name> and loads with the project's scenes
   const proj = project();
-  await inDir(proj, () => run('plugin', 'new', 'steps', '--json'));
+  await inDir(proj, () => run('plugin', 'new', 'steps', '--yes', '--json'));
   assert.ok(existsSync(join(proj, 'plugins', 'steps', 'index.js')));
   assert.equal((await run('plugin', 'test', 'steps', '--project', proj, '--json')).result.passed, 6);
   // the example in examples/plugins

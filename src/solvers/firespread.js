@@ -338,14 +338,15 @@ function hash01(...ints) {
   return (h >>> 0) / 4294967296;
 }
 
-// A binary min-heap of (time, cell) pairs in typed arrays.
-function makeHeap() {
+// A binary min-heap of (time, cell) pairs in typed arrays. grown(entries), if given, is told before the heap grows to hold
+// that many (an op's count of them).
+function makeHeap(grown) {
   let T = new Float64Array(1024), C = new Int32Array(1024), n = 0;
   return {
     get size() { return n; }, get topT() { return T[0]; }, get topC() { return C[0]; },
     clear() { n = 0; },
     push(t, c) {
-      if (n === T.length) { const T2 = new Float64Array(n * 2), C2 = new Int32Array(n * 2); T2.set(T); C2.set(C); T = T2; C = C2; }
+      if (n === T.length) { grown?.(n * 2); const T2 = new Float64Array(n * 2), C2 = new Int32Array(n * 2); T2.set(T); C2.set(C); T = T2; C = C2; }
       let i = n++;
       while (i > 0) { const p = (i - 1) >> 1; if (T[p] <= t) break; T[i] = T[p]; C[i] = C[p]; i = p; }
       T[i] = t; C[i] = c;
@@ -399,7 +400,10 @@ function makeStencil(r, nx) {
 // toward (radians in the x-z plane from +x toward +z: where the wind blows) }, windReduction (midflame share of the 20-ft
 // wind; default per cell, Albini and Baughman), windLimit, stencil (8, 16, 32), reach (cells a straight line from an
 // earlier cell may run, 0 for the stencil alone; default 8), brands (firebrands per torching cell, on average; twice for
-// crowning), crownResidence (s a torching or crowning cell keeps burning; default 60), airTemperature (C), seed }.
+// crowning), crownResidence (s a torching or crowning cell keeps burning; default 60), airTemperature (C), seed, events
+// (false: advance keeps no list of what happened and returns an empty one; default true), mem (an op's node account,
+// { reserve(values, what) }: a heap's growth past two entries a cell, which the op's own count (spreadArrays) covers, is
+// counted on it before it is made; default none) }.
 export function createSpread(o) {
   const nx = o.nx, nz = o.nz, dx = o.dx, N = nx * nz;
   if (!(Number.isInteger(nx) && nx > 0 && Number.isInteger(nz) && nz > 0) || !(dx > 0)) throw new Error(`createSpread needs whole nx, nz > 0 and dx > 0, got ${nx}, ${nz}, ${dx}.`);
@@ -482,7 +486,11 @@ export function createSpread(o) {
   const crown = new Uint8Array(N), residence = new Float32Array(N), severity = new Float32Array(N), ros = new Float32Array(N);
   const tent = new Float64Array(N).fill(Infinity), sched = new Float64Array(N).fill(Infinity), schedVia = new Uint8Array(N);
   const via = new Uint8Array(N), from = new Int32Array(N).fill(-1);
-  const heap = makeHeap(), outs = makeHeap();
+  // (from an op, a heap's growth past two entries a cell (stale entries and many ignitions or spot fires) is counted first:
+  // the new arrays, three values an entry)
+  const grown = what => (o.mem ? entries => { if (entries > 2 * N) o.mem.reserve(3 * entries, `the fire's ${what} (${entries} entries, past two a cell)`); } : null);
+  const heap = makeHeap(grown('heap of arrivals')), outs = makeHeap(grown('heap of cells burning out'));
+  const keepEvents = o.events !== false, NO_EVENTS = { push() {} };
   let time = 0, epoch = -Infinity, spots = 0, brandQueue = [];   // epoch: when the weather or fuel last changed
   const cx = c => x0 + ((c % nx) + 0.5) * dx, cz = c => z0 + (Math.floor(c / nx) + 0.5) * dx;
   const cellAt = (x, z) => { const i = Math.floor((x - x0) / dx), k = Math.floor((z - z0) / dx); return i >= 0 && i < nx && k >= 0 && k < nz ? k * nx + i : -1; };
@@ -560,7 +568,7 @@ export function createSpread(o) {
   }
 
   function advance(t) {
-    const ev = [];
+    const ev = keepEvents ? [] : NO_EVENTS;
     for (;;) {
       while (heap.size && (state[heap.topC] !== 0 || heap.topT > tent[heap.topC] || K1[heap.topC] === 0)) heap.pop();
       const tS = heap.size ? heap.topT : Infinity, tB = outs.size ? outs.topT : Infinity;
@@ -569,7 +577,7 @@ export function createSpread(o) {
       else { const c = heap.topC; heap.pop(); burn(c, tS, ev); }
     }
     if (t > time) time = t;
-    return ev;
+    return keepEvents ? ev : [];
   }
 
   function start(c, t, how) {
@@ -594,16 +602,19 @@ export function createSpread(o) {
     return { cell: c, p, ignited };
   }
 
-  // firebrands from the cells that torched or crowned since the last call (see the header for the model)
-  function firebrands() {
-    const out = [], U = wind.speed;
+  // firebrands from the cells that torched or crowned since the last call (see the header for the model): a list of them, or
+  // with each, each handed to each(brand) as it is made and none kept (an op's spot fires, in the same order); before(n), if
+  // given, is told how many a cell sends before they are made (an op's count of them)
+  function firebrands(each, before) {
+    const out = [], U = wind.speed, put = each ?? (b => out.push(b));
     for (const c of brandQueue) {
       const n = Math.floor(brands * (crown[c] === 2 ? 2 : 1) + hash01(seed, c, 0xb4a2));
       if (!n) continue;
+      before?.(n);
       const top = ch ? ch[c] : 0, loft = 4.24 * flame[c] + top / 2, far = spotDistance(loft, U, top), x = cx(c), z = cz(c);
       for (let k = 0; k < n; k++) {
         const dist = far * (0.2 + 0.8 * hash01(seed, c, k, 1)), ang = wind.toward + (hash01(seed, c, k, 2) - 0.5) * (20 * Math.PI / 180);
-        out.push({ cell: c, from: [x, H[c] + Math.max(top, flame[c]), z], to: [x + dist * Math.cos(ang), z + dist * Math.sin(ang)], t: arrival[c], land: arrival[c] + loft / 10 + dist / Math.max(U, 0.5), height: loft });
+        put({ cell: c, from: [x, H[c] + Math.max(top, flame[c]), z], to: [x + dist * Math.cos(ang), z + dist * Math.sin(ang)], t: arrival[c], land: arrival[c] + loft / 10 + dist / Math.max(U, 0.5), height: loft });
       }
     }
     brandQueue = [];

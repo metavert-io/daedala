@@ -54,7 +54,8 @@ export async function runBake(dir, name, { quiet = false, extraArgs = [] } = {})
   const hooks = `--import=${new URL('../host/loader-import.js', import.meta.url).href}`;
   // (through MCP, the server's root goes with it: what the script writes or reads through Daedala stays inside it, as the
   // call's own would; context.js boxEnv)
-  const t0 = Date.now(), env = { ...process.env, NODE_OPTIONS: [process.env.NODE_OPTIONS, hooks].filter(Boolean).join(' '), DAEDALA_RUN: c.run, DAEDALA_SOURCE: c.source, DAEDALA_COMMAND: `bake ${bake.name}`, ...(c.agent ? { DAEDALA_AGENT: c.agent } : {}), ...boxEnv() };
+  const base = { ...process.env, NODE_OPTIONS: [process.env.NODE_OPTIONS, hooks].filter(Boolean).join(' '), DAEDALA_RUN: c.run, DAEDALA_SOURCE: c.source, DAEDALA_COMMAND: `bake ${bake.name}`, ...(c.agent ? { DAEDALA_AGENT: c.agent } : {}) };
+  const t0 = Date.now(), env = { ...base, ...boxEnv(base) };
   const tail = [];
   const exit = await new Promise(res => {
     // the extra values reach the command as arguments ("$@"), never as shell text

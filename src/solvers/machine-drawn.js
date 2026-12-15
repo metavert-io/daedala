@@ -27,9 +27,12 @@
 // each is nearly convex), or, fixed, a triangle mesh. Every collider is in the body's frame, as the machine takes shapes.
 //
 // Bounded: checkPiece(piece) says what in a piece is past MACHINE_LIMITS (its segments, rings, radial and the like, a
-// lathe's profile, a tube's points, an extrusion's outline and holes, a mesh's size, decompose.maxHulls), and the machine op
-// refuses such a piece when the graph is built; drawnColliders checks it too, and takes `most`, the colliders it may make,
-// stopping (over_limit) past it. A lathe's pieces and a mesh's decomposition count their work (loopGuard).
+// lathe's profile, a tube's points, an extrusion's outline and holes, a mesh's size, the points of a piece made into one
+// hull, decompose.maxHulls), and the machine op refuses such a piece when the graph is built; drawnColliders checks it too,
+// and takes `most`, the colliders it may make, stopping (over_limit) past it, and `work`, a counter ({ add(n) }) shared by
+// every piece of a machine, that what making them takes is counted on before it is done (SHAPE_WORK: the points made into
+// hulls, the triangles a decomposition cuts, the corners an outline's ear clipping tries). A lathe's pieces and a mesh's
+// decomposition count their own work too (loopGuard), for a page that gives no counter.
 //
 // Plain functions; the module imports three.js for the geometry, so pages and the machine op (Node) share it.
 import * as THREE from 'three/webgpu';
@@ -40,6 +43,9 @@ import { loopGuard, overLimit } from '../geo/limits.js';
 export { convexHullFaces, checkPiece };
 
 const DEG = Math.PI / 180;
+// What making colliders takes, in points made into hulls (three.js's quickhull, a few microseconds a point): a triangle cut
+// by a decomposition's plane costs about a twentieth of one, a corner tried by ear clipping a five-hundredth
+export const SHAPE_WORK = Object.freeze({ hullPoint: 1, triangle: 1 / 16, corner: 1 / 512 });
 const qmul = (a, b) => [a[3] * b[0] + a[0] * b[3] + a[1] * b[2] - a[2] * b[1], a[3] * b[1] - a[0] * b[2] + a[1] * b[3] + a[2] * b[0], a[3] * b[2] + a[0] * b[1] - a[1] * b[0] + a[2] * b[3], a[3] * b[3] - a[0] * b[0] - a[1] * b[1] - a[2] * b[2]];
 const qaxis = (ax, rad) => { const l = Math.hypot(...ax) || 1, s = Math.sin(rad / 2); return [ax[0] / l * s, ax[1] / l * s, ax[2] / l * s, Math.cos(rad / 2)]; };
 const qrot = (q, v) => { const u = [q[0], q[1], q[2]], c = (a, b) => [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]], t = c(u, v).map(x => x * 2), w = c(u, t); return [v[0] + t[0] * q[3] + w[0], v[1] + t[1] * q[3] + w[1], v[2] + t[2] * q[3] + w[2]]; };
@@ -116,17 +122,24 @@ function segCapsule(a, b, r) {
   const q = s < 1e-9 ? (c > 0 ? [0, 0, 0, 1] : [1, 0, 0, 0]) : qaxis(ax, Math.atan2(s, c));
   return { capsule: [L / 2, r], at: [(a[0] + b[0]) / 2, (a[1] + b[1]) / 2, (a[2] + b[2]) / 2], quat: q };
 }
-const hullOf = pts => { const seen = new Set(), flat = []; for (const v of pts) { const k = v.map(x => Math.round(x * 1e6)).join(','); if (!seen.has(k)) { seen.add(k); flat.push(...v); } } return { hull: flat.map(r6) }; };
+// (a hull's points, each once: at most MACHINE_LIMITS.hullPoints of them, a hull being one convex piece)
+const hullOf = (pts, work = null) => {
+  work?.add(pts.length * SHAPE_WORK.hullPoint);
+  const seen = new Set(), flat = [];
+  for (const v of pts) { const k = v.map(x => Math.round(x * 1e6)).join(','); if (!seen.has(k)) { seen.add(k); flat.push(...v); if (flat.length > 3 * MACHINE_LIMITS.hullPoints) overLimit(`a drawn piece made into one hull has more than ${MACHINE_LIMITS.hullPoints} points (MACHINE_LIMITS.hullPoints)`, 'Fewer segments, rings or outline points: a hull is one convex piece.'); } }
+  return { hull: flat.map(r6) };
+};
 
 // The colliders a piece makes, in the body's frame: [{ box | roundBox | sphere | cylinder | capsule | cone | hull | mesh,
 // at, quat, material, density, friction, restitution }] (none when collide is false). kind: the body's ('fixed' allows a
 // triangle mesh).
-// most: the colliders it may make (MACHINE_LIMITS.colliders); past it, over_limit.
-export function drawnColliders(p, kind = 'dynamic', { most = MACHINE_LIMITS.colliders } = {}) {
+// most: the colliders it may make (MACHINE_LIMITS.colliders); past it, over_limit. work: a counter what making them takes
+// is counted on (SHAPE_WORK), or none.
+export function drawnColliders(p, kind = 'dynamic', { most = MACHINE_LIMITS.colliders, work = null } = {}) {
   const bad = checkPiece(p); if (bad) throw new Error(bad);
   if (p.collide === false) return [];
   const k = pieceKind(p), mode = p.collide === true || p.collide === undefined ? 'auto' : p.collide, local = [];
-  const solid = () => local.push(hullOf(drawnPoints(p)));
+  const solid = () => local.push(hullOf(drawnPoints(p), work));
   switch (k) {
     case 'box': local.push({ box: p.box.slice() }); break;
     case 'roundBox': { const [hx, hy, hz, r0] = p.roundBox, r = Math.min(r0, hx, hy, hz); local.push(r > 0 ? { roundBox: [hx - r, hy - r, hz - r, r] } : { box: [hx, hy, hz] }); break; }
@@ -151,11 +164,11 @@ export function drawnColliders(p, kind = 'dynamic', { most = MACHINE_LIMITS.coll
       for (let i = 1; i <= t.n; i++) { const cur = t.curve.getPointAt(i / t.n).toArray(); local.push(segCapsule(prev, cur, r)); prev = cur; }
       break;
     }
-    case 'lathe': local.push(...latheColliders(p, mode, most)); break;
+    case 'lathe': local.push(...latheColliders(p, mode, most, work)); break;
     case 'extrude': solid(); break;
     case 'mesh': {
       if (mode === 'trimesh' || (mode === 'auto' && kind === 'fixed')) local.push({ mesh: { vertices: Array.from(p.mesh.vertices), indices: Array.from(p.mesh.indices) } });
-      else if (mode === 'decompose') for (const h of decomposeMesh(p.mesh.vertices, p.mesh.indices, { ...(p.decompose ?? {}), maxHulls: Math.min(p.decompose?.maxHulls ?? 8, most) })) local.push(hullOf(h));
+      else if (mode === 'decompose') for (const h of decomposeMesh(p.mesh.vertices, p.mesh.indices, { ...(p.decompose ?? {}), maxHulls: Math.min(p.decompose?.maxHulls ?? 8, most), work })) local.push(hullOf(h, work));
       else solid();
       break;
     }
@@ -191,19 +204,20 @@ function openTube(hh, rTop, rBot, t, n) {
 // Boxes, not hulls: Rapier's ball-against-polyhedron contact lets balls through small flat hulls (a cup's floor a few
 // millimetres thick), while a ball against a box is exact.
 // (bounded: at most `most` boxes, and the points made into sector hulls counted, at most 2^24 for one lathe)
-function latheColliders(p, mode, most = MACHINE_LIMITS.colliders) {
+function latheColliders(p, mode, most = MACHINE_LIMITS.colliders, work = null) {
   const seg = p.segments ?? 32, nc = p.colliderSegments ?? Math.min(seg, 16), phi0 = p.lathe.phiStart ?? 0, phiL = p.lathe.phiLength ?? Math.PI * 2;
   const poly = cleanPolygon(p.lathe.profile.map(([r, y]) => [Math.max(0, r), y])), fit = p.fit ?? 0.002;
   const at = (v, a) => [v[0] * Math.sin(a), v[1], v[0] * Math.cos(a)];
   const angles = Array.from({ length: nc + 1 }, (_, i) => phi0 + phiL * i / nc);
-  if (mode === 'hull') { const pts = []; for (const v of poly) for (const a of angles) pts.push(at(v, a)); return [hullOf(pts)]; }
+  if (mode === 'hull') { const pts = []; for (const v of poly) for (const a of angles) pts.push(at(v, a)); return [hullOf(pts, work)]; }
   const out = [], spent = loopGuard("a lathe's colliders (points made into sector hulls)", 1 << 24);
   const sectorBoxes = (pc, depth) => {
     const boxes = [];
     for (let i = 0; i < nc; i++) {
       for (let k = 0; k < 2 * pc.length; k++) spent();
       const pts = []; for (const v of pc) for (const a of [angles[i], angles[i + 1]]) pts.push(at(v, a));
-      const b = boxOfPoints(pts), planes = hullPlanes(pts);
+      // (two hulls of the sector's points: its box's, and its planes')
+      const b = boxOfPoints(pts, work), planes = hullPlanes(pts, work);
       if (planes && depth < 4) {
         // (how far the box stands out of the solid it stands for, at its corners)
         let worst = 0;
@@ -222,7 +236,7 @@ function latheColliders(p, mode, most = MACHINE_LIMITS.colliders) {
     const ax = wr >= wy ? 0 : 1, mid = ax === 0 ? (Math.max(...rs) + Math.min(...rs)) / 2 : (Math.max(...ys) + Math.min(...ys)) / 2;
     for (const side of [-1, 1]) { const h = clipHalf(pc, ax, mid, side); if (h.length >= 3) place(h, depth + 1); }
   };
-  for (const pc of convexPieces2(poly)) place(pc);
+  for (const pc of convexPieces2(poly, work)) place(pc);
   return out;
 }
 // a convex polygon's part on one side of the line coordinate[ax] = at
@@ -252,7 +266,7 @@ export function cleanPolygon(P0) {
 export function convex2(P) { for (let i = 0; i < P.length; i++) if (cross2(P[i], P[(i + 1) % P.length], P[(i + 2) % P.length]) < -1e-14) return false; return true; }
 const inTri = (p, a, b, c) => cross2(a, b, p) >= -1e-15 && cross2(b, c, p) >= -1e-15 && cross2(c, a, p) >= -1e-15;
 // ear clipping, then Hertel and Mehlhorn: triangles merged across their diagonals while the merge stays convex
-export function convexPieces2(P) {
+export function convexPieces2(P, work = null) {
   P = cleanPolygon(P);
   if (P.length < 3) return [];
   if (convex2(P)) return [P];
@@ -261,7 +275,7 @@ export function convexPieces2(P) {
   while (idx.length > 3 && guard++ < 10000) {
     let cut = false;
     for (let k = 0; k < idx.length; k++) {
-      step();
+      step(); work?.add(idx.length * SHAPE_WORK.corner);
       const i0 = idx[(k + idx.length - 1) % idx.length], i1 = idx[k], i2 = idx[(k + 1) % idx.length];
       if (cross2(P[i0], P[i1], P[i2]) <= 1e-15) continue;
       if (idx.some(j => j !== i0 && j !== i1 && j !== i2 && inTri(P[j], P[i0], P[i1], P[i2]))) continue;
@@ -276,7 +290,7 @@ export function convexPieces2(P) {
     again = false;
     for (let a = 0; a < polys.length && !again; a++) for (let b = a + 1; b < polys.length && !again; b++) {
       const A = polys[a], B = polys[b];
-      step();
+      step(); work?.add(A.length * (B.length + P.length) * SHAPE_WORK.corner);
       for (let i = 0; i < A.length && !again; i++) {
         const u = A[i], v = A[(i + 1) % A.length], j = B.indexOf(v);
         if (j < 0 || B[(j + 1) % B.length] !== u) continue;
@@ -300,7 +314,7 @@ export function convexPieces2(P) {
 // (bounded: at most MACHINE_LIMITS.maxHulls hulls, a mesh of at most MACHINE_LIMITS.meshTriangles triangles and
 // MACHINE_LIMITS.hullPoints points, and the triangles its cuts clip counted, at most 2^26)
 export function decomposeMesh(vertices, indices, o = {}) {
-  const tol = o.tolerance ?? 0.12, maxHulls = Math.min(o.maxHulls ?? 8, MACHINE_LIMITS.maxHulls);
+  const tol = o.tolerance ?? 0.12, maxHulls = Math.min(o.maxHulls ?? 8, MACHINE_LIMITS.maxHulls), work = o.work ?? null;
   if (indices.length / 3 > MACHINE_LIMITS.meshTriangles) overLimit(`a mesh of ${Math.ceil(indices.length / 3)} triangles to cut into convex pieces, past the ${MACHINE_LIMITS.meshTriangles} it may have (MACHINE_LIMITS.meshTriangles)`);
   if (vertices.length / 3 > MACHINE_LIMITS.hullPoints) overLimit(`a mesh of ${Math.ceil(vertices.length / 3)} points to cut into convex pieces, past the ${MACHINE_LIMITS.hullPoints} it may have (MACHINE_LIMITS.hullPoints)`);
   const clipped = loopGuard('cutting a mesh into convex pieces (triangles clipped)', 1 << 26);
@@ -312,6 +326,7 @@ export function decomposeMesh(vertices, indices, o = {}) {
   const clip = (tris, ax, at, side) => {
     const out = [], inside = v => (v[ax] - at) * side >= 0;
     const cut = (p, q) => { const t = (at - p[ax]) / (q[ax] - p[ax]); return [p[0] + (q[0] - p[0]) * t, p[1] + (q[1] - p[1]) * t, p[2] + (q[2] - p[2]) * t]; };
+    work?.add(tris.length * SHAPE_WORK.triangle);
     for (const t of tris) {
       clipped();
       // (a face lying in the plane belongs to the side its solid is on: behind its outward normal)
@@ -324,13 +339,14 @@ export function decomposeMesh(vertices, indices, o = {}) {
     }
     return out;
   };
-  const piece = (tris, ref) => ({ tris, ref, v: Math.abs(vol(tris, ref)), h: hullVolume(pointsOf(tris)) });
+  const piece = (tris, ref) => ({ tris, ref, v: Math.abs(vol(tris, ref)), h: hullVolume(pointsOf(tris), work) });
   const c0 = V.reduce((a, v) => [a[0] + v[0] / V.length, a[1] + v[1] / V.length, a[2] + v[2] / V.length], [0, 0, 0]);
   let parts = [piece(T, c0)];
   while (parts.length < maxHulls) {
     parts.sort((a, b) => (b.h - b.v) - (a.h - a.v));
     const p = parts[0];
     if (!(p.h > 0) || (p.h - p.v) / p.h <= tol) break;
+    work?.add(p.tris.length * SHAPE_WORK.triangle);
     const pts = pointsOf(p.tris), c = pts.reduce((a, v) => [a[0] + v[0] / pts.length, a[1] + v[1] / pts.length, a[2] + v[2] / pts.length], [0, 0, 0]);
     // (planes across each axis: through the centre, and at the vertices' own coordinates, where a concave corner is)
     let best = null;
@@ -353,18 +369,18 @@ export function decomposeMesh(vertices, indices, o = {}) {
   }
   // (each part as its hull's own corners: a part's triangles repeat their corners, and a fine mesh's flat runs add points
   // inside the hull's faces that neither its shape nor a collider needs)
-  return parts.map(p => hullCorners(pointsOf(p.tris)));
+  return parts.map(p => hullCorners(pointsOf(p.tris), work));
 }
-function hullCorners(pts) {
-  const faces = convexHullFaces(pts); if (!faces) return pts;
+function hullCorners(pts, work = null) {
+  const faces = convexHullFaces(pts, work); if (!faces) return pts;
   const seen = new Set(), out = [];
   for (const f of faces) for (const v of f) { const k = v.map(x => Math.round(x * 1e7)).join(); if (!seen.has(k)) { seen.add(k); out.push(v); } }
   return out;
 }
 // a convex hull's volume (quickhull in three.js's addons would do; a small gift-wrap-free bound: the tetrahedra from the
 // centroid to every face of the points' hull, by incremental hull)
-export function hullVolume(points) {
-  const faces = convexHullFaces(points);
+export function hullVolume(points, work = null) {
+  const faces = convexHullFaces(points, work);
   if (!faces) return 0;
   const c = points.reduce((a, v) => [a[0] + v[0] / points.length, a[1] + v[1] / points.length, a[2] + v[2] / points.length], [0, 0, 0]);
   let s = 0;
@@ -374,14 +390,14 @@ export function hullVolume(points) {
 // ---------------------------------------------------------------- boxes that fit hulls (for solvers that take boxes)
 // The box (centre, rotation, half extents) of least volume among the points' principal axes and the axes of their
 // hull's larger faces: a sector of a cup's wall fits its box to within the wall's own curve.
-export function boxOfPoints(points) {
+export function boxOfPoints(points, work = null) {
   const n = points.length, c = points.reduce((a, v) => [a[0] + v[0] / n, a[1] + v[1] / n, a[2] + v[2] / n], [0, 0, 0]);
   const frames = [];
   // principal axes (Jacobi on the covariance)
   const C = [[0, 0, 0], [0, 0, 0], [0, 0, 0]];
   for (const v of points) { const d = [v[0] - c[0], v[1] - c[1], v[2] - c[2]]; for (let i = 0; i < 3; i++) for (let j = 0; j < 3; j++) C[i][j] += d[i] * d[j]; }
   frames.push(jacobi3(C));
-  const faces = convexHullFaces(points) ?? [];
+  const faces = convexHullFaces(points, work) ?? [];
   const area = f => { const a = f[0], b = f[1], d = f[2], u = [b[0] - a[0], b[1] - a[1], b[2] - a[2]], w = [d[0] - a[0], d[1] - a[1], d[2] - a[2]]; return [u[1] * w[2] - u[2] * w[1], u[2] * w[0] - u[0] * w[2], u[0] * w[1] - u[1] * w[0]]; };
   for (const f of faces.map(f => ({ f, n: area(f) })).sort((a, b) => Math.hypot(...b.n) - Math.hypot(...a.n)).slice(0, 8)) {
     const z = f.n.map(x => x / (Math.hypot(...f.n) || 1));

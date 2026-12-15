@@ -4,7 +4,7 @@
 import { Geometry } from '../geo/geometry.js';
 import { meshQuery } from '../geo/query.js';
 import { codeHelpers } from './code.js';
-import { GEO_LIMITS, overLimit } from '../geo/limits.js';
+import { GEO_LIMITS, nodeMemory, overLimit, workOf, WORK_CEILING } from '../geo/limits.js';
 
 const sub = (a, b) => [a[0] - b[0], a[1] - b[1], a[2] - b[2]], dot = (a, b) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
 const cross = (a, b) => [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]];
@@ -20,17 +20,34 @@ const onPlaneEps = (P, vol, area) => {
   return Math.max(Math.min(f32, thin), m * 2 ** -50, Number.MIN_VALUE);
 };
 // The work one fracture may do (a point tested against an ear, a triangle clipped, a step along a loop, a ray cast...): past
-// it, over_limit. Far past what a real cut needs (the destruction example's whole cut, 8 s, is about a thirtieth of it); it
-// stops an input that would take hours (a seed layout or a mesh made to be slow) in minutes. And the most one cap's ear
-// clipping may test: past it the rest of that cap is a fan from one of its points, which still closes the piece and keeps
-// its volume (a fan of a plane polygon from any of its points has the polygon's area), only in thinner triangles.
+// it, over_limit (times the cook's own limits.work, as every budget: geo/limits.js). Far past what a real cut needs (the
+// destruction example's whole cut, 8 s, is about a thirtieth of it); it stops an input that would take hours (a seed layout
+// or a mesh made to be slow) in minutes. And the most one cap's ear clipping may test: past it the rest of that cap is a fan
+// from one of its points, which still closes the piece and keeps its volume (a fan of a plane polygon from any of its points
+// has the polygon's area), only in thinner triangles.
 export const FRACTURE_WORK = 2 ** 33, EAR_WORK = 2 ** 27;
+
+// The working arrays of one call (a cut's loops and their ear clipping, a part's weld): each call's are gone before the next
+// call's are made, so mem, the node's account, holds the most one call has made, counted as each array is made (begin() at
+// a call's start). A caller with no account (a test) counts them on one of its own.
+function scratchOf(mem = nodeMemory(undefined, 'fracture')) {
+  let now = 0, most = 0;
+  return {
+    begin() { now = 0; },
+    alloc(Type, n, what) {
+      if (!Number.isInteger(n) || n < 0) overLimit(`fracture: ${what} asks for ${n} elements`);
+      now += Math.ceil(n * Type.BYTES_PER_ELEMENT / 4);
+      if (now > most) { mem.reserve(now - most, what); most = now; }
+      return new Type(n);
+    },
+  };
+}
 
 // A triangle soup: tris = [[a, b, c, inside]...] over points P (array of [x, y, z]). Clip to the side dot(n, x) <= d, and cap.
 // A point within eps of the plane is on it: it stays, and it is its own crossing for the edges from it to the other side
 // (a crossing a hair from it would be a second point in the same place once written as float32, with triangles of no
 // area between them, and no ear of the cap could be cut past the pair).
-function clip(P, tris, n, d, eps, tick = () => {}) {
+function clip(P, tris, n, d, eps, tick = () => {}, S = scratchOf()) {
   tick(P.length + tris.length);
   const side = P.map(p => dot(n, p) - d), out = [], cut = new Map(), segs = [];
   const u = Math.abs(n[0]) < 0.9 ? cross(n, [1, 0, 0]) : cross(n, [0, 1, 0]), ul = Math.hypot(...u), U = u.map(x => x / ul), V = cross(n, U);
@@ -62,7 +79,7 @@ function clip(P, tris, n, d, eps, tick = () => {}) {
     if (exit !== enter) segs.push([enter, exit]);
   }
   // cap: chain the segments into loops (capLoops) and triangulate each (ear clipping in the plane)
-  const loops = capLoops(segs, P, U, V, tick);
+  const loops = capLoops(segs, P, U, V, tick, S);
   for (const loop of loops) {
     if (loop.length < 3) continue;
     // 2D coordinates; ear clipping (the loop is counter-clockwise seen from +n when the cap faces +n)
@@ -75,12 +92,12 @@ function clip(P, tris, n, d, eps, tick = () => {}) {
     // along it leaves such slivers at the end), again, taking the best-shaped ear each time, which leaves none
     // (a cap of so many points that the first ear clipping ran out of its work, EAR_WORK, goes straight to the fan below:
     // the others would run out too)
-    const first = earClip(q, idx, 1e-14, false, 0, tick), clean = !first.rest && first.tris.every(t => !flatQ(q, t, eps));
-    const second = clean || first.over ? first : earClip(q, idx, eps, true, eps, tick);
+    const first = earClip(q, idx, 1e-14, false, 0, tick, S), clean = !first.rest && first.tris.every(t => !flatQ(q, t, eps));
+    const second = clean || first.over ? first : earClip(q, idx, eps, true, eps, tick, S);
     for (const t of second.tris) emit(t);
     // where that stalls too (a thin spike of the cap, all of whose ears are thinner than eps), the best ears of any area; then,
     // with no ear at all (every point left on one line), a fan, which keeps the cap closed
-    const third = second.rest && !second.over ? earClip(q, second.rest, 1e-14, true, 0, tick) : null;
+    const third = second.rest && !second.over ? earClip(q, second.rest, 1e-14, true, 0, tick, S) : null;
     for (const t of third?.tris ?? []) emit(t);
     const rest = third ? third.rest : second.rest;
     if (rest) for (let i = 1; i + 1 < rest.length; i++) emit([rest[0], rest[i], rest[i + 1]]);
@@ -91,7 +108,8 @@ function clip(P, tris, n, d, eps, tick = () => {}) {
 // The cap's loops: the cut's segments ([from, to] point indices, the cap's way round) chained into closed loops of point
 // indices, P the points and U, V the plane's axes (to turn by at a point the cut passes through twice). Exported for the
 // tests.
-export function capLoops(segs, P, U, V, tick = () => {}) {
+export function capLoops(segs, P, U, V, tick = () => {}, S = scratchOf()) {
+  S.begin();
   const from = new Map(); segs.forEach(([s], k) => { const l = from.get(s); if (l) l.push(k); else from.set(s, [k]); });
   // the segment after segment k: the only one leaving its end, or where the cut passes through a point twice (a point on the
   // plane where two parts of the cut touch), the one turning furthest left, which keeps each loop to its own side
@@ -103,7 +121,7 @@ export function capLoops(segs, P, U, V, tick = () => {}) {
     if (o) return o;
     tick(l.length * 16);
     const a = l.map(m => { const w = sub(P[segs[m][1]], P[e]); return Math.atan2(dot(w, V), dot(w, U)); });
-    const order = l.map((_, i) => i).sort((x, y) => a[x] - a[y] || x - y), A = order.map(i => a[i]), firstOf = new Int32Array(A.length);
+    const order = l.map((_, i) => i).sort((x, y) => a[x] - a[y] || x - y), A = order.map(i => a[i]), firstOf = S.alloc(Int32Array, A.length, "a cut point's segments by angle");
     for (let i = 1; i < A.length; i++) firstOf[i] = A[i] === A[i - 1] ? firstOf[i - 1] : i;
     sorted.set(e, o = { A, M: order.map(i => l[i]), firstOf });
     return o;
@@ -133,7 +151,7 @@ export function capLoops(segs, P, U, V, tick = () => {}) {
   // is never dropped for meeting another at a point. A path that does not close (where the mesh itself is not closed) is
   // left uncapped, and the loops that do close are capped all the same.
   const chain = (next, strict) => {
-    const used = new Uint8Array(segs.length), loops = [];
+    const used = S.alloc(Uint8Array, segs.length, "a cut's segments used"), loops = [];
     for (let first = 0; first < segs.length; first++) {
       if (used[first]) continue;
       const loop = []; let k = first;
@@ -162,8 +180,10 @@ export function capLoops(segs, P, U, V, tick = () => {}) {
 // the same place). best: each time the ear with the largest area for its longest edge (from those still known to be ears;
 // when none is, every point is looked at again), else the first one from the start of the loop. At most EAR_WORK points
 // tested (and looked at for the best), then what is left is the rest (over: true); tick: the fracture's own count of its work.
-function earClip(q, idx, tol, best, band = 0, tick = () => {}) {
-  const n = idx.length, prev = Int32Array.from({ length: n }, (_, i) => (i + n - 1) % n), next = Int32Array.from({ length: n }, (_, i) => (i + 1) % n);
+function earClip(q, idx, tol, best, band = 0, tick = () => {}, S = scratchOf()) {
+  S.begin();
+  const n = idx.length, prev = S.alloc(Int32Array, n, "a cap loop's links"), next = S.alloc(Int32Array, n, "a cap loop's links");
+  for (let i = 0; i < n; i++) { prev[i] = (i + n - 1) % n; next[i] = (i + 1) % n; }
   const tris = [];
   let left = n, head = 0, spent = 0;
   const quality = i => {
@@ -178,7 +198,8 @@ function earClip(q, idx, tol, best, band = 0, tick = () => {}) {
       if (d1 >= e1 && d2 >= e2 && d3 >= e3 && !(band && [a, b, c].some(v => Math.hypot(p[0] - v[0], p[1] - v[1]) <= band))) return -1; }
     return cr / Math.max((b[0] - a[0]) ** 2 + (b[1] - a[1]) ** 2, (c[0] - b[0]) ** 2 + (c[1] - b[1]) ** 2, (a[0] - c[0]) ** 2 + (a[1] - c[1]) ** 2);
   };
-  const Q = best ? Float64Array.from({ length: n }, (_, i) => quality(i)) : null;
+  let Q = null;
+  if (best) { Q = S.alloc(Float64Array, n, "a cap loop's ears"); for (let i = 0; i < n; i++) Q[i] = quality(i); }
   const cut = i => {
     tris.push([idx[prev[i]], idx[i], idx[next[i]]]);
     left--; const p = prev[i], x = next[i]; next[p] = x; prev[x] = p;
@@ -208,13 +229,34 @@ function earClip(q, idx, tol, best, band = 0, tick = () => {}) {
 // a triangle of q whose middle point is within eps of the line through the other two
 const flatQ = (q, [ia, ib, ic], eps) => { const a = q[ia], b = q[ib], c = q[ic]; return (b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0]) <= eps * Math.max(Math.hypot(c[0] - a[0], c[1] - a[1]), Math.hypot(b[0] - a[0], b[1] - a[1]), Math.hypot(c[0] - b[0], c[1] - b[1])); };
 
-// The signed volume of triangles over points P, about the first point (not the origin: far from it each triangle's term
-// would be the size of the distance squared, and an open mesh's the cone from the origin to its opening)
-const volumeOf = (P, tris) => {
-  if (!P.length) return 0;
-  const o = P[0];
-  return tris.reduce((v, [a, b, c]) => v + dot(sub(P[a], o), cross(sub(P[b], o), sub(P[c], o))) / 6, 0);
+// The centre of the bounds of the points the triangles use
+const centreOf = (P, tris) => {
+  const lo = [Infinity, Infinity, Infinity], hi = [-Infinity, -Infinity, -Infinity];
+  for (const t of tris) for (let k = 0; k < 3; k++) { const p = P[t[k]]; for (let c = 0; c < 3; c++) { if (p[c] < lo[c]) lo[c] = p[c]; if (p[c] > hi[c]) hi[c] = p[c]; } }
+  return lo.map((v, c) => (v + hi[c]) / 2);
 };
+// The signed volume of triangles over points P and their centre of volume, as tetrahedra from a point o near them (the
+// centre of their bounds unless given), each one's from the triangle's own edges: dot(a - o, (b - a) x (c - a)) / 6, taken
+// at the corner between its two shortest edges (the same for any corner, but a sliver's two long edges, nearly parallel,
+// would lose their product's digits). Each term is then about the size of the triangle times its distance from o, and
+// they sum to the volume with little lost. About a point far from them (the origin, a corner of a long part) each term
+// would be the size of that distance cubed, cancelling to a volume far smaller: a thin pane, or a piece at the far end of
+// a long part, would keep few of its digits (and an open mesh's volume is the cone from o to its opening).
+// { volume, centre } (the centre o when there is no volume).
+function volumeAndCentre(P, tris, o = centreOf(P, tris)) {
+  let v = 0, cx = 0, cy = 0, cz = 0;
+  for (const [a, b, c] of tris) {
+    const A = P[a], B = P[b], C = P[c], ab = sub(B, A), bc = sub(C, B), ca = sub(A, C);
+    const lab = dot(ab, ab), lbc = dot(bc, bc), lca = dot(ca, ca);
+    // (the corner opposite the longest edge: (b - a) x (c - a) = (c - b) x (a - b) = (a - c) x (b - c))
+    const w = (lbc >= lab && lbc >= lca ? dot(sub(A, o), cross(ab, sub(C, A))) : lca >= lab ? dot(sub(B, o), cross(bc, sub(A, B))) : dot(sub(C, o), cross(ca, sub(B, C)))) / 6;
+    const pa = sub(A, o), pb = sub(B, o), pc = sub(C, o);
+    // (the tetrahedron's centre is the mean of its four corners, o the fourth)
+    v += w; cx += w * (pa[0] + pb[0] + pc[0]) / 4; cy += w * (pa[1] + pb[1] + pc[1]) / 4; cz += w * (pa[2] + pb[2] + pc[2]) / 4;
+  }
+  return { volume: v, centre: v ? [o[0] + cx / v, o[1] + cy / v, o[2] + cz / v] : o.slice() };
+}
+const volumeOf = (P, tris) => (tris.length ? volumeAndCentre(P, tris).volume : 0);
 // closed: every edge used once each way (an open mesh has no inside to turn outward)
 const isClosed = tris => {
   const e = new Map(), k = (a, b) => `${a},${b}`;
@@ -225,12 +267,71 @@ const isClosed = tris => {
 const areaOf = (P, tris) => tris.reduce((s, [a, b, c]) => s + Math.hypot(...cross(sub(P[b], P[a]), sub(P[c], P[a]))) / 2, 0);
 // The most seed points inside one part (count's largest)
 const MAX_SEEDS = 5000;
+// The seed points given, sorted once for every part: one where several are in one place (they have no plane between them),
+// the first of them; and in a grid of cells over their bounds (about four seeds a cell), each cell's seeds in their order.
+// Q: their positions (x, y, z each), n of them; alloc: the node's typed arrays (ctx.alloc); tick: the fracture's work.
+// Returns within(lo, hi): the seeds inside those bounds (on them counts), in their order, from the cells the bounds touch
+// only: each part looks at the seeds near it, not at every seed, and a seed repeated many times is looked at once.
+export function seedGrid(Q, n, alloc = nodeMemory(undefined, 'fracture').alloc, tick = () => {}) {
+  const lo = [Infinity, Infinity, Infinity], hi = [-Infinity, -Infinity, -Infinity];
+  for (let i = 0; i < n; i++) for (let c = 0; c < 3; c++) { const v = Q[i * 3 + c]; if (v < lo[c]) lo[c] = v; if (v > hi[c]) hi[c] = v; }
+  // (cells of one size on every axis, as many as a quarter of the seeds; one across an axis the seeds do not spread along)
+  const ext = lo.map((v, c) => hi[c] - v), span = Math.max(...ext);
+  const size = span > 0 ? Math.max(span / 1024, Math.cbrt(ext.reduce((m, e) => m * Math.max(e, span / 1024), 1) / Math.max(1, n / 4))) : 1;
+  const G = ext.map(e => Math.min(1024, Math.max(1, Math.ceil(e / size))));
+  const axis = (v, c) => Math.min(G[c] - 1, Math.max(0, Math.floor((v - lo[c]) / size)));
+  const cells = G[0] * G[1] * G[2], cellOf = alloc(Int32Array, n, "the seed points' cells"), start = alloc(Int32Array, cells + 1, "the seed points' grid");
+  for (let i = 0; i < n; i++) { const k = axis(Q[i * 3], 0) + G[0] * (axis(Q[i * 3 + 1], 1) + G[1] * axis(Q[i * 3 + 2], 2)); cellOf[i] = k; start[k + 1]++; }
+  for (let k = 0; k < cells; k++) start[k + 1] += start[k];
+  const list = alloc(Int32Array, n, 'the seed points by cell'), fill = alloc(Int32Array, cells, "the seed points' grid, as it fills");
+  fill.set(start.subarray(0, cells));
+  for (let i = 0; i < n; i++) list[fill[cellOf[i]]++] = i;
+  tick(4 * n + cells);
+  // one seed of several in one place: in each cell, sorted by position and then by order, the first of each run of equals
+  // kept (a cell's sort counts its comparisons); the cells' lists closed up over the rest, still in order
+  const same = (i, j) => Q[i * 3] === Q[j * 3] && Q[i * 3 + 1] === Q[j * 3 + 1] && Q[i * 3 + 2] === Q[j * 3 + 2];
+  const keep = alloc(Uint8Array, n, 'the seed points kept');
+  // (a cell's seeds sorted in a plain array, one cell at a time: as many as the fullest cell holds, counted once)
+  let most = 0; for (let k = 0; k < cells; k++) most = Math.max(most, start[k + 1] - start[k]);
+  const s = alloc(Array, most > 1 ? most : 0, "a cell's seed points, sorted");
+  for (let k = 0, m = 0; k < cells; k++) {
+    const a = start[k], b = start[k + 1];
+    if (b - a > 1) {
+      s.length = 0; for (let q = a; q < b; q++) s.push(list[q]);
+      s.sort((i, j) => Q[i * 3] - Q[j * 3] || Q[i * 3 + 1] - Q[j * 3 + 1] || Q[i * 3 + 2] - Q[j * 3 + 2] || i - j);
+      tick((b - a) * Math.ceil(Math.log2(b - a) + 1));
+      for (let q = 0; q < s.length; q++) if (!q || !same(s[q], s[q - 1])) keep[s[q]] = 1;
+    } else if (b > a) keep[list[a]] = 1;
+    start[k] = m;
+    for (let q = a; q < b; q++) if (keep[list[q]]) list[m++] = list[q];
+    if (k + 1 === cells) start[k + 1] = m;
+  }
+  return {
+    within(plo, phi) {
+      const out = [], c0 = plo.map((v, c) => axis(v, c)), c1 = phi.map((v, c) => axis(v, c));
+      let looked = 0;
+      // (bounds outside the seeds' own touch no cell)
+      if (plo.some((v, c) => v > hi[c]) || phi.some((v, c) => v < lo[c])) { tick(1); return out; }
+      for (let z = c0[2]; z <= c1[2]; z++) for (let y = c0[1]; y <= c1[1]; y++) for (let x = c0[0]; x <= c1[0]; x++) {
+        const k = x + G[0] * (y + G[1] * z);
+        looked += 1 + start[k + 1] - start[k];
+        for (let q = start[k]; q < start[k + 1]; q++) {
+          const i = list[q], X = Q[i * 3], Y = Q[i * 3 + 1], Z = Q[i * 3 + 2];
+          if (X >= plo[0] && X <= phi[0] && Y >= plo[1] && Y <= phi[1] && Z >= plo[2] && Z <= phi[2]) out.push(i);
+        }
+      }
+      tick(looked + out.length * Math.ceil(Math.log2(out.length + 1)));
+      return out.sort((a, b) => a - b);
+    },
+  };
+}
 // A typed array the pieces grow into (doubling): 4 bytes a number where a plain array takes 8, and more for a triangle's own
-// array, so the pieces' memory stays near the output's own while the node's limits are checked as each piece is added
-function grown(Type) {
+// array, so the pieces' memory stays near the output's own while the node's limits are checked as each piece is added. Each
+// time it grows, what it grows by is counted on mem, the node's account, first (the array it leaves is dropped)
+function grown(Type, mem) {
   let a = new Type(1024), n = 0;
   return {
-    push(...v) { if (n + v.length > a.length) { const b = new Type(Math.max(a.length * 2, n + v.length)); b.set(a); a = b; } for (const x of v) a[n++] = x; },
+    push(...v) { if (n + v.length > a.length) { const m = Math.max(a.length * 2, n + v.length); mem.reserve((m - a.length) * Type.BYTES_PER_ELEMENT / 4, "the pieces' arrays as they grow"); const b = new Type(m); b.set(a); a = b; } for (const x of v) a[n++] = x; },
     get length() { return n; },
     array: () => a.slice(0, n),
   };
@@ -268,9 +369,10 @@ function fanOf(P, poly, eps, tick = () => {}) {
 // part welded flat, or a thin one whose faces were welded together, is cut as it came instead). Its work is bounded: the
 // splits are no more than the triangles there were at first (a mesh made so that each split makes more triangles of no
 // area, and each of those more, is cut as it came), so each of the 20 passes looks at no more than twice as many.
-function soundPart(P, polys, eps, vol, tick = () => {}) {
+function soundPart(P, polys, eps, vol, tick = () => {}, S = scratchOf()) {
+  S.begin();
   // points within eps of each other: one
-  const rep = new Int32Array(P.length), grid = new Map(), cell = p => p.map(x => Math.floor(x / eps));
+  const rep = S.alloc(Int32Array, P.length, "a part's points welded"), grid = new Map(), cell = p => p.map(x => Math.floor(x / eps));
   let welded = 0;
   P.forEach((p, i) => {
     const [x, y, z] = cell(p); let r = -1;
@@ -331,7 +433,7 @@ function soundPart(P, polys, eps, vol, tick = () => {}) {
   for (const [a, b, c] of out) for (const [u, v] of [[a, b], [b, c], [c, a]]) { const kk = ek(u, v); if (seen.has(kk)) return null; seen.set(kk, 1); }
   for (const kk of seen.keys()) { const [u, v] = kk.split(','); if (!seen.has(ek(v, u))) return null; }
   // the points the triangles use, in their old order
-  const used = new Int32Array(P.length).fill(-1), Q = [];
+  const used = S.alloc(Int32Array, P.length, "a part's points used").fill(-1), Q = [];
   for (const t of out) for (let q = 0; q < 3; q++) if (used[t[q]] < 0) used[t[q]] = 1;
   P.forEach((p, i) => { if (used[i] > 0) { used[i] = Q.length; Q.push(p); } });
   const T = out.map(t => [used[t[0]], used[t[1]], used[t[2]], 0]);
@@ -358,22 +460,24 @@ const fracture = {
     if (!g.primCount) ctx.fail('no_polygons', 'fracture needs a closed mesh.');
     // what the pieces may hold (the node's limits), checked as each piece is added; and the work it may do
     // (a loop guard that counts its work in units: points tested, triangles clipped, steps along a cut, a ray cast 16)
-    const L = ctx.limits ?? GEO_LIMITS;
+    const L = ctx.limits ?? GEO_LIMITS, budget = FRACTURE_WORK * workOf(ctx.limits);
     let work = 0;
-    const tick = (k = 1) => { if ((work += k) > FRACTURE_WORK) overLimit(`fracture: more than ${FRACTURE_WORK} units of work (points tested, triangles clipped, steps along the cuts)`, 'Fewer seeds or neighbours, or a simpler mesh: one made of fewer triangles, or without thousands of them meeting at one point.'); };
+    const tick = (k = 1) => { if ((work += k) > budget) overLimit(`fracture: more than ${budget} units of work (points tested, triangles clipped, steps along the cuts, rays cast)`, `Fewer seeds or neighbours, or a simpler mesh: one made of fewer triangles, or without thousands of them meeting at one point; or raise every budget for this cook from a script: cook(g, { limits: { work: N } }), at most ${WORK_CEILING}.`); };
     // the parts: by attribute, or connected components of the polygons
-    const np = g.primCount, partOf = new Int32Array(np);
+    const mem = ctx.alloc ? ctx : nodeMemory(ctx.limits, 'fracture'), scratch = scratchOf(mem);
+    const np = g.primCount, partOf = mem.alloc(Int32Array, np, "the prims' parts");
     if (s.by) {
       if (!g.prims.has(s.by)) ctx.fail('missing_attribute', `There is no prim attribute '${s.by}'.`);
       const a = g.prims.data(s.by), ids = new Map(); for (let p = 0; p < np; p++) { const k = a[p]; if (!ids.has(k)) ids.set(k, ids.size); partOf[p] = ids.get(k); }
     } else {
-      const par = Int32Array.from({ length: g.pointCount }, (_, i) => i), find = i => { while (par[i] !== i) { par[i] = par[par[i]]; i = par[i]; } return i; };
+      const par = mem.alloc(Int32Array, g.pointCount, "the points' parents"), find = i => { while (par[i] !== i) { par[i] = par[par[i]]; i = par[i]; } return i; };
+      for (let i = 0; i < g.pointCount; i++) par[i] = i;
       for (let p = 0; p < np; p++) { const a = find(g.vertPoint[g.primStart[p]]); for (let k = g.primStart[p] + 1; k < g.primStart[p + 1]; k++) { const b = find(g.vertPoint[k]); if (a !== b) par[b] = a; } }
       const ids = new Map(); for (let p = 0; p < np; p++) { const r = find(g.vertPoint[g.primStart[p]]); if (!ids.has(r)) ids.set(r, ids.size); partOf[p] = ids.get(r); }
     }
     const nparts = partOf.reduce((m, v) => (v > m ? v : m), -1) + 1,   // (not Math.max(...): a big mesh overflows the stack)
      Pin = g.P, { randf } = codeHelpers(s.seed);
-    const outP = grown(Float32Array), outT = grown(Uint32Array), piece = grown(Int32Array), inside = grown(Int32Array), part = grown(Int32Array), centres = grown(Float32Array);
+    const outP = grown(Float32Array, mem), outT = grown(Uint32Array, mem), piece = grown(Int32Array, mem), inside = grown(Int32Array, mem), part = grown(Int32Array, mem), centres = grown(Float32Array, mem);
     const added = () => {
       const np = outP.length / 3, nt = outT.length / 3;
       if (np > L.points) overLimit(`fracture's pieces have ${np} points, more than the ${L.points} a node may have (GEO_LIMITS.points)`, 'Fewer seeds, or a simpler mesh.');
@@ -381,9 +485,11 @@ const fracture = {
     };
     // (seed points: finite, or a NaN would be dropped without a word)
     if (seeds?.pointCount) for (let i = 0; i < seeds.pointCount * 3; i++) if (!Number.isFinite(seeds.P[i])) ctx.fail('bad_input', `Seed point ${Math.floor(i / 3)} has the coordinate ${seeds.P[i]}: seed points must be finite.`);
+    // (and sorted once into cells for every part: seedGrid)
+    const grid = seeds?.pointCount ? seedGrid(seeds.P, seeds.pointCount, mem.alloc, tick) : null;
     let volIn = 0, volOut = 0, pieces = 0, empty = 0, mended = 0;
     // (each part's closed polygons, in their order, found in one pass: not a look at every polygon for each part)
-    const byPart = Array.from({ length: nparts }, () => []);
+    const byPart = mem.alloc(Array, nparts, "the parts' polygons"); for (let k = 0; k < nparts; k++) byPart[k] = [];
     for (let p = 0; p < np; p++) if (g.primClosed[p]) byPart[partOf[p]].push(p);
     tick(np + nparts);
     for (let pi = 0; pi < nparts; pi++) {
@@ -402,7 +508,7 @@ const fracture = {
       if (!tris.length) continue;
       tick(P.length + tris.length);
       const vol = volumeOf(P, tris); volIn += Math.abs(vol);
-      const eps = onPlaneEps(P, vol, areaOf(P, tris)), sound = soundPart(P, polys, eps, vol, tick);
+      const eps = onPlaneEps(P, vol, areaOf(P, tris)), sound = soundPart(P, polys, eps, vol, tick, scratch);
       if (sound) { P = sound.P; tris = sound.tris; mended++; }
       // wound inward: turn it outward (a part still open after mending has no inside: as it came)
       if (vol < 0 && (sound || isClosed(tris))) for (const t of tris) { const x = t[1]; t[1] = t[2]; t[2] = x; }
@@ -412,30 +518,27 @@ const fracture = {
       for (const p of P) for (let c = 0; c < 3; c++) { if (p[c] < lo[c]) lo[c] = p[c]; if (p[c] > hi[c]) hi[c] = p[c]; }
       const partGeo = Geometry.fromPositions(Float32Array.from(P.flat())); partGeo.setPolys(tris.map(t => t.slice(0, 3)));
       const mq = meshQuery(partGeo);
-      const isInside = (x, y, z) => { tick(16); let n = 0, oy = y; for (let t = 0; t < 64; t++) { const h = mq.intersect(x, oy, z, 0, (hi[1] - lo[1]) * 4 + 1, 0); if (!h) break; n++; oy = h.y + 1e-7; } return n % 2 === 1; };
+      // (each ray cast counted: a point under many layers of the part casts one for each, up to 64)
+      const isInside = (x, y, z) => { let n = 0, oy = y; for (let t = 0; t < 64; t++) { tick(16); const h = mq.intersect(x, oy, z, 0, (hi[1] - lo[1]) * 4 + 1, 0); if (!h) break; n++; oy = h.y + 1e-7; } return n % 2 === 1; };
       let S = [];
-      if (seeds?.pointCount) {
+      if (grid) {
         const Q = seeds.P;
-        // (inside its bounds before a ray is cast; one seed where several are in one place, which have no plane between them;
-        // as many as count may ask for, and the search stops at the first one past that: each piece is clipped by its
-        // nearest neighbours, found among them all)
-        const seen = new Set();
-        for (let i = 0; i < seeds.pointCount; i++) {
+        // (the seeds inside its bounds, from the grid's cells near it, before a ray is cast, each place once; as many as count
+        // may ask for, and the search stops at the first one past that: each piece is clipped by its nearest neighbours, found
+        // among them all)
+        for (const i of grid.within(lo, hi)) {
           const x = Q[i * 3], y = Q[i * 3 + 1], z = Q[i * 3 + 2];
-          if (x < lo[0] || x > hi[0] || y < lo[1] || y > hi[1] || z < lo[2] || z > hi[2]) { tick(); continue; }
-          const key = `${x},${y},${z}`;
-          if (seen.has(key)) { tick(); continue; }
           if (!isInside(x, y, z)) continue;
-          seen.add(key); S.push([x, y, z]);
+          S.push([x, y, z]);
           if (S.length > MAX_SEEDS) ctx.fail('too_big', `More than ${MAX_SEEDS} seed points inside part ${pi}; at most ${MAX_SEEDS} a part (count's largest).`, { hint: 'Give fewer seed points, or split the part.' });
         }
       }
       else for (let k = 0; k < s.count * 400 && S.length < s.count; k++) { const q = [0, 1, 2].map(c => lo[c] + (hi[c] - lo[c]) * randf(pi * 7919 + k * 3 + c + 0.5)); if (isInside(...q)) S.push(q); }
       if (S.length < 2) {   // one piece: the part itself
         const base = outP.length / 3; P.forEach(p => outP.push(...p)); for (const t of tris) { outT.push(base + t[0], base + t[1], base + t[2]); piece.push(pieces); inside.push(0); part.push(pi); }
-        let cw = 0; const c = [0, 0, 0];
-        for (const [a, b, d] of tris) { const w = dot(P[a], cross(P[b], P[d])) / 6; cw += w; for (let q = 0; q < 3; q++) c[q] += w * (P[a][q] + P[b][q] + P[d][q]) / 4; }
-        for (let k = 0; k < P.length; k++) centres.push(...c.map(v => v / (cw || 1)));
+        // (its volume and centre about the centre of its bounds)
+        const { volume: cw, centre: c } = volumeAndCentre(P, tris, lo.map((v, q) => (v + hi[q]) / 2));
+        for (let k = 0; k < P.length; k++) centres.push(...c);
         volOut += Math.abs(cw); pieces++; added(); continue;
       }
       for (let i = 0; i < S.length; i++) {
@@ -444,20 +547,16 @@ const fracture = {
         const PP = P.map(p => p.slice()); let T = tris.map(t => t.slice());
         for (const [j] of near) {
           const n = sub(S[j], S[i]), l = Math.hypot(...n), nn = n.map(x => x / l), mid = S[i].map((v, c) => (v + S[j][c]) / 2);
-          T = clip(PP, T, nn, dot(nn, mid), eps, tick);
+          T = clip(PP, T, nn, dot(nn, mid), eps, tick, scratch);
           if (!T.length) break;
         }
         if (!T.length) { empty++; continue; }
-        const v = volumeOf(PP, T); volOut += v;
+        // its volume and centre about its seed, which is inside it (its seed when it has no volume)
+        const { volume: v, centre: c } = volumeAndCentre(PP, T, S[i]); volOut += v;
         // keep only the points this piece uses
-        const remap = new Map(), base = outP.length / 3; let cx = 0, cy = 0, cz = 0, cw = 0;
-        for (const t of T) {
-          for (let k = 0; k < 3; k++) if (!remap.has(t[k])) { remap.set(t[k], base + remap.size); outP.push(...PP[t[k]]); }
-          const w = dot(PP[t[0]], cross(PP[t[1]], PP[t[2]])) / 6;   // the tetrahedron to the origin: its centre is the mean of the four corners
-          cx += w * (PP[t[0]][0] + PP[t[1]][0] + PP[t[2]][0]) / 4; cy += w * (PP[t[0]][1] + PP[t[1]][1] + PP[t[2]][1]) / 4; cz += w * (PP[t[0]][2] + PP[t[1]][2] + PP[t[2]][2]) / 4; cw += w;
-        }
+        const remap = new Map(), base = outP.length / 3;
+        for (const t of T) for (let k = 0; k < 3; k++) if (!remap.has(t[k])) { remap.set(t[k], base + remap.size); outP.push(...PP[t[k]]); }
         for (const t of T) { outT.push(remap.get(t[0]), remap.get(t[1]), remap.get(t[2])); piece.push(pieces); inside.push(t[3]); part.push(pi); }
-        const c = cw ? [cx / cw, cy / cw, cz / cw] : S[i];
         for (let k = 0; k < remap.size; k++) centres.push(...c);
         pieces++; added();
       }

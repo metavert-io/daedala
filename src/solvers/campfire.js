@@ -44,7 +44,8 @@
 // createCampfire({ fuel: [{ id, type: tinder|kindling|stick|split|log, length, diameter, tPlace, pose: { pos, quat } }],
 //   ignition: { t, point }, blow: [[t0, t1, point]], wind: (t) => [vx, vz] (m/s at 2 m) | [vx, vz], groundAt: (x, z) => y,
 //   ring: { centre, innerRadius }, ambient: 300, seed: 0, dt: 0.1, exposure?: { flux (kW/m^2), flames: false },
-//   burner?: { hrr (kW), diameter (m), at: [x, y, z], until (s) }, bed?: { mass (kg of coals), T } })
+//   burner?: { hrr (kW), diameter (m), at: [x, y, z], until (s) }, bed?: { mass (kg of coals), T }, work?: an op's count of
+//   its work (geo/limits.js workCounter: told 40 a pair of segments each time the view factors are worked out; a page passes none) })
 // -> { step(), advance(t), lay(pieces) (more fuel while it burns), t, pieces, segments (S), state, bed, events (since the last step), series(), heatAt(p),
 //   sources(), snapshot() }. runCampfire(options, { until, every }) runs it and records frames (see its own note).
 import { rng } from '../rand.js';
@@ -283,6 +284,7 @@ export function createCampfire(o = {}) {
 
   // ---- the view factors between live segments, and each one's open sky (its air); when pieces move
   function rebuildGeometry() {
+    if (o.work) o.work.add(40 * S * S);   // (an op's count of its work: every pair, a view factor each as much as forty steps' looks)
     view = new Array(S);
     for (let i = 0; i < S; i++) {
       view[i] = [];

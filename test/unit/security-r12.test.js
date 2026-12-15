@@ -17,6 +17,7 @@ import { runBox, withRunContext } from '../../src/project/context.js';
 import { scriptFile } from '../../src/project/outdir.js';
 import { flushLogs } from '../../src/project/log.js';
 import { rejectsWith, tempDir, trusted } from './helpers.js';
+import { codeOf, fileInWrites, sourceFiles } from './fs-sites.js';
 
 const write = (dir, files) => { for (const [f, t] of Object.entries(files)) { mkdirSync(dirname(join(dir, f)), { recursive: true }); writeFileSync(join(dir, f), t); } return dir; };
 const isLink = f => lstatSync(f).isSymbolicLink();
@@ -92,25 +93,40 @@ test('export and a program\'s writer through MCP write at their own names: a lin
 });
 
 test('every file Daedala writes for a project is named in its real folder at its own name (fileIn): a scan of src/', () => {
-  const SRC = fileURLToPath(new URL('../../src', import.meta.url)), files = [];
-  const walk = d => { for (const e of readdirSync(d, { withFileTypes: true })) { const f = join(d, e.name); if (e.isDirectory()) walk(f); else if (e.name.endsWith('.js')) files.push(f); } };
-  walk(SRC);
+  const ROOT = fileURLToPath(new URL('../..', import.meta.url)), SRC = join(ROOT, 'src'), files = sourceFiles(ROOT);
   // (the path scriptFile returned: fileIn's inside an MCP call; outside one, the program's own path, used as it gave it)
   const ALLOWED = { 'host/image.js': 'scriptFile', 'host/vat.js': 'scriptFile', 'host/impostor.js': 'scriptFile' };
   const bad = [];
   for (const f of files) {
-    const rel = relative(SRC, f);
-    if (rel === 'cache/writer.js' || rel === 'project/confine.js') continue;   // (the helpers themselves)
-    const t = readFileSync(f, 'utf8').split('\n').filter(l => !/^\s*\/\//.test(l)).join('\n');
-    for (const m of t.matchAll(/\b(writeFileExclusive|appendPlainFile)\(\s*/g)) {
-      const arg = t.slice(m.index + m[0].length, m.index + m[0].length + 40);
-      // (fileIn's own call, or a name this file sets from one: `file = fileIn(...)`)
-      const id = /^([A-Za-z_$][\w$]*)\s*[,)]/.exec(arg)?.[1], fromFileIn = id && new RegExp(`\\b${id}\\s*=\\s*fileIn\\(`).test(t);
-      if (!arg.startsWith('fileIn(') && !fromFileIn && !ALLOWED[rel]) bad.push(`${rel}: ${m[1]}(${arg}`);
-    }
+    const rel = relative(SRC, f).split('\\').join('/');
+    if (rel === 'cache/writer.js' || rel === 'project/confine.js' || ALLOWED[rel]) continue;   // (the helpers themselves; ALLOWED)
+    // (fileIn's own call, or a name set from one, last, in the same function: `file = fileIn(...)`; comments and strings
+    // are not code: fs-sites.js codeOf)
+    bad.push(...fileInWrites(rel, readFileSync(f, 'utf8')));
   }
   assert.deepEqual(bad, [], 'name the file with fileIn(realFolder, name), so a link at its name is replaced or refused, never followed');
   assert.equal(existsSync(join(SRC, 'project', 'confine.js')), true);
+  // and every fileIn says whether its folder is one a check already resolved (real: true: held to that, never resolved
+  // again, so a folder swapped for a link since the check is refused rather than followed), or a folder named here for the
+  // first time (real: false), only where listed (round 13)
+  const HOME = 'a file in Daedala\'s home, in the home folder as its setting names it (daedalaHome), resolved here the first time';
+  const FIRST = {
+    'plugins/lock.js': `a project's lockfile and daedala.json, in the project's folder as its caller named it; and (writeJSON) ${HOME}`, 'project/manifest.js': 'a project\'s daedala.json, in the folder as named',
+    'project/trust.js': HOME, 'project/registry.js': HOME, 'project/examples.js': HOME, 'console/auth.js': HOME, 'console/cli.js': HOME, 'console/server.js': HOME,
+  };
+  const unsaid = [];
+  for (const f of files) {
+    const rel = relative(SRC, f).split('\\').join('/');
+    if (rel === 'project/confine.js') continue;
+    const t = codeOf(readFileSync(f, 'utf8'));
+    for (const m of t.matchAll(/\bfileIn\(/g)) {
+      let depth = 0, i = m.index + m[0].length - 1;
+      for (; i < t.length; i++) { if (t[i] === '(') depth++; else if (t[i] === ')' && --depth === 0) break; }
+      const said = /\breal:\s*(true|false)\b/.exec(t.slice(m.index, i))?.[1];
+      if (said !== 'true' && !(said === 'false' && FIRST[rel])) unsaid.push(`${rel}: ${t.slice(m.index, m.index + 70)}`);
+    }
+  }
+  assert.deepEqual(unsaid, [], 'pass fileIn real: true (its folder is the path a check returned), or list the file in FIRST with why the folder is named there for the first time');
 });
 
 let gpuless = false;

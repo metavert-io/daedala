@@ -3,9 +3,72 @@
 import { Geometry } from '../geo/geometry.js';
 import { fail } from '../errors.js';
 import { pickField, sampler } from './code.js';
-import { createSuccession, resolveSpecies, SPECIES_ORDER, SPECIES_PARAMS, ORIGINS } from '../solvers/succession.js';
+import { createSuccession, kernelOf, resolveSpecies, SPECIES_ORDER, SPECIES_PARAMS, ORIGINS } from '../solvers/succession.js';
+import { plannedFits, plannedWork } from '../geo/limits.js';
 
 const REGIONS = ['all', 'burned', 'severe', 'unburned'];
+const NB = 9;   // the light's height bands (src/solvers/succession.js)
+// the most species a run may override or add (each new one like an existing one): every species has its own tables, seed
+// grids and histories, and each is looked up among the others as the list is made
+const MAX_SPECIES = 4096;
+
+// What the model holds while it runs, array by array, in values (src/solvers/succession.js createSuccession, its years and
+// atArrays), its grids worked out as it works them out: the model's patches (cells of max(dx, the field's cell)); the herb
+// clumps, as coarse as it takes for every herb and fungus to fit a third of maxPlants; the seedlings' sites, as coarse as
+// it takes for two a site to fit what is left (woodyCap). Per patch: its environment and indices, moisture's two effects
+// and the cover for each species, the light's bands and their sums and four working layers, four layers for each herb (and
+// two more at the start and each year), a seed bank for each species that keeps one; per site and species each year's
+// young (Int32) and how many are there (a byte); the herbs' cover, height and vigor by clump, every year; the woody plants'
+// height, stems and vigor every year each lives, in plain arrays and then typed ones, and the lists of those alive; the
+// plants at one year (twelve and a half values each). The woody plants alive at once are at most woodyCap, and at most the
+// stand's survivors and two a site of each species; the plants, those and every herb and fungus clump. Per species: the
+// light response's table; for those whose seed flies (an exp or 2Dt kernel), the kernel's spectrum on the seed grid's
+// transform (M x M, Float64, as the model works it out), with one imaginary part and the rain's four transforms while they
+// are made; for those and the serotinous, five seed grids (two years' crops, the fire's two, the rain); and every year the
+// cover in each region (plain arrays), the year's sprouts, deaths and seed (some forty values a species) and the cover
+// history's copy. (The records ever made, past those alive at once, the snags and morels, the pools build() makes of them
+// and the lists read out of them are counted by the model as it makes them: createSuccession's mem.)
+// Returns { arrays: [[values, what]...], plants: the most plants alive at once }.
+function successionArrays(f, s, species, standN) {
+  const [nx, nz] = f.dims, P = Math.max(s.dx, f.dx), W = nx * f.dx, D = nz * f.dx;
+  const npx = Math.max(1, Math.ceil(W / P - 1e-9)), npz = Math.max(1, Math.ceil(D / P - 1e-9)), NP = npx * npz;
+  const NS = species.length, NH = species.filter(sp => sp.form === 'herb').length, NF = species.filter(sp => sp.form === 'fungus').length, banks = species.filter(sp => sp.seedBank > 0).length;
+  const grid = q => Math.ceil(npx / q) * Math.ceil(npz / q), most = Math.max(npx, npz);
+  let q = 1; while ((NH + NF) * grid(q) > 0.35 * s.maxPlants && q < most) q++;
+  const NCL = grid(q), woodyCap = Math.max(0, s.maxPlants - (NH + NF) * NCL);
+  let qw = 1; while (2 * grid(qw) > woodyCap && qw < most) qw++;
+  const NW = grid(qw), live = Math.min(woodyCap, standN + 2 * NW * NS), plants = Math.min(s.maxPlants, live + (NH + NF) * NCL), out = [];
+  for (const what of ['severity', 'wetness', 'area', 'clump', 'site', 'stand cell', 'canopy', 'bare ground', 'nitrogen', 'low cover', 'herb total', 'free room', 'light at the ground']) out.push([NP, `patches' ${what}`]);
+  out.push([NP / 4, "patches' regions"]);
+  for (const what of ['moisture', 'growth by moisture', 'cover']) out.push([NS * NP, `${what} by species and patch`]);
+  for (const what of ['leaf area', 'smoothed leaf area', 'working leaf area', 'occupancy']) out.push([NB * NP, `${what} by band and patch`]);
+  out.push([(NB + 1) * NP, 'leaf area above each band']);
+  for (let k = 0; k < 6 * NH; k++) out.push([NP, 'a herb layer']);
+  for (let k = 0; k < banks; k++) out.push([NP, 'a seed bank']);
+  out.push([NW * NS, "each year's young by site and species"], [NW * NS / 4, "each year's count by site and species"]);
+  for (let y = 0; y <= s.years; y++) out.push([3 * NH * NCL, "a year's herb cover by clump"]);
+  for (let y = 0; y <= s.years; y++) out.push([6 * live, "a year's woody sizes (plain arrays)"]);
+  for (let k = 0; k < 3; k++) out.push([live * (s.years + 1), "the woody plants' sizes over the years"]);
+  out.push([4 * live, 'lists of the woody plants alive (plain arrays)'], [12.5 * plants, 'the plants at one year']);
+  // per species
+  const flying = species.filter(sp => (sp.form === 'tree' || sp.form === 'shrub') && (sp.dispersal?.kernel === 'exp' || sp.dispersal?.kernel === '2dt'));
+  const flies = new Set(flying), seeded = flying.length + species.filter(sp => !flies.has(sp) && sp.serotiny > 0 && sp.serotinousSeeds > 0).length;
+  const SC = Math.max(4, 2 * P, Math.max(W, D) / 100), gx = Math.ceil(W / SC), gz = Math.ceil(D / SC), GN = Math.max(gx, gz);
+  let M = 8;
+  if (flying.length) {
+    let Kc = -Infinity;
+    for (const sp of flying) Kc = Math.max(Kc, Math.ceil(kernelOf(sp.dispersal).radius(0.975) / SC));
+    while (M < GN + 2 * Kc && M < 256) M *= 2;
+    for (const sp of flying) out.push([2 * M * M, `seed kernel spectrum for ${sp.name} (${M} x ${M})`]);
+    out.push([2 * M * M, 'seed kernel imaginary part, while each is made'], [8 * M * M + 6 * M, 'seed rain transforms']);
+  }
+  out.push([1026 * NS, 'light response tables, one a species'], [5 * seeded * gx * gz, `seed grids (five of ${gx} x ${gz} for each of ${seeded} species)`]);
+  out.push([8 * NS * (s.years + 1), 'cover by species and region, every year (plain arrays)'], [40 * NS * s.years, 'sprouts, deaths and seed by species, every year (plain arrays)'], [4 * (NS + 1) * (s.years + 1), 'cover history, copied']);
+  // (and its work a year: WORK_LIMITS.succession: each patch for each species, and for each pair of them (a species' seedlings
+  // look at the others' records in their sites; measured), eight a plant alive, and each flying species' seed rain transforms)
+  const perYear = NP * (NS + 16 + NS * NS / 8) + 8 * plants + (flying.length ? flying.length * 4 * M * M * Math.log2(M) : 0);
+  return { arrays: out, plants, work: { perYear, NP, NS } };
+}
 const round = x => +(+x).toPrecision(4);
 
 const succession = {
@@ -19,7 +82,12 @@ const succession = {
     dx: { type: 'number', default: 2, min: 0.25, max: 50, doc: "The model's cell (m): light, herb cover and where seedlings take root are computed on this grid (at least the field's cell)." },
     maxPlants: { type: 'int', default: 60000, min: 100, max: 5e6, doc: 'The most plants alive at once (a drawing budget): herbs are clumps on a coarser grid, seedlings join cohorts, so the total stays within it.' },
     species: { type: 'object', default: {}, doc: `Parameters overridden by species, e.g. { lodgepole: { serotiny: 0.9 }, fireweed: { background: 80 } }; a new species needs like: 'existing'. Species in order (the stand's int index): ${SPECIES_ORDER.join(', ')}. Parameters (see src/solvers/succession.js): ${SPECIES_PARAMS.join(', ')}.`,
-      check: (v, key, op, node) => { try { resolveSpecies(v); } catch (e) { fail('setting_value', e.message, { node, op: op.name }); } return structuredClone(v); } },
+      check: (v, key, op, node) => {
+        const k = Object.keys(v).length;
+        if (k > MAX_SPECIES) fail('setting_range', `species overrides ${k} species, more than the ${MAX_SPECIES} a run may.`, { node, op: op.name });
+        try { resolveSpecies(v); } catch (e) { fail('setting_value', e.message, { node, op: op.name }); }
+        return structuredClone(v);
+      } },
     field: { type: 'string', default: '', doc: 'Which field (default: the only one).' },
     severity: { type: 'string', default: 'severity', doc: 'The layer with burn severity (0..1).' },
     wetness: { type: 'string', default: 'wetness', doc: "A layer of wetness (0 dry .. 1 by water), used if the field has it; '' to ignore." },
@@ -47,6 +115,13 @@ const succession = {
     const at = s.at < 0 ? s.years : s.at;
     if (at > s.years) ctx.fail('setting_range', `at ${at} is after the run's ${s.years} years.`, { hint: 'Raise years or lower at.' });
     const species = resolveSpecies(s.species), names = species.map(sp => sp.name);
+    // what the node may come out with (the plants alive at one year, fifteen numbers each) and what the model holds while it
+    // runs (and the stand's trees, plain objects of some twenty values each), before it is made
+    const standN = stand?.pointCount ?? 0, plan = successionArrays(f, s, species, standN);
+    plannedWork(ctx.limits, 'succession', s.years * plan.work.perYear, { where: 'succession', product: `patch steps (${s.years} years of ${plan.work.NP} patches and ${plan.work.NS} species, up to ${plan.plants} plants)`, ask: 'Fewer years or species, a larger dx, or a smaller field' });
+    if (s.output === 'plants') plannedFits(ctx.limits, { points: plan.plants, values: 15 * plan.plants }, `succession (up to ${plan.plants} plants alive at once)`);
+    for (const [v, what] of plan.arrays) ctx.reserve(v, `succession's ${what}`);
+    ctx.reserve(20 * standN, "the stand's trees");
     // the stand before the fire
     const before = [];
     if (stand && stand.pointCount) {
@@ -61,7 +136,7 @@ const succession = {
     }
     let sim;
     try {
-      sim = createSuccession({ nx, nz, dx: f.dx, origin: [f.origin[0], f.origin[2]], severity: sev, height: hgt, wetness: wet, before, species: s.species, seed: s.seed, maxPlants: s.maxPlants, cell: Math.max(s.dx, f.dx), edges: s.edges, fireSeason: s.fireSeason, wind: s.wind });
+      sim = createSuccession({ nx, nz, dx: f.dx, origin: [f.origin[0], f.origin[2]], severity: sev, height: hgt, wetness: wet, before, species: s.species, seed: s.seed, maxPlants: s.maxPlants, cell: Math.max(s.dx, f.dx), edges: s.edges, fireSeason: s.fireSeason, wind: s.wind, mem: ctx });
       sim.run(s.years);
     } catch (e) {
       if (e?.code) throw e;
@@ -74,6 +149,7 @@ const succession = {
     const snags = sim.snags, A = sim.atArrays(at);
     if (s.output === 'snags') {
       const list = snags.filter(sn => sn.died <= at);
+      plannedFits(ctx.limits, { points: list.length, values: 10 * list.length }, `succession (${list.length} snags)`);
       const P = new Float32Array(list.length * 3);
       list.forEach((sn, k) => { P[k * 3] = sn.x; P[k * 3 + 1] = yAt(sn.x, sn.z); P[k * 3 + 2] = sn.z; });
       g = Geometry.fromPositions(P);
@@ -82,7 +158,9 @@ const succession = {
       g.points.set('height', 'f32', 1, f32(sn => sn.height)); g.points.set('died', 'f32', 1, f32(sn => sn.died)); g.points.set('fall', 'f32', 1, f32(sn => sn.fall)); g.points.set('direction', 'f32', 1, f32(sn => sn.direction));
       g.points.set('standing', 'i32', 1, Int32Array.from(list, sn => (sn.fall > at ? 1 : 0))); g.points.set('cause', 'i32', 1, Int32Array.from(list, sn => causes.indexOf(sn.cause)));
     } else {
-      const m = A.count, P = new Float32Array(m * 3);
+      const m = A.count;
+      plannedFits(ctx.limits, { points: m, values: 15 * m }, `succession (${m} plants)`);
+      const P = new Float32Array(m * 3);
       for (let k = 0; k < m; k++) { P[k * 3] = A.x[k]; P[k * 3 + 1] = yAt(A.x[k], A.z[k]); P[k * 3 + 2] = A.z[k]; }
       g = Geometry.fromPositions(P);
       g.points.set('species', 'i32', 1, Int32Array.from(A.species));
@@ -96,6 +174,8 @@ const succession = {
     for (const n of names) { counts[n] = 0; stemsBy[n] = 0; }
     for (let k = 0; k < A.count; k++) { counts[names[A.species[k]]]++; stemsBy[names[A.species[k]]] += A.stems[k]; }
     const H = sim.coverHistory, cover = {}, history = {}, canopy = {};
+    // (the cover history as plain arrays in detail.succession: every region's species and canopy, a number a year, counted first)
+    { let hn = 0; for (const r of REGIONS) for (const v of Object.values(H[r])) hn += v.length; ctx.reserve(2 * hn, `the cover history in detail.succession (plain arrays of ${hn} numbers)`); }
     for (const r of REGIONS) {
       cover[r] = Object.fromEntries(Object.entries(sim.cover(at, r)).map(([k, v]) => [k, round(v)]));
       history[r] = Object.fromEntries(Object.entries(H[r]).map(([k, v]) => [k, Array.from(v, round)]));

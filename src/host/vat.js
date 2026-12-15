@@ -2,10 +2,10 @@
 // the rest mesh (positions, normals, uvs, triangles; for rigid, each point's piece and pivot) and the texture's data.
 // The files are the program's own choice, used as given, except inside an MCP call, where they must stay inside the
 // server's root (project/outdir.js scriptFile); each is written by an exclusive temporary file and a rename.
-import { mkdirSync } from 'node:fs';
-import { dirname, basename } from 'node:path';
+import { basename } from 'node:path';
 import { writeFileExclusive } from '../cache/writer.js';
 import { scriptFile, scriptFileReal } from '../project/outdir.js';
+import { scriptFolder } from './image.js';
 import { Geometry } from '../geo/geometry.js';
 import { textureData } from '../nodes/vat-core.js';
 import { fail } from '../errors.js';
@@ -24,11 +24,11 @@ export function writeVat(result, file) {
   const buffers = {}, chunks = []; let off = 0;
   for (const [k, a] of parts) { const b = Buffer.from(a.buffer, a.byteOffset, a.byteLength), pad = (4 - (b.length % 4)) % 4; buffers[k] = { offset: off, length: a.length }; chunks.push(b, Buffer.alloc(pad)); off += b.length + pad; }
   const binAt = scriptFile(`${file}.bin`, 'The VAT binary'), jsonAt = scriptFile(`${file}.json`, 'The VAT manifest');
-  mkdirSync(dirname(binAt), { recursive: true });
+  scriptFolder(binAt, 'The VAT binary');
   const bin = Buffer.concat(chunks); writeFileExclusive(binAt, bin, { real: scriptFileReal() });
   const manifest = { ...m, kind: m.kind, version: 1, generator: 'daedala-vat', bin: `${basename(file)}.bin`, buffers };
   delete manifest.field;
-  mkdirSync(dirname(jsonAt), { recursive: true });
+  scriptFolder(jsonAt, 'The VAT manifest');
   writeFileExclusive(jsonAt, JSON.stringify(manifest, null, 1), { real: scriptFileReal() });
   return { manifest, bytes: bin.length };
 }

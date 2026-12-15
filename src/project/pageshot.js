@@ -25,8 +25,9 @@ export function findChrome(env = process.env) {
 }
 
 const run = (cmd, args, { cwd, shell = false, env = process.env, timeoutMs = 120000 }) => new Promise(res => {
-  // (through MCP, the server's root goes with it: context.js boxEnv)
-  const child = spawn(cmd, args, { cwd, shell, env: { ...env, ...boxEnv() }, stdio: ['ignore', 'pipe', 'pipe'] });
+  // (through MCP, the server's root goes with it, and Daedala's run context as a preload, so the shot's own code takes the
+  // root before it runs: context.js boxEnv)
+  const child = spawn(cmd, args, { cwd, shell, env: { ...env, ...boxEnv(env) }, stdio: ['ignore', 'pipe', 'pipe'] });
   let err = '';
   child.stderr.on('data', d => { err = (err + d).slice(-4000); });
   child.stdout.on('data', () => {});

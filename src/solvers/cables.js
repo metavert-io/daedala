@@ -16,6 +16,22 @@
 //     (0..1: the share of sliding taken out per substep on contact) }: nodes kept outside, as a fixed line lies on a slab.
 // and the extra calls: setMass(i, kg) (snow and rime loading; pinned nodes stay pinned), pin(i, on) (held where it is: buried
 // in snow), tension() (N per link, from the last substep's multipliers), length(i) (the share of rope a node stands for).
+
+/**
+ * What createCables holds for n nodes and m links, array by array, in values (4-byte words: a Float64 two, a byte a
+ * quarter): [[values, what], ...], for an op to reserve before it makes one (a page passes nothing). Per node its positions,
+ * velocities and previous positions (Float64 xyz), its masses now and to go back to, its held flag, its two neighbours and
+ * its share of the rope; per link its two nodes, rest length, alive flag and multiplier. o: dragScale, complianceLink (as
+ * createCables takes them), tension (tension() called with no array of its own: a new one a link).
+ */
+export function cablesBuffers(n, m, { dragScale = false, complianceLink = false, tension = false } = {}) {
+  return [
+    [6 * n, 'positions'], [6 * n, 'velocities'], [6 * n, 'previous positions'], [2 * n, 'masses'], [n / 4, 'held flags'], [2 * n, 'neighbours'], [2 * n, 'shares of the rope'],
+    [2 * m, 'links'], [m, 'rest lengths'], [m / 4, 'alive flags'], [2 * m, 'multipliers'],
+    ...(dragScale ? [[n, 'drag per node']] : []), ...(complianceLink ? [[2 * m, 'compliance per link']] : []), ...(tension ? [[m, 'tensions']] : []),
+  ];
+}
+
 export function createCables(o) {
   const n = o.P.length / 3, m = o.links.length / 2;
   // state in 64-bit floats: a substep moves a node by g h^2, which is below float32 resolution at a few metres for small h

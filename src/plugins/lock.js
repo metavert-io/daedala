@@ -13,8 +13,8 @@
 // review), and what Daedala writes there (.daedala, out). The loader refuses to import a module from .git, .daedala or
 // out inside a pinned plugin (load.js), and a pinned plugin may hold no symbolic link that leads out of what is hashed.
 import { createHash } from 'node:crypto';
-import { chmodSync, closeSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, readlinkSync, readSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
-import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
+import { closeSync, existsSync, lstatSync, readdirSync, readFileSync, readlinkSync, readSync, rmSync, statSync } from 'node:fs';
+import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { DaedalaError } from '../errors.js';
 import { daedalaHome, ensureHome } from '../project/home.js';
 import { confine, fileIn, inRealFolder, namedIn, openPlainFile, readJsonIn, readPlainFile, realPath } from '../project/confine.js';
@@ -247,18 +247,13 @@ function sortKeys(v) {
 // the name never followed (confine.js fileIn), written by an exclusive temporary file checked once made and renamed over
 // the name, so a link there is replaced, never written through (cache/writer.js writeFileExclusive real).
 function writeProjectJSON(root, name, value, what, code) {
-  writeFileExclusive(fileIn(root, name, { what, code }), JSON.stringify(value, null, 2) + '\n', { real: true });
+  writeFileExclusive(fileIn(root, name, { what, code, real: false }), JSON.stringify(value, null, 2) + '\n', { real: true });   // (real: false: the project's folder as its caller named it, resolved here for the first time)
 }
-// Write JSON atomically: Daedala's own files in its home. mode: for a private file (the trust store): the file gets it,
-// and a folder made for it 0700.
+// Write JSON atomically: Daedala's own files in its home (made 0700). mode: for a private file (the trust store), the
+// file's. By an exclusive temporary file at a name no one can guess, renamed over it: never through a link, never a
+// temporary file another writer shares; the home named from its setting and resolved here, the first time.
 export function writeJSON(file, value, { mode } = {}) {
-  if (mode) ensureHome();
-  mkdirSync(dirname(file), { recursive: true, ...(mode ? { mode: 0o700 } : {}) });
-  // (the temporary file made afresh: never written through a link left at its name)
-  const tmp = `${file}.${process.pid}.tmp`;
-  rmSync(tmp, { force: true });
-  writeFileSync(tmp, JSON.stringify(value, null, 2) + '\n', { flag: 'wx', ...(mode ? { mode } : {}) });
-  if (mode) chmodSync(tmp, mode);
-  renameSync(tmp, file);
+  ensureHome();
+  writeFileExclusive(fileIn(dirname(file), basename(file), { what: 'A file in Daedala\'s home', box: null, real: false }), JSON.stringify(value, null, 2) + '\n', { real: true, ...(mode ? { mode } : {}) });
 }
 

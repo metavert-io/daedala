@@ -5,13 +5,13 @@
 // record theirs on their own. `daedala outputs` lists them and says which are missing or changed since; with a cache key
 // in hand, `daedala history --key` gives the settings that made it.
 import { createHash } from 'node:crypto';
-import { closeSync, existsSync, mkdirSync, readSync, statSync } from 'node:fs';
+import { closeSync, existsSync, readSync, statSync } from 'node:fs';
 import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { findProjectRoot } from './manifest.js';
 import { runContext } from './context.js';
 import { logEvent } from './log.js';
 import { expandGlobs } from './glob.js';
-import { fileIn, openPlainFile, readPlainFile, realish, statePath, stateRootOf } from './confine.js';
+import { fileIn, makeFolder, openPlainFile, readPlainFile, realish, statePath, stateRootOf } from './confine.js';
 import { writeFileExclusive } from '../cache/writer.js';
 
 const FILE = 'outputs.json';
@@ -25,10 +25,9 @@ export function readOutputs(state) {
 function writeOutputs(state, changes) {
   const o = readOutputs(state), root = stateRootOf(state);
   Object.assign(o.files, changes);
-  const dir = statePath(state, "The project's .daedala folder", { root });
-  mkdirSync(dir, { recursive: true });
+  const dir = makeFolder(statePath(state, "The project's .daedala folder", { root }), { what: "The project's .daedala folder", code: 'bad_outputs' });
   // (in the folder statePath returned, at its own name, never followed: a link there is replaced, never written through)
-  writeFileExclusive(fileIn(dir, FILE, { what: 'The outputs record' }), JSON.stringify(o, null, 1), { real: true });
+  writeFileExclusive(fileIn(dir, FILE, { what: 'The outputs record', real: true }), JSON.stringify(o, null, 1), { real: true });
 }
 
 // The sha256 of a file the caller found inside its project: where it really is (links followed once, confine.js realish),

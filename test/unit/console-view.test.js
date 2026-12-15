@@ -99,6 +99,8 @@ test('daedala build-page and daedala view: build (baking first when needed), --i
   const home = tempDir(), env = { ...process.env, DAEDALA_HOME: home, DAEDALA_EXAMPLES: '0' };
   const root = pageProject(tempDir(), { name: 'echo' });
   assert.equal(cli(['project', 'add', root, '--json'], { env }).code, 0);
+  // (adding registers it; the test's own project is trusted as its author would: round 15)
+  assert.equal(cli(['project', 'trust', root, '--yes', '--json'], { env }).code, 0);
   let r = cli(['build-page', 'echo', '--json'], { env });
   assert.equal(r.code, 0, r.err);
   assert.deepEqual(r.json.steps.map(s => s.step), ['bake', 'build']);

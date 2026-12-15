@@ -10,10 +10,11 @@
 // trusted again. The fingerprint covers what runs, not the source of scenes and plugins, which are the project's code and
 // change with every edit; and not what its commands run in turn (package.json scripts, a bundler's config).
 //
-//   trusted when made      `daedala init` (and init --manifest), `daedala project add` by hand
-//   untrusted until asked  projects found by `project discover` (and discover --add), cloned or copied from elsewhere,
-//                          and any project whose fingerprint changed since it was trusted
-//   trusting               `daedala project trust <dir>` (it shows what will run first), or the console's dialog
+//   trusted when made      `daedala init` (and init --manifest), once the person has seen what it runs and said yes
+//   untrusted until asked  projects registered by `project add`, found by `project discover` (and discover --add),
+//                          cloned or copied from elsewhere, and any project whose fingerprint changed since it was trusted
+//   trusting               `daedala project trust <dir>` (it shows what will run first, then asks), or the console's
+//                          dialog; every command that trusts shows its review and waits for a yes (cli/consent.js)
 //   always trusted         Daedala's own folder (its built-in examples and test scenes), part of the install; a git
 //                          worktree of a trusted project, while its fingerprint is the trusted one
 //
@@ -22,15 +23,16 @@
 // trusted: they were added on purpose before trust existed. A registry this version writes says so ("trust": 1), so a
 // trust file deleted later is never refilled from projects that were found, not trusted.
 import { createHash } from 'node:crypto';
-import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, statSync, writeFileSync } from 'node:fs';
+import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
 import { basename, dirname, extname, join, relative, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { DaedalaError } from '../errors.js';
 import { daedalaHome, ensureHome } from './home.js';
 import { MANIFEST, findProjectRoot } from './manifest.js';
 import { gitInfo, loadRegistry, registryFile, worktreesOf } from './registry.js';
-import { declaredSource, looseAllowed, runBox } from './context.js';
-import { confine, forgetLinkedState, isInside, nameKey, readFileIn, readJsonInOrNull, realish, realPath } from './confine.js';
+import { declaredSource, looseAllowed, rootReal, runBox } from './context.js';
+import { confine, fileIn, forgetLinkedState, isInside, nameKey, readFileIn, readJsonInOrNull, realish, realPath } from './confine.js';
+import { writeFileExclusive } from '../cache/writer.js';
 
 export const TRUST_FILE = 'projects.trust.json';
 export const projectTrustFile = () => join(daedalaHome(), TRUST_FILE);
@@ -107,15 +109,16 @@ export function assertRunnable(path, { via = declaredSource(), what = 'its code'
   if (!via && !box) return null;
   via ??= 'mcp';
   // where it really is (a file not there yet, under a link to somewhere else, is there), and the root the same way
-  const at = real(path), b = box ? real(box) : null;
+  const at = real(path), b = box ? rootReal(box) : null;
   if (b && !isInside(b, at)) throw new DaedalaError('outside_root', `${at} is outside this MCP server's root (${box}), so it does not run.`, { hint: 'Paths through MCP, links followed, stay inside the root the user started `daedala mcp --root <dir>` with.' });
   const root = trustRootOf(at);
   // through MCP, the project that decides must be inside the root too: a project above the root neither vouches for what
   // is in it nor has its own files read to say why not (its fingerprint and review are never computed here)
   if (b && root && !isInside(b, root)) throw new DaedalaError('outside_root', `${at} belongs to the project ${root}, which is outside this MCP server's root (${box}), so it does not run.`, { hint: 'Start `daedala mcp --root <dir>` at the project (the folder with its daedala.json or package.json), or run it from the command line.' });
   if (root) return requireTrusted(root, { what });
-  if (via === 'cli' && looseAllowed()) return null;
-  throw new DaedalaError('loose_file', `${at} is in no project, so ${what} does not run${via === 'cli' ? ' unless you say so' : ''}.`, { hint: via === 'cli' ? 'Run it anyway with --allow-loose, or trust the folder that holds it: `daedala project trust <dir>`.' : 'A file in no project never runs through MCP or the console: trust its folder in a terminal (`daedala project trust <dir>`) first.' });
+  // (--allow-loose is the person's, on their command line: never inside an MCP root, a process a call started included)
+  if (via === 'cli' && !b && looseAllowed()) return null;
+  throw new DaedalaError('loose_file', `${at} is in no project, so ${what} does not run${via === 'cli' && !b ? ' unless you say so' : ''}.`, { hint: via === 'cli' && !b ? 'Run it anyway with --allow-loose, or trust the folder that holds it: `daedala project trust <dir>`.' : 'A file in no project never runs through MCP or the console: trust its folder in a terminal (`daedala project trust <dir>`) first.' });
 }
 
 // assertRunnable's answer without throwing, for a caller that marks what would be refused before anything is imported
@@ -141,15 +144,18 @@ function ownBytes(root, name) {
   }
 }
 const ownJson = (root, name) => readJsonInOrNull(root, name, { what: name, max: MAX_OWN, box: null }) ?? undefined;
+const parsedOrUndefined = text => { try { return JSON.parse(String(text)); } catch { return undefined; } };
 
 // What runs in a project: [{ kind: 'cli' | 'bake' | 'page' | 'scenes' | 'plugin' | 'manifest', label, value }], in a
 // fixed order, and its hash. Read straight from the files (a manifest that does not pass its checks still has a
-// fingerprint: nothing of it runs anyway).
-export function fingerprint(dir) {
+// fingerprint: nothing of it runs anyway). overlay: files a command is about to write, by their path in the project
+// ({ 'daedala.json': text, 'plugins/x/index.js': text, ... }): the fingerprint the project will have once they are written,
+// for the review a person reads before anything is (trustPreview).
+export function fingerprint(dir, { overlay } = {}) {
   const root = real(dir), items = [];
-  const mf = join(root, MANIFEST);
-  if (existsSync(mf)) {
-    const { bytes, why } = ownBytes(root, MANIFEST);
+  const mf = join(root, MANIFEST), over = name => (overlay && Object.hasOwn(overlay, name) ? { bytes: Buffer.from(String(overlay[name])) } : null);
+  if (over(MANIFEST) || existsSync(mf)) {
+    const { bytes, why } = over(MANIFEST) ?? ownBytes(root, MANIFEST);
     let m;
     try { m = bytes === null ? undefined : JSON.parse(bytes.toString('utf8')); } catch { m = undefined; }
     if (!m || typeof m !== 'object' || Array.isArray(m)) {
@@ -164,17 +170,26 @@ export function fingerprint(dir) {
     }
   }
   // the project's own plugins, as the plugin loader finds them (plugins/load.js planFor)
-  const pkg = ownJson(root, 'package.json');
+  const pkg = over('package.json') ? parsedOrUndefined(overlay['package.json']) : ownJson(root, 'package.json');
   if (pkg && typeof pkg === 'object' && pkg.name !== 'daedala' && (/^(@[^/]+\/)?daedala-plugin-/.test(String(pkg.name ?? '')) || pkg.daedala?.plugin)) items.push({ kind: 'plugin', label: 'plugin (this folder)', value: `package.json: ${typeof pkg.daedala?.plugin === 'string' ? pkg.daedala.plugin : pkg.name}` });
   // (a plugins/ folder that leads out of the project is not listed: the plugin loader loads nothing from it)
-  let names = [];
+  let names = [], linkOut = false;
   try {
     if (statSync(join(root, 'plugins')).isDirectory()) {
       let pdir = null;
-      try { pdir = confine(root, 'plugins', { box: null }); } catch { items.push({ kind: 'plugin', label: 'plugins/', value: 'a link out of the project (nothing in it loads)' }); }
+      try { pdir = confine(root, 'plugins', { box: null }); } catch { linkOut = true; items.push({ kind: 'plugin', label: 'plugins/', value: 'a link out of the project (nothing in it loads)' }); }
       if (pdir) names = readdirSync(pdir, { withFileTypes: true });
     }
   } catch { /* none */ }
+  // (what the overlay puts in plugins/: a folder for plugins/<name>/..., a file for plugins/<name>, beside what is there)
+  if (overlay && !linkOut) {
+    for (const k of Object.keys(overlay)) {
+      const s = k.split('/');
+      if (s[0] !== 'plugins' || s.length < 2 || !s[1] || names.some(e => e.name === s[1])) continue;
+      const folder = s.length > 2;
+      names.push({ name: s[1], isFile: () => !folder, isDirectory: () => folder, isSymbolicLink: () => false });
+    }
+  }
   for (const e of names.sort((a, b) => (a.name < b.name ? -1 : 1))) {
     if (e.name.startsWith('.') || e.name.startsWith('_')) continue;
     if (e.isFile() && !PLUGIN_EXT.includes(extname(e.name))) continue;
@@ -196,12 +211,11 @@ export function fingerprintChanges(before = [], after = []) {
 }
 
 // ------------------------------------------------------------------ the store
+// (0600 in the 0700 home, by an exclusive temporary file at a name no one can guess, renamed over the store: never through
+// a link, never a temporary file another writer shares; the home named from its setting and resolved here, the first time)
 function writePrivate(file, obj) {
   ensureHome();
-  const tmp = `${file}.${process.pid}.tmp`;
-  writeFileSync(tmp, JSON.stringify(obj, null, 1) + '\n', { mode: 0o600 });
-  chmodSync(tmp, 0o600);
-  renameSync(tmp, file);
+  writeFileExclusive(fileIn(dirname(file), basename(file), { what: 'The trust store', box: null, real: false }), JSON.stringify(obj, null, 1) + '\n', { real: true, mode: 0o600 });
 }
 
 // The trust store: { version, migrated, projects: { <real path>: { hash, items, at, via } } } (projects has no prototype).
@@ -249,9 +263,16 @@ export function ensureTrustMigrated() {
   return true;
 }
 
-// Record that this user trusts this project as it is now. via: 'init' | 'add' | 'trust' | 'console' | ...
-export function trustProject(dir, { via = 'trust' } = {}) {
+// Record that this user trusts this project as it is now. via: 'init' | 'trust' | 'plugin new' | ... A command line calls
+// this only once the person said yes to what it showed (cli/consent.js), and passes what it showed as expect ({ hash,
+// items }: projectTrust's or trustPreview's): a project whose fingerprint is no longer that (a pull while the question
+// was open) is not trusted ('project_changed').
+export function trustProject(dir, { via = 'trust', expect } = {}) {
   const f = fingerprint(dir), t = readProjectTrust();
+  if (expect && f.hash !== expect.hash) {
+    const c = fingerprintChanges(expect.items ?? [], f.items);
+    throw new DaedalaError('project_changed', `${f.root} changed while its review was shown (${changesText(c)}), so it was not trusted: what it runs now is not what you saw.`, { hint: 'Run the command again to see what it runs now.', details: { changes: c } });
+  }
   t.projects[f.root] = { hash: f.hash, items: f.items, at: new Date().toISOString(), via };
   writePrivate(projectTrustFile(), { version: 1, migrated: t.migrated, projects: t.projects });
   forgetLinkedState();   // what confine.js remembered of this project's links answers again from the new trust
@@ -290,12 +311,34 @@ export function projectTrust(dir, { store } = {}) {
 
 const ownPluginsFolder = dir => { try { return realish(join(dirname(dir), 'plugins')) === dir; } catch { return false; } };
 
-// The review a person reads before trusting (the CLI prints it, the console's dialog lists it).
-export function trustReview(dir, state = projectTrust(dir)) {
+// The review a person reads before trusting (the CLI prints it, the console's dialog lists it). scripts: the package.json
+// scripts its commands run (`npm run <name>`, with npm's pre and post scripts), which are what really runs.
+export function trustReview(dir, state = projectTrust(dir), { overlay } = {}) {
   let name = state.root.split(/[\\/]/).pop();
-  const m = ownJson(state.root, MANIFEST);
+  const m = overlay && Object.hasOwn(overlay, MANIFEST) ? parsedOrUndefined(overlay[MANIFEST]) : ownJson(state.root, MANIFEST);
   if (m && typeof m.name === 'string') name = m.name;
-  return { dir: state.root, name, state: state.state, trusted: state.trusted, items: state.items, ...(state.at ? { at: state.at } : {}), ...(state.via ? { via: state.via } : {}), ...(state.changes ? { changes: state.changes } : {}) };
+  const scripts = npmScripts(state.items, overlay && Object.hasOwn(overlay, 'package.json') ? parsedOrUndefined(overlay['package.json']) : ownJson(state.root, 'package.json'));
+  return { dir: state.root, name, state: state.state, trusted: state.trusted, items: state.items, ...(state.at ? { at: state.at } : {}), ...(state.via ? { via: state.via } : {}), ...(state.changes ? { changes: state.changes } : {}), ...(scripts ? { scripts } : {}) };
+}
+function npmScripts(items, pkg) {
+  const all = pkg && typeof pkg.scripts === 'object' && pkg.scripts && !Array.isArray(pkg.scripts) ? pkg.scripts : {}, out = {};
+  for (const i of items) {
+    const k = /^npm run(?:-script)? ([A-Za-z0-9:._@/-]+)/.exec(i.kind === 'scenes' || i.kind === 'plugin' ? '' : i.value)?.[1];
+    if (k) for (const s of [`pre${k}`, k, `post${k}`]) if (Object.hasOwn(all, s)) out[s] = String(all[s]);
+  }
+  return Object.keys(out).length ? out : undefined;
+}
+
+// The review of a project as it will be once a command writes overlay (files by their path in the project: init's,
+// init --manifest's daedala.json, plugin new's folder), for the person to read before anything is written. Its state is
+// against what is trusted here now: 'untrusted', 'changed' (trusted now, and this changes what it runs: changes), or
+// 'trusted' (nothing that runs changes). preview: true; hash: the fingerprint it will have, which trustProject's expect
+// takes once the files are written.
+export function trustPreview(dir, { overlay } = {}) {
+  const now = projectTrust(dir), f = fingerprint(dir, { overlay });
+  const state = now.state === 'builtin' ? 'builtin' : !now.trusted ? 'untrusted' : f.hash === now.hash ? 'trusted' : 'changed';
+  const s = { root: f.root, state, trusted: false, items: f.items, ...(now.trusted ? { at: now.at, via: now.via } : {}), ...(state === 'changed' ? { changes: fingerprintChanges(now.items, f.items) } : {}) };
+  return { ...trustReview(dir, s, { overlay }), hash: f.hash, preview: true };
 }
 
 // A one-line summary of what changed, for messages.
@@ -308,20 +351,34 @@ export function requireTrusted(dir, { what = 'its code' } = {}) {
   if (s.trusted) return s;
   const review = trustReview(dir, s), cmd = `daedala project trust ${quotePath(s.root)}`;
   if (s.state === 'changed') throw new DaedalaError('project_changed', `${review.name} (${s.root}) changed since you trusted it (${changesText(s.changes)}), so ${what} will not run until you trust it again.`, { hint: `See what it runs and trust it: ${cmd} (or in the console). If you made the change yourself, that is all it takes.`, details: { trust: review } });
-  throw new DaedalaError('project_untrusted', `${review.name} (${s.root}) is not trusted on this machine, so ${what} will not run.`, { hint: `See what it runs, then trust it: ${cmd} (or in the console). A project you made with daedala init, or added with daedala project add, is trusted already.`, details: { trust: review } });
+  throw new DaedalaError('project_untrusted', `${review.name} (${s.root}) is not trusted on this machine, so ${what} will not run.`, { hint: `See what it runs, then trust it: ${cmd} (or in the console). A project you made with daedala init is trusted already; one added with daedala project add is only registered.`, details: { trust: review } });
 }
-const quotePath = p => (/^[A-Za-z0-9_\-+=.,/:@]+$/.test(p) ? p : `'${p.replace(/'/g, `'\\''`)}'`);
+// a path as a shell reads it back, for a command a message suggests
+export const quotePath = p => (/^[A-Za-z0-9_\-+=.,/:@]+$/.test(String(p)) ? String(p) : `'${String(p).replace(/'/g, `'\\''`)}'`);
 
-// The review as lines of text (the CLI).
+// The review as lines of text (the CLI). What a project wrote (its name, labels, commands, scripts) is shown as plain
+// text: a control character, or one that reorders or hides text, is shown as its \u code, so no value can draw lines of
+// the review that are not there or hide what is.
 export function reviewLines(r) {
+  const when = String(r.at ?? '').slice(0, 16).replace('T', ' ');
   const L = [`${r.name}  ${r.dir}`];
-  L.push(`  status   ${r.state === 'builtin' ? "Daedala's own: trusted as part of the install" : r.state === 'trusted' ? `trusted ${String(r.at ?? '').slice(0, 16).replace('T', ' ')}${r.via ? ` (${r.via})` : ''}` : r.state === 'changed' ? `CHANGED since trusted ${String(r.at ?? '').slice(0, 16).replace('T', ' ')}: ${changesText(r.changes)}` : 'NOT trusted on this machine'}`);
+  L.push(`  status   ${r.state === 'builtin' ? "Daedala's own: trusted as part of the install" : r.state === 'trusted' ? `trusted ${when}${r.via ? ` (${r.via})` : ''}` : r.state === 'changed' ? (r.preview ? `trusted ${when}; this changes what it runs: ${changesText(r.changes)}` : `CHANGED since trusted ${when}: ${changesText(r.changes)}`) : r.preview ? 'not trusted here yet' : 'NOT trusted on this machine'}`);
   if (!r.items.length) L.push('  runs     nothing declared (no daedala.json commands, scenes or plugins)');
   else {
     L.push('  runs');
-    const w = Math.max(...r.items.map(i => i.label.length));
-    for (const i of r.items) L.push(`    ${i.label.padEnd(w)}  ${i.value}`);
+    const w = Math.max(...r.items.map(i => plainText(i.label).length));
+    for (const i of r.items) L.push(`    ${plainText(i.label).padEnd(w)}  ${i.value}`);
+  }
+  if (r.scripts) {
+    L.push('  npm scripts those commands run (package.json)');
+    const w = Math.max(...Object.keys(r.scripts).map(k => plainText(k).length));
+    for (const [k, v] of Object.entries(r.scripts)) L.push(`    ${plainText(k).padEnd(w)}  ${v}`);
   }
   L.push('  Trusting it lets its scenes, its plugins and these commands run here with your access to your files.');
-  return L;
+  return L.map(plainText);
 }
+// A line of text with every control character (line breaks, escape sequences) and every character that reorders or hides
+// text (bidirectional overrides and isolates, zero-width marks) shown as \u followed by its code.
+const esc = n => `\\u{${n.toString(16)}}`;
+const HIDDEN = new RegExp(`[${[[0x00, 0x1f], [0x7f, 0x9f], [0xad], [0x61c], [0x180e], [0x200b, 0x200f], [0x2028, 0x202e], [0x2060, 0x206f], [0xfeff], [0xfff9, 0xfffb]].map(([a, b = a]) => `${esc(a)}-${esc(b)}`).join('')}]`, 'gu');
+export const plainText = s => String(s).replace(HIDDEN, ch => `\\u${ch.codePointAt(0).toString(16).padStart(4, '0')}`);

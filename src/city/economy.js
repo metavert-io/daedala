@@ -131,7 +131,11 @@ export function fieldPeaks(grid, data, { threshold = 0.3, spacing = 400, max = 4
 //   outside when sites cannot make enough (their flows come from 'import'); markets: { good: 'market' | 'export' } where
 //   final demand goes (default 'market');
 //   start, end, step (years); a site with nothing to do for `idle` years (default 30) closes; cost(a, b, good, year) -> cost of a tonne from a to b (a, b: site objects, or { market }
-//   / { import } objects with x, z); reuse(site, year) -> { year, as } | null for a closed site.
+//   / { import } objects with x, z); reuse(site, year) -> { year, as } | null for a closed site; mem (an account,
+//   { reserve(words, what) }: a node's, geo/limits.js nodeMemory) what the run keeps is counted against before it is made:
+//   each site as it opens, each decade's ledger, work and flows, and the largest list of pairs a good's flows are drawn
+//   from (none: nothing is counted); tally (a counter, { add(n) }: an op's, geo/limits.js workCounter) the run's steps
+//   are counted against as they come, in ECONOMY_UNITS (none: nothing is counted).
 // Candidates may carry from / until (years they can be taken: a lot before its street, land before it is drained).
 // Returns { sites, decades: [year...], flows: { year: [flow] }, ledger: { year: { good: { need, made, imported, unmet } } },
 //   events: [{ site, year, kind: 'open'|'close'|'reuse', as?, why? }], work: { year: { siteId: share 0..1 } }, short: { year:
@@ -141,8 +145,20 @@ export function fieldPeaks(grid, data, { threshold = 0.3, spacing = 400, max = 4
 // sites making it share the work (pro rata to capacity, at most full); when they cannot make enough, new sites of the
 // newest kind that can are opened at the best free candidates until they can (else it is imported or left unmet). Flows
 // then carry each good from its makers to its users, cheapest pairs first, so every site's inputs and outputs balance.
+// What a run keeps on the heap, in 4-byte words: a site (its record and its three events at most) and 6 more a key of its
+// use and access; a decade (its year, flows and shortfall lists) and a good's line in its ledger; a site's work in a decade;
+// a flow; a pair a flow may be drawn from; a candidate in a kind's list
+const ECONOMY_WORDS = Object.freeze({ site: 96, key: 6, decade: 32, good: 32, work: 6, flow: 24, pair: 12, pool: 8 });
+// What a run's steps cost, in units of about a tenth of a microsecond: a decade (its ledger and maps), a good and an open
+// site in it (the closures, the work, the flows' makers and users), a candidate scored for a kind's list and one looked at
+// when sites open (and each open site it is kept apart from, by a kind's spacing), a pair of maker and user costed and
+// sorted, a network node or edge searched for a cost (networkCost), a site's balance in a decade (economy op)
+export const ECONOMY_UNITS = Object.freeze({ decade: 16, good: 1, open: 1, pool: 4, look: 1, apart: 1 / 16, pair: 4, search: 1, balance: 2 });
+
 export function runEconomy(spec) {
   const kinds = spec.kinds, names = Object.keys(kinds), start = spec.start ?? 1100, end = spec.end ?? 2020, step = spec.step ?? 10;
+  const W = ECONOMY_WORDS, U = ECONOMY_UNITS, mem = spec.mem ?? null, tally = spec.tally ?? null;
+  let pairsHeld = 0;
   const demand = spec.demand ?? (() => 0), imports = spec.imports ?? {}, markets = spec.markets ?? {}, cost = spec.cost ?? ((a, b) => Math.hypot(a.x - b.x, a.z - b.z));
   const cand = spec.candidates ?? [];
   // goods and their order: a good comes after every good used to make it
@@ -154,6 +170,8 @@ export function runEconomy(spec) {
   const visit = (g, path = new Set()) => { if (seen.get(g) === 2) return; if (path.has(g)) throw new Error(`economy: the chains loop through ${g}`); path.add(g); for (const h of after.get(g) ?? []) visit(h, path); path.delete(g); seen.set(g, 2); order.push(g); };
   for (const g of goods) visit(g);
   const downstreamFirst = order.slice().reverse();
+  // (how many kinds make each good: those its sites may open from, each counting its open sites)
+  const makers = new Map(); for (const k of names) makers.set(kinds[k].make, (makers.get(kinds[k].make) ?? 0) + 1);
   const sites = [], open = [], byGood = new Map(), taken = new Map(), events = [], flows = {}, ledger = {}, work = {}, short = {}, decades = [];
   const mk = { x: spec.market?.[0] ?? 0, z: spec.market?.[1] ?? 0, id: 'market' };
   const exp = { x: spec.exportAt?.[0] ?? mk.x, z: spec.exportAt?.[1] ?? mk.z, id: 'export' };
@@ -163,6 +181,8 @@ export function runEconomy(spec) {
   const pools = new Map();
   const poolOf = k => {
     if (pools.has(k)) return pools.get(k);
+    mem?.reserve(W.pool * cand.length, "the economy's candidates for each kind");
+    tally?.add(U.pool * cand.length * (1 + Math.log2(cand.length + 1)));
     const K = kinds[k], list = [];
     for (const c of cand) { if (K.place && !(c.tags ?? []).includes(K.place)) continue; if (K.resource && !((c.resource?.[K.resource] ?? 0) > (K.minResource ?? 0.05))) continue; const sc = score(c, k); if (sc < (K.minScore ?? 0)) continue; list.push({ c, s: sc }); }
     list.sort((a, b) => b.s - a.s || (a.c.id < b.c.id ? -1 : 1)); pools.set(k, list); return list;
@@ -175,6 +195,7 @@ export function runEconomy(spec) {
     return true;
   };
   const openSite = (k, c, y) => {
+    mem?.reserve(W.site + W.key * (Object.keys(kinds[k].use ?? {}).length + Object.keys(c.access ?? {}).length), "the economy's sites");
     const K = kinds[k], s = { id: `s${sites.length}`, kind: k, make: K.make, cand: c.id, x: c.x, z: c.z, from: y, to: null, cap: K.cap * (c.capScale ?? 1), jobs: K.jobs ?? 0, use: { ...(K.use ?? {}) },
       reserve: K.resource && K.reserve ? K.reserve * (c.resource?.[K.resource] ?? 0) * (c.capScale ?? 1) : Infinity, mined: 0, idle: 0, score: score(c, k), access: { ...(c.access ?? {}) }, peak: 0, why: null };
     sites.push(s); open.push(s); taken.set(c.id, { site: s.id, until: Infinity });
@@ -194,6 +215,8 @@ export function runEconomy(spec) {
     if (r) events.push({ site: s.id, year: r.year, kind: 'reuse', as: r.as });
   };
   for (let y = start; y <= end; y += step) {
+    mem?.reserve(W.decade + W.good * goods.size, "the economy's decades (their ledgers)");
+    tally?.add(U.decade + U.good * goods.size + U.open * open.length);
     decades.push(y);
     // closures: an era passed, a resource worked out, idle too long
     for (const s of open.slice()) {
@@ -210,6 +233,7 @@ export function runEconomy(spec) {
       let list = byGood.get(g) ?? [];
       let C = list.reduce((t, s) => t + s.cap, 0);
       if (C < N - 1e-9) {
+        tally?.add(U.good * names.length + U.open * 2 * (makers.get(g) ?? 0) * open.length);
         // the newest kinds that make it and may run now, best candidates first
         const ks = names.filter(k => kinds[k].make === g && (kinds[k].from ?? -1e9) <= y && y < (kinds[k].to ?? 1e9) && (kinds[k].maxSites ?? Infinity) > open.filter(s => s.kind === k).length).sort((a, b) => (kinds[b].from ?? 0) - (kinds[a].from ?? 0));
         for (const k of ks) {
@@ -217,6 +241,7 @@ export function runEconomy(spec) {
           for (const { c } of poolOf(k)) {
             if (C >= N - 1e-9) break;
             if ((kinds[k].maxSites ?? Infinity) <= nOpen) break;
+            tally?.add(U.look + (kinds[k].spacing ? U.apart * open.length : 0));
             if (!eligible(c, k, y)) continue;
             const s = openSite(k, c, y); C += s.cap; nOpen++;
           }
@@ -234,10 +259,12 @@ export function runEconomy(spec) {
     }
     ledger[y] = led;
     // (idle: nothing at all to do; a site sharing even a little work stays open)
+    mem?.reserve(W.work * open.length, "the economy's work, a site a decade");
     const w = {}; for (const s of open) { const u = share.get(s) ?? 0; w[s.id] = u; s.idle = u <= 1e-9 ? s.idle + step : 0; if (s.reserve < Infinity) s.mined += s.cap * u * 365 * step; }
     work[y] = w;
     // flows: each good from its makers (and imports) to its users (sites, then the market or export), cheapest first
     const F = [], sh = {};
+    tally?.add(U.open * 2 * goods.size * open.length);
     for (const g of goods) {
       const supply = [], users = [];
       for (const s of byGood.get(g) ?? []) if (s.made > 1e-9) supply.push({ at: s, left: s.made });
@@ -249,6 +276,13 @@ export function runEconomy(spec) {
       for (const s of open) { const r = s.use[g]; if (r && s.made > 1e-9) { users.push({ at: s, left: s.made * r * (1 - cut) }); if (cut > 0) (sh[s.id] ??= {})[g] = s.made * r * cut; } }
       if (fd - fromMarket > 1e-9) users.push({ at: markets[g] === 'export' ? exp : mk, left: fd - fromMarket });
       if (!supply.length || !users.length) continue;
+      // (every maker to every user: the largest such list is counted, once; each pair's flow uses up one side or the other)
+      if (mem) {
+        const np = supply.length * users.length;
+        if (np > pairsHeld) { mem.reserve(W.pair * (np - pairsHeld), "the economy's pairs of makers and users (a good's, in a decade)"); pairsHeld = np; }
+        mem.reserve(W.flow * (supply.length + users.length), "the economy's flows");
+      }
+      tally?.add(U.pair * supply.length * users.length);
       const pairs = [];
       for (const a of supply) for (const b of users) if (a.at !== b.at) pairs.push({ a, b, c: cost(a.at, b.at, g, y) });
       pairs.sort((p, q) => p.c - q.c);
@@ -286,20 +320,30 @@ export function flowBalance(result, year) {
 // ---------------------------------------------------------------------------------------------------------------- the network
 // A cost between two points over a network: each point goes to the nearest point on an edge within `snap` m (or the
 // nearest node at all), paying the straight way there times `offroad`, then along that edge to either end; Dijkstra from
-// each end node is cached. weight(attr, e) scales an edge's length (e.g. by its kind or year). Returns cost(a, b) with
-// a, b = { x, z } (or [x, z]).
-export function networkCost(net, { weight = null, offroad = 2, snap = 200, cache = 96 } = {}) {
-  const nodes = net.nodes(), memo = new Map(), near = new Map();
+// each end node is cached. weight(attr, e) scales an edge's length (e.g. by its kind or year); tally (a counter, { add(n) }:
+// an op's, geo/limits.js workCounter) each search is counted against before it is made, in ECONOMY_UNITS, and mem (an
+// account, { reserve(words, what) }: a node's) the searches it keeps, as the cache fills (none: nothing is counted).
+// Returns cost(a, b) with a, b = { x, z } (or [x, z]).
+export function networkCost(net, { weight = null, offroad = 2, snap = 200, cache = 96, tally = null, mem = null } = {}) {
+  const nodes = net.nodes(), memo = new Map(), near = new Map(), U = ECONOMY_UNITS;
+  let held = 0;
   const w = e => (weight ? weight(net.attr[e], e) : 1);
   // where a point joins the network: [[node, cost to it], ...] (an edge's two ends, or one node)
   const joinOf = (x, z) => {
     const key = Math.round(x * 2) + ',' + Math.round(z * 2); if (near.has(key)) return near.get(key);
+    tally?.add(U.search * (16 + nodes.length / 16));
     const q = net.nearestEdge(x, z, snap); let out;
     if (q.edge >= 0) { const e = q.edge, L = net.length(e) * w(e), off = q.d * offroad; out = { e, t: q.t, L, off, ends: [[net.a[e], off + q.t * L], [net.b[e], off + (1 - q.t) * L]] }; }
     else { let n = -1, bd = Infinity; for (const m of nodes) { const d = (net.x[m] - x) ** 2 + (net.z[m] - z) ** 2; if (d < bd) { bd = d; n = m; } } out = n < 0 ? null : { e: -1, ends: [[n, Math.sqrt(bd) * offroad]] }; }
     near.set(key, out); return out;
   };
-  const from = n => { if (memo.has(n)) return memo.get(n); const d = networkDijkstra(net, [n], weight).dist; memo.set(n, d); if (memo.size > cache) memo.delete(memo.keys().next().value); return d; };
+  const from = n => {
+    if (memo.has(n)) return memo.get(n);
+    tally?.add(U.search * (nodes.length + net.edgeCount));
+    // (a search's distances and way back, three words a node slot; the cache holds one more than its size for a moment)
+    if (held <= cache) { held++; mem?.reserve(3 * net.x.length, "the searches over the network its costs are cached from"); }
+    const d = networkDijkstra(net, [n], weight).dist; memo.set(n, d); if (memo.size > cache) memo.delete(memo.keys().next().value); return d;
+  };
   return (a, b) => {
     const ax = a.x ?? a[0], az = a.z ?? a[1], bx = b.x ?? b[0], bz = b.z ?? b[1];
     const A = joinOf(ax, az), B = joinOf(bx, bz); if (!A || !B) return Math.hypot(ax - bx, az - bz) * offroad;

@@ -6,6 +6,7 @@ import { Geometry } from '../geo/geometry.js';
 import { pointNormals } from './modify.js';
 import { pickField, sampler } from './code.js';
 import { hash01 } from '../rand.js';
+import { nodeMemory, plannedFits } from '../geo/limits.js';
 
 const PROFILES = {
   sword: t => 1 - t ** 2.2,                                        // widest at the foot, drawn to a point (iris)
@@ -44,10 +45,16 @@ const blades = {
     for (const k of ['dir', 'side']) if (A[k] && roots.points.get(k).size !== 3) ctx.fail('attribute_size', `${k} must be a vector of 3 (f32x3).`);
     let groundAt = null;
     if (ground) { const [, f] = pickField(ctx, ground, ''); const sm = sampler(f, ctx), h = f.layer(f.layers.has('height') ? 'height' : [...f.layers.keys()][0]); groundAt = (x, z) => sm(x, z)(h); }
-    const rows = s.rows, cols = s.cols, prof = PROFILES[s.profile], np = n * rows * cols;
-    const P = new Float32Array(np * 3), uv = new Float32Array(np * 2), bladeId = new Int32Array(np), rowId = new Int32Array(np);
-    const per = { kind: new Float32Array(np), tint: new Float32Array(np), length: new Float32Array(np), rnd: new Float32Array(np), dead: new Float32Array(np), fold: new Float32Array(np), rows: new Float32Array(np).fill(rows), cols: new Float32Array(np).fill(cols) };
-    const quads = [], lengths = [];
+    const rows = s.rows, cols = s.cols, prof = PROFILES[s.profile], np = n * rows * cols, nq = n * (rows - 1) * (cols - 1);
+    // (the blades' points with their eighteen numbers each, and their quads, held to the node's limits before any is made)
+    plannedFits(ctx.limits, { points: np, prims: nq, vertices: 4 * nq, values: 18 * np }, `blades (${n} blades of ${rows} x ${cols} points)`);
+    const mem = ctx.alloc ? ctx : nodeMemory(ctx.limits, 'blades'), A32 = (k, what) => mem.alloc(Float32Array, np * k, `the blades' ${what}`);
+    const P = A32(3, 'positions'), uv = A32(2, 'uv'), bladeId = mem.alloc(Int32Array, np, "the blades' ids"), rowId = mem.alloc(Int32Array, np, "the blades' rows");
+    const per = { kind: A32(1, 'kind'), tint: A32(1, 'tint'), length: A32(1, 'lengths'), rnd: A32(1, 'random numbers'), dead: A32(1, 'dead'), fold: A32(1, 'fold'), rows: A32(1, 'rows').fill(rows), cols: A32(1, 'cols').fill(cols) };
+    // (the quads, closed, straight into the topology's arrays, as setPolys would lay them out)
+    const start = mem.alloc(Uint32Array, nq + 1, "the quads' starts"), corner = mem.alloc(Uint32Array, 4 * nq, "the quads' corners"), closed = mem.alloc(Uint8Array, nq, "the quads' closed flags").fill(1);
+    const lengths = [];
+    let nqs = 0;
     const pick = (i, key, r) => (A[key] ? A[key][i] : s[key][0] + (s[key][1] - s[key][0]) * r);
     let o = 0;
     for (let i = 0; i < n; i++) {
@@ -72,13 +79,14 @@ const blades = {
           const m = o + r * cols + j; P.set(q, m * 3); uv[m * 2] = j / (cols - 1); uv[m * 2 + 1] = t; bladeId[m] = i; rowId[m] = r;
           per.kind[m] = A.kind ? A.kind[i] : 0; per.tint[m] = A.tint ? A.tint[i] : rr(8); per.length[m] = L; per.rnd[m] = rr(9); per.dead[m] = dead; per.fold[m] = fold;
         });
-        if (r < rows - 1) for (let j = 0; j < cols - 1; j++) { const a0 = o + r * cols + j; quads.push([a0, a0 + 1, a0 + cols + 1, a0 + cols]); }
+        if (r < rows - 1) for (let j = 0; j < cols - 1; j++) { const a0 = o + r * cols + j; start[nqs] = 4 * nqs; corner.set([a0, a0 + 1, a0 + cols + 1, a0 + cols], 4 * nqs); nqs++; }
       }
       lengths.push(L); o += rows * cols;
     }
     for (let k = 0; k < P.length; k++) if (!Number.isFinite(P[k])) ctx.fail('nan_written', `blade ${Math.floor(k / 3 / rows / cols)} has a point at ${P[k]}.`, { hint: 'Check length, width and the root positions.' });
+    start[nq] = 4 * nq;
     const g = Geometry.fromPositions(P);
-    g.setPolys(quads, true);
+    g.setTopology(start, corner, closed);
     g.points.set('uv', 'f32', 2, uv); g.points.set('blade', 'i32', 1, bladeId); g.points.set('row', 'i32', 1, rowId);
     for (const [k, d] of Object.entries(per)) g.points.set(k, 'f32', 1, d);
     g.points.set('N', 'f32', 3, pointNormals(g));

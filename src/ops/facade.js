@@ -6,21 +6,26 @@
 import { Geometry } from '../geo/geometry.js';
 import { rng, hash01 } from '../rand.js';
 import { fail } from '../errors.js';
-import { GEO_LIMITS, overLimit } from '../geo/limits.js';
+import { GEO_LIMITS, nodeMemory, overLimit, workCounter } from '../geo/limits.js';
 
 export const MAT = { wall: 0, frame: 1, glass: 2, trim: 3, shopGlass: 4, shutter: 5, fascia: 6, roof: 7, parapet: 8, roofStuff: 9, door: 10, unit: 11, beacon: 12, grille: 13 };
 
-// polygon triangulation by ear clipping (simple polygons in x, z)
-function earClip(pts) {
-  const n = pts.length, idx = [...Array(n).keys()], tris = [];
+// polygon triangulation by ear clipping (simple polygons in x, z); mem: the node's account its corner list is counted on;
+// work: the op's count of its work (each pass over the corners, and each corner tested inside a candidate ear: a footprint
+// with no ear to cut passes over its corners n^2 times)
+function earClip(pts, mem, work = null) {
+  const n = pts.length, idx = mem.alloc(Array, n, "a roof's corners"), tris = [];
+  for (let k = 0; k < n; k++) idx[k] = k;
   let area = 0; for (let k = 0; k < n; k++) { const a = pts[k], b = pts[(k + 1) % n]; area += a[0] * b[1] - b[0] * a[1]; }
   const ccw = area > 0, cross = (a, b, c) => (b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0]);
   const inside = (p, a, b, c) => { const d1 = cross(a, b, p), d2 = cross(b, c, p), d3 = cross(c, a, p); return ccw ? d1 >= 0 && d2 >= 0 && d3 >= 0 : d1 <= 0 && d2 <= 0 && d3 <= 0; };
   let guard = 0;
   while (idx.length > 3 && guard++ < n * n) {
+    if (work) work.add(idx.length);
     for (let k = 0; k < idx.length; k++) {
       const i0 = idx[(k + idx.length - 1) % idx.length], i1 = idx[k], i2 = idx[(k + 1) % idx.length], c = cross(pts[i0], pts[i1], pts[i2]);
       if (ccw ? c <= 0 : c >= 0) continue;
+      if (work) work.add(idx.length);
       if (idx.some(j => j !== i0 && j !== i1 && j !== i2 && inside(pts[j], pts[i0], pts[i1], pts[i2]))) continue;
       tris.push([i0, i1, i2]); idx.splice(k, 1); break;
     }
@@ -86,6 +91,8 @@ const facade = {
     'Thousands of windows make a lot of polygons: give distant buildings lod 1 (flat glass, no reveals, sills or clutter).',
   ],
   cook(ctx, [src], S0) {
+    // (its roofs' ear clipping, corners looked at, counted as they go: WORK_LIMITS.roofs)
+    const roofWork = workCounter(ctx.limits, 'roofs', { where: 'facade', product: "corners looked at in its roofs' ear clipping", ask: 'Simpler footprints: fewer corners, none in a line or crossing' });
     // the settings, then each building's own (prim attributes named like them override them): s, W, LG, SH and RF are reset
     // for every building, and the helpers below read whichever building is being built
     const pairKeys = { bay: ['min', 'max'], sill: ['depth', 'height'], parapet: ['height', 'thickness'] };
@@ -121,8 +128,13 @@ const facade = {
     const anchors = { units: [], plant: [], sills: [], sillKind: [] };
     const at3 = (F, u, v, w) => [F.o[0] + F.T[0] * u + F.N[0] * w, F.o[1] + v, F.o[2] + F.T[2] * u + F.N[2] * w];
     const win0 = [0, 0, 0, 0, 0];   // wuv, wsize, wid when not a window
-    // (checked as it grows: the buildings never hold more points than the node may have, however tall or cluttered)
-    const most = ctx.limits?.points ?? GEO_LIMITS.points, tooMany = () => overLimit(`facade: more than ${most} points (GEO_LIMITS.points)`, 'Fewer or lower buildings, larger bays, or less roof clutter.');
+    // (checked as it grows: the buildings never hold more points than the node may have, however tall or cluttered, nor more
+    // values: each point holds 17 (P, N, uv, mat, wall, bld, level, wuv, wsize, wid) and every carried prim attribute's)
+    const most = ctx.limits?.points ?? GEO_LIMITS.points, maxValues = ctx.limits?.values ?? GEO_LIMITS.values;
+    const perPoint = 17 + carry.reduce((t, a) => t + a.size, 0), byValues = Math.floor(maxValues / perPoint) < most, room = byValues ? Math.floor(maxValues / perPoint) : most;
+    const tooMany = () => (byValues
+      ? overLimit(`facade would make more than ${room} points of ${perPoint} values each (P, N, uv, mat, wall, bld, level, wuv, wsize, wid and the carried prim attributes), more than the ${maxValues} values a node may have (GEO_LIMITS.values)`, 'Fewer or lower buildings, larger bays, less roof clutter, or fewer prim attributes on the footprints.')
+      : overLimit(`facade: more than ${most} points (GEO_LIMITS.points)`, 'Fewer or lower buildings, larger bays, or less roof clutter.'));
 
     // one quad, its corners ordered so its normal is `want` (world vectors); uv per corner; optional window data per corner
     const sub = (a, b) => [a[0] - b[0], a[1] - b[1], a[2] - b[2]], crs = (a, b) => [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]];
@@ -131,7 +143,7 @@ const facade = {
       const n = crs(sub(c[1], c[0]), sub(c[2], c[0]));
       if (n[0] * want[0] + n[1] * want[1] + n[2] * want[2] < 0) { c = [c[0], c[3], c[2], c[1]]; u = [u[0], u[3], u[2], u[1]]; if (w) w = [w[0], w[3], w[2], w[1]]; }
       const l = Math.hypot(...want) || 1, nn = want.map(x => x / l), b = out.P.length / 3;
-      if (b + 4 > most) tooMany();
+      if (b + 4 > room) tooMany();
       c.forEach((p, k) => {
         out.P.push(p[0], p[1], p[2]); out.N.push(...nn); out.uv.push(u[k][0], u[k][1]); out.mat.push(mat); out.wall.push(cur.wall); out.bld.push(cur.bld); out.level.push(cur.level);
         const ww = w ? w[k] : win0; out.wuv.push(ww[0], ww[1]); out.wsize.push(ww[2], ww[3]); out.wid.push(ww[4]);
@@ -144,7 +156,7 @@ const facade = {
       const n = crs(sub(c[1], c[0]), sub(c[2], c[0]));
       if (n[0] * want[0] + n[1] * want[1] + n[2] * want[2] < 0) { c = [c[0], c[2], c[1]]; u = [u[0], u[2], u[1]]; }
       const b = out.P.length / 3;
-      if (b + 3 > most) tooMany();
+      if (b + 3 > room) tooMany();
       c.forEach((p, k) => {
         out.P.push(p[0], p[1], p[2]); out.N.push(...want); out.uv.push(u[k][0], u[k][1]); out.mat.push(mat); out.wall.push(cur.wall); out.bld.push(cur.bld); out.level.push(cur.level);
         out.wuv.push(0, 0); out.wsize.push(0, 0); out.wid.push(0); cur.carry.forEach((vals, i) => out.carried[i].push(...vals));
@@ -219,6 +231,13 @@ const facade = {
         boxIn(F, u0, top, 0, u1, top + 0.05, depth, MAT.trim, 'tbflr');
       }
     };
+    // (a footprint's points and its carried prim attributes, copied into plain arrays one building at a time: the most a
+    // footprint has, counted once)
+    {
+      let most = 0; for (let p = 0; p < src.primCount; p++) if (src.primClosed[p]) most = Math.max(most, src.primStart[p + 1] - src.primStart[p]);
+      const carried = carry.reduce((t, a) => t + a.size, 0);
+      (ctx.alloc ? ctx : nodeMemory(ctx.limits, 'facade')).reserve(2 * (most + carried), `a building's footprint points and carried prim attributes (plain arrays: ${most} points, the most one has, and ${carried} numbers)`);
+    }
     for (let p = 0; p < src.primCount; p++) {
       if (!src.primClosed[p]) continue;
       const ids = Array.from(src.vertPoint.subarray(src.primStart[p], src.primStart[p + 1]));
@@ -317,7 +336,7 @@ const facade = {
       }
       // the roof
       cur.wall = -1; cur.level = -1;
-      const tris = earClip(pts.map(q => [q[0], q[2]]));
+      const tris = earClip(pts.map(q => [q[0], q[2]]), ctx.alloc ? ctx : nodeMemory(ctx.limits, 'facade'), roofWork);
       for (const [i, j, k] of tris) tri([pts[i], pts[j], pts[k]].map(q => [q[0], top, q[2]]), [0, 1, 0], MAT.roof, [pts[i], pts[j], pts[k]].map(q => [q[0], q[2]]));
       // roof clutter, inside the parapet: tanks (as 10-sided prisms), plant boxes, a stair hut, a mast with a beacon
       const xs = pts.map(q => q[0]), zs = pts.map(q => q[2]), m = s.parapet[1] + 0.7;

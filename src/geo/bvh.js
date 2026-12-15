@@ -10,7 +10,8 @@
 // build, rays a little dearer); runs whose centres coincide are halved.
 //
 // rayBVH(bvh, ox, oy, oz, dx, dy, dz, tMin, tMax, flags, mask, hit) -> the nearest triangle k with tMin <= t <= tMax (both
-//   faces), skipping triangles whose flags[k] & mask is 0 (flags null: none skipped); fills hit { t, k, u, v }, returns k or -1.
+//   faces), skipping triangles whose flags[k] & mask is 0 (flags null: none skipped); fills hit { t, k, u, v }, returns k or -1
+//   (-1 at once for an origin or a direction that is not finite).
 //   t is in units of the direction's length. Nearer children are visited first and their entry distances kept on the stack,
 //   so every box is tested once.
 // closestOnTri(tris, k, px, py, pz, out) writes the closest point of triangle k to p into out[0..2] (Ericson 5.1.5).
@@ -116,6 +117,9 @@ function slab(bounds, b, ox, oy, oz, ix, iy, iz, tMin, tMax) {
 export function rayBVH(bvh, ox, oy, oz, dx, dy, dz, tMin, tMax, flags, mask, hit) {
   const { tris, bounds, links, nodes } = bvh;
   if (!nodes) return -1;
+  // (a ray from no place, or along no direction, meets nothing: a start or a direction that is not a finite number opens
+  // every box, NaN against a slab being taken as inside, and would test every triangle to find no hit)
+  if (!(Number.isFinite(ox) && Number.isFinite(oy) && Number.isFinite(oz) && Number.isFinite(dx) && Number.isFinite(dy) && Number.isFinite(dz))) return -1;
   const ix = 1 / dx, iy = 1 / dy, iz = 1 / dz;
   let best = tMax, bk = -1, bu = 0, bv = 0, sp = 0;
   const t0 = slab(bounds, 0, ox, oy, oz, ix, iy, iz, tMin, best); if (t0 === Infinity) return -1;

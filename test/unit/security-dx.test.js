@@ -129,3 +129,38 @@ test('load: a long node name placed many times is clipped, and the names a resul
   assert.equal(v3.get('c').detail.load.empties[0].name.length, GLTF_LIMITS.name);
   await rejectsWith('over_limit', () => cook(graph('t6', g => { g.load('c', { file: f3 }); }), { cacheDir: tempDir(), force: true, limits: { chars: 3000 } }));
 });
+
+// ------------------------------------------------------------------ empties by name, and the machine's pivots
+test('emptiesOf: a glTF name is only ever its own entry (no prototype for __proto__ to set, none to inherit)', () => {
+  const g = Geometry.fromPositions(new Float32Array([0, 0, 0]));
+  g.detail.load = { empties: [
+    { name: '__proto__', position: [1, 2, 3], quat: [0, 0, 0, 1], scale: [1, 1, 1], extras: { position: [99, 0, 0], quat: [0, 0, 0, 1] } },
+    { name: 'pivot', position: [4, 5, 6], quat: [0, 0, 0, 1], scale: [1, 1, 1] },
+    { name: 'pivot', position: [7, 7, 7], quat: [0, 0, 0, 1], scale: [1, 1, 1] },
+  ] };
+  const E = emptiesOf(g);
+  assert.equal(Object.getPrototypeOf(E), null);
+  assert.ok(Object.hasOwn(E, '__proto__'), 'an empty named __proto__ is an entry');
+  assert.deepEqual(E.__proto__.position, [1, 2, 3]);
+  assert.equal(E.extras, undefined, "the __proto__ empty's extras are not reachable as another name");
+  assert.equal(E.toString, undefined);
+  assert.deepEqual(E.pivot.position, [4, 5, 6], 'the first of two with one name');
+});
+
+test('machine: a pivot is an own entry of its input\'s empties (toString, extras and __proto__ are no pivots); bodies are bounded', async () => {
+  const dir = tempDir(), file = join(dir, 'm.gltf');
+  dagGltf(file, { levels: 1, name: 'mesh', meshName: 'm', emptyName: '__proto__', extras: { position: [99, 0, 0], quat: [0, 0, 0, 1] } });
+  const none = g => g.points('none', { positions: [] });
+  for (const pivot of ['toString', 'constructor', 'extras', 'hasOwnProperty']) {
+    const e = await rejectsWith('bad_machine', () => cook(graph(`p_${pivot}`, g => { const n = none(g); g.machine('run', [n, n, g.load('model', { file })], { seconds: 0.05, collideAsDrawn: true, bodies: [{ name: 'b', drawFrom: { input: 2, pivot } }] }); }), { cacheDir: tempDir() }));
+    assert.match(e.message, /has no empty named/, pivot);
+  }
+  // an empty really named __proto__ is a pivot like any other (where the file puts it, not where its extras say)
+  const { values } = await cook(graph('proto', g => { const n = none(g); g.machine('run', [n, n, g.load('model', { file })], { seconds: 0.05, collideAsDrawn: true, bodies: [{ name: 'b', kind: 'fixed', drawFrom: { input: 2, pivot: '__proto__', collide: 'trimesh' } }] }); }), { cacheDir: tempDir() });
+  const run = values.get('run'), i = run.points.data('name').indexOf('b');
+  assert.ok(Math.abs(run.P[i * 3] - 9) < 1e-6, `placed at the empty: x ${run.P[i * 3]}`);
+  // bodies, whatever they collide as, are bounded when the graph is built
+  const lots = Array.from({ length: MACHINE_LIMITS.bodies + 1 }, (_, k) => ({ name: `b${k}`, kind: 'fixed', draw: [{ box: [0.1, 0.1, 0.1], collide: false }] }));
+  const e = await rejectsWith('setting_range', () => cook(graph('lots', g => { g.machine('run', [], { seconds: 0.05, collideAsDrawn: false, bodies: lots }); }), { cacheDir: tempDir() }));
+  assert.match(e.message, /MACHINE_LIMITS\.bodies/);
+});

@@ -12,16 +12,18 @@
 //     geometry has vertex uvs (one point a corner where they differ), else its point's.
 //
 //   emptiesOf(geo) -> { [name]: { position, quat, scale, extras? } }
-//     detail.load.empties (a glTF's empty nodes: pivots and sockets placed in the model), by name, each a copy.
+//     detail.load.empties (a glTF's empty nodes: pivots and sockets placed in the model), by name, each a copy; an object
+//     with no prototype (look a name up with Object.hasOwn, or `in`), the first of two empties with one name kept.
 import { triangulate } from './geometry.js';
 
 const qrot = (q, v) => { const u = [q[0], q[1], q[2]], c = (a, b) => [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]], t = c(u, v).map(x => x * 2), w = c(u, t); return [v[0] + t[0] * q[3] + w[0], v[1] + t[1] * q[3] + w[1], v[2] + t[2] * q[3] + w[2]]; };
 const finite3 = v => Array.isArray(v) && v.length === 3 && v.every(Number.isFinite);
 
 export function emptiesOf(geo) {
-  const out = {};
+  // (no prototype: a glTF name is only ever its own entry, never __proto__'s setter or an inherited toString)
+  const out = Object.create(null);
   for (const e of geo?.detail?.load?.empties ?? []) {
-    if (!e || typeof e.name !== 'string' || !e.name) continue;
+    if (!e || typeof e.name !== 'string' || !e.name || Object.hasOwn(out, e.name) || ![e.position, e.quat, e.scale].every(Array.isArray)) continue;
     out[e.name] = { position: [...e.position], quat: [...e.quat], scale: [...e.scale], ...(e.extras !== undefined ? { extras: structuredClone(e.extras) } : {}) };
   }
   return out;

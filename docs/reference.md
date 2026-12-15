@@ -257,7 +257,7 @@ collide with the bodies both ways, keeps liquid and sand out of every body in th
 (`detail.machine.penetration`: parts, cloth, ropes and particles; pairs in `joined`, joined by a joint, or gears in mesh are
 left out). The audit is one of the scene's checks however the run was got (cooked, or from the cache: an op's
 `reports(value, settings)`). What a machine may ask for is bounded (`daedala/solvers/machine-limits`): `MACHINE_LIMITS`
-(colliders in all, a hull's points, a mesh's triangles, a body's pieces, a draw piece's segments, rings, profile, tube
+(bodies, colliders in all, a hull's points, a mesh's triangles, a body's pieces, a draw piece's segments, rings, profile, tube
 points and outline, ropes, a region's boxes and a sand region's substeps a frame), checked when the graph is built or
 before anything is made, and its work budgets, the `machine...` keys of `WORK_LIMITS` (its shapes, steps, cloth, ropes'
 beads, cloth and rope contacts, broken pieces, the sand and liquid regions and their boxes, the audit and its particles),

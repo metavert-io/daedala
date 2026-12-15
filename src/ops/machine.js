@@ -21,7 +21,7 @@ import { clothArrays, clothWork } from './cloth.js';
 import { LIQUID_READ, jetFrame, liquidMemory, liquidWork } from './liquid.js';
 import { mpmBuffers, mpmWork } from './sim.js';
 import * as SH from './shapes.js';
-import { emptiesOf, geoToDrawPieces } from '../geo/pieces.js';
+import { geoToDrawPieces } from '../geo/pieces.js';
 
 const list = (name, doc) => ({ type: 'array', default: [], doc, check: (v, key, op, node) => { v.forEach((x, k) => { if (!x || typeof x !== 'object' || Array.isArray(x)) fail('setting_type', `${op.name} ${key}[${k}] (node '${node}') must be an object.`, { node, op: op.name }); }); return structuredClone(v); } });
 const SHAPES = 'shapes: [{ box: [hx, hy, hz] | roundBox: [hx, hy, hz, r] | sphere: r | cylinder: [halfHeight, r] | capsule: [halfHeight, r] | cone: [halfHeight, r] | hull: [x, y, z, ...], at, rotate (degrees) | quat, material, density, name }]';
@@ -196,6 +196,8 @@ const machineOp = {
   // graph is built (before a GPU is asked for)
   check(s, node) {
     const bad = (what, hint) => fail('setting_range', `machine (node '${node}'): ${what}.`, { node, op: 'machine', hint });
+    // (bodies, whatever they collide as: one drawn only, collide: false, still is a body the run steps and records)
+    if (!(s.bodies.length <= MACHINE_LIMITS.bodies)) bad(`${s.bodies.length} bodies, more than the ${MACHINE_LIMITS.bodies} a machine may have (MACHINE_LIMITS.bodies)`, 'Fewer bodies: things that never move apart can be one body of several pieces.');
     if (!(s.ropes.length <= MACHINE_LIMITS.ropes)) bad(`${s.ropes.length} ropes, more than the ${MACHINE_LIMITS.ropes} a machine may have (MACHINE_LIMITS.ropes)`);
     // (a rope's pulleys: every step's constraint goes over each of them)
     for (const [i, r] of s.ropes.entries()) if (r.over !== undefined && !(Array.isArray(r.over) && r.over.length <= MACHINE_LIMITS.pulleys)) bad(`ropes[${i}].over must be a list of at most ${MACHINE_LIMITS.pulleys} points (MACHINE_LIMITS.pulleys)${Array.isArray(r.over) ? `: it has ${r.over.length}` : ''}`, 'A rope runs over a few pulleys: give their points.');
@@ -320,6 +322,19 @@ const machineOp = {
     // (pivot) when it gives no pose of its own. What making them holds is counted first, and the work on the colliders'
     // counter; each piece is held to MACHINE_LIMITS as a draw piece written in the scene is (checkPiece).
     const drawInput = b => (b.drawFrom === undefined ? null : typeof b.drawFrom === 'number' ? b.drawFrom : b.drawFrom.input);
+    // (an input's empties by name, made once for every body that is placed by one: a Map, so a name is only ever its own
+    // entry (never __proto__'s setter, never an inherited toString), each entry its place and turn only (the extras stay
+    // where they are, not copied); the scan and the map counted before they are made)
+    const pivotsOf = new Map(), pivots = k => {
+      if (pivotsOf.has(k)) return pivotsOf.get(k);
+      const list = inputs[k]?.detail?.load?.empties, n = Array.isArray(list) ? list.length : 0;
+      mem.reserve(24 * n + 16, `the empties of input ${k}, by name`);
+      shapesWork.add(n / 16);
+      const map = new Map();
+      for (let e = 0; e < n; e++) { const x = list[e]; if (x && typeof x.name === 'string' && !map.has(x.name)) map.set(x.name, { position: x.position, quat: x.quat }); }
+      pivotsOf.set(k, map);
+      return map;
+    };
     for (let i = 0; i < bodies.length; i++) {
       const b = bodies[i], k = drawInput(b);
       if (k === null) continue;
@@ -327,8 +342,10 @@ const machineOp = {
       if (!src?.primCount) ctx.fail('missing_input', `Body '${b.name}' draws from input ${k}, which has no polygons.`, { hint: `Give the machine that input: g.machine('${ctx.node}', [pieces, scenery, model, ...], ...), an empty input for one it skips.` });
       let pose = null;
       if (o.pivot !== undefined) {
-        pose = emptiesOf(src)[o.pivot];
-        if (!pose) ctx.fail('bad_machine', `Body '${b.name}': input ${k} has no empty named '${o.pivot}' (detail.load.empties).`, { hint: `Its empties: ${Object.keys(emptiesOf(src)).slice(0, 20).join(', ') || '(none)'}.` });
+        const map = pivots(k);
+        pose = map.get(o.pivot) ?? null;
+        const ok = v => Array.isArray(v) && v.every(Number.isFinite);
+        if (!pose || !ok(pose.position) || pose.position.length !== 3 || !ok(pose.quat) || pose.quat.length !== 4) ctx.fail('bad_machine', `Body '${b.name}': input ${k} has no empty named '${String(o.pivot).slice(0, 256)}' (detail.load.empties).`, { hint: `Its empties: ${[...map.keys()].slice(0, 20).map(x => x.slice(0, 64)).join(', ') || '(none)'}.` });
       }
       const at = b.at ?? pose?.position ?? [0, 0, 0], q0 = b.quat ? qnorm(b.quat) : b.rotate ? qeuler(b.rotate) : pose?.quat ? qnorm(pose.quat) : [0, 0, 0, 1];
       // (the triangles, the groups' corners, each piece's points, indices and uvs as plain lists and the map that shares

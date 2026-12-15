@@ -8,6 +8,8 @@
 // the GPU, the audit) is held to the machine's budgets in WORK_LIMITS (machineShapes, machineCloth, machineRopes...:
 // geo/limits.js plannedWork and workCounter), as every other op's work is, and what it holds to the node's account.
 export const MACHINE_LIMITS = Object.freeze({
+  // its bodies, whatever they collide as (a body drawn only is still stepped and recorded) [85]
+  bodies: 1 << 14,
   // what the bodies' shapes and draw pieces make
   colliders: 1 << 16,        // colliders in all, every body's shapes and what its draw pieces make [5,200]
   hullPoints: 1 << 16,       // points of one hull shape, or of a mesh made into hulls (hull.js HULL_LIMITS)

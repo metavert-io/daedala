@@ -11,7 +11,7 @@ const shallow = {
   inputs: { min: 1, max: 1, doc: 'Geometry with a height field that has height and water layers (u and v are optional starting velocities).' },
   settings: {
     field: { type: 'string', default: '', doc: 'Which field (default: the only one).' },
-    seconds: { type: 'number', default: 2, min: 0 },
+    seconds: { type: 'number', max: 86400, default: 2, min: 0 },
     fps: { type: 'int', default: 60, min: 1, max: 1000, doc: 'Steps per second (each split into substeps).' },
     substeps: { type: 'int', default: 0, min: 0, max: 100000, doc: '0 picks enough for stability (from the deepest water and the largest drop in the ground). With order 1 it must be even.' },
     record: { type: 'bool', default: false, doc: "Record, per cell, how long it was wet (layer 'wetTime', s) and how far water ran over it while wet ('runLength', m: speed x time): where water stands, where it runs, where it only passes. For stains, silt and grime." },

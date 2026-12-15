@@ -17,14 +17,16 @@
 //
 // hash: 16 hex of the graph's node names, keys and outputs. why 'engine': the same settings and inputs under another key,
 // that is Daedala's own code (or a file a node reads, such as load's glTF) changed.
-import { existsSync, mkdirSync, readdirSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, lstatSync, mkdirSync, readdirSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { createHash } from 'node:crypto';
 import { canonical } from '../hash.js';
 import { registry } from '../ops/index.js';
 import { engineCodeHash } from '../graph/graph.js';
 import { runContext } from './context.js';
-import { readPlainFile, readPlainRange, statePath, statePathOrNull, stateRootOf } from './confine.js';
+import { DaedalaError } from '../errors.js';
+import { fileIn, readPlainFile, readPlainRange, statePath, statePathOrNull, stateRootOf } from './confine.js';
+import { writeFileExclusive } from '../cache/writer.js';
 
 const HISTORY = 20, VERSIONS = 10;
 // a graph's name as a file name: never '.', '..' or a dot file (graph('..', ...) would otherwise write, and prune, .daedala/)
@@ -40,12 +42,13 @@ const graphHash = (graph, keys) => {
 };
 
 function headHash(file) {
-  try { return readPlainRange(file, { bytes: 256, what: SNAP }).buf.toString('utf8').match(/"hash":"([0-9a-f]+)"/)?.[1] ?? null; } catch { return null; }
+  try { return readPlainRange(file, { bytes: 256, what: SNAP, real: true }).buf.toString('utf8').match(/"hash":"([0-9a-f]+)"/)?.[1] ?? null; } catch { return null; }
 }
-// a new file in a checked folder: the temporary name made afresh ('wx': never written through a link left there)
-const writeAtomic = (file, text) => { const tmp = `${file}.${process.pid}.tmp`; rmSync(tmp, { force: true }); writeFileSync(tmp, text, { flag: 'wx' }); renameSync(tmp, file); };
+// a new file in a checked folder (a real path snapPath returned): written by an exclusive temporary file, checked once made,
+// and a rename (cache/writer.js writeFileExclusive real)
+const writeAtomic = (dir, name, text) => writeFileExclusive(fileIn(dir, name, { what: SNAP }), text, { real: true });
 const SNAP = 'A graph snapshot', MAX = 64 * 1024 * 1024;
-const readSnap = at => JSON.parse(readPlainFile(at, { max: MAX, code: 'bad_snapshot', what: SNAP }));
+const readSnap = at => JSON.parse(readPlainFile(at, { max: MAX, code: 'bad_snapshot', what: SNAP, real: true }));
 // Where a file under <state>/graphs really is, checked; its boundary is the project holding the state folder as named
 const snapPath = (state, segs, what = SNAP) => statePath(join(state, 'graphs', ...segs), what, { root: stateRootOf(state) });
 const snapPathOrNull = (state, segs) => statePathOrNull(join(state, 'graphs', ...segs), SNAP, { root: stateRootOf(state) });
@@ -56,8 +59,14 @@ export function snapshotGraph(state, graph, keys, extra = {}) {
   const hash = graphHash(graph, keys), name = safeName(graph.name), file0 = join(state, 'graphs', `${name}.json`);
   if (seen.get(file0) === hash) return hash;
   // the graphs folder and this graph's files, where they really are (throws when they lead out: the cook skips it)
-  snapPath(state, []);
-  const file = snapPath(state, [`${name}.json`]), vdir = snapPath(state, [name]);
+  // (a graph's versions folder at its own name in the graphs folder, never through a link there: what is written in it and
+  // pruned from it is that folder's, and nowhere a link leads)
+  const gdir = snapPath(state, []), file = snapPath(state, [`${name}.json`]);
+  snapPath(state, [name]);   // (where a link there leads: never out of the project)
+  const vdir = fileIn(gdir, name, { what: FOLDER });
+  let vst = null;
+  try { vst = lstatSync(vdir); } catch { /* not made yet */ }
+  if (vst && !vst.isDirectory()) throw new DaedalaError('bad_snapshot', `${vdir} is not a plain folder (a link, or a file), so no graph snapshot is written in it.`, { hint: 'Delete it; the next cook makes it again.' });
   if (headHash(file) === hash) { seen.set(file0, hash); return hash; }
   let prev = null;
   try { prev = readSnap(file); } catch { /* the first */ }
@@ -69,12 +78,13 @@ export function snapshotGraph(state, graph, keys, extra = {}) {
   snap.history = [change, ...(prev?.history ?? [])].slice(0, HISTORY);
   mkdirSync(vdir, { recursive: true });
   const { history, ...version } = snap;
-  writeAtomic(snapPath(state, [name, `${hash}.json`]), JSON.stringify(version));
-  writeAtomic(file, JSON.stringify(snap));
+  writeAtomic(vdir, `${hash}.json`, JSON.stringify(version));
+  writeAtomic(gdir, `${name}.json`, JSON.stringify(snap));
   // keep the last VERSIONS versions in full (each looked at where it is, named from the state folder; a link that leads
   // out is passed over, never followed, and only what is in the checked folder is removed)
   const keep = new Set(snap.history.slice(0, VERSIONS).map(h => `${h.hash}.json`));
-  for (const f of readdirSync(vdir)) if (f.endsWith('.json') && !keep.has(f) && snapPathOrNull(state, [name, f])) rmSync(join(vdir, f), { force: true });
+  if (!lstatSync(vdir).isDirectory()) return hash;
+  for (const e of readdirSync(vdir, { withFileTypes: true })) if (e.isFile() && e.name.endsWith('.json') && !keep.has(e.name)) rmSync(join(vdir, e.name), { force: true });
   seen.set(file0, hash);
   return hash;
 }

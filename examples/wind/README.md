@@ -82,11 +82,16 @@ Controls:
 
 - Params (`daedala params set name=value`, then `daedala bake`):
   - `wind`: the tunnel's speed in m/s, default 2. The page scales its slider and colours from it.
-  - `cell`: the tunnel's cell size in m, default 0.04. 0.05 takes about half the time and gives a smoother wake. 0.03
-    takes about four times as long.
+  - `cell`: the tunnel's cell size in m, default 0.04. 0.05 takes about half the time and gives a smoother wake. 0.035,
+    the finest (its solver's buffers within a GPU's default limits and the node's values), takes about 1.7 times as long.
 - The sculpture's shape is `FORM` in `scenes/sculpture.ts`: the loops' sizes, the weave at the crossing, the twist, the
   turn from the wind and the lean. The plinth is `PLINTH`.
-- The loop, its grid and where the wake is measured are `LOOP`, `GRID`, `WAKE` and `PROBE` in `scenes/tunnel.ts`.
+- The loop, its grid and where the wake is measured are `LOOP`, `GRID`, `WAKE` and `WAKE_PROBES` in `scenes/tunnel.ts`
+  (`LOOP.measure`: the metres of air the probes record after the spin-up). The op bounds what one run may ask for when the
+  graph is built (`WIND_LIMITS` in `plugins/windtunnel.js`: 100,000 steps in all, 256 probes, 16 million cells in the
+  tunnel and in the grid, and what the run holds in all, worked out from its buffers, within the node's values), and each
+  of the solver's buffers within what the GPU holds in one; a record too short for a spectrum (fewer than 24 steps after the spin-up) gives a shedding of
+  null.
   `GRID.dx` is the slices' cell size: 8 cm keeps a little more of the finest eddies and makes `velocity.bin` 14 MB; 12 cm
   makes it 4 MB and the wake starts to look thin.
 
@@ -106,20 +111,27 @@ Controls:
     pressure solve is under 1% of the wind speed per cell.
   - A wake forms: the air behind the sculpture is slower (mean deficit 0.15 to 0.75 of the wind), some of it is reversed,
     and it swings sideways and up and down by more than 5% of the wind.
-  - It sheds: the probe's dominant frequency gives a Strouhal number (frequency x width across the stream / wind) of
-    0.1 to 0.3, the range of bluff bodies. The width is measured from the solid cells above the plinth. It comes out
-    about 0.14.
+  - It sheds: the wake swings across the stream at a Strouhal number (frequency x width across the stream / wind) of
+    0.1 to 0.3, the range of bluff bodies. The frequency is the peak of the spectrum of the velocity across the stream at
+    42 probes in the far wake (`WAKE_PROBES`), averaged over them and over three half-overlapping stretches of the 30 s
+    after the spin-up (Welch's method). The width is measured from the solid cells above the plinth. It comes out about
+    0.19 (0.19 to 0.24 over every 30 s stretch of a minute-long run). One probe is no measure of it: the wake of this
+    twisted sculpture is turbulent at every frequency and now and then sheds at twice its rate for a while, and a probe
+    near the middle of a wake swings at twice the shedding frequency along the stream. Measured at one probe over 9 s
+    that began in the spin-up, a change of three points in the sculpture's mesh took it from 0.14 to 0.46.
 - **vortex.ts**
   - A second, small scene: a von Karman vortex street behind a cylinder in a two-cell-deep tunnel (the core `smoke` op
     with `inflow` and `probes`). It checks that the cylinder sheds, at a Strouhal number near a cylinder's 0.2.
 
-With the bake's cache, the checks take seconds. From a cold cache they take about a minute, most of it the tunnel (they
-cook the same nodes as the bake, so either one fills the cache for the other).
+With the bake's cache, the checks take seconds. From a cold cache they take two to three minutes, most of it the tunnel
+(they cook the same nodes as the bake, so either one fills the cache for the other).
 
 ## Bake time and data
 
-On this machine (an M-series Mac), a full bake from a cold cache takes one to two minutes. The sculpture takes about 20 s.
-The tunnel's solve took 34 s with the GPU to itself and up to 100 s while other work shared it. A bake whose scenes have
+On this machine (an M-series Mac), a full bake from a cold cache takes two to three minutes. The sculpture takes about 20
+s. The tunnel runs 1,200 steps (40 s of air: the probes record 30 s after the spin-up to measure the shedding; it ran 445
+steps before), about 90 s with the GPU to itself (2.7 times the 34 s the 445 steps took) and 3 to 6 minutes while other
+work shared it. A bake whose scenes have
 not changed takes 2 s (the cache is `.daedala/cache`, 100 to 200 MB). The page loads 8.5 MB (the demo it started from
 loaded 55 MB):
 

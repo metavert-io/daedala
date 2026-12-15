@@ -17,13 +17,16 @@
 // is defined: names, versions, every op's schema. A mistake is a DaedalaError 'bad_plugin' listing every problem.
 import { DaedalaError, suggest } from '../errors.js';
 import { parseRange } from '../project/semver.js';
+import { LATEST_EDITION, isEdition } from '../project/edition.js';
 
 export const PLUGIN = Symbol.for('daedala.plugin');
 
 // The setting types graph.js's checkValue knows. A new type goes in both places.
 export const SETTING_TYPES = ['number', 'int', 'bool', 'string', 'enum', 'vec2', 'vec3', 'vec4', 'scale', 'numbers', 'strings', 'function', 'expr', 'exprs', 'object', 'array', 'any'];
-const SETTING_KEYS = ['type', 'values', 'default', 'doc', 'min', 'max', 'required', 'check'];
-const OP_KEYS = ['name', 'version', 'category', 'summary', 'inputs', 'settings', 'cook', 'reads', 'writes', 'example', 'pitfalls', 'sideEffect', 'noDiskCache', 'keyExtra', 'check', 'limits'];
+// (editions: { 2: value }: a setting's default from that edition of Daedala's defaults on, project/edition.js)
+const SETTING_KEYS = ['type', 'values', 'default', 'editions', 'doc', 'min', 'max', 'required', 'check'];
+// (reports(value, settings): checks the op's result carries, given for every result, cooked or cached: graph/cook.js)
+const OP_KEYS = ['name', 'version', 'category', 'summary', 'inputs', 'settings', 'cook', 'reads', 'writes', 'example', 'pitfalls', 'sideEffect', 'noDiskCache', 'keyExtra', 'check', 'limits', 'reports'];
 const PLUGIN_KEYS = ['name', 'version', 'description', 'requires', 'ops', 'solvers', 'nodes', 'commands', 'presets', 'checks', 'homepage', 'license', 'author'];
 
 export const PLUGIN_NAME = /^[a-z0-9][a-z0-9-]{0,63}$/;
@@ -68,7 +71,7 @@ export function checkOp(op, where = 'op', { plugin } = {}) {
   if (op.example !== undefined && typeof op.example !== 'string') bad('example', 'example must be a string: one call, as a scene would write it');
   for (const k of ['sideEffect', 'noDiskCache']) if (op[k] !== undefined && typeof op[k] !== 'boolean') bad(k, `${k} must be true or false`);
   if (op.limits !== undefined && typeof op.limits !== 'function') bad('limits', 'limits must be a function of the settings: (settings) => { points, prims, vertices, values } (src/geo/limits.js)');
-  for (const k of ['keyExtra', 'check']) if (op[k] !== undefined && typeof op[k] !== 'function') bad(k, `${k} must be a function`);
+  for (const k of ['keyExtra', 'check', 'reports']) if (op[k] !== undefined && typeof op[k] !== 'function') bad(k, `${k} must be a function`);
   for (const k of Object.keys(op)) if (!OP_KEYS.includes(k)) {
     const s = suggest(k, OP_KEYS);
     warnings.push({ path: `${where}.${k}`, message: `unknown op field '${k}'${s.length ? ` (did you mean ${s.join(' or ')}?)` : ''}` });
@@ -88,6 +91,13 @@ function checkSetting(s, path, bad, warnings, where) {
   if (s.doc !== undefined && typeof s.doc !== 'string') bad(`${path}.doc`, 'doc must be a string');
   if (s.required !== undefined && typeof s.required !== 'boolean') bad(`${path}.required`, 'required must be true or false');
   if (s.check !== undefined && typeof s.check !== 'function') bad(`${path}.check`, 'check must be a function');
+  if (s.editions !== undefined) {
+    if (!isObj(s.editions) || !Object.keys(s.editions).length) bad(`${path}.editions`, 'editions must be an object of { edition: default }, such as { 2: true }');
+    else for (const [e, v] of Object.entries(s.editions)) {
+      if (!/^[1-9][0-9]*$/.test(e) || !isEdition(Number(e))) bad(`${path}.editions`, `'${e}' is not an edition this Daedala knows (1 to ${LATEST_EDITION})`);
+      else if (typeof v !== 'function' && !defaultFits({ ...s, default: v })) bad(`${path}.editions.${e}`, `the default ${JSON.stringify(v)?.slice(0, 60)} is not a valid ${s.type}`);
+    }
+  }
   if (s.default !== undefined && typeof s.default !== 'function' && !defaultFits(s)) bad(`${path}.default`, `the default ${JSON.stringify(s.default)?.slice(0, 60)} is not a valid ${s.type}${s.type === 'enum' ? ` (one of ${s.values?.map(v => JSON.stringify(v)).join(', ')})` : ''}`);
   for (const k of Object.keys(s)) if (!SETTING_KEYS.includes(k)) warnings.push({ path: `${where}.${path}.${k}`, message: `unknown setting field '${k}'` });
 }

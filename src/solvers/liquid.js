@@ -22,21 +22,46 @@
 //   share, 0.97), pressure: 'mgpcg' | 'multigrid', iterations (CG, 16), tolerance (CG, 1e-4), cycles (multigrid: CG steps, 3),
 //   correction (volume correction strength, 0.5), viscosity (m^2/s), surfaceTension (N/m), solid: Float32Array per cell (1:
 //   solid), sdf (createSdf result: obstacles, also keeps particles out smoothly), sides: { x0, x1, y0, y1, z0, z1 }: 'wall' |
-//   'open' | 'flow' (default walls, open top), ground ({ height, nx, nz, dx, origin }: a height field, solid below, particles
+//   'open' | 'flow' (default walls, open top), sided (bodies push a particle back out on the side it came from, so walls
+//   thinner than a cell hold; off by default), ground ({ height, nx, nz, dx, origin }: a height field, solid below, particles
 //   kept above), maxBodies, cfl })
 // -> { step(dt, substeps), fill(spec), emit(spec), setBodies(list), readBodyForces(), readback(), readGrid(), stats(),
-//      velocityNode(p), densityNode(p), buffers, U, hooks, tsl helpers for coupling (spawn, kill, cell, face) }
+//      velocityNode(p), densityNode(p), buffers, U, hooks, tsl helpers for coupling (spawn, kill, cell, face, particleId) }
+//   (refused before anything is allocated: more particles or faces than one storage buffer of the device holds)
+// liquidCapacity(device) -> { particles, faces, bytes }: the most one liquid may hold on that device
 import * as THREE from 'three/webgpu';
 import {
   Fn, If, Loop, float, int, vec2, vec3, vec4, ivec3, instancedArray, instanceIndex, uniform, uniformArray, atomicAdd, atomicSub, atomicLoad,
   atomicStore, atomicMax, storageBarrier, floor, round, clamp, max, min, abs, select, length, normalize, dot, cross, hash, sqrt, mix,
+  floatBitsToUint, uint,
 } from 'three/tsl';
+import { GEO_LIMITS } from '../geo/limits.js';
 
 const FP = 65536;            // fixed point for the grid's sums (headroom: a face's sums stay below 2^31 / 32)
 const FPF = 64;              // fixed point for forces (N) and torques (N m) on bodies
+// Particles' ids (tsl.particleId): for draws that must pick the same particles whatever slots they ended up in (the free
+// list hands slots out in whatever order the GPU ran the passes that freed and took them)
+const ID_RANGE = 1 << 20;
 const fix = (x, s = FP) => int(round(x.mul(s)));
 const SIDES = ['x0', 'x1', 'y0', 'y1', 'z0', 'z1'];
 const AIR = 0, LIQUID = 1, SOLID = 2;
+
+// What one liquid may hold on a device (its limits; WebGPU's defaults when there is none yet): every buffer within what one
+// storage binding and one buffer may hold (maxStorageBufferBindingSize, maxBufferSize: 128 and 256 MiB unless the device
+// asked for more). The largest are the particles' affine vectors (three vec4s a particle, 48 bytes) and the faces' velocities
+// (a vec4 a face, 16 bytes; about three faces a cell). createLiquid refuses more before it allocates anything.
+export function liquidCapacity(device) {
+  const L = device?.limits ?? {}, B = Math.min(L.maxStorageBufferBindingSize ?? 2 ** 27, L.maxBufferSize ?? 2 ** 28);
+  return { particles: Math.floor(B / 48), faces: Math.floor(B / 16), bytes: B };
+}
+
+// The numbers one liquid holds in all (each once on the CPU and once on the GPU): 21 a particle (position, velocity, the
+// affine vectors, the free list), about 14 a face (velocities, sums) and 24 a cell (density, type, solid, pressure, the
+// multigrid's levels). One buffer within the device's limit is not enough on a device that allows large ones.
+export function liquidValues({ particles, nx, ny, nz }) {
+  const NC = nx * ny * nz, NF = (nx + 1) * ny * nz + nx * (ny + 1) * nz + nx * ny * (nz + 1);
+  return particles * 21 + NF * 14 + NC * 24;
+}
 
 export function createLiquid(renderer, o) {
   const NX = o.nx, NY = o.ny, NZ = o.nz, NC = NX * NY * NZ, dx = o.dx;
@@ -53,6 +78,12 @@ export function createLiquid(renderer, o) {
   // faces, packed in one buffer: u (x-faces), v, w
   const FD = [[NX + 1, NY, NZ], [NX, NY + 1, NZ], [NX, NY, NZ + 1]], FN = FD.map(d => d[0] * d[1] * d[2]);
   const FO = [0, FN[0], FN[0] + FN[1]], NF = FN[0] + FN[1] + FN[2];
+  const cap = liquidCapacity(renderer?.backend?.device);
+  if (!(NP <= cap.particles)) throw new Error(`createLiquid: a capacity of ${NP} particles; this device holds at most ${cap.particles} (${cap.bytes} bytes in one storage buffer, 48 a particle)`);
+  if (!(NF <= cap.faces)) throw new Error(`createLiquid: a grid of ${NX} x ${NY} x ${NZ} cells has ${NF} faces; this device holds at most ${cap.faces} (${cap.bytes} bytes in one storage buffer, 16 a face)`);
+  // (and all of it within o.maxValues, GEO_LIMITS.values unless given: about 1 GiB of float32)
+  const want = liquidValues({ particles: NP, nx: NX, ny: NY, nz: NZ }), maxValues = o.maxValues ?? GEO_LIMITS.values;
+  if (!(want <= maxValues)) throw new Error(`createLiquid: ${NP} particles and a ${NX} x ${NY} x ${NZ} grid hold ${want} values; at most ${maxValues} (maxValues)`);
   const apic = (o.transfer ?? 'apic') === 'apic';
   const MAXB = o.maxBodies ?? 0;
   const hasSdf = !!o.sdf;
@@ -60,7 +91,8 @@ export function createLiquid(renderer, o) {
   // ---- state
   const pPos = instancedArray(NP, 'vec4');                 // world position, w: 1 alive, 0 free
   const pVel = instancedArray(NP, 'vec4');                 // velocity, w: age (s)
-  const pC = instancedArray(NP * 3, 'vec4');               // APIC: the affine vectors of u, v and w
+  // APIC: the affine vectors of u, v and w; the first one's w is the particle's id (ID_RANGE), fixed from where it was made
+  const pC = instancedArray(NP * 3, 'vec4');
   const freeIdx = instancedArray(Int32Array.from({ length: NP }, (_, k) => NP - 1 - k), 'int');
   // counters: [0] the free list's top, [1] particles that left through open sides, [2] removed by coupling, [3] spawned,
   // [4] the fastest particle's speed this step (mm/s)
@@ -573,7 +605,7 @@ export function createLiquid(renderer, o) {
       const v = vec3(0).toVar();
       if (apic) {
         v.assign(vPic);
-        pC.element(int(instanceIndex).mul(3)).assign(vec4(su.grad, 0)); pC.element(int(instanceIndex).mul(3).add(1)).assign(vec4(sv.grad, 0)); pC.element(int(instanceIndex).mul(3).add(2)).assign(vec4(sw.grad, 0));
+        pC.element(int(instanceIndex).mul(3)).assign(vec4(su.grad, pC.element(int(instanceIndex).mul(3)).w)); pC.element(int(instanceIndex).mul(3).add(1)).assign(vec4(sv.grad, 0)); pC.element(int(instanceIndex).mul(3).add(2)).assign(vec4(sw.grad, 0));
       } else {
         const vFlip = V.xyz.add(vPic.sub(vec3(su.old, sv.old, sw.old)));
         v.assign(mix(vPic, vFlip, U.flip));
@@ -594,13 +626,37 @@ export function createLiquid(renderer, o) {
         const sd = o.sdf.tsl.distance(X);
         If(sd.lessThan(R_P), () => { const n = o.sdf.tsl.normal(X); X.addAssign(n.mul(float(R_P).sub(sd))); v.subAssign(n.mul(min(dot(v, n), 0))); });
       }
-      if (MAXB) {
+      if (MAXB && !o.sided) {
         Loop({ start: int(0), end: U.nBodies, type: 'int', condition: '<', name: 'gb' }, ({ gb }) => {
           If(bodyNear(gb, X, dx), () => {
             const sd = bodySdf(gb, X);
             If(sd.lessThan(R_P), () => {
               const n = bodyNormal(gb, X), vb = bodyVelAt(gb, X), rel = dot(v.sub(vb), n);
               X.addAssign(n.mul(float(R_P).sub(sd))); v.subAssign(n.mul(min(rel, 0)));
+            });
+          });
+        });
+      }
+      // (o.sided: each particle is put back out on the side of a body it came from, judged from where it was before the move,
+      // not through the nearest face: a wall or a shard thinner than a cell can then not be crossed, nor a particle pushed out
+      // through its far side)
+      if (MAXB && o.sided) {
+        Loop({ start: int(0), end: U.nBodies, type: 'int', condition: '<', name: 'gb' }, ({ gb }) => {
+          If(bodyNear(gb, X, dx), () => {
+            const sd = bodySdf(gb, X);
+            If(sd.lessThan(R_P), () => {
+              const c = bodies.element(gb.mul(5)), q = bodies.element(gb.mul(5).add(1)), h = bodies.element(gb.mul(5).add(2));
+              const lp1 = qrot(qinv(q), X.sub(c.xyz)).toVar(), lp0 = qrot(qinv(q), P.xyz.sub(c.xyz)), d0 = abs(lp0).sub(h.xyz), d1 = abs(lp1).sub(h.xyz);
+              const was = max(d0.x, max(d0.y, d0.z)).greaterThan(h.w.negate()), d = select(was, d0, d1), ls = select(was, lp0, lp1);
+              const ax = d.x.greaterThanEqual(d.y).and(d.x.greaterThanEqual(d.z)), ay = ax.not().and(d.y.greaterThanEqual(d.z));
+              const e = select(ax, vec3(1, 0, 0), select(ay, vec3(0, 1, 0), vec3(0, 0, 1))), side = select(dot(ls, e).greaterThanEqual(0), float(1), float(-1));
+              const out = dot(h.xyz, e).add(h.w).add(R_P), now = dot(lp1, e).mul(side);
+              If(now.lessThan(out), () => {
+                lp1.addAssign(e.mul(side.mul(out.sub(now))));
+                X.assign(c.xyz.add(qrot(q, lp1)));
+                const n = qrot(q, e.mul(side)), vb = bodyVelAt(gb, X), rel = dot(v.sub(vb), n);
+                v.subAssign(n.mul(min(rel, 0)));
+              });
             });
           });
         });
@@ -717,9 +773,11 @@ export function createLiquid(renderer, o) {
     const old = atomicSub(ctr.element(0), int(1)).toVar();
     return { ok: old.greaterThan(0), slot: freeIdx.element(max(old.sub(1), 0)).toVar() };
   };
+  // (a particle's id comes from where it is made, which the GPU's order of work never changes, unlike its slot)
+  const idOf = p => floor(hash(floatBitsToUint(p.x).bitXor(floatBitsToUint(p.y).mul(uint(0x9e3779b1))).bitXor(floatBitsToUint(p.z).mul(uint(0x85ebca77)))).mul(ID_RANGE));
   const write = (slot, p, v) => {
     pPos.element(slot).assign(vec4(p, 1)); pVel.element(slot).assign(vec4(v, 0));
-    const b = slot.mul(3); pC.element(b).assign(vec4(0)); pC.element(b.add(1)).assign(vec4(0)); pC.element(b.add(2)).assign(vec4(0));
+    const b = slot.mul(3); pC.element(b).assign(vec4(0, 0, 0, idOf(p))); pC.element(b.add(1)).assign(vec4(0)); pC.element(b.add(2)).assign(vec4(0));
     atomicAdd(ctr.element(3), int(1));
   };
   const inDomain = p => { const q = toCell(p); return q.x.greaterThanEqual(0).and(q.y.greaterThanEqual(0)).and(q.z.greaterThanEqual(0)).and(q.x.lessThan(NX)).and(q.y.lessThan(NY)).and(q.z.lessThan(NZ)); };
@@ -829,10 +887,12 @@ export function createLiquid(renderer, o) {
     if (n > NP) throw new Error(`setParticles: ${n} particles, the capacity is ${NP}`);
     const pa = pPos.value.array, va = pVel.value.array, fa = freeIdx.value.array, ca = ctr.value.array;
     pa.fill(0); va.fill(0);
+    const Ca = pC.value.array; Ca.fill(0);
+    for (let i = 0; i < n; i++) Ca[i * 12 + 3] = i % ID_RANGE;
     for (let i = 0; i < n; i++) { pa.set([pos[i * 3], pos[i * 3 + 1], pos[i * 3 + 2], 1], i * 4); if (vel) va.set([vel[i * 3], vel[i * 3 + 1], vel[i * 3 + 2], 0], i * 4); }
     for (let k = 0; k < NP - n; k++) fa[k] = NP - 1 - k;
     ca[0] = NP - n; ca[3] = n;
-    for (const b of [pPos, pVel, freeIdx, ctr]) b.value.needsUpdate = true;
+    for (const b of [pPos, pVel, pC, freeIdx, ctr]) b.value.needsUpdate = true;
   }
   // a jet: a disc of radius r at `centre` pointing along `velocity`; per step it adds the volume that flowed through it
   const jets = [];
@@ -896,7 +956,8 @@ export function createLiquid(renderer, o) {
 
   // ---- reading back
   async function readback() {
-    const get = async b => new Float32Array(await renderer.getArrayBufferAsync(b.value));
+    // (before any pass has run the particles are only on the CPU: set by setParticles, nothing on the GPU to read)
+    const get = async b => (touched ? new Float32Array(await renderer.getArrayBufferAsync(b.value)) : Float32Array.from(b.value.array));
     const [pos, vel] = await Promise.all([get(pPos), get(pVel)]);
     return { pos, vel };
   }
@@ -925,8 +986,10 @@ export function createLiquid(renderer, o) {
     NX, NY, NZ, NC, NF, NP, dx, origin, Vp, spacing, perCell: PPC, density: rho, levels: L.map(l => l.dims), U, hooks, sides, sdf: o.sdf ?? null, groundAt: groundCPU,
     buffers: { pos: pPos, vel: pVel, C: pC, cells: cInfo, faces: gF, pressure: CG, counters: ctr, free: freeIdx, solid: cStatic, bodies, bodyForces: bodyAcc },
     step, substepsFor, get lastSpeed() { return lastSpeed; }, fill, emit, setParticles, relocate, addJet, jets, setBodies, readBodyForces, readback, readGrid, stats, velocityNode, densityNode,
-    // for coupling modules: making and removing particles inside their own passes, and the grid's layout
-    tsl: { takeSlot, write, toCell, cid, cl, fid, inside, cellCentre, velAtCell, kill: (i, counter = 2) => { const t = atomicAdd(ctr.element(0), int(1)); freeIdx.element(t).assign(int(i)); atomicAdd(ctr.element(counter), int(1)); pPos.element(i).assign(vec4(0, -1e4, 0, 0)); } },
+    // for coupling modules: making and removing particles inside their own passes, and the grid's layout. A pass that takes
+    // slots (takeSlot) runs the free list's top below 0 when the list runs out: run passes.fixTop after it, before any pass
+    // that kills (kill pushes the slot at the top, and below 0 it would be written outside the list and lost)
+    tsl: { takeSlot, write, particleId: i => pC.element(int(i).mul(3)).w, toCell, cid, cl, fid, inside, cellCentre, velAtCell, kill: (i, counter = 2) => { const t = atomicAdd(ctr.element(0), int(1)); freeIdx.element(t).assign(int(i)); atomicAdd(ctr.element(counter), int(1)); pPos.element(i).assign(vec4(0, -1e4, 0, 0)); } },
     passes: { fixTop },
     faceLayout: { FD, FO, FN },
   };

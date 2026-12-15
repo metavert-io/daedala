@@ -5,7 +5,9 @@ import { Geometry, Field } from '../geo/geometry.js';
 import { fail } from '../errors.js';
 import { meshQuery } from '../geo/query.js';
 import { trapGpuErrors } from '../host/gpu.js';
+import { GEO_LIMITS, plannedFits } from '../geo/limits.js';
 import { solidCells, sdfFromSolid } from './obstacles.js';
+import * as SH from './shapes.js';
 
 const vec = (v, n) => Array.isArray(v) && v.length === n && v.every(Number.isFinite);
 const SIDE_NAMES = ['x0', 'x1', 'y0', 'y1', 'z0', 'z1'];
@@ -30,6 +32,8 @@ const checkJets = (v, key, op, node) => v.map((e, k) => {
   return { at: e.at, velocity: e.velocity, radius: e.radius, start: e.start ?? 0, stop: e.stop ?? Infinity };
 });
 
+// the longest spinup (as long as a run may be) and the longest stretch of the sea's clock searched for its biggest sets (a day)
+const SEA_MAX_SPINUP = 3600, SEA_MAX_SEARCH = 86400;
 const SEA_KEYS = ['waves', 'ocean', 'depth', 'anchor', 'breaking', 'level', 'sides', 'band', 'rate', 'tolerance', 'time', 'search', 'settle', 'spinup', 'runup', 'gauges'];
 function checkSea(v, key, op, node) {
   const bad = m => fail('setting_type', `sea (node '${node}'): ${m}`, { node, op: op.name });
@@ -42,8 +46,10 @@ function checkSea(v, key, op, node) {
   if (v.sides !== undefined && !(Array.isArray(v.sides) && v.sides.length && v.sides.every(sd => ['x0', 'x1', 'z0', 'z1', 'y0'].includes(sd)))) bad("sides: a list of 'x0', 'x1', 'z0', 'z1', 'y0'.");
   if (v.time !== undefined && v.time !== 'biggest' && !Number.isFinite(v.time)) bad("time: seconds, or 'biggest'.");
   if (v.anchor !== undefined && !vec(v.anchor, 2)) bad('anchor: [x, z].');
-  if (v.spinup !== undefined && !(v.spinup >= 0)) bad('spinup: seconds (>= 0).');
-  if (v.gauges !== undefined && !(Array.isArray(v.gauges) && v.gauges.every(q => vec(q, 2)))) bad('gauges: a list of [x, z].');
+  // (spinup is run as frames before the first kept, as seconds are; search is sampled every quarter second, a number each)
+  if (v.spinup !== undefined && !(v.spinup >= 0 && v.spinup <= SEA_MAX_SPINUP)) bad(`spinup: seconds from 0 to ${SEA_MAX_SPINUP}.`);
+  if (v.search !== undefined && !(v.search >= 0 && v.search <= SEA_MAX_SEARCH)) bad(`search: seconds from 0 to ${SEA_MAX_SEARCH}.`);
+  if (v.gauges !== undefined && !(Array.isArray(v.gauges) && v.gauges.length <= 256 && v.gauges.every(q => vec(q, 2)))) bad('gauges: a list of at most 256 [x, z].');
   return { ...v };
 }
 
@@ -55,7 +61,7 @@ const liquid = {
     min: { type: 'vec3', required: true, doc: 'Lower corner of the box (m).' },
     max: { type: 'vec3', required: true, doc: 'Upper corner of the box (m).' },
     dx: { type: 'number', default: 0.05, min: 1e-4, doc: 'Cell size (m). Eight particles per cell at rest.' },
-    seconds: { type: 'number', default: 2, min: 0 },
+    seconds: { type: 'number', max: 3600, default: 2, min: 0 },
     fps: { type: 'int', default: 30, min: 1, max: 10000 },
     substeps: { type: 'int', default: 2, min: 1, max: 200, doc: 'The fewest substeps per frame; more are taken when the liquid is fast, so that no particle moves more than `cfl` cells in one.' },
     maxSubsteps: { type: 'int', default: 40, min: 1, max: 1000, doc: 'The most substeps per frame.' },
@@ -74,14 +80,14 @@ const liquid = {
     correction: { type: 'number', default: 0.5, min: 0, max: 2, doc: 'How hard crowded particles are spread again each substep (keeps the volume).' },
     sides: { type: 'object', default: {}, doc: "The box's sides: { x0, x1, y0, y1, z0, z1 }: 'wall', 'open' (liquid leaves and is gone) or 'flow' (the sea's sides: set by `sea`). Default: walls, open top.",
       check: (v, key, op, node) => { for (const [k, w] of Object.entries(v)) if (!SIDE_NAMES.includes(k) || !['wall', 'open', 'flow'].includes(w)) fail('setting_type', `sides: '${k}': '${w}' (node '${node}'): sides are x0, x1, y0, y1, z0, z1, each 'wall', 'open' or 'flow'.`, { node, op: op.name }); return { ...v }; } },
-    sea: { type: 'object', default: {}, check: checkSea, doc: "The box set into the sea (src/solvers/liquid-ocean.js): its sea sides open to the waves, which come in and go out through them. { waves: { height, period, heading, depth } (one wave, linear theory) or ocean: { wind, fetch, heading, depth, swell: { height, period, heading }, seed, choppiness } (createOcean); depth (m: the water's depth at the box, its sets brought from the open sea with linear shoaling: openSea), anchor: [x, z], breaking (largest Hs / depth), level (the sea's mean level, 0), sides (at sea: of x0, x1, z0, z1, y0; default the four walls), band (m), rate (1/s), tolerance, time (the sea's clock at the start (s), or 'biggest': the start of the highest-running stretch of the sea at the box within `search` s), search (s, 600), settle (s before measuring, two periods), spinup (s run before the first frame kept, with a cache 3: the box starts flat at the sea's mean level, whatever the waves are doing, and takes a few seconds to settle into them; the sea's clock at the cache's first frame is still `time`), runup (true: the highest ground the water reaches) }. Without fills the box starts filled to the sea's level. Reported in detail.liquid.sea: the mean level against the sea's (first and last period), each sea side's surface against the sea's just inside it, the volumes in and out, the run-up." },
-    particles: { type: 'int', default: 0, min: 0, doc: 'Capacity: the most particles at once (0: from the fills and jets).' },
+    sea: { type: 'object', default: {}, check: checkSea, doc: "The box set into the sea (src/solvers/liquid-ocean.js): its sea sides open to the waves, which come in and go out through them. { waves: { height, period, heading, depth } (one wave, linear theory) or ocean: { wind, fetch, heading, depth, swell: { height, period, heading }, seed, choppiness } (createOcean); depth (m: the water's depth at the box, its sets brought from the open sea with linear shoaling: openSea), anchor: [x, z], breaking (largest Hs / depth), level (the sea's mean level, 0), sides (at sea: of x0, x1, z0, z1, y0; default the four walls), band (m), rate (1/s), tolerance, time (the sea's clock at the start (s), or 'biggest': the start of the highest-running stretch of the sea at the box within `search` s), search (s, 600, at most a day: 86400), settle (s before measuring, two periods), spinup (s run before the first frame kept, at most 3600; with a cache 3: the box starts flat at the sea's mean level, whatever the waves are doing, and takes a few seconds to settle into them; the sea's clock at the cache's first frame is still `time`), runup (true: the highest ground the water reaches) }. Without fills the box starts filled to the sea's level. Reported in detail.liquid.sea: the mean level against the sea's (first and last period), each sea side's surface against the sea's just inside it, the volumes in and out, the run-up." },
+    particles: { type: 'int', default: 0, min: 0, max: 16e6, doc: 'Capacity: the most particles at once, at most 16 million (0: from the fills and jets, within the same).' },
     bodyDensity: { type: 'number', default: 500, min: 1, doc: 'kg/m^3 of floating bodies without a density attribute.' },
     bodyDrag: { type: 'number', default: 0.5, min: 0, doc: 'Skin drag of the liquid on bodies (a drag coefficient per touching cell face).' },
     addedMass: { type: 'number', default: 0.5, min: 0, max: 5, doc: "Share of the water a body displaces that it carries as extra (weightless) inertia: keeps light bodies steady while the water's push arrives a frame late (src/solvers/liquid-rigid.js). Where they rest is unchanged." },
     whitewater: { type: 'bool', default: false, doc: "Spray, foam and bubbles made where the liquid churns and breaks (src/solvers/liquid-whitewater.js). They join the output's points with a `whitewater` attribute (1 spray, 2 foam, 3 bubbles; 0 the liquid's own), age and life." },
-    whitewaterOptions: { type: 'object', default: {}, doc: 'For whitewater: { count (pool), tries, trappedAir, crest (rates), life: [min, max], speed: [from, to], buoyancy }.',
-      check: (v, key, op, node) => { for (const k of Object.keys(v)) if (!['count', 'tries', 'trappedAir', 'crest', 'life', 'speed', 'buoyancy'].includes(k)) fail('setting_type', `whitewaterOptions has no '${k}' (node '${node}').`, { node, op: op.name }); return { ...v }; } },
+    whitewaterOptions: { type: 'object', default: {}, doc: 'For whitewater: { count (pool, at most 16 million), tries (liquid particles tried a step, at most 16 million), trappedAir, crest (rates), life: [min, max] (s), speed: [from, to] (m/s), buoyancy (m/s^2) }.',
+      check: SH.shaped(SH.obj({ count: SH.int(1, 1 << 24), tries: SH.int(1, 1 << 24), trappedAir: SH.num(0, 1e6), crest: SH.num(0, 1e6), life: SH.vec(2, 0, 1e4), speed: SH.vec(2, 0, 1e4), buoyancy: SH.num(-1e4, 1e4) })) },
     cache: { type: 'object', default: {}, doc: "Write the run as a streamed cache for pages (daedala/cache): { dir (relative to the scene file), fps (default the op's), whitewater (also write its whitewater, to dir/whitewater), surface (m: keep only the water within this depth of the top of its column, the skin a surface drawing needs and what is thrown up; a deep body's cache is then a fraction of the size) }. Written when the node cooks: clear its cache entry to write it again. above (m, at sea, with surface: only the water standing more than this over the sea's surface, and what is thrown up: what a surface drawn over the sea shows; the rest of a region at sea is left out)",
       check: (v, key, op, node) => { for (const k of Object.keys(v)) if (!['dir', 'fps', 'whitewater', 'surface', 'above'].includes(k)) fail('setting_type', `cache has no '${k}' (node '${node}').`, { node, op: op.name }); if (Object.keys(v).length && typeof v.dir !== 'string') fail('setting_type', `cache needs a dir (node '${node}').`, { node, op: op.name }); return { ...v }; } },
     probes: { type: 'array', default: [], doc: 'Points [x, y, z] (world m) where the end state is reported (detail.liquid.probe0, probe1, ...: density, pressure, vx, vy, vz).',
@@ -115,13 +121,23 @@ const liquid = {
         const q = meshQuery(fillIn), bb = [[Infinity, Infinity, Infinity], [-Infinity, -Infinity, -Infinity]], P = fillIn.P;
         for (let i = 0; i < fillIn.pointCount; i++) for (let c = 0; c < 3; c++) { bb[0][c] = Math.min(bb[0][c], P[i * 3 + c]); bb[1][c] = Math.max(bb[1][c], P[i * 3 + c]); }
         const inside = (x, y, z) => { let n = 0, oy = y; for (let t = 0; t < 64; t++) { const h = q.intersect(x, oy, z, 0, 1e3, 0); if (!h) break; n++; oy = h.y + 1e-5; } return n % 2 === 1; };
-        const pts = [], n = bb[0].map((v, c) => Math.max(1, Math.round((bb[1][c] - v) / spacing)));
+        const n = bb[0].map((v, c) => Math.max(1, Math.round((bb[1][c] - v) / spacing)));
+        // (the points in a typed array, no more than the most particles a liquid may have; only sites inside the box are
+        // tested, the lattice still laid from the mesh's corner, so a mesh inside the box is filled as it always was)
+        const most = s.particles || 16e6, pts = new Float32Array(Math.min(most, n[0] * n[1] * n[2]) * 3);
+        let np = 0;
+        // (the lattice over the mesh's bounds, every site tested: no more sites than the largest grid's lattice holds)
+        if (!(n[0] * n[1] * n[2] <= 16e6 * PPC)) ctx.fail('too_big', `Filling the first input would test ${n[0] * n[1] * n[2]} lattice sites, more than ${16e6 * PPC}.`, { hint: 'Increase dx, or give a smaller mesh to fill.' });
         let seed = 7; const rnd = () => { seed = (seed * 16807) % 2147483647; return seed / 2147483647 - 0.5; };
         for (let k = 0; k < n[2]; k++) for (let j = 0; j < n[1]; j++) for (let i = 0; i < n[0]; i++) {
           const x = bb[0][0] + (i + 0.5 + rnd() * 0.5) * spacing, y = bb[0][1] + (j + 0.5 + rnd() * 0.5) * spacing, z = bb[0][2] + (k + 0.5 + rnd() * 0.5) * spacing;
-          if (inside(x, y, z) && !(sdf && sdf.distanceAt(x, y, z) < 0)) pts.push(x, y, z);
+          if (x < s.min[0] || x > s.max[0] || y < s.min[1] || y > s.max[1] || z < s.min[2] || z > s.max[2]) continue;
+          if (inside(x, y, z) && !(sdf && sdf.distanceAt(x, y, z) < 0)) {
+            if (np === most) ctx.fail('too_big', `Filling the first input makes more than ${most} particles${s.particles ? ', the capacity given' : ''}.`, { hint: 'Increase dx, or give a smaller mesh to fill.' });
+            pts.set([x, y, z], np * 3); np++;
+          }
         }
-        startP = Float32Array.from(pts);
+        startP = pts.slice(0, np * 3);
       } else {
         startP = Float32Array.from(fillIn.P);
         if (fillIn.points.has('v')) startV = Float32Array.from(fillIn.points.data('v', { type: 'f32', size: 3 }));
@@ -137,13 +153,17 @@ const liquid = {
     // held to it, and the automatic one stays within what one storage buffer may hold, 128 MB of the particles' affine
     // vectors)
     const hard = need;
+    // (what the box must hold: the fills and jets and, at sea, the water it is filled with to the sea's level; need adds room
+    // to spare for the water coming and going)
+    let fillNeed = hard;
     if (Object.keys(s.sea).length) {
       const lv = s.sea.level ?? 0, crest = s.sea.waves ? s.sea.waves.height : 1.5 * (s.sea.ocean?.swell?.height ?? 0) + 0.5, [nx, ny, nz] = dims, top = Math.min(s.max[1], lv + crest);
       let open = 0; for (let k = 0; k < nz; k++) for (let j = 0; j < ny && s.min[1] + (j + 0.5) * s.dx < top; j++) for (let i = 0; i < nx; i++) if (!(solid[i + nx * (j + ny * k)] > 0.5)) open++;
       need += open * PPC * 1.3;
+      fillNeed = hard + open * PPC;
     }
-    const NP = s.particles || Math.min(16e6, Math.max(4096, Math.ceil(Object.keys(s.sea).length ? Math.min(need * 1.25 + 1024, Math.max(hard * 1.25 + 1024, 2.7e6)) : need * 1.25 + 1024)));
-    if ((s.particles ? hard : need) > NP) ctx.fail('setting_range', `The fills and jets need about ${Math.round(need)} particles; the capacity is ${NP}.`, { hint: 'Raise particles, or 0 for automatic.' });
+    let NP = s.particles || Math.min(16e6, Math.max(4096, Math.ceil(need * 1.25 + 1024)));
+    if ((s.particles ? hard : fillNeed) > NP) ctx.fail('setting_range', `The fills and jets need about ${Math.round(s.particles ? hard : fillNeed)} particles; the capacity is ${NP}.`, { hint: s.particles ? 'Raise particles, or 0 for automatic.' : 'Increase dx, or fill less.' });
 
     // bodies: each connected part of the third input, a rounded box in the liquid and a convex body in Rapier
     let world = null, bodyList = [];
@@ -182,17 +202,32 @@ const liquid = {
     }
 
     const gpu = await ctx.gpu();
-    const { createLiquid } = await import('../solvers/liquid.js');
+    const { createLiquid, liquidCapacity, liquidValues } = await import('../solvers/liquid.js');
+    // (within what the GPU may hold, before anything is allocated: a capacity given or needed past it is refused; the
+    // automatic one, its room to spare past it, is held to it)
+    const capGpu = liquidCapacity(gpu.device), NF = (NX + 1) * NY * NZ + NX * (NY + 1) * NZ + NX * NY * (NZ + 1);
+    if (NF > capGpu.faces) ctx.fail('too_big', `The grid's ${NX} x ${NY} x ${NZ} cells have ${NF} faces; this GPU holds at most ${capGpu.faces} in one buffer (${capGpu.bytes} bytes).`, { hint: 'Increase dx or shrink the box.' });
+    // (and what the particles and the grid hold together within the node's values: the automatic capacity is held to what
+    // is left of them after the grid)
+    const lim = ctx.limits ?? GEO_LIMITS, gridValues = liquidValues({ particles: 0, nx: NX, ny: NY, nz: NZ });
+    if (s.particles || gridValues > lim.values) plannedFits(lim, { values: liquidValues({ particles: s.particles || 0, nx: NX, ny: NY, nz: NZ }) }, "the liquid's particles and grid");
+    else NP = Math.min(NP, Math.floor((lim.values - gridValues) / 21));
+    if (!s.particles && fillNeed > NP) plannedFits(lim, { values: liquidValues({ particles: Math.ceil(fillNeed), nx: NX, ny: NY, nz: NZ }) }, "the liquid's particles and grid");
+    if (NP > capGpu.particles) {
+      if (s.particles || fillNeed > capGpu.particles) ctx.fail('too_big', `${s.particles ? `A capacity of ${s.particles} particles` : `The fills and jets need about ${Math.round(hard)} particles, which`} is more than this GPU holds: at most ${capGpu.particles} (${capGpu.bytes} bytes in one buffer, 48 a particle).`, { hint: s.particles ? `Lower particles to ${capGpu.particles} or less, or 0 for automatic.` : 'Increase dx, or fill less.' });
+      NP = capGpu.particles;
+    }
     const seaOn = !!Object.keys(s.sea).length, seaSides = seaOn ? (s.sea.sides ?? ['x0', 'x1', 'z0', 'z1']) : [];
     const sides = Object.fromEntries(SIDE_NAMES.map(k => [k, seaSides.includes(k) ? 'flow' : s.sides[k] ?? (k === 'y1' ? 'open' : 'wall')]));
-    const sim = createLiquid(gpu.renderer, { nx: NX, ny: NY, nz: NZ, dx, origin: s.min, particles: NP, perCell: PPC, gravity: s.gravity, density: s.density, transfer: s.transfer, flip: s.flip, pressure: s.pressure, iterations: s.iterations, tolerance: s.tolerance, cycles: s.cycles, viscosity: s.viscosity, correction: s.correction, solid, sdf, sides, maxBodies: bodyList.length, bodyDrag: s.bodyDrag, cfl: s.cfl, minSubsteps: s.substeps, maxSubsteps: Math.max(s.substeps, s.maxSubsteps) });
+    const sim = createLiquid(gpu.renderer, { nx: NX, ny: NY, nz: NZ, dx, origin: s.min, particles: NP, maxValues: lim.values, perCell: PPC, gravity: s.gravity, density: s.density, transfer: s.transfer, flip: s.flip, pressure: s.pressure, iterations: s.iterations, tolerance: s.tolerance, cycles: s.cycles, viscosity: s.viscosity, correction: s.correction, solid, sdf, sides, maxBodies: bodyList.length, bodyDrag: s.bodyDrag, cfl: s.cfl, minSubsteps: s.substeps, maxSubsteps: Math.max(s.substeps, s.maxSubsteps) });
     // the sea: a wave source, the coupling, and what is measured against it
-    let seaSrc = null, seaCp = null, seaM = null, groundOf = null;
+    let seaSrc = null, seaCp = null, seaM = null, groundOf = null, seaFlux = null;
     // (at sea: run this long before the first frame kept, so the box has settled into the waves; the sea's clock then reads
     // `time` at the first frame kept)
     const spin = seaOn ? (s.sea.spinup ?? (s.cache.dir ? 3 : 0)) : 0, spinSteps = Math.round(spin * s.fps);
     if (seaOn) {
-      const { coupleOcean, regularWaves, openSea, biggestSets } = await import('../solvers/liquid-ocean.js');
+      const { coupleOcean, regularWaves, openSea, biggestSets, fluxBetween } = await import('../solvers/liquid-ocean.js');
+      seaFlux = fluxBetween;
       const sv = s.sea, centre = [(s.min[0] + s.max[0]) / 2, (s.min[2] + s.max[2]) / 2];
       if (sv.waves) seaSrc = regularWaves({ height: sv.waves.height, period: sv.waves.period, heading: sv.waves.heading ?? 0, depth: sv.waves.depth ?? Infinity });
       else {
@@ -232,6 +267,8 @@ const liquid = {
       const jets = s.jets.map(j => sim.addJet({ centre: j.at, velocity: j.velocity, radius: j.radius, on: false }));
       await gpu.device.queue.onSubmittedWorkDone();
       volume0 = (await sim.stats()).volume;
+      // (the flux from here, should the run end before measuring begins)
+      if (seaCp) seaM.fluxStart = await seaCp.flux();
       const measure = async t => {
         const [{ pos, vel }, g2, s2] = await Promise.all([sim.readback(), sim.readGrid(), sim.stats()]);
         let vmax = 0; const lo = [Infinity, Infinity, Infinity], hi = [-Infinity, -Infinity, -Infinity];
@@ -295,7 +332,7 @@ const liquid = {
         }
         seaM.samples.push({ t, inside: n ? m / n : m2 / Math.max(n2, 1), volume: s2.alive * Vp });
         for (const G of seaM.gauges) { const i = Math.min(NX - 1, Math.max(0, Math.floor((G.at[0] - s.min[0]) / dx))), k = Math.min(NZ - 1, Math.max(0, Math.floor((G.at[1] - s.min[2]) / dx))), h = surfAt(info, i, k); if (Number.isFinite(h)) G.h.push(h); }
-        if (!seaM.flux0) seaM.flux0 = { ...(await seaCp.flux()), volume: s2.alive * Vp };
+        if (!seaM.flux0) seaM.flux0 = await seaCp.flux();
         if (s.sea.runup) {
           if (groundOf) {
             // the highest ground the water covers, as a run-up gauge reads it: the columns where the water lying on the ground
@@ -422,9 +459,10 @@ const liquid = {
       const S = seaM.samples, per = seaM.period, lv = seaCp.U.level.value;
       const span = (a, b) => { const q = S.filter(e => e.t >= a && e.t < b); return q.length ? { inside: q.reduce((x, e) => x + e.inside, 0) / q.length, volume: q.reduce((x, e) => x + e.volume, 0) / q.length } : null; };
       const tA = S.length ? S[0].t : 0, tB = S.length ? S[S.length - 1].t : 0, first = span(tA, tA + per), last = span(tB - per, tB + 1e-6);
-      // (the volumes since measuring began: what came in and went out, and what the box gained)
-      const f1 = await seaCp.flux(), f0 = seaM.flux0 ?? { inflow: 0, added: 0, removed: 0, left: 0, volume: 0 }, vEnd = (await sim.stats()).alive * Vp;
-      const fl = Object.fromEntries(['inflow', 'added', 'removed', 'left'].map(k => [k, f1[k] - f0[k]])), net = fl.inflow + fl.added - fl.removed - fl.left;
+      // (the volumes since measuring began: what came in and went out, and what the box gained; from the particles' counts,
+      // so that a box that kept count has net and gained the same number, imbalance 0: fluxBetween)
+      const f1 = await seaCp.flux(), f0 = seaM.flux0 ?? seaM.fluxStart;
+      const fl = seaFlux(f0, f1, Vp), net = fl.net;
       const r = v => +v.toFixed(4);
       return {
         period: +per.toFixed(3), time0: +seaM.t0.toFixed(2), spinup: spin, start: seaM.start ?? null, level: lv, from: +seaM.settle.toFixed(2), samples: S.length, periods: +((tB - tA) / per).toFixed(2), band: r(seaCp.band),
@@ -432,7 +470,7 @@ const liquid = {
         mean: first && last ? { first: r(first.inside), last: r(last.inside), drift: r(last.inside - first.inside), all: r(S.reduce((x, e) => x + e.inside, 0) / S.length) } : null,
         volume: first && last ? { first: r(first.volume), last: r(last.volume), drift: r(last.volume - first.volume) } : null,
         sides: Object.fromEntries(Object.entries(seaM.sideErr).map(([k, E]) => [k, { rms: r(Math.sqrt(E.e2 / Math.max(E.n, 1))), rel: r(Math.sqrt(E.e2 / Math.max(E.s2, 1e-12))), bias: r(E.sum / Math.max(E.n, 1)) }])),
-        flux: { inflow: r(fl.inflow), added: r(fl.added), removed: r(fl.removed), out: r(fl.left), net: r(net), gained: r(vEnd - f0.volume), balance: r(Math.abs(net) / Math.max(fl.inflow + fl.left, 1e-9) * 2), corrected: r((fl.added + fl.removed) / Math.max(fl.inflow + fl.left, 1e-9)) },
+        flux: { inflow: r(fl.inflow), added: r(fl.added), removed: r(fl.removed), out: r(fl.left), net: r(net), gained: r(fl.gained), imbalance: fl.imbalance, balance: r(Math.abs(net) / Math.max(fl.inflow + fl.left, 1e-9) * 2), corrected: r((fl.added + fl.removed) / Math.max(fl.inflow + fl.left, 1e-9)) },
         ...(s.sea.runup ? { runup: Number.isFinite(seaM.runup) ? r(seaM.runup - lv) : null } : {}),
         // gauges: the surface's mean (setup) and wave height there (crest to trough, averaged per period; and 2 sqrt 2 sd)
         ...(seaM.gauges.length ? Object.fromEntries(seaM.gauges.map((G, q) => {

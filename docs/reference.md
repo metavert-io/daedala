@@ -112,6 +112,29 @@ Everything a project's cooks leave behind is in its `.daedala/` folder, which th
 - **Threads:** big occlusion and weather jobs run on worker threads with the same results as one thread; `DAEDALA_THREADS`
   sets how many (1: none).
 
+### Editions
+
+`daedala.json`'s `"edition"` (an integer; 1 when left out) picks the edition of Daedala's defaults a project's scenes are
+written against (`src/project/edition.js`). An op setting may declare `editions: { 2: value }`: when a scene leaves it out,
+it takes the value for the highest edition at or below its project's (else its `default`, or it is left out); the
+resolved value is in the node's settings and so in its cache key. `describeOp` and `daedala describe --json` give each
+such setting's `editions: { '1': value | null, '2': value }`; a plugin's op may declare them too. A scene's project is the
+nearest one holding it, as trust draws the line: a project nested in another (its own `daedala.json`, `package.json`,
+lockfile or registration) is never its enclosing project's edition, but its own `daedala.json`'s, else 1. Each graph's
+edition is fixed when it is built (`graph.edition`): `graph(name, build, { edition })` and `loadGraph(file, { edition })`
+say it for that graph or that load only (what `daedala project edition --set N --dry-run` uses to compare); otherwise a
+scene takes its project's, a graph built in code the running script's project's, else the working folder's, and a loose
+file the newest (`LATEST_EDITION`). A long-lived process (the MCP server, the console) loads a scene again when its
+project's edition changes. `daedala init` writes the newest; `init --manifest` writes 1 for a folder that already holds a
+project. Edition 1 is Daedala 0.1's `machine`, output for output: what edition 2 adds waits for edition 2 or for the
+setting that asks for it (`contain` or a sand region's `margin` for thin sand walls; `collideAsDrawn` for a fractured
+body's piece meshes and for `draw` in `machine.json`).
+
+| Edition | What changes |
+|---|---|
+| 1 | Daedala 0.1's defaults |
+| 2 | `machine`: `collideAsDrawn`, `clothContacts`, `ropeContacts`, `contain`, `wakeOnRule` true, `ccd: 'auto'`, `audit: { limit: 0.003 }` |
+
 ## Environment variables
 
 | variable | what it does |
@@ -140,7 +163,8 @@ MCP (`--kind`, `--category`; `daedala catalog <name>` for one in full). `daedala
 ## In a page
 
 `g.export(name, node, { file: 'out/scene.glb' })` writes any result as binary glTF, which three.js's GLTFLoader, Blender and
-game engines read: attributes such as foam travel along as custom attributes (`_FOAM`). The solvers are browser-safe subpaths: `daedala/solvers/swe` (shallow water), `daedala/solvers/smoke`, `daedala/solvers/cables`
+game engines read: attributes such as foam travel along as custom attributes (`_FOAM`). The file (like `load`'s model) stays
+inside the scene's project, links followed, and through MCP inside the server's root. The solvers are browser-safe subpaths: `daedala/solvers/swe` (shallow water), `daedala/solvers/smoke`, `daedala/solvers/cables`
 and `daedala/solvers/mpm`; `daedala/solvers/sdf` reads a baked signed-distance volume (distance and normal, on the CPU and in TSL); `daedala/solvers/body` makes a skinned animal's body from shapes hung on its bones (one smooth closed skin, weighted to the bones; cuts carved out of it sharply or, `soft`, with a rounded edge), for `daedala/solvers/gait` to walk; `daedala/character/*` rigs, poses and animates people and animals that use their hands: `rig` (limits measured on the rest pose), `ik` (two-bone limbs, look, spine, damped least squares), `hand` (grips closed until the fingers touch), `motion` (`createPerformer`: a timeline of actions as poses, the feet planted, the hands on what they hold), `clip` (keyframes within a tolerance, sampled at any time), `makehuman` (MakeHuman's CC0 assets read and fitted), `face` (blinks, speech shapes, smiles, brows, squints and yawns as seeded functions of time; the jaw and lids as bones, MakeHuman's expression units as morph weights, the controls read back from a played clip), `dog` (a dog from proportions: `dogSkeleton`, `dogBody` with the caller's coat pattern, `dogFur`, `createDogMotion`) and `quadruped` (`createQuadruped(rig, spec)`: `plan(activities, { ground, seed })` once, then `pose(plan, t, { attention, events })` at any time: gaits with planted feet and toe-off, Dubins routes, postures and the animal's own order of changing them, habits by mood); `daedala/nodes/fur` draws fur on any skinned creature (`furRoots` by area and density with grooming maps or fields and locks, `furStrands` as camera-facing ribbons in one draw with a level of detail by count, `HairLightingModel` and `furBaseMaterial`); `daedala/nodes/human` shades them (skin that scatters warm light, with a face's own pores, lines, colour, lips and wet rims by its landmarks and age; cloth by weave with seams, stitches, hems, folds driven by the joints, wear, dust, pockets, buttons and rivets; hair with strand edges; eyes with a limbal ring under a clear cornea; brows and lashes as blended cards; a tongue); `daedala/solvers/burnstate` burns a tree piece by piece (needles catch in seconds, twigs, then limbs; the bole chars its skin; char glows away; limbs break off where they have burned through, to hand to the rigid solver) and `daedala/nodes/char` draws it (black alligator char whose cracks glow while the wood is hot, thin wood burning through, greying over the years) and `daedala/solvers/embers` flies the embers a fire throws (lifted by its updraft, carried by its wind, glowing and cooling, the hot landings counted for spot fires); `daedala/sound` makes the sounds from the simulation (thunder from the bolt's own channel, late by its distance and duller further off; crackle, wood breaking, bird song, noise; falling water and a stream's babble from their bubbles (Minnaert's frequency) by flow and drop, rain at the Marshall-Palmer rate on leaves, a roof or water, wind in leaves with the twigs' Aeolian tone, a wind bell's partials, the deer scarer's knock as a closed pipe, footsteps on gravel, stone, wood or moss, crickets at Dolbear's rate for the temperature, garden birds' songs; a clock's tick and tock (an anchor escapement's release, drop and lock, ringing the pallet arm, the escape wheel, the plates and the case's panels and air) and its bell (a hemispherical shell's modes after Rayleigh, struck by a hammer, the hour as blows at the strike train's interval); impacts from contact events (`impactSound`: Hertz's contact time ringing both bodies' modes by material and shape, at an absolute level by speed and mass; `createImpactBank` reuses them by bucket for hundreds of hits); and a soundscape that plays them in a page, louder and duller by distance, panned by direction) and turns the solvers' events into what to play (crowns taking fire, limbs breaking, the roar from the heat the flames release); `daedala/solvers/combustion` runs fire live (its lights() say where the flames are for lighting the scene round them) and `daedala/nodes/fire` draws it (soot glowing at its temperature by Planck's law, black smoke lit by the flames); `daedala/solvers/lightning` grows a lightning bolt in plain JavaScript in tens of milliseconds, with the leader's and the strokes' timing and thunder's delay; `daedala/solvers/succession` runs the ecology after a fire in yearly steps and reads back any year's plants without re-running; `daedala/solvers/campfire` runs a campfire piece by piece in plain JavaScript and records it frame by frame for a page (`runCampfire`), with `heatAt`, `roastHotdog` and blackbody colours, and `solids: (x, z) => y`, the top of fixed things such as a ring's stones (-Infinity where there are none), for falling wood to rest against and not in; `daedala/solvers/urbanfire` runs a town's fire in plain JavaScript (light a building, advance it, pull houses down for a firebreak, put water on a fire or wet the walls next to it; each building's times: caught, fully involved, roof open, fallen in, out); `daedala/sound` also has the alarm by era (a tuned church bell's partials, a hand bell, an engine's gong, a steam whistle, mechanical and electronic sirens) and a building falling in; `daedala/solvers/firespread` runs a fire live in plain JavaScript (light it, advance it each frame and get the cells that caught, torched or burnt out; change the wind or moisture, dig a break, throw embers, lay retardant: where it lands as thick as the fuel needs it holds, and on the flames it puts them out); `daedala/solvers/gait` walks legged animals (quadrupeds and birds): gaits as cycles of the legs (a four-beat lateral walk, a trot, a bound) whose stride grows with speed and advances by distance, feet planted where they land and fixed until they lift, swinging in an arc to under the hip half a stride ahead (or, wading, lifted out, carried over the water and set straight down on a foothold a rule allows), stopping without a foot left in the air, two- and three-bone leg IK onto the ground and a bird's leg (the thigh following the fold, the ankle bending back), the body's rise and fall, pitch and head bob; `daedala/nodes/fish` shades fish from the creature's attributes (rows of overlapping scales, fin rays, eyes whose pupils turn toward the camera with a catchlight, the gill cover's edge or a shark's slits, each fading out where it would be finer than a pixel or two); `daedala/nodes/vat` plays the vat op's textures (`loadVat`, then `vatNodes` in a material or `createVatInstances` for many copies in one draw, each at its own time); `daedala/nodes/impostor` draws far things as impostors (`bakeImpostors` in the page from the meshes' own materials, or the `impostor` op's files with `loadImpostorAtlas`; `createImpostors` draws thousands in one call, each a quad facing the camera that finds the surface along its line of sight through the nearest view's depth and blends the views that see it, turned about y or, with `rotate: true` and a whole-sphere bake, by any rotation (corals tilted to the rock, fallen logs); `ditherKeep` hands off to the mesh pixel by pixel); `daedala/nodes/stars` draws the night sky (the Yale Bright Star Catalogue's stars where they stand for a latitude and a sidereal time, coloured by their B-V, dimmed and reddened by the air and twinkling toward the horizon; a faint field to magnitude 9; the Milky Way in galactic coordinates with its bulge, star clouds, Great Rift and dark clouds; optional constellation figures; all in cd/m^2 for one exposure with a twilight sky); `daedala/nodes/wood` draws wood grain board by board (each its own log: rings, cathedral figure, knots, tone), so no two boards repeat; `daedala/nodes/trees` moves trees in the wind in layers (the trunk leans and sways with the gusts, limbs bob, needles flutter). A tree's levels of detail come from the same grown skeleton: fewer, larger sprays (needles' every and size) and wood without its twigs (blast by radius, fewer sides) for the middle distance. `daedala/solvers/liquid` runs
 water in 3D live (a box of a few metres at 60 fps), with jets, fills, and bodies from a rigid solver that the water pushes
 (`daedala/solvers/liquid-rigid`); `daedala/solvers/liquid-swe` sets it into shallow water and `daedala/solvers/liquid-ocean`
@@ -165,17 +189,42 @@ frame, and the cloth's and ropes' points; `loadTracks(url)`, then `pose`, `apply
 scrubbed forwards or back), and `daedala/solvers/machine` runs a machine live on Rapier. `daedala/director` is a camera
 director for a baked run: shots per stage (cut, track, orbit, push, crane, wide), slow motion as a playback-time map
 (`timeline.simAt`/`realAt`), a closing reveal; `at(r)` is pure in playback time, and `frameShot` fits points in view.
+`daedala/solvers/machine-drawn` is one source of shape for a machine: a body's `draw` pieces (box, roundBox, sphere,
+cylinder, capsule, cone, torus, tube, lathe, extrude, mesh) give the page its geometry (`drawnGeometry`) and the machine its
+colliders (`drawnColliders`: primitives exactly, rings and tubes as capsules, lathes as boxes sector by sector, meshes as
+hulls or, `collide: 'decompose'`, convex pieces), so what is seen is what collides; `collide: false` draws a piece only. At
+edition 2 the machine op makes colliders from `draw`, lets cloth and ropes (chains of beads: `tracks` `rope:<name>`)
+collide with the bodies both ways, keeps liquid and sand out of every body in their box, and audits the run
+(`detail.machine.penetration`: parts, cloth, ropes and particles; pairs in `joined`, joined by a joint, or gears in mesh are
+left out). The audit is one of the scene's checks however the run was got (cooked, or from the cache: an op's
+`reports(value, settings)`). What a machine may ask for is bounded (`daedala/solvers/machine-limits`): `MACHINE_LIMITS`
+(colliders in all, a hull's points, a mesh's triangles, a body's pieces, a draw piece's segments, rings, profile, tube
+points and outline, ropes, a region's boxes and a sand region's substeps a frame), checked when the graph is built or
+before anything is made, and `MACHINE_WORK`, the work counted as it is done (ropes' beads, cloth and rope contacts,
+broken pieces, the regions' boxes, a sand region's substeps, the audit and its particles). Past a budget the cook fails
+with `over_limit`, but the audit stops where it is instead (`penetration.stopped`, not ok) and the run is kept; a script
+raises every budget with `cook(graph, { limits: { work: N } })` (at most 64). The audit tries only parts side by side
+along one axis (a sweep), and makes a shape's surface points without making all of them first.
 `daedala/solvers/mpm-bodies` gives the material point method moving solids (rounded boxes) that take the push of the sand
-they stop. A machine region's `keep` boxes say where its material belongs; the report gives the share outside them
+they stop; given the cell size (`createMpmColliders({ dx, margin })`, and `collide: col.collide` passed to `createMPM`),
+walls may be as thin as they are drawn, each particle kept on its own side of every body. `createMPM({ friction: { sand } })`
+sets a material's own internal friction; a machine's sand regions take `grainFriction` and `margin`. A machine region's `keep` boxes say where its material belongs; the report gives the share outside them
 (`regions.<name>.outsideMax`), and each measure the share it holds (`fraction`). Sand packs where its grains meet (a contact
 density, 0.62 of packed) instead of standing as a loose foam. Every folder these write (`out`, `cache.dir`, the cache op's `dir`) stays inside the scene's project and, through
 MCP, the server's root; a region's name is one plain name. Tracks, caches and timelines from elsewhere are checked against
 `TRACKS_LIMITS`, `CACHE_LIMITS` and `TIMELINE_LIMITS` before anything is fetched, unpacked or allocated.
 
 No node's output may be larger than `GEO_LIMITS` (`src/geo/limits.js`: 2^24 points and prims, 2^26 vertices, 2^28
-attribute values), unless its own settings ask for more (an op's `limits(settings)`: scatter's `count`); `cook(graph, {
-limits })` sets other limits for every node of a cook. The plant and twig builders stop at `GEO_LIMITS.builder` points as
-they grow, and the solvers' step loops count their steps; past any of these a cook fails with `over_limit`. Files and
+values, counting attribute values, field layers and recorded frames, and 2^28 characters of str attributes), unless its own
+settings ask for more (an op's `limits(settings)`: scatter's `count`, never past `GEO_CEILING`); `cook(graph, { limits })`
+sets other limits for every node of a cook, and no op's settings raise them past those. Ops that allocate from their
+settings check what they are about to make against the node's limits (`ctx.limits`, `plannedFits`) before they allocate
+it; a disk cache file is held to them from its header. The plant, twig, kit and moss builders stop at
+`GEO_LIMITS.builder` points as they grow, and the solvers' step loops count their steps; past any of these a cook fails
+with `over_limit`. Every setting is held to `SETTING_LIMITS` (`src/graph/graph.js`: a list's entries, a string's
+characters and all its strings' characters together, how deep and how large an object, array or any setting is, the
+entries of a Map or a Set and the bytes of an ArrayBuffer counted too) and an op's settings to its own check, whatever
+their type (object and array settings to their shapes, `src/ops/shapes.js`). Files and
 settings from elsewhere have limits of their own: `PNG_LIMITS`, `MAKEHUMAN_LIMITS`, `CLIP_LIMITS`, `CAMPFIRE_LIMITS`,
 `DESERT_LIMITS` and `DESERT_SCATTER_LIMITS`.
 

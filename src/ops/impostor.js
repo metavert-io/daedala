@@ -5,6 +5,8 @@
 // loadImpostorAtlas, and atlasFromBake turns the result into textures directly.
 import { Geometry, Field, triangulate } from '../geo/geometry.js';
 import { trapGpuErrors } from '../host/gpu.js';
+import { plannedFits } from '../geo/limits.js';
+import * as SH from './shapes.js';
 
 const fromSrgb = x => (x <= 0.04045 ? x / 12.92 : Math.pow((x + 0.055) / 1.055, 2.4));
 
@@ -24,7 +26,7 @@ const impostor = {
     roughness: { type: 'number', default: 0.85, min: 0, max: 1, doc: 'Roughness where the input has no roughness attribute.' },
     translucency: { type: 'number', default: 0, min: 0, max: 1, doc: 'How much light the surfaces let through (1 for leaves and needles) where the input has no translucency attribute.' },
     twoSided: { type: 'bool', default: false, doc: 'Draw both sides of every polygon (cards, leaves, open shells), each facing the view with its normal turned to it.' },
-    map: { type: 'object', default: {}, doc: "With an atlas as the second input: { uv: 'uv' (a 2-value point or vertex attribute), color: ['Cd_r', 'Cd_g', 'Cd_b'] or one layer (grey) multiplying the albedo, alpha: 'alpha' (the layer cut out by cutoff), cutoff: 0.5, field: its name }. uv (0, 0) is the atlas's bottom-left (bake's rows run up)." },
+    map: { type: 'object', check: SH.shaped(SH.obj({ uv: SH.str(128), color: SH.either(SH.str(128), SH.listOf(SH.str(128), 3, 1)), alpha: SH.str(128), cutoff: SH.num(0, 1), field: SH.str(128) })), default: {}, doc: "With an atlas as the second input: { uv: 'uv' (a 2-value point or vertex attribute), color: ['Cd_r', 'Cd_g', 'Cd_b'] or one layer (grey) multiplying the albedo, alpha: 'alpha' (the layer cut out by cutoff), cutoff: 0.5, field: its name }. uv (0, 0) is the atlas's bottom-left (bake's rows run up)." },
     name: { type: 'string', default: 'impostor', doc: 'Name of the atlas field.' },
   },
   reads: ['P', 'N?', 'Cd?', 'roughness?', 'translucency?', 'uv? (map)'],
@@ -62,6 +64,9 @@ const impostor = {
       reach = Math.max(reach * 1.01, radius / 4);
       extent = [reach, radius]; Fh = Math.min(4 * s.size, Math.max(s.size, Math.round((s.size * radius) / reach / 4) * 4));
     }
+    // (the atlas it makes, ten layers of frames x size by frames x height texels, held to the node's limits before the GPU
+    // is asked for it)
+    plannedFits(ctx.limits, { values: s.frames * s.size * s.frames * Fh * 10 }, `impostor (${s.frames * s.size} x ${s.frames * Fh} texels, 10 layers)`);
     // map: the second input's atlas
     let map = null;
     if (Object.keys(s.map).length || atlasIn) {

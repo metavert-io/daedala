@@ -1,6 +1,7 @@
 // kernel: your own per-element code on the GPU, written in three.js TSL. The same code runs headless here and in a page.
 import { parseAttrSpec } from './modify.js';
 import { settle } from '../host/gpu.js';
+import * as SH from './shapes.js';
 
 const KINDS = { f32: { 1: 'float', 2: 'vec2', 3: 'vec4', 4: 'vec4' }, i32: { 1: 'int' }, u32: { 1: 'uint' } };
 
@@ -10,9 +11,9 @@ const kernel = {
   inputs: { min: 1, max: 1 },
   settings: {
     reads: { type: 'strings', default: [], doc: 'Attributes the kernel only reads. They are bound read-only: writing one fails when the shader compiles.' },
-    writes: { type: 'object', default: {}, doc: "Attributes the kernel writes, with types: { P: 'f32x3', foam: 'f32' }. Kernels support f32 (1 to 4 components), i32 and u32." },
+    writes: { type: 'object', check: SH.shaped(SH.record(SH.str(16), 64)), default: {}, doc: "Attributes the kernel writes, with types: { P: 'f32x3', foam: 'f32' }. Kernels support f32 (1 to 4 components), i32 and u32." },
     code: { type: 'function', required: true, doc: '(T, a) => { a.P.y.addAssign(T.sin(a.P.x.mul(a.u.freq))) }' },
-    uniforms: { type: 'object', default: {}, doc: 'Numbers or [x, y, z] vectors available as a.u.name.' },
+    uniforms: { type: 'object', check: SH.shaped(SH.record(SH.either(SH.num(), SH.listOf(SH.num(), 16)), 256)), default: {}, doc: 'Numbers or [x, y, z] vectors available as a.u.name.' },
     iterations: { type: 'int', default: 1, min: 1, max: 100000, doc: 'Run the kernel this many times (for relaxation and other iterative passes).' },
   },
   example: "g.kernel('wave', grid, { writes: { P: 'f32x3' }, uniforms: { k: 2 }, code: (T, a) => { a.P.y.assign(T.sin(a.P.x.mul(a.u.k)).mul(0.3)) } })",

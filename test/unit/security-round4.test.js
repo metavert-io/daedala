@@ -12,7 +12,7 @@ import { trustRootOf } from '../../src/project/trust.js';
 import { addProject, forgetRegistrationCache } from '../../src/project/registry.js';
 import { hashPlugin, trustPlugin, writeLock } from '../../src/plugins/lock.js';
 import { clearMemo, cook, graph } from '../../src/index.js';
-import { rejectsWith, tempDir, trusted } from './helpers.js';
+import { inTemp, rejectsWith, tempDir, trusted } from './helpers.js';
 
 const INDEX = fileURLToPath(new URL('../../src/index.js', import.meta.url));
 const put = (dir, files) => { for (const [f, t] of Object.entries(files)) { mkdirSync(dirname(join(dir, f)), { recursive: true }); writeFileSync(join(dir, f), t); } return dir; };
@@ -256,7 +256,7 @@ test('a nested project (package.json, lockfile, registered, daedala.json) and a 
 
 // ------------------------------------------------------------------ 5: glTF accessors bounded by their data
 const gltfFile = (dir, name, json) => { const f = join(dir, name); writeFileSync(f, JSON.stringify({ asset: { version: '2.0' }, scenes: [{ nodes: [0] }], nodes: [{ mesh: 0 }], ...json })); return f; };
-const load = f => cook(graph('t', g => g.load('m', { file: f })), { cacheDir: tempDir() });
+const load = f => inTemp(() => cook(graph('t', g => g.load('m', { file: f })), { cacheDir: tempDir() }));
 const triBuf = () => { const b = Buffer.alloc(36); [0, 0, 0, 1, 0, 0, 0, 1, 0].forEach((v, i) => b.writeFloatLE(v, i * 4)); return { uri: `data:application/octet-stream;base64,${b.toString('base64')}`, byteLength: 36 }; };
 test('glTF: a ~300-byte file with an index accessor of zeros and no buffer view fails at once, without the memory', async () => {
   const dir = tempDir();

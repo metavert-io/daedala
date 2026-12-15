@@ -62,7 +62,7 @@ export default graph('notch', g => {
   // the sea in the slot: its back, below the sea's level, holds water at the end
   g.assert('sea_in_the_slot', notch, { expect: ['detail.liquid.probe0.density > 0.5'], values: ['detail.liquid.probe0', 'detail.liquid.probe1'] });
   g.assert('mean_level_held', notch, { expect: ['abs(detail.liquid.sea.gauge0.mean) < 0.03 * detail.liquid.sea.Hs', 'abs(detail.liquid.sea.gauge1.mean) < 0.03 * detail.liquid.sea.Hs', 'detail.liquid.sea.periods > 12'], values: ['detail.liquid.sea.gauge0', 'detail.liquid.sea.gauge1', 'detail.liquid.sea.gauge2', 'detail.liquid.sea.Hs', 'detail.liquid.sea.mean'] });
-  g.assert('volume_in_and_out_balanced', notch, { expect: ['abs(detail.liquid.sea.flux.net - detail.liquid.sea.flux.gained) < 1e-6', 'abs(detail.liquid.sea.volume.drift) < 0.05 * detail.liquid.sea.volume.first'], values: ['detail.liquid.sea.flux', 'detail.liquid.sea.volume'] });
+  g.assert('volume_in_and_out_balanced', notch, { expect: ['detail.liquid.sea.flux.imbalance == 0', 'abs(detail.liquid.sea.volume.drift) < 0.05 * detail.liquid.sea.volume.first'], values: ['detail.liquid.sea.flux', 'detail.liquid.sea.volume'] });
   g.assert('seaward_side_meets_the_sea', notch, { expect: ['detail.liquid.sea.sides.x0.rel < 0.35', 'abs(detail.liquid.sea.sides.x0.bias) < 0.1'], values: ['detail.liquid.sea.sides'] });
   g.output(cliff, boulders, notch);
   void body; void cutter;

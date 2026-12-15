@@ -102,7 +102,7 @@ const meta = {
   U, slices: N, sliceDt: D.every, res: w.dims, bmin: w.origin, bmax: w.origin.map((o, c) => o + w.dims[c] * w.dx), velRange, vortRange,
   encoding: 'rgba8: sign * sqrt(|(v - U) / velRange|), a = sqrt(|curl| / vortRange); x fastest, slices stacked in z',
   sdf: sdfMeta, model: { file: 'sculpture.glb', attributes: { _AO: 'sky seen (0..1)', _STONE: '1 on the plinth, 0 on the sculpture' } },
-  sim: { dx: D.dx, cells: D.cells, dims: D.dims, seconds: D.seconds, spinup: LOOP.spinup / U, fade: FADE, wake: D.wake, flux: D.flux, sheds: D.probes[0]?.frequency ?? null, loop: loopCheck },
+  sim: { dx: D.dx, cells: D.cells, dims: D.dims, seconds: D.seconds, spinup: LOOP.spinup / U, fade: FADE, wake: D.wake, flux: D.flux, sheds: D.shedding?.frequency ?? null, loop: loopCheck },
   files, bytes: files.reduce((a, f) => a + statSync(OUT + f).size, 0), made: 'Daedala: scenes/sculpture.ts, scenes/tunnel.ts (bake.mjs)',
 };
 writeFileSync(OUT + 'meta.json', JSON.stringify(meta, null, 1));

@@ -6,6 +6,7 @@ import { Geometry } from '../geo/geometry.js';
 import { fail } from '../errors.js';
 import { sampler as fieldSampler } from './code.js';
 import { fitShape, settle as settleThings, rotate, fromTo, axisAngle, qmul } from '../solvers/settle.js';
+import * as SH from './shapes.js';
 
 const settle = {
   name: 'settle', version: 1, category: 'place',
@@ -23,7 +24,7 @@ const settle = {
     reach: { type: 'number', default: 0.35, min: 0, doc: 'How far those tries go, a share of its radius.' },
     cells: { type: 'int', default: 4, min: 1, max: 16, doc: 'Cells across a template for fitting its spheres (more: tighter, slower).' },
     countBy: { type: 'string', default: '', doc: 'An integer point attribute (a kind): the kept counted by its values in detail.settle.counts.' },
-    countNames: { type: 'array', default: [], doc: 'Names for countBy\'s values (0, 1, ...): counts keyed by name.' },
+    countNames: { type: 'array', check: SH.shaped(SH.listOf(SH.str(128), 4096)), default: [], doc: 'Names for countBy\'s values (0, 1, ...): counts keyed by name.' },
     seed: { type: 'int', default: 1 },
   },
   reads: ['P', 'orient | N + yaw', 'scale', 'tpl', 'priority', 'clearance', 'fixed', 'minScale', 'onGround'], writes: ['P', 'orient', 'scale', 'shrunk', 'moved', 'tilted', 'detail.settle'],

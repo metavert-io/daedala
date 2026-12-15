@@ -9,7 +9,8 @@
 // ties: [{ point, anchor: [x, y, z], length, strength (N; 0: unbreakable) }], stretch (compliance, m/N), bend (compliance),
 // damping (1/s), drag (aerodynamic coefficient: N per m^2 per (m/s)^2 of wind across the face), gravity,
 // tension (0..0.3: the rest lengths shortened by this share, so a sheet pinned where it was laid out pulls taut between
-// its holds: a tent's fly, a sail, a drum), ground: (x, z) => height, boxes: [{ min: [x, y, z], max: [x, y, z] }] (obstacles), thickness (m), friction (0..1), rain (kg per m^2 per s landing), flow (how fast water runs, 1/s),
+// its holds: a tent's fly, a sail, a drum), ground: (x, z) => height, boxes: [{ min: [x, y, z], max: [x, y, z] }] (obstacles), contact (P, prev, h, mass, pinned) => void (solids of
+// the caller's own, called each substep after the constraints: it moves points out of them), thickness (m), friction (0..1), rain (kg per m^2 per s landing), flow (how fast water runs, 1/s),
 // capacity (kg of water per m^2 a point holds before it runs off a free edge), crest (m: how wide the water pours over an
 // edge that drops below the pool's level) })
 // -> { step(dt, substeps, wind(x, y, z, t) -> [x, y, z], time), P, V, water, spills (events since the last step), ties,
@@ -166,6 +167,9 @@ export function createCloth(o) {
         const gy = o.ground(P[i * 3], P[i * 3 + 2]) + thick;
         if (P[i * 3 + 1] < gy) { P[i * 3 + 1] = gy; const sx = P[i * 3] - prev[i * 3], sz = P[i * 3 + 2] - prev[i * 3 + 2]; P[i * 3] -= sx * friction; P[i * 3 + 2] -= sz * friction; }
       }
+      // contacts of the caller's own (o.contact(P, prev, h, mass, pinned): solids the cloth cannot enter, e.g. a machine's
+      // bodies, which move points out and take the push themselves); nothing unless given
+      if (o.contact) o.contact(P, prev, h, mass, pinned);
       for (let i = 0; i < n * 3; i++) V[i] = (P[i] - prev[i]) / h;
     }
     // a pinned point's own weight and the air on its share of the cloth are on the pin too

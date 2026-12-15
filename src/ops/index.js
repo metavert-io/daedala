@@ -2,6 +2,7 @@
 // Bump an op's version whenever its output for the same settings changes: that invalidates its cache entries.
 // A new op: its module below, imported and spread into the list. The core is itself a plugin (corePlugin, after the list),
 // so every op is checked on load and listed with its source; projects add plugins of their own on top (src/plugins).
+import { LATEST_EDITION, editionDefault } from '../project/edition.js';
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { definePlugin } from '../plugins/define.js';
@@ -99,7 +100,10 @@ export const coreSet = setCoreSet(new PluginSet().add(corePlugin, { kind: 'core'
 export function describeOp(op) {
   const settings = {};
   for (const [k, v] of Object.entries(op.settings ?? {})) {
-    settings[k] = { type: v.type, ...(v.values ? { values: v.values } : {}), ...(v.default !== undefined && typeof v.default !== 'function' ? { default: v.default } : {}), ...(v.required ? { required: true } : {}), ...(v.min !== undefined ? { min: v.min } : {}), ...(v.max !== undefined ? { max: v.max } : {}), ...(v.doc ? { doc: v.doc } : {}) };
+    // (editions: the default at each edition of Daedala's defaults, for a setting whose default changed with one: { '1': ..., '2': ... };
+    // a value of null there means the setting is left out at that edition, as it was before)
+    const eds = v.editions ? Object.fromEntries(Array.from({ length: LATEST_EDITION }, (_, i) => i + 1).map(e => [String(e), editionDefault(v, e) ?? null])) : null;
+    settings[k] = { type: v.type, ...(v.values ? { values: v.values } : {}), ...(v.default !== undefined && typeof v.default !== 'function' ? { default: v.default } : {}), ...(eds ? { editions: eds } : {}), ...(v.required ? { required: true } : {}), ...(v.min !== undefined ? { min: v.min } : {}), ...(v.max !== undefined ? { max: v.max } : {}), ...(v.doc ? { doc: v.doc } : {}) };
   }
   const inputs = op.inputs ?? { min: 0, max: 0 };
   return {

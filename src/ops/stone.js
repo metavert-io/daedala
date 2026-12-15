@@ -21,6 +21,7 @@ import { Geometry } from '../geo/geometry.js';
 import { codeHelpers } from './code.js';
 import { triangulate } from '../geo/geometry.js';
 import * as M from '../geo/trimesh.js';
+import * as SH from './shapes.js';
 
 export const STONE_KINDS = { boulder: 0, tall: 1, flat: 2, step: 3, pebble: 4, block: 5 };
 const KIND_NAMES = Object.keys(STONE_KINDS);
@@ -331,7 +332,7 @@ const stone = {
     straight: { type: 'bool', default: true, doc: 'Straight sides below the middle (the outline widened as a ball narrows), so no rim overhangs the ground it is set in.' },
     lean: { type: 'number', default: 9, min: 0, max: 45, doc: 'Boulders and tall stones lean up to this many degrees about a level axis (after the yaw).' },
     cusp: { type: 'number', default: 36, min: 0, max: 180, doc: 'An edge that turns more than this many degrees is drawn sharp.' },
-    dress: { type: 'array', default: [], doc: "Stones a mason has dressed, by seed: [{ seed, dir: [x, z] (the way the face looks, in the world), origin: [x, z] (where s and t are measured from; default the stone's point), face (m out along dir at the top), lean (m back for every metre down), level (m: what lies this close under the highest point is cut level; 0.07), channels: [[t, half width, depth]] (cut across the top, t to the left facing the face; a worn dish whose sides rise gently), rough (m, 0.014), ledge (m, 0.008: bedding standing out of the face), steps (m, 0.012: beds broken back), wear (m, 0.022: the lip worn round where water turns over), wearAll (0..1, 0.3: how much the lip outside the channels is worn), chips (14: bites off the face's edges), chip ([min, max] radius, m) }]. A waterfall's water-falling stone; a stone cut to fit." },
+    dress: { type: 'array', check: SH.shaped(SH.listOf(SH.obj({ seed: SH.num(), dir: SH.vec(2), origin: SH.vec(2), face: SH.num(-1e3, 1e3), lean: SH.num(-1e3, 1e3), level: SH.num(0, 1e3), channels: SH.listOf(SH.vec(3), 64), rough: SH.num(0, 10), ledge: SH.num(0, 10), steps: SH.num(0, 10), wear: SH.num(0, 10), wearAll: SH.num(0, 1), chips: SH.int(0, 10000), chip: SH.vec(2, 0, 10), push: SH.num(-1e3, 1e3) }), 256)), default: [], doc: "Stones a mason has dressed, by seed: [{ seed, dir: [x, z] (the way the face looks, in the world), origin: [x, z] (where s and t are measured from; default the stone's point), face (m out along dir at the top), lean (m back for every metre down), level (m: what lies this close under the highest point is cut level; 0.07), channels: [[t, half width, depth]] (cut across the top, t to the left facing the face; a worn dish whose sides rise gently), rough (m, 0.014), ledge (m, 0.008: bedding standing out of the face), steps (m, 0.012: beds broken back), wear (m, 0.022: the lip worn round where water turns over), wearAll (0..1, 0.3: how much the lip outside the channels is worn), chips (14: bites off the face's edges), chip ([min, max] radius, m) }]. A waterfall's water-falling stone; a stone cut to fit." },
     split_points: { type: 'bool', default: true, doc: 'Split the points along sharp edges, so each carries its own normal N (what a page or a pack wants). false: a closed mesh with point normals N (smooth) and corner normals as the vertex attribute N.' },
   },
   reads: ['points: P, kind?, size?, squash?, yaw?, seed?, thin?, fine?, breaks?, head? (0: a tall stone\'s head is not broken on a slant), lean?'],
@@ -441,7 +442,7 @@ const reduce = {
   inputs: { min: 1, max: 1, doc: 'A mesh (polygons are cut into triangles first). Point attributes survive on the points that stay (not interpolated).' },
   settings: {
     keep: { type: 'number', default: 0.25, min: 0, max: 1, doc: 'Share of the triangles kept (when triangles is 0).' },
-    triangles: { type: 'int', default: 0, min: 0, doc: 'Triangles to keep (overrides keep).' },
+    triangles: { type: 'int', max: 1 << 24, default: 0, min: 0, doc: 'Triangles to keep (overrides keep).' },
     maxError: { type: 'number', default: 0, min: 0, doc: 'Stop before a collapse that would move the surface further than this (m); 0: no limit.' },
   },
   reads: ['P', 'polygons'], writes: ['P', 'triangles', 'N (recomputed if present)', 'detail.reduce'],

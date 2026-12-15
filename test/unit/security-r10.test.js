@@ -1,0 +1,142 @@
+// Security round 10: what the second review of round 9 found at the MCP root's edges and in the project's state files.
+// Each test here failed before its fix (but those that show a legitimate use works as before).
+//
+//   - a process an MCP call started (a bake script) declares no front end but carries the root: it is held to everything
+//     a call is (the root, the project's trust, no loose files) when it loads a scene, and to the root it started with,
+//     whatever its code does to DAEDALA_BOX afterwards;
+//   - a cache folder a script names itself stays inside the MCP root;
+//   - every reader and writer of a project's state (the params file, outputs.json, graph snapshots, the cache index, the
+//     run log, the lockfile, daedala.json) opens or writes the path its check returned and makes sure once it is open that
+//     no link came onto it, through the same helpers as the rest; a test holds src/ to that.
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
+import { createRequire, syncBuiltinESMExports } from 'node:module';
+import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
+import { dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { graph, cook } from '../../src/index.js';
+import { withRunContext } from '../../src/project/context.js';
+import { paramsFileIn, readParamsFile, writeParams } from '../../src/project/params.js';
+import { LOG, flushLog, logEvent } from '../../src/project/log.js';
+import { rejectsWith, tempDir, trusted } from './helpers.js';
+
+const INDEX = fileURLToPath(new URL('../../src/index.js', import.meta.url));
+const OUTDIR = fileURLToPath(new URL('../../src/project/outdir.js', import.meta.url));
+const write = (dir, files) => { for (const [f, t] of Object.entries(files)) { mkdirSync(dirname(join(dir, f)), { recursive: true }); writeFileSync(join(dir, f), t); } return dir; };
+// a project with one scene that leaves a mark when it is imported (so whether it ran is plain to see)
+const marked = (dir, mark) => write(dir, {
+  'daedala.json': JSON.stringify({ name: 'm', scenes: ['scenes/*.mjs'] }),
+  'scenes/s.mjs': `import { writeFileSync } from 'node:fs';\nimport { graph } from ${JSON.stringify(INDEX)};\nwriteFileSync(${JSON.stringify(mark)}, 'ran');\nexport default graph('s', g => { g.box('b', {}); });\n`,
+});
+
+// ------------------------------------------------------------------ a process an MCP call started
+test('a process an MCP call started is held to the call\'s rules: no scene outside the root, none of an untrusted project, the root it started with', () => {
+  const box = tempDir(), away = tempDir(), marks = tempDir();
+  const outside = marked(join(away, 'p'), join(marks, 'outside'));
+  const untrusted = marked(join(box, 'u'), join(marks, 'untrusted'));
+  const own = trusted(marked(join(box, 't'), join(marks, 'own')));
+  const r = spawnSync(process.execPath, ['--input-type=module', '-e', `import { loadGraph } from ${JSON.stringify(INDEX)};
+import { scriptFile } from ${JSON.stringify(OUTDIR)};
+const out = {}, at = async (k, f) => { try { await f(); out[k] = 'ran'; } catch (e) { out[k] = e.code ?? String(e); } };
+await at('outside', () => loadGraph(${JSON.stringify(join(outside, 'scenes', 's.mjs'))}));
+await at('untrusted', () => loadGraph(${JSON.stringify(join(untrusted, 'scenes', 's.mjs'))}));
+await at('own', () => loadGraph(${JSON.stringify(join(own, 'scenes', 's.mjs'))}));
+delete process.env.DAEDALA_BOX;
+await at('lifted', () => scriptFile(${JSON.stringify(join(away, 'x.png'))}));
+process.env.DAEDALA_BOX = '/';
+await at('widened', () => scriptFile(${JSON.stringify(join(away, 'y.png'))}));
+console.log(JSON.stringify(out));`], { encoding: 'utf8', timeout: 60000, env: { ...process.env, DAEDALA_BOX: box } });
+  const out = JSON.parse(r.stdout.trim().split('\n').pop() || '{}');
+  assert.equal(out.outside, 'outside_root', r.stdout + r.stderr);
+  assert.equal(existsSync(join(marks, 'outside')), false, 'the scene outside the root never ran');
+  assert.equal(out.untrusted, 'project_untrusted');
+  assert.equal(existsSync(join(marks, 'untrusted')), false, 'the untrusted project\'s scene never ran');
+  assert.equal(out.own, 'ran', 'a trusted project\'s scene inside the root runs, as before');
+  assert.equal(out.lifted, 'outside_root', 'deleting DAEDALA_BOX lifts nothing');
+  assert.equal(out.widened, 'outside_root', 'changing it widens nothing');
+});
+
+test('a cache folder a script names itself stays inside the MCP root', async () => {
+  const box = tempDir(), away = tempDir();
+  // (a different box each time: a node cooked once is kept in memory and not written again)
+  const G = n => graph(`c10${n}`, g => { g.box('b', { size: [1, 2, n] }); });
+  await rejectsWith('outside_root', () => withRunContext({ source: 'mcp', box }, () => cook(G(3), { cacheDir: join(away, 'cache') })));
+  assert.equal(existsSync(join(away, 'cache')), false, 'nothing made or written outside');
+  // inside the root, and outside any root, as before
+  await withRunContext({ source: 'mcp', box }, () => cook(G(4), { cacheDir: join(box, 'cache') }));
+  assert.ok(readdirSync(join(box, 'cache')).some(f => f.endsWith('.dgeo')));
+  await cook(G(5), { cacheDir: join(away, 'mine') });
+  assert.ok(readdirSync(join(away, 'mine')).some(f => f.endsWith('.dgeo')));
+});
+
+// ------------------------------------------------------------------ a project's state: the same checked helpers
+// Run fn while fs[name] is wrapped by hook(original) (Daedala's modules import node:fs by name: syncBuiltinESMExports
+// carries the wrapper to them), then put the original back.
+const fs = createRequire(import.meta.url)('node:fs');
+async function hooked(name, hook, fn) {
+  const orig = fs[name];
+  fs[name] = hook(orig); syncBuiltinESMExports();
+  try { return await fn(); } finally { fs[name] = orig; syncBuiltinESMExports(); }
+}
+// When a file under `dir` is opened (its name starting `prefix`), swap dir for a link to `away` first, once.
+const swapOnOpen = (dir, prefix, away) => { let armed = true; return orig => (p, ...a) => { if (armed && String(p).startsWith(prefix)) { armed = false; renameSync(dir, `${dir}-real`); symlinkSync(away, dir); } return orig(p, ...a); }; };
+const bytesIn = dir => readdirSync(dir).reduce((n, f) => n + statSync(join(dir, f)).size, 0);
+
+test('the params file is where its check put it: a file, never the project, and a folder swapped for a link as it is written gets nothing', async () => {
+  const proj = write(tempDir(), { 'daedala.json': JSON.stringify({ name: 'p', params: 'cfg/params.json' }), 'cfg/params.json': '{}' });
+  const file = paramsFileIn(proj, 'cfg/params.json'), away = tempDir();
+  assert.equal(file, join(proj, 'cfg', 'params.json'));
+  await hooked('openSync', swapOnOpen(join(proj, 'cfg'), `${file}.`, away), async () => { try { writeParams(file, { wind: 8 }); } catch (e) { assert.equal(e.details?.why, 'moved', e.message); } });
+  assert.equal(bytesIn(away), 0, 'nothing written where the link leads');
+  // as before, when nothing is swapped
+  rmSync(join(proj, 'cfg'), { force: true }); renameSync(join(proj, 'cfg-real'), join(proj, 'cfg'));
+  writeParams(paramsFileIn(proj, 'cfg/params.json'), { wind: 9 });
+  assert.equal(readParamsFile(paramsFileIn(proj, 'cfg/params.json')).wind, 9);
+  // a name that leads to the project folder itself is not a file
+  symlinkSync('.', join(proj, 'self'));
+  await rejectsWith('bad_params_file', () => paramsFileIn(proj, 'self'));
+});
+
+test('the run log adds nothing outside its project when its folder is swapped for a link as it is opened', async () => {
+  const proj = write(tempDir(), { 'daedala.json': JSON.stringify({ name: 'p' }) }), state = join(proj, '.daedala'), away = tempDir();
+  mkdirSync(state);
+  await hooked('openSync', swapOnOpen(state, join(state, LOG), away), async () => { logEvent(state, { type: 'test.event', secret: 'SECRET-LOG-TEXT' }); flushLog(state); });
+  assert.equal(bytesIn(away), 0, 'no event written where the link leads');
+});
+
+test('every reader and writer of a file a project or a caller chose goes through the checked helpers (a scan of src/)', () => {
+  const SRC = fileURLToPath(new URL('../../src', import.meta.url)), files = [];
+  const walk = d => { for (const e of readdirSync(d, { withFileTypes: true })) { const f = join(d, e.name); if (e.isDirectory()) walk(f); else if (e.name.endsWith('.js')) files.push(f); } };
+  walk(SRC);
+  const rel = f => f.slice(SRC.length + 1), code = f => readFileSync(f, 'utf8').split('\n').filter(l => !/^\s*\/\//.test(l)).join('\n');
+  // the readers: every call says whether its path is a real one to hold it to (real: true) or why not (real: false)
+  const unsaid = [];
+  for (const f of files) {
+    if (rel(f) === 'project/confine.js') continue;
+    const t = code(f);
+    for (const m of t.matchAll(/\b(openPlainFile|readPlainFile|readPlainRange|appendPlainFile)\(/g)) {
+      let depth = 0, i = m.index + m[0].length - 1;
+      for (; i < t.length; i++) { if (t[i] === '(') depth++; else if (t[i] === ')' && --depth === 0) break; }
+      if (!/\breal:/.test(t.slice(m.index, i))) unsaid.push(`${rel(f)}: ${t.slice(m.index, m.index + 60)}`);
+    }
+  }
+  assert.deepEqual(unsaid, [], 'pass real: true (the path is the one a check returned) or real: false with the reason');
+  // the writers: raw writes only where no project or caller chose the path (Daedala's home, its plugin store, a private
+  // temporary file, the command line's own output where the person said) and in the helpers themselves
+  const RAW = /(^|[^.\w])(writeFileSync|renameSync|appendFileSync|createWriteStream|copyFileSync|cpSync|writeSync)\s*\(/;
+  const ALLOWED = {
+    'cache/writer.js': 'writeFileExclusive: the one writer of a project\'s files',
+    'project/confine.js': 'appendPlainFile: the one appender (the run log)',
+    'project/log.js': 'rotation renames the log\'s own files in its checked folder, checked again before each',
+    'project/trust.js': 'Daedala\'s home: the project trust store', 'project/registry.js': 'Daedala\'s home: the registry',
+    'project/examples.js': 'Daedala\'s home: the examples\' registration', 'plugins/lock.js': 'Daedala\'s home: the plugin trust store (writeJSON)',
+    'plugins/sources.js': 'Daedala\'s plugin store and a private temporary folder', 'console/auth.js': 'Daedala\'s home: the console\'s token and sessions',
+    'console/cli.js': 'Daedala\'s home (the console config) and a private temporary page', 'console/server.js': 'Daedala\'s home: the console\'s runtime file',
+    'cli/main.js': 'init and demo, from the command line only, where the person said', 'plugins/cli.js': 'plugin new, from the command line only, in the folder the person named',
+  };
+  const raw = files.filter(f => !ALLOWED[rel(f)] && RAW.test(code(f))).map(rel);
+  assert.deepEqual(raw, [], 'write a project\'s files with writeFileExclusive (real: true), or add the file to ALLOWED with why no project chose its paths');
+  const lockWrites = [...code(join(SRC, 'plugins', 'lock.js')).matchAll(/\bwriteJSON\(([^,]+),/g)].map(m => m[1].trim()).filter(a => a !== 'file');
+  assert.deepEqual(lockWrites, ['trustFile()'], 'writeJSON writes Daedala\'s home only');
+});

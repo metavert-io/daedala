@@ -5,6 +5,7 @@ import { fail } from '../errors.js';
 import { pickField, sampler } from './code.js';
 import { buildPlant, PRESETS, SPECIES, PART, MAT, SPRAYS, DESERT_LIMITS } from '../geo/desert.js';
 import { desertScatter, nearestNeighbour, DESERT_SPECIES, DESERT_SCATTER_LIMITS } from '../solvers/desertscatter.js';
+import * as SH from './shapes.js';
 
 const desertplant = {
   name: 'desertplant', version: 1, category: 'grow',
@@ -79,9 +80,9 @@ const desertscatter = {
     competition: { type: 'number', default: 0.85, min: 0, max: DESERT_SCATTER_LIMITS.spacing, doc: 'Plants of one species stand at least this x the sum of their root radii apart (1: roots just touching).' },
     between: { type: 'number', default: 0.5, min: 0, max: DESERT_SCATTER_LIMITS.spacing, doc: 'The same between plants of different species.' },
     nurse: { type: 'number', default: 0.55, min: 0, max: 1, doc: 'The chance that a nurse tree (palo verde, mesquite) shelters a young saguaro.' },
-    variants: { type: 'object', default: {}, doc: "How many variants each species has (e.g. { saguaro: 6 }): writes variant = the size's share of them (variant 0 the smallest)." },
+    variants: { type: 'object', check: SH.shaped(SH.record(SH.int(1, 256), 64)), default: {}, doc: "How many variants each species has (e.g. { saguaro: 6 }): writes variant = the size's share of them (variant 0 the smallest)." },
     seed: { type: 'int', default: 1 },
-    area: { type: 'array', default: [], doc: 'Only within [x0, z0, x1, z1] (default: the whole field; clipped to it).' },
+    area: { type: 'array', check: SH.shaped(SH.either(SH.listOf(SH.num(), 0), SH.vec(4))), default: [], doc: 'Only within [x0, z0, x1, z1] (default: the whole field; clipped to it).' },
   },
   reads: ['field: height and the habitat layers'],
   writes: ['points: P (on the ground), species (index into detail.desertscatter.species), size (0..1, relative age), variant, scale, yaw (radians), nurse (the nurse plant\'s point, or -1), colony (-1 or the patch)', 'detail.desertscatter: species, counts, density, clarkEvans per species (Clark and Evans\' R: 1 random, above 1 regular)'],

@@ -13,26 +13,71 @@ import { createCloth } from '../solvers/cloth.js';
 import { writeTracks } from '../tracks/writer.js';
 import { createCacheWriter, writeFileExclusive } from '../cache/writer.js';
 import { opOutDir, isSafeSegment } from '../project/outdir.js';
+import { fileIn } from '../project/confine.js';
 import { confine } from '../project/confine.js';
 import { Geometry } from '../geo/geometry.js';
 import { fail } from '../errors.js';
+import { GEO_LIMITS, plannedFits } from '../geo/limits.js';
+import { MACHINE_LIMITS, checkPiece, machineWorkCounter, plannedMachineWork } from '../solvers/machine-limits.js';
+import * as SH from './shapes.js';
 
 const list = (name, doc) => ({ type: 'array', default: [], doc, check: (v, key, op, node) => { v.forEach((x, k) => { if (!x || typeof x !== 'object' || Array.isArray(x)) fail('setting_type', `${op.name} ${key}[${k}] (node '${node}') must be an object.`, { node, op: op.name }); }); return structuredClone(v); } });
 const SHAPES = 'shapes: [{ box: [hx, hy, hz] | roundBox: [hx, hy, hz, r] | sphere: r | cylinder: [halfHeight, r] | capsule: [halfHeight, r] | cone: [halfHeight, r] | hull: [x, y, z, ...], at, rotate (degrees) | quat, material, density, name }]';
+
+// The cloth, liquid and sand regions: every key the op reads, each held to a range, so a value nested in one (a pin every
+// 0 points, a sheet of a million cells, a settle of years, a fill box far bigger than its region) is refused when the graph
+// is built rather than looping or allocating without end. A sheet is at most CLOTH_MAX_CELLS cells a side; a region's
+// grid at most what the liquid op (16 million cells) and the mpm op (24 million) allow, and its fill at most
+// GEO_LIMITS.builder points (they are made in plain arrays): op.check.
+const CLOTH_MAX_CELLS = 512, LIQUID_MAX_CELLS = 16e6, SAND_MAX_CELLS = 24e6, REGION_MAX_PARTICLES = 16e6;
+// the most cloth a run steps, point by point and substep by substep, settling and running (some tens of millions in a real
+// machine): each sheet's settings within range could still ask for years of it together
+const CLOTH_MAX_WORK = 2 ** 34;
+const NAME = SH.str(128), V3 = SH.vec(3), BOX = SH.listOf(V3, 2, 2);
+const CLOTH = SH.obj({
+  name: NAME, size: SH.vec(2, 0, 1e4), cells: SH.listOf(SH.int(1, CLOTH_MAX_CELLS), 2, 2), at: V3, rotate: V3, quat: SH.vec(4),
+  pins: SH.listOf(SH.obj({ edge: SH.oneOf('top', 'bottom', 'left', 'right'), every: SH.int(1, CLOTH_MAX_CELLS), body: NAME,
+    points: SH.listOf(SH.listOf(SH.int(0, CLOTH_MAX_CELLS), 2, 2), (CLOTH_MAX_CELLS + 1) ** 2), near: V3, radius: SH.num(0, 1e4) }), 256),
+  density: SH.num(0, 1e6), stretch: SH.num(0, 1e6), bend: SH.num(0, 1e6), damping: SH.num(0, 1e6), drag: SH.num(0, 1e6), thickness: SH.num(0, 1e3),
+  substeps: SH.int(1, 1000), settle: SH.num(0, 60), smooth: SH.num(0, 1e4), couple: SH.num(0, 100),
+  pleats: SH.obj({ depth: SH.num(0, 1e3), width: SH.num(1e-6, 1e4) }, { required: ['depth', 'width'] }),
+  obstacles: SH.listOf(SH.obj({ min: V3, max: V3 }, { required: ['min', 'max'] }), 1024),
+  wind: SH.either(V3, SH.obj({ jet: NAME }, { required: ['jet'] }), SH.obj({ breeze: V3, gust: SH.num(0, 100) }, { required: ['breeze'] })),
+});
+const FILL = SH.obj({ body: NAME, box: BOX }, { required: ['box'] });
+const MEASURE = SH.obj({ name: NAME, body: NAME, box: BOX, weigh: SH.bool }, { required: ['name', 'box'] });
+const KEEP = SH.obj({ body: NAME, box: BOX, cyl: SH.obj({ r: SH.vec(2, 0, 1e4), y: SH.vec(2) }, { required: ['r', 'y'] }) });
+// (a stand-in's actions are the machine's own: { load: { body, mass, over } }, { measure: [name, value, over] }, ...)
+const STANDIN = SH.listOf(SH.plain({ max: 64, word: 128 }), 256);
+// (a region's name is checked as one plain name when it cooks, as it names a folder: here only its length)
+const REGION = {
+  name: SH.str(1024), min: V3, max: V3, dx: SH.num(1e-4, 10), start: NAME, seconds: SH.num(0, 3600), fill: SH.listOf(FILL, 256), walls: SH.listOf(NAME, 1024),
+  measures: SH.listOf(MEASURE, 256), keep: SH.listOf(KEEP, 256), particles: SH.int(0, REGION_MAX_PARTICLES), standin: STANDIN, density: SH.num(1, 1e5),
+};
+const LIQUID = SH.obj({ ...REGION, iterations: SH.int(1, 500), transfer: SH.oneOf('apic', 'flip'),
+  jets: SH.listOf(SH.obj({ at: V3, dir: V3, radius: SH.num(0, 100), head: SH.obj({ height: SH.num(0, 1e4), area: SH.num(0, 1e9), volume: SH.num(0, 1e9) }) }, { required: ['at'] }), 64),
+  cache: SH.either(SH.oneOf(false), SH.obj({ fps: SH.num(1e-3, 1000), surface: SH.num(0, 1e4) })) }, { required: ['min', 'max'] });
+const SAND = SH.obj({ ...REGION, floor: SH.num(), friction: SH.num(0, 100), floorFriction: SH.num(0, 100), grainFriction: SH.num(0, 5), margin: SH.num(0, 10),
+  cache: SH.either(SH.oneOf(false), SH.obj({ fps: SH.num(1e-3, 1000) })) }, { required: ['min', 'max'] });
+const regions = (doc, shape) => ({ type: 'array', default: [], doc, check: SH.shaped(SH.listOf(shape, 16)) });
+// the cells of a region's grid (as startRegion makes it) and the points its fill boxes make at half a cell apart (at most)
+const regionCells = (r, type) => { const dx = r.dx ?? 0.006; return [0, 1, 2].reduce((t, c) => t * (type === 'liquid' ? Math.max(4, Math.ceil((r.max[c] - r.min[c]) / dx)) : Math.ceil((r.max[c] - r.min[c]) / dx) + 6), 1); };
+const fillCount = r => { const sp = (r.dx ?? 0.006) / 2; return (r.fill ?? []).reduce((t, f) => t + [0, 1, 2].reduce((m, c) => m * Math.max(0, Math.ceil((f.box[1][c] - f.box[0][c]) / sp)), 1), 0); };
 
 const machineOp = {
   name: 'machine', version: 1, category: 'simulate',
   summary: 'A chain-reaction machine run from start to end on Rapier: bodies of simple shapes and named materials, hinges, sliders and springs, ropes over pulleys and onto drums, gears and racks, fuses a flame or a focused beam burns through, bellows, floating hulls, triggers and rules (when this, do that); cloth, liquid (GPU) and sand (GPU) coupled to its bodies frame by frame, both ways. Records every hit, rule and stage, writes tracks and caches for pages, and reports the stages in order for checks.',
   inputs: { min: 0, max: 2, doc: "Optional pieces for bodies that take them (a body's piecesFrom: 0: each piece of the input, by its prim attribute 'piece' (fracture's), becomes one of its hull shapes, at the start where it is), then optional scenery (polygons: a fixed triangle-mesh collider)." },
   settings: {
-    seconds: { type: 'number', default: 10, min: 0, doc: 'How long to run (s).' },
+    seconds: { type: 'number', max: 3600, default: 10, min: 0, doc: 'How long to run (s).' },
     rate: { type: 'int', default: 600, min: 60, max: 20000, doc: 'Physics steps per second. Small fast things (a marble on a rail) want 600 or more.' },
     fps: { type: 'int', default: 60, min: 1, max: 1000, doc: 'Frames recorded per second (tracks, caches, couplings). Must divide rate.' },
+    trackFps: { type: 'int', min: 1, max: 20000, doc: "The parts' poses recorded per second in the tracks (default: fps): a multiple of fps that divides rate. A page blends a part's pose between two recorded ones, and a small part spinning fast (a shard off a smashed pot) cuts a chord through its arc between them: at twice the frames it follows its real path, in slow motion too. The cloth and the ropes are recorded at fps and blended to it." },
     gravity: { type: 'number', default: 9.81 },
     iterations: { type: 'int', default: 8, min: 1, max: 64, doc: "Rapier's solver iterations a step." },
-    materials: { type: 'object', default: {}, doc: 'Materials of your own, added to the built-in ones (steel, iron, brass, copper, oak, pine, birch, felt, cork, rubber, ceramic, terracotta, glass, wax, paper, leather, linen): { name: { friction, restitution, rolling, density } }.' },
+    materials: { type: 'object', check: SH.shaped(SH.record(SH.obj({ friction: SH.num(0, 100), restitution: SH.num(0, 10), rolling: SH.num(0, 100), density: SH.num(0, 1e6) }), 256)), default: {}, doc: 'Materials of your own, added to the built-in ones (steel, iron, brass, copper, oak, pine, birch, felt, cork, rubber, ceramic, terracotta, glass, wax, paper, leather, linen): { name: { friction, restitution, rolling, density } }.' },
     bodies: list('bodies', `[{ name, kind: 'dynamic' | 'fixed' | 'kinematic', at: [x, y, z], rotate: [x, y, z] (degrees, about the world's x then y then z) | quat, material, density, mass (kg), ccd, damping: [linear, angular], sleep, canSleep, velocity, angular, gravityScale, rolling (rolling resistance coefficient), radius (rolling radius), breakable (N: its shapes are glued pieces that break off past this), float: { water }, piecesFrom (an input: its pieces become hull shapes), ${SHAPES} }]`),
-    joints: list('joints', "[{ name, kind: 'hinge' | 'slider' | 'ball' | 'weld' | 'spring', a, b (omit: the world), at: [x, y, z] (world, at the start), axis: [x, y, z], limits: [lo, hi] (degrees or m, from the start), motor: { speed, force } | { target, stiffness, damping }, friction (N m or N in the joint), rest, stiffness, damping, to (a spring's other end) }]"),
+    joints: list('joints', "[{ name, kind: 'hinge' | 'slider' | 'ball' | 'weld' | 'spring', a, b (omit: the world), at: [x, y, z] (world, at the start), axis: [x, y, z], limits: [lo, hi] (degrees or m, from the start), motor: { speed (a hinge's in degrees a second, not radians; a slider's in m/s), force } | { target (degrees or m), stiffness, damping }, friction (N m or N in the joint), rest, stiffness, damping, to (a spring's other end) }]"),
     ropes: list('ropes', "[{ name, ends: [end, end], over: [[x, y, z], ...] (fixed pulleys it runs over), length, slack, stiffness (N/m), strength (N) }]; an end: { body, at } | { world: [x, y, z] } | { drum: body, radius, axis, wrap: 1 | -1 }. Taut only (they never push)."),
     gears: list('gears', '[{ name, a, b, ratio }]: b turns ratio times as fast as a about their hinges (negative for two wheels in mesh).'),
     racks: list('racks', '[{ name, gear, rack, radius, axis: [x, y, z] (the way the rack slides), sign }]'),
@@ -44,12 +89,22 @@ const machineOp = {
     rules: list('rules', '[{ name, when: condition, do: [action, ...], once }] (conditions and actions: see `daedala catalog solvers/machine`).'),
     stages: list('stages', '[{ name, when: condition, done: condition, window: [t0, t1], ...anything for pages (title, caption, focus, shot) }]: checked in order; detail.machine.stages.<name>.t, .done, .ok.'),
     measures: list('measures', "[{ name, kind: 'height' | 'x' | 'z' | 'moved' | 'turned' | 'speed' | 'angle' | 'rope' | 'tension', of }]"),
-    events: { type: 'object', default: {}, doc: '{ hit (N s: the least impulse recorded as a hit, 1e-4), gap (s a pair must have been apart, 0.05) }' },
-    cloths: list('cloths', "[{ name, size: [w, h], cells: [nx, ny], at, rotate | quat (the sheet is made in its own x (across) and -y (down) from its corner, then turned and placed), pins: [{ edge: 'top' | 'bottom' | 'left' | 'right', every, body } | { points: [[i, j], ...], body } | { near: [x, y, z], radius, body }], density, stretch, bend, damping, drag, substeps, pleats: { depth, width } (made folded: a curtain's gathers), settle (s it hangs before the run, 1.5), smooth (frames its pull is smoothed over, 4), couple (share of its pull the bodies feel, 1), wind: [x, y, z] | { jet: bellows } | { breeze: [x, y, z], gust } }]: stepped each frame, its pinned points carried by their bodies, its pull back on them."),
-    liquids: list('liquids', "[{ name, min, max, dx, start (a coupling a rule starts: { start: name }; default its name), seconds, fill: [{ body, box: [[x, y, z], [x, y, z]] (in that body's frame) }], jets: [{ at, dir, radius, head: { height, area, volume } }] (a tap: the speed a head of water gives, v = sqrt(2 g h), the head falling as it drains), walls: [bodies] (their shapes are solids the water moves with and pushes on: boxes as they are, cylinders and capsules as the rounded boxes that fit them), measures: [{ name, body, box, weigh }] (litres held, and the fraction of all the water that is; weigh: that water's weight on the body, as a vessel carries it), keep: [{ body, box } or { body, cyl: { r: [r0, r1], y: [y0, y1] } }] (where the water belongs: its vessels and the way between them, boxes or round vessels in a body's frame; the report's regions.<name>.outsideMax and outsideFinal are the share outside them all), cache: { fps, surface }, particles, iterations, standin: [actions] (when couple is false) }]"),
-    sands: list('sands', "[{ name, min, max, dx, start, seconds, fill: [{ body, box }], walls: [bodies], density (bulk kg/m^3, 1550), floor (y), friction, measures: [{ name, body, box }] (kg held, and the fraction of all the sand that is), keep: [{ body, box }] (where the sand belongs; outsideMax/outsideFinal as for liquids), cache: { fps }, particles, standin }]"),
+    events: { type: 'object', check: SH.shaped(SH.obj({ hit: SH.num(0, 1e9), gap: SH.num(0, 1e9), from: SH.num(0, 3600) })), default: {}, doc: '{ hit (N s: the least impulse recorded as a hit, 1e-4), gap (s a pair must have been apart, 0.05), from (s: no hits recorded before this, while things set down settle, 0.05) }' },
+    cloths: { type: 'array', default: [], check: SH.shaped(SH.listOf(CLOTH, 64)), doc: "[{ name, size: [w, h], cells: [nx, ny], at, rotate | quat (the sheet is made in its own x (across) and -y (down) from its corner, then turned and placed), pins: [{ edge: 'top' | 'bottom' | 'left' | 'right', every, body } | { points: [[i, j], ...], body } | { near: [x, y, z], radius, body }], density, stretch, bend, damping, drag, substeps, pleats: { depth, width } (made folded: a curtain's gathers), settle (s it hangs before the run, 1.5), smooth (frames its pull is smoothed over, 4), couple (share of its pull the bodies feel, 1), thickness (m it keeps off what it meets, 0.004), obstacles: [{ min, max }] (boxes it cannot pass through), wind: [x, y, z] | { jet: bellows } | { breeze: [x, y, z], gust } }]: stepped each frame, its pinned points carried by their bodies, its pull back on them. At most 64 sheets, each at most 512 cells a side, settle at most 60 s; at most 2^34 point-substeps in all." },
+    liquids: regions("[{ name, min, max, dx, start (a coupling a rule starts: { start: name }; default its name), seconds, fill: [{ body, box: [[x, y, z], [x, y, z]] (in that body's frame) }], jets: [{ at, dir, radius, head: { height, area, volume } }] (a tap: the speed a head of water gives, v = sqrt(2 g h), the head falling as it drains), walls: [bodies] (their shapes are solids the water moves with and pushes on: boxes as they are, cylinders and capsules as the rounded boxes that fit them), measures: [{ name, body, box, weigh }] (litres held, and the fraction of all the water that is; weigh: that water's weight on the body, as a vessel carries it), keep: [{ body, box } or { body, cyl: { r: [r0, r1], y: [y0, y1] } }] (where the water belongs: its vessels and the way between them, boxes or round vessels in a body's frame; the report's regions.<name>.outsideMax and outsideFinal are the share outside them all), cache: { fps, surface } (or false: none), particles, iterations, transfer ('apic' | 'flip'), density (kg/m^3 a weigh counts, 1000), standin: [actions] (when couple is false) }]. At most 16 regions; a grid of at most 16 million cells; a fill of at most GEO_LIMITS.builder points (half a cell apart).", LIQUID),
+    sands: regions("[{ name, min, max, dx, start, seconds, fill: [{ body, box }], walls: [bodies] (as thin as they are drawn: a plate half a cell thick holds sand; grains are kept margin off them, 0.4 dx), density (bulk kg/m^3, 1550), floor (y), friction (of the walls), grainFriction (the sand's own internal friction, a Drucker-Prager coefficient: 0.62 by default, which matches granular collapses at a metre's scale; about 1.0 for heaps a few cells tall to stand at 30 to 35 degrees), margin (m), measures: [{ name, body, box }] (kg held, and the fraction of all the sand that is), keep: [{ body, box }] (where the sand belongs; outsideMax/outsideFinal as for liquids), cache: { fps }, particles, standin }]", SAND),
     couple: { type: 'bool', default: true, doc: "Run the liquid and sand regions (GPU). false: their stand-ins instead (each region's standin actions when it starts: { load: { body, mass, over } }), for quick runs without a GPU." },
     out: { type: 'string', default: '', doc: 'A folder (relative to the scene file) to write the run into: tracks/ (every part, cloth and rope, daedala/tracks), machine.json (bodies, stages, hits, events, couplings), liquid/<name>/ and sand/<name>/ (daedala/cache). Written when the node cooks.' },
+    // ---- edition 2's defaults (src/project/edition.js): collisions and containment on. At edition 1 they are left out, and
+    // the machine runs as Daedala 0.1's did.
+    collideAsDrawn: { type: 'bool', editions: { 2: true }, doc: "A body with `draw` (what it looks like: pieces in its frame, see daedala/solvers/machine-drawn) collides as it is drawn: its colliders are made from those pieces (primitives exactly, rings and tubes as capsules, lathes and meshes as convex pieces), so what is seen is what collides; a fractured body's pieces, once broken, are also kept out of each other and of what they meet by their hulls' own planes. A piece with collide: false is drawn only; a body may not give both draw and shapes. Edition 2: true. false: a body's shapes are its colliders, and its draw is only drawn (written to machine.json for the page). Left out (edition 1): as Daedala 0.1, shapes only, and machine.json as it was." },
+    clothContacts: { type: 'bool', editions: { 2: true }, doc: 'Cloth collides with the bodies (all but those it is pinned to), both ways: its points are kept its thickness off every collider, sliding with friction, and the bodies take the push. Edition 2: true.' },
+    ropeContacts: { type: 'bool', editions: { 2: true }, doc: "Ropes hang as chains of beads as long as the rope: straight when taut, sagging when slack, wrapping their pulleys' wheels and going round what lies in their way (pushing on it); after a cut, their halves fall and dangle. tracks' rope:<name> points are the beads. Edition 2: true; edition 1: a rope's points are its ends and pulleys." },
+    contain: { type: 'bool', editions: { 2: true }, doc: "Liquid and sand are kept out of every body whose bounds meet their region's box at its start, not only the walls listed. Edition 2: true." },
+    ccd: { type: 'enum', values: ['listed', 'auto'], editions: { 2: 'auto' }, doc: "Continuous collision: 'listed', the bodies that say ccd: true; 'auto', those and every small dynamic body (its colliders within 15 mm of its centre), which can move further than its own size in a step. Edition 2: 'auto'." },
+    audit: { type: 'object', editions: { 2: { limit: 0.003 } }, check: SH.shaped(SH.obj({ limit: SH.num(0, 1), impact: SH.vec(2, 0, 1e4), particles: SH.bool, every: SH.int(1, 1e4) })), doc: "The interpenetration audit, reported as detail.machine.penetration (each finding { pair, depth, at, point: the world point of its deepest overlap, from, to, fails }) and checked with the scene's checks: over every frame and halfway between, every part against every other (their colliders: with collideAsDrawn, what is drawn), cloth and ropes against the bodies, and the liquid's and sand's particles inside bodies. { limit (m: deeper fails, 0.003), impact: [m, frames] (a hard strike may dent this deep for at most this many frames, [0.004, 3]), particles (true), every (frames between particle checks, 3) }. Pairs made to touch are left out: those in `joined`, two bodies a joint joins, and gears and racks in mesh. Edition 2: { limit: 0.003 }." },
+    wakeOnRule: { type: 'bool', editions: { 2: true }, doc: "A body a rule acts on (release, fix, wake, move, impulse, load, cut, a motor or unlock on its joint), a fuse burning through a rope it hangs on, or a coupling starting with it (its walls, fills, measures and keeps) wakes, and with it everything attached to it through joints, gears, racks and ropes: a part that only moves late in a run needs no canSleep: false. Edition 2: true; edition 1: only the body an action names wakes." },
+    joined: { type: 'array', check: SH.shaped(SH.listOf(SH.either(SH.listOf(NAME, 2, 2), SH.obj({ a: NAME, b: NAME, why: SH.str(4096) }, { required: ['a', 'b'] })), 4096)), doc: "Pairs of bodies made to touch: they never collide with each other, and the audit leaves them out: [[a, b], ...] or [{ a, b, why }] (a pin in its bracket, a lever hinged in a tap, wheels in mesh). Name a body and every piece of it is meant." },
   },
   reads: ['pieces: P, prim piece', 'scenery: polygons'], writes: ['points: one per part, where it ended (name, body)', 'detail.machine', '(files in out)'],
   example: "g.machine('run', [], { seconds: 4, bodies: [{ name: 'ball', at: [0, 0.3, 0], shapes: [{ sphere: 0.01 }], material: 'steel', ccd: true }, { name: 'bench', kind: 'fixed', shapes: [{ box: [1, 0.02, 0.3] }] }], stages: [{ name: 'lands', when: { hit: ['ball', 'bench'] } }] })",
@@ -57,9 +112,48 @@ const machineOp = {
     "Joints to the world need no b. A hinge's limits and angle are counted from the starting pose; a slider's two bodies must start turned alike.",
     'Ropes only pull. A rope wound on a drum: wrap 1 means turning the drum about +axis winds it on (the load lifts).',
     'Small fast bodies (a marble) want ccd: true and a rate of 600 or more, or they pass through thin rails.',
-    'Liquid and sand walls must be at least two cells thick (dx) or they leak; draw them thinner in the page, outward.',
+    'Liquid walls must be at least two cells thick (dx) or they leak; sand walls may be as thin as they are drawn (half a cell) with mpm-bodies\' thin walls.',
+    'At edition 2 (collideAsDrawn) a body collides as it draws: give draw, not shapes; a decoration piece says collide: false. Parts made to touch go in joined (they never collide), or the audit fails.',
+    'A small part that spins fast (a shard off a smashed pot) wants trackFps: 2 * fps or more: between recorded poses a page (and the audit, halfway) blends it along a chord of its arc, through what it passes close to.',
     'Stage conditions are checked every step: a stage needs a when and (to be ok) its done; window bounds the time it may start.',
   ],
+  // the cloths' work, a region's grid and its fill, and the size of what the bodies' shapes and draw pieces ask for (their
+  // segments and outlines, a hull's points, a mesh's triangles: MACHINE_LIMITS), from the settings alone: refused when the
+  // graph is built (before a GPU is asked for)
+  check(s, node) {
+    const bad = (what, hint) => fail('setting_range', `machine (node '${node}'): ${what}.`, { node, op: 'machine', hint });
+    if (!(s.ropes.length <= MACHINE_LIMITS.ropes)) bad(`${s.ropes.length} ropes, more than the ${MACHINE_LIMITS.ropes} a machine may have (MACHINE_LIMITS.ropes)`);
+    let shapes = 0;
+    for (const [i, b] of s.bodies.entries()) {
+      const who = `bodies[${i}]${typeof b.name === 'string' ? ` ('${b.name.slice(0, 64)}')` : ''}`;
+      for (const k of ['shapes', 'draw']) if (b[k] !== undefined && !Array.isArray(b[k])) bad(`${who}.${k} must be a list`);
+      for (const [j, sh] of (b.shapes ?? []).entries()) {
+        if (!sh || typeof sh !== 'object') continue;
+        const n = sh.hull?.length ?? 0, nt = sh.mesh?.indices?.length ?? 0;
+        if (n / 3 > MACHINE_LIMITS.hullPoints) bad(`${who}.shapes[${j}] is a hull of ${Math.ceil(n / 3)} points, more than the ${MACHINE_LIMITS.hullPoints} a hull may have (MACHINE_LIMITS.hullPoints)`, 'A hull is one convex piece: give its corners.');
+        if (nt / 3 > MACHINE_LIMITS.meshTriangles) bad(`${who}.shapes[${j}] is a mesh of ${Math.ceil(nt / 3)} triangles, more than the ${MACHINE_LIMITS.meshTriangles} a mesh may have (MACHINE_LIMITS.meshTriangles)`);
+      }
+      shapes += b.shapes?.length ?? 0;
+      for (const [j, pc] of (b.draw ?? []).entries()) { const m = checkPiece(pc, { collides: !!s.collideAsDrawn }); if (m) bad(`${who}.draw[${j}]: ${m}`, 'Fewer segments or points: what a piece draws is what it collides as, and a page draws it too.'); }
+    }
+    if (!(shapes <= MACHINE_LIMITS.colliders)) bad(`its bodies have ${shapes} shapes, more than the ${MACHINE_LIMITS.colliders} colliders a machine may have (MACHINE_LIMITS.colliders)`);
+    const frames = Math.round(s.seconds * s.fps) + 1;
+    const work = s.cloths.reduce((t, c) => { const [nx, ny] = c.cells ?? [12, 8]; return t + (nx + 1) * (ny + 1) * (c.substeps ?? 16) * (Math.round((c.settle ?? 1.5) * s.fps) + frames); }, 0);
+    if (!(work <= CLOTH_MAX_WORK)) fail('setting_range', `machine (node '${node}'): its cloths would take ${work} point-substeps, settling and running, more than ${CLOTH_MAX_WORK}.`, { node, op: 'machine', hint: 'Coarser sheets (cells), fewer substeps, a shorter settle or run, or a lower fps.' });
+    for (const [kind, type, most] of [['liquids', 'liquid', LIQUID_MAX_CELLS], ['sands', 'sand', SAND_MAX_CELLS]]) for (const [k, r] of s[kind].entries()) {
+      const cells = regionCells(r, type), pts = fillCount(r), hint = 'A larger dx, or a smaller box or fill.';
+      if (!(cells <= most)) fail('setting_range', `machine ${kind}[${k}] (node '${node}'): its grid would have ${cells} cells, more than ${most}.`, { node, op: 'machine', hint });
+      if (!(pts <= GEO_LIMITS.builder)) fail('setting_range', `machine ${kind}[${k}] (node '${node}'): its fill would make about ${pts} particles, more than ${GEO_LIMITS.builder} (GEO_LIMITS.builder).`, { node, op: 'machine', hint });
+    }
+  },
+  // The interpenetration audit as one of the scene's checks: given for every result, cooked now or read from the cache
+  // (graph/cook.js), so a run whose audit failed fails every `daedala test` that reads it, not only the one that cooked it.
+  reports(g, s) {
+    const A = g.detail?.machine?.penetration;
+    if (!s.audit || !A) return [];
+    const limit = A.limit ?? s.audit.limit ?? 0.003;
+    return [{ ok: !!A.ok, checks: [{ expect: `nothing passes through anything by more than ${limit * 1000} mm (detail.machine.penetration)${A.stopped ? `: the audit stopped (${A.stopped})` : ''}`, ok: !!A.ok }], values: { worst: A.worst, failing: A.failing, ...(A.stopped ? { stopped: A.stopped } : {}) } }];
+  },
   async cook(ctx, [piecesGeo, scenery], s) {
     if (s.rate % s.fps) ctx.fail('setting_range', `fps (${s.fps}) must divide rate (${s.rate}).`);
     // a liquid's or sand's name names its cache folder: one plain name, and no two the same
@@ -68,6 +162,7 @@ const machineOp = {
       if (!isSafeSegment(r?.name)) ctx.fail('setting_type', `${kind}: the name ${JSON.stringify(r?.name)} must be one plain name (letters, digits, '.', '_' or '-'; not '.' or '..'): it names the region's cache folder.`);
       if (regionNames.has(r.name)) ctx.fail('setting_range', `${kind}: two regions are named ${JSON.stringify(r.name)}.`);
       regionNames.add(r.name);
+      for (const k of kind === 'sands' ? ['grainFriction', 'margin'] : []) if (r[k] !== undefined && !(Number.isFinite(r[k]) && r[k] >= 0 && r[k] <= (k === 'margin' ? (r.dx ?? 0.006) : 5))) ctx.fail('setting_range', `sands: ${r.name}.${k} is ${JSON.stringify(r[k])}: ${k === 'margin' ? 'metres, from 0 to one cell (dx)' : 'a coefficient from 0 to 5'}.`);
     }
     const R = await getRapier();
     // bodies whose shapes come from an input's pieces (fracture's prim attribute 'piece'): a hull a piece, in the body's frame
@@ -77,23 +172,97 @@ const machineOp = {
       if (!src?.primCount) ctx.fail('missing_input', `Body '${b.name}' takes its pieces from input ${b.piecesFrom}, which has no polygons.`);
       const pc = src.prims.has('piece') ? src.prims.data('piece') : null;
       const groups = new Map();
-      for (let p = 0; p < src.primCount; p++) { const k = pc ? pc[p] : 0; let set = groups.get(k); if (!set) groups.set(k, set = new Set()); for (let v = src.primStart[p]; v < src.primStart[p + 1]; v++) set.add(src.vertPoint[v]); }
+      for (let p = 0; p < src.primCount; p++) {
+        const k = pc ? pc[p] : 0; let set = groups.get(k);
+        if (!set) { if (groups.size >= MACHINE_LIMITS.pieces) ctx.fail('over_limit', `Body '${b.name}' takes more than ${MACHINE_LIMITS.pieces} pieces from input ${b.piecesFrom} (MACHINE_LIMITS.pieces).`, { hint: 'Fewer pieces (fracture count), or several bodies.' }); groups.set(k, set = new Set()); }
+        for (let v = src.primStart[p]; v < src.primStart[p + 1]; v++) set.add(src.vertPoint[v]);
+      }
       const q0 = b.quat ? qnorm(b.quat) : qeuler(b.rotate ?? [0, 0, 0]), at = b.at ?? [0, 0, 0], qi = qinv(q0);
       const shapes = [...groups.entries()].sort((x, y) => x[0] - y[0]).map(([k, set]) => {
+        if (set.size > MACHINE_LIMITS.hullPoints) ctx.fail('over_limit', `Body '${b.name}': piece ${k} of input ${b.piecesFrom} has ${set.size} points, more than the ${MACHINE_LIMITS.hullPoints} a hull may have (MACHINE_LIMITS.hullPoints).`);
         const hull = []; for (const i of set) hull.push(...qrot(qi, vsub([src.P[i * 3], src.P[i * 3 + 1], src.P[i * 3 + 2]], at)));
         return { hull, material: b.material, name: `${b.name}.${k}` };
       });
-      return { ...b, shapes: [...(b.shapes ?? []), ...shapes] };
+      // (collideAsDrawn: each piece's own surface too, its fracture faces and all, to draw it by and to collide as: in the
+      // body's frame, one mesh a piece. Not at edition 1, where its hulls are its shapes, as they were)
+      if (!s.collideAsDrawn) return { ...b, shapes: [...(b.shapes ?? []), ...shapes] };
+      const { tri, prim } = triangulate(src), meshes = new Map();
+      if (tri.length / 3 > MACHINE_LIMITS.meshTriangles) ctx.fail('over_limit', `Body '${b.name}': the pieces of input ${b.piecesFrom} have ${tri.length / 3} triangles, more than the ${MACHINE_LIMITS.meshTriangles} they may have (MACHINE_LIMITS.meshTriangles).`);
+      for (let t = 0; t < tri.length; t += 3) {
+        const k = pc ? pc[prim[t / 3]] : 0;
+        let m = meshes.get(k); if (!m) meshes.set(k, m = { map: new Map(), vertices: [], indices: [] });
+        for (let c = 0; c < 3; c++) {
+          const pt = src.vertPoint[tri[t + c]];
+          let j = m.map.get(pt); if (j === undefined) { j = m.vertices.length / 3; m.map.set(pt, j); m.vertices.push(...qrot(qi, vsub([src.P[pt * 3], src.P[pt * 3 + 1], src.P[pt * 3 + 2]], at)).map(v => +v.toFixed(6))); }
+          m.indices.push(j);
+        }
+      }
+      const pieceDraw = [...groups.keys()].sort((x, y) => x - y).map(k => ({ mesh: { vertices: meshes.get(k)?.vertices ?? [], indices: meshes.get(k)?.indices ?? [] }, material: b.material, name: `${b.name}.${k}`, collide: 'hull', piece: k }));
+      return { ...b, shapes: [...(b.shapes ?? []), ...shapes], ...(pieceDraw.every(d => d.mesh.indices.length) ? { draw: [...(b.draw ?? []), ...pieceDraw], drawFromPieces: true } : {}) };
     });
     if (scenery?.primCount && !s.bodies.some(b => b.piecesFrom === 1)) {
       const { tri } = triangulate(scenery), V = Array.from(scenery.P), I = Array.from(tri, v => scenery.vertPoint[v]);
       bodies.push({ name: '__scenery', kind: 'fixed', shapes: [{ mesh: { vertices: V, indices: I } }] });
     }
-    const spec = { gravity: s.gravity, rate: s.rate, iterations: s.iterations, materials: s.materials, bodies, joints: s.joints, ropes: s.ropes, gears: s.gears, racks: s.racks, fuses: s.fuses, heat: s.heat, bellows: s.bellows, water: s.water, triggers: s.triggers, rules: s.rules, stages: s.stages, measures: s.measures, events: s.events,
+    // ---- one source of shape: a body's draw pieces make its colliders (collideAsDrawn), primitives exactly and the rest as
+    // convex pieces (solvers/machine-drawn); a piece's mass is shared among the colliders made from it
+    // (every collider the machine will make, counted as they are made: MACHINE_LIMITS.colliders in all)
+    let colliders = bodies.reduce((t, b) => t + (b.draw && s.collideAsDrawn ? 0 : b.shapes?.length ?? 0), 0);
+    const room = what => { if (!(colliders <= MACHINE_LIMITS.colliders)) ctx.fail('over_limit', `The machine's bodies make more than ${MACHINE_LIMITS.colliders} colliders (MACHINE_LIMITS.colliders): ${what}.`, { hint: 'Fewer or simpler pieces: fewer segments (colliderSegments), simpler profiles, or collide: false on decoration.' }); return MACHINE_LIMITS.colliders - colliders; };
+    room('their shapes');
+    const MD = s.collideAsDrawn && bodies.some(b => b.draw) ? await import('../solvers/machine-drawn.js') : null;
+    if (s.collideAsDrawn) for (let i = 0; i < bodies.length; i++) {
+      const b = bodies[i];
+      // (a fractured body's pieces: each its own surface cut into nearly convex parts, so the hulls hug its curve and pieces
+      // never overlap by a hull's bulge; the parts of one piece break off together)
+      if (b.drawFromPieces) {
+        const shapes = [];
+        b.draw.forEach((pc, k) => { const parts = pc.mesh.indices.length ? MD.decomposeMesh(pc.mesh.vertices, pc.mesh.indices, { tolerance: 0.05, maxHulls: Math.min(10, room(`body '${b.name}'`)) }) : []; colliders += parts.length; room(`body '${b.name}'`); for (const pts of parts) { const flat = []; for (const v of pts) flat.push(...v.map(x => +x.toFixed(6))); shapes.push({ hull: flat, material: b.material, name: pc.name, piece: k }); } });
+        if (shapes.length) bodies[i] = { ...b, shapes }; else { colliders += b.shapes?.length ?? 0; room(`body '${b.name}'`); }
+        continue;
+      }
+      if (!b.draw) continue;
+      if (b.shapes?.length) ctx.fail('bad_machine', `Body '${b.name}' gives both draw and shapes: with collideAsDrawn its colliders are made from what it draws.`, { hint: 'Leave out shapes (a piece that should not collide says collide: false), or set collideAsDrawn: false for the whole machine.' });
+      const shapes = [], groups = {};
+      b.draw.forEach((pc, k) => {
+        let made;
+        try { made = MD.drawnColliders(pc, b.kind ?? 'dynamic', { most: room(`body '${b.name}' draw[${k}]`) }); } catch (e) { if (e?.code === 'over_limit') throw e; ctx.fail('bad_machine', `Body '${b.name}' draw[${k}]: ${e.message}`); }
+        colliders += made.length; room(`body '${b.name}' draw[${k}]`);
+        if (pc.mass > 0 && made.length) { groups[`d${k}`] = pc.mass; made = made.map(sh => ({ ...sh, massGroup: `d${k}` })); }
+        if (pc.name && made.length === 1) made[0].name = pc.name;
+        shapes.push(...made);
+      });
+      if (!shapes.length) ctx.fail('bad_machine', `Body '${b.name}' draws nothing that collides (every piece says collide: false).`, { hint: 'A body must collide somewhere; a decoration belongs to the body it sits on.' });
+      bodies[i] = { ...b, shapes, ...(Object.keys(groups).length ? { massGroups: { ...(b.massGroups ?? {}), ...groups } } : {}) };
+    }
+    // ---- continuous collision for small dynamic bodies (ccd: 'auto')
+    const reach = sh => { const a = vlen(sh.at ?? [0, 0, 0]); if (sh.box) return a + vlen(sh.box); if (sh.roundBox) return a + vlen(sh.roundBox.slice(0, 3)) + sh.roundBox[3]; if (sh.sphere !== undefined) return a + sh.sphere; if (sh.cylinder) return a + Math.hypot(...sh.cylinder); if (sh.capsule) return a + sh.capsule[0] + sh.capsule[1]; if (sh.cone) return a + Math.hypot(...sh.cone); const v = sh.hull ?? sh.mesh?.vertices ?? []; let r = 0; for (let k = 0; k < v.length; k += 3) r = Math.max(r, Math.hypot(v[k], v[k + 1], v[k + 2])); return r; };
+    if (s.ccd === 'auto') for (let i = 0; i < bodies.length; i++) { const b = bodies[i]; if ((b.kind ?? 'dynamic') === 'dynamic' && !b.ccd && (b.shapes ?? []).length && Math.max(...b.shapes.map(reach)) <= 0.015) bodies[i] = { ...b, ccd: true }; }
+    const spec = { joined: s.joined, ...(s.collideAsDrawn ? { pieceContacts: true } : {}), ...(s.wakeOnRule ? { wakeOnRule: true } : {}), gravity: s.gravity, rate: s.rate, iterations: s.iterations, materials: s.materials, bodies, joints: s.joints, ropes: s.ropes, gears: s.gears, racks: s.racks, fuses: s.fuses, heat: s.heat, bellows: s.bellows, water: s.water, triggers: s.triggers, rules: s.rules, stages: s.stages, measures: s.measures, events: s.events,
       couplingMeasures: [...s.liquids, ...s.sands].flatMap(r => (r.measures ?? []).map(m => m.name)) };
+    // (the work the contacts and the broken pieces do as the run goes, counted: MACHINE_WORK)
+    const work = {
+      contacts: machineWorkCounter(ctx.limits, 'contacts', { where: `machine (node '${ctx.node}'): its cloth and rope contacts`, product: 'colliders tried', ask: 'Coarser cloth (cells), fewer substeps, a shorter run, or clothContacts / ropeContacts: false' }),
+      pieces: machineWorkCounter(ctx.limits, 'pieces', { where: `machine (node '${ctx.node}'): its broken pieces' contacts`, product: 'pieces and corners tried', ask: 'Fewer pieces, a shorter run, or collideAsDrawn: false' }),
+    };
     let M;
-    try { M = createMachine(R, spec, { rate: s.rate }); } catch (e) { if (e.code === 'bad_machine') ctx.fail('bad_machine', e.message, { hint: e.hint ?? 'See `daedala describe machine` and `daedala catalog solvers/machine`.' }); throw e; }
+    try { M = createMachine(R, spec, { rate: s.rate, work }); } catch (e) { if (e.code === 'bad_machine') ctx.fail('bad_machine', e.message, { hint: e.hint ?? 'See `daedala describe machine` and `daedala catalog solvers/machine`.' }); throw e; }
+    ctx.log?.(`${colliders} colliders, ${M.parts.length} parts`);
     const fps = s.fps, every = s.rate / fps, frames = Math.round(s.seconds * fps) + 1, dtf = 1 / fps;
+    // (trackFps: the parts' poses recorded sub times a frame)
+    const sub = s.trackFps ? s.trackFps / fps : 1, trackFrames = (frames - 1) * sub + 1;
+    if (!Number.isInteger(sub) || sub < 1 || !Number.isInteger(every / sub)) ctx.fail('setting_range', `trackFps ${s.trackFps} must be a multiple of fps (${fps}) that divides rate (${s.rate}).`);
+    // (what the run records every frame, each part's pose and each cloth's and rope's points, held to the node's limits
+    // before any of it is allocated)
+    // (ropeContacts: a rope's points are its chain's beads, up to 400 a rope, counted as createRopeChains makes them; and the
+    // chains' own work, bead passes over the run and their first settling, held to MACHINE_WORK.ropes)
+    const RC = s.ropeContacts && M.ropes.length ? await import('../solvers/machine-ropes.js') : null;
+    const beads = RC ? RC.ropeBeads(M) : null;
+    const clothCount = s.cloths.reduce((t, c) => { const [nx, ny] = c.cells ?? [12, 8]; return t + (nx + 1) * (ny + 1); }, 0), ropeCount = M.ropes.reduce((t, r, k) => t + (beads ? beads[k] : 2 + r.over.length), 0);
+    try {
+      plannedFits(ctx.limits, { values: trackFrames * 7 * M.parts.length + (frames + (sub > 1 ? trackFrames : 0)) * 3 * (clothCount + ropeCount) }, `machine (${frames} frames of ${M.parts.length} parts${sub > 1 ? ` at ${sub} poses a frame` : ''}, ${clothCount} cloth and ${ropeCount} rope points)`);
+      if (beads) plannedMachineWork(ctx.limits, 'ropes', ropeCount * 12 * ((frames - 1) * 8 + RC.ROPE_SETTLE), { where: `machine (node '${ctx.node}'): its ropes' chains`, product: `bead passes (${ropeCount} beads, 12 iterations, ${frames - 1} frames of 8 substeps and ${RC.ROPE_SETTLE} to settle)`, ask: 'Fewer or shorter ropes, a shorter run or a lower fps, or ropeContacts: false' });
+    } catch (e) { M.free(); throw e; }
     // (the output folder inside the scene's project, links followed, and through MCP inside the server's root)
     const { root: outRoot, dir: out } = s.out ? opOutDir(ctx, s.out, 'The machine output folder') : { root: null, dir: null };
 
@@ -113,18 +282,51 @@ const machineOp = {
         else if (p.near) for (let i = 0; i < n; i++) if (Math.hypot(P[i * 3] - p.near[0], P[i * 3 + 1] - p.near[1], P[i * 3 + 2] - p.near[2]) <= (p.radius ?? 0.01)) pinTo(i, p.body);
       }
       if (!pinned.some(x => x)) ctx.fail('bad_machine', `Cloth '${c.name}' has no pins: give pins: [{ edge: 'top', body }] or points.`);
-      const sim = createCloth({ P, tris, density: c.density ?? 0.15, pinned, stretch: c.stretch ?? 0, bend: c.bend ?? 0.01, damping: c.damping ?? 0.4, drag: c.drag ?? 0.6, reactions: true, thickness: c.thickness ?? 0.004, boxes: c.obstacles ?? [] });
+      // (clothContacts: the bodies it is not pinned to are solids it cannot enter, kept its thickness off them; what that takes
+      // pushes on them. The colliders near it are taken once a frame, in stepCloths)
+      const touch = s.clothContacts ? { exclude: new Set(pinBody.filter(Boolean)), cands: [], th: c.thickness ?? 0.002, mu: c.friction ?? 0.4, push: new Map(), steps: 0 } : null;
+      const contact = touch ? (Pp, prev, h, mass, pin) => {
+        touch.steps++;
+        for (let i = 0; i < n; i++) {
+          if (pin[i]) continue;
+          const p = [Pp[i * 3], Pp[i * 3 + 1], Pp[i * 3 + 2]];
+          for (const k of M.probe(p, touch.th, touch.cands)) {
+            if (k.depth <= 0) continue;
+            const mv = vscale(k.n, k.depth);
+            Pp[i * 3] += mv[0]; Pp[i * 3 + 1] += mv[1]; Pp[i * 3 + 2] += mv[2];
+            // friction: its sliding this substep, relative to the body, slowed by mu times how far it was pushed out
+            const step = [Pp[i * 3] - prev[i * 3], Pp[i * 3 + 1] - prev[i * 3 + 1], Pp[i * 3 + 2] - prev[i * 3 + 2]], vb = vscale(M.velAt(k.body, k.at), h), rel = vsub(step, vb);
+            const vn = vdot(rel, k.n), vt = vsub(rel, vscale(k.n, vn)), lt = vlen(vt);
+            if (lt > 1e-12) { const cut = Math.min(1, touch.mu * k.depth / lt); Pp[i * 3] -= vt[0] * cut; Pp[i * 3 + 1] -= vt[1] * cut; Pp[i * 3 + 2] -= vt[2] * cut; }
+            // the body takes the point's push: its mass times the change in its velocity, the other way
+            const a = touch.push.get(k.body) ?? { force: [0, 0, 0], torque: [0, 0, 0] }, F = vscale(mv, -mass(i) / (h * h));
+            const w = M.body(k.body).rb.worldCom(), com = [w.x, w.y, w.z];
+            a.force = vadd(a.force, F); a.torque = vadd(a.torque, vcross(vsub(k.at, com), F));
+            touch.push.set(k.body, a);
+          }
+        }
+      } : null;
+      const sim = createCloth({ P, tris, density: c.density ?? 0.15, pinned, stretch: c.stretch ?? 0, bend: c.bend ?? 0.01, damping: c.damping ?? 0.4, drag: c.drag ?? 0.6, reactions: true, thickness: c.thickness ?? 0.004, boxes: c.obstacles ?? [], ...(contact ? { contact } : {}) });
       const wind = c.wind;
       const windFn = Array.isArray(wind) ? () => wind : wind?.jet ? (x, y, z) => M.jetAt(wind.jet, x, y, z) : wind?.breeze ? (x, y, z, t) => { const g = 1 + (wind.gust ?? 0.3) * (Math.sin(t * 1.7 + x * 3) * 0.6 + Math.sin(t * 3.9 + z * 5.3) * 0.4); return wind.breeze.map(v => v * g); } : null;
       // (settled first, its pins held where they start: a sheet laid out flat would otherwise drop and jerk its pins)
-      for (let k = 0, ns = Math.round((c.settle ?? 1.5) * fps); k < ns; k++) sim.step(dtf, c.substeps ?? 16, null, 0);
+      const nearCloth = () => { if (!touch) return; const lo = [Infinity, Infinity, Infinity], hi = [-Infinity, -Infinity, -Infinity]; for (let i = 0; i < n; i++) for (let q = 0; q < 3; q++) { lo[q] = Math.min(lo[q], sim.P[i * 3 + q]); hi[q] = Math.max(hi[q], sim.P[i * 3 + q]); } touch.cands = M.near(lo.map(v => v - 0.05), hi.map(v => v + 0.05), touch.exclude); };
+      nearCloth();
+      for (let k = 0, ns = Math.round((c.settle ?? 1.5) * fps); k < ns; k++) { if (k % 15 === 0) nearCloth(); sim.step(dtf, c.substeps ?? 16, null, 0); }
       for (let i = 0; i < sim.V.length; i++) sim.V[i] = 0;
-      return { name: c.name, spec: c, nx, ny, n, tris, sim, pinBody, pinLocal, windFn, frames: new Float32Array(frames * n * 3), substeps: c.substeps ?? 16 };
+      if (touch) touch.push.clear();
+      return { name: c.name, spec: c, nx, ny, n, tris, sim, pinBody, pinLocal, windFn, frames: new Float32Array(frames * n * 3), substeps: c.substeps ?? 16, touch, nearCloth };
     });
     const stepCloths = t => {
       for (const c of cloths) {
         for (let i = 0; i < c.n; i++) if (c.pinBody[i]) c.sim.setPin(i, M.toWorld(c.pinBody[i], c.pinLocal[i]));
+        if (c.touch) { c.nearCloth(); c.touch.push.clear(); c.touch.steps = 0; }
         c.sim.step(dtf, c.substeps, c.windFn, t);
+        // (clothContacts: the push its points gave the bodies over the frame, an average force)
+        if (c.touch) {
+          for (const [body, L] of c.touch.push) if (M.body(body).rb.isDynamic()) M.setLoad(body, { force: vscale(L.force, 1 / Math.max(1, c.touch.steps)), torque: vscale(L.torque, 1 / Math.max(1, c.touch.steps)) }, `cloth-contact:${c.name}`);
+          for (const e of M.bodies) if (!c.touch.push.has(e.name) && e.rb.isDynamic()) M.setLoad(e.name, null, `cloth-contact:${c.name}`);
+        }
         if (!Number.isFinite(c.sim.P[0])) ctx.fail('sim_diverged', `Cloth '${c.name}' blew up.`, { hint: 'More substeps, a coarser sheet, or less wind.' });
         // its pull on each body: the pinned points' reactions, as a force and a moment about the body's centre of mass
         const per = new Map();
@@ -149,12 +351,42 @@ const machineOp = {
     };
 
     // ---------------------------------------------------------------- the GPU regions: liquid and sand
+    const audit = s.audit ? { limit: s.audit.limit ?? 0.003, impact: s.audit.impact ?? [0.004, 3], particles: s.audit.particles ?? true, every: s.audit.every ?? 3 } : null;
+    const regionWork = machineWorkCounter(ctx.limits, 'regionBodies', { where: `machine (node '${ctx.node}'): its liquid and sand regions' boxes`, product: 'cell and particle tests of boxes', ask: 'Fewer walls, walls of fewer pieces, smaller region boxes, a coarser dx, or contain: false' });
+    const particleAudit = audit ? { work: machineWorkCounter(ctx.limits, 'auditParticles', { where: "the machine's interpenetration audit of its particles", product: 'particles and colliders checked', ask: 'A larger audit.every, fewer particles, or audit.particles: false' }), stopped: null } : null;
     const regions = [...s.liquids.map(l => ({ ...l, type: 'liquid' })), ...s.sands.map(l => ({ ...l, type: 'sand' }))].map(r => ({ ...r, startName: r.start ?? r.name, state: 'waiting', measuresNow: {} }));
+    // (a hull's or a cone's box, in its body's frame, made once: solvers/machine-drawn's boxOfPoints)
+    const hullBox = sh => {
+      if (sh.__box) return sh.__box;
+      const pts = []; if (sh.hull) for (let i = 0; i < sh.hull.length; i += 3) pts.push([sh.hull[i], sh.hull[i + 1], sh.hull[i + 2]]);
+      else if (sh.cone) { const [hh, r] = sh.cone, q = sh.quat ? qnorm(sh.quat) : sh.rotate ? qeuler(sh.rotate) : [0, 0, 0, 1], at = sh.at ?? [0, 0, 0]; pts.push(vadd(qrot(q, [0, hh, 0]), at)); for (let k = 0; k < 16; k++) pts.push(vadd(qrot(q, [r * Math.cos(k / 8 * Math.PI), -hh, r * Math.sin(k / 8 * Math.PI)]), at)); }
+      const b = pts.length >= 4 ? boxOfPoints(pts) : null;
+      Object.defineProperty(sh, '__box', { value: b, enumerable: false });
+      return b;
+    };
+    let boxOfPoints = null;
+    // (how many boxes a region may ever be given: every shape of its walls, near it or not; a frame's are those near it. At
+    // most MACHINE_LIMITS.regionBodies: every particle and cell tries every box, every substep)
+    const wallCapacity = r => [...new Set([...(r.walls ?? []), ...(r.autoWalls ?? [])])].reduce((a, name) => a + M.body(name).spec.shapes.length, 0);
+    const regionBodies = (r, n) => { if (!(n <= MACHINE_LIMITS.regionBodies)) ctx.fail('over_limit', `The ${r.type} region '${r.name}' would be given ${n} boxes, more than the ${MACHINE_LIMITS.regionBodies} a region may have (MACHINE_LIMITS.regionBodies): every particle and cell tries every box, every substep.`, { hint: 'Fewer walls, walls of fewer pieces, a smaller region box, or contain: false (only the walls listed).' }); return n; };
     const wallBoxes = r => {
       const out = [];
-      for (const name of r.walls ?? []) {
-        const e = M.body(name), { p, q } = M.pose(name);
-        e.spec.shapes.forEach(sh => {
+      // (contain: every body whose bounds met the region's box when it started, as well as those it lists, each once; else the
+      // walls listed, as they are listed)
+      for (const name of s.contain ? [...new Set([...(r.walls ?? []), ...(r.autoWalls ?? [])])] : (r.walls ?? [])) {
+        const e = M.body(name), bp = M.pose(name);
+        e.spec.shapes.forEach((sh, si) => {
+          // (contain: a breakable body's pieces, once broken off, are where they are, not where the body was)
+          const pc = s.contain && e.pieces ? (e.pieces.find(x => x.idx?.includes(si)) ?? e.pieces[si]) : null, { p, q } = pc?.free ? { p: [pc.rb.translation().x, pc.rb.translation().y, pc.rb.translation().z], q: [pc.rb.rotation().x, pc.rb.rotation().y, pc.rb.rotation().z, pc.rb.rotation().w] } : bp;
+          // (contain: a body's shapes that do not come within two cells of the region's box are left out: the region never sees
+          // them, and a turned urn has hundreds)
+          if (s.contain && r.autoWalls?.includes(name)) { const c0 = vadd(qrot(q, sh.hull || sh.mesh ? [0, 0, 0] : (sh.at ?? [0, 0, 0])), p), rr = reach({ ...sh, at: undefined }) + 2 * (r.dx ?? 0.006); if (c0[0] + rr < r.min[0] || c0[0] - rr > r.max[0] || c0[1] + rr < r.min[1] || c0[1] - rr > r.max[1] || c0[2] + rr < r.min[2] || c0[2] - rr > r.max[2]) return; }
+          if ((sh.hull || sh.cone) && boxOfPoints) {
+            const b = hullBox(sh); if (!b) return;
+            const c = vadd(qrot(q, b.centre), p), rb = pc?.free ? pc.rb : e.rb, w = rb.angvel(), v = rb.linvel(), m = rb.worldCom(), vel = [v.x + w.y * (c[2] - m.z) - w.z * (c[1] - m.y), v.y + w.z * (c[0] - m.x) - w.x * (c[2] - m.z), v.z + w.x * (c[1] - m.y) - w.y * (c[0] - m.x)];
+            out.push({ body: name, position: c, quaternion: qmul(q, b.quat), halfExtents: b.half, radius: 0, velocity: vel, angular: [w.x, w.y, w.z] });
+            return;
+          }
           // (boxes as they are; a cylinder (a cup's floor, a disc) as the rounded box that fits it: flat sides at its radius,
           // rounded by the lesser of its half-height and radius; a capsule as a rounded box too)
           let half = sh.box ?? (sh.roundBox ? sh.roundBox.slice(0, 3) : sh.sphere !== undefined ? [0, 0, 0] : null), rad = sh.roundBox ? sh.roundBox[3] : sh.sphere ?? 0;
@@ -204,32 +436,60 @@ const machineOp = {
     };
     async function startRegion(r) {
       r.t0 = M.time; r.state = 'running';
+      // (wakeOnRule: what the coupling's material meets, and what is attached to it, wakes as it starts)
+      if (s.wakeOnRule) M.wakeAttached([...new Set([...(r.walls ?? []), ...(r.fill ?? []).map(f => f.body), ...(r.measures ?? []).map(m => m.body), ...(r.keep ?? []).map(k => k.body)].filter(n => n && M.bodies.some(e => e.name === n)))]);
+      if (s.contain || s.collideAsDrawn) ({ boxOfPoints } = await import('../solvers/machine-drawn.js'));
+      if (s.contain) {
+        // (not a fixed body that lies wholly under the region's floor: the bench it stands on is its floor already)
+        const floorY = r.type === 'sand' ? (r.floor ?? r.min[1]) : r.min[1], under = new Map();
+        for (const k of M.near(r.min, r.max)) { const e = M.body(k.body), top = k.c[1] + k.r; under.set(k.body, (under.get(k.body) ?? true) && e.kind === 'fixed' && top <= floorY + 1e-4); }
+        r.autoWalls = [...under.keys()].filter(name => !under.get(name) && !(r.walls ?? []).includes(name));
+        if (r.autoWalls.length) M.log('contain', { region: r.name, bodies: r.autoWalls });
+      }
       if (!s.couple) {
         M.log('standin', { region: r.name }); r.state = 'standin';
         // (a stand-in's measure: { measure: [name, value, over] } ramps that measure as if the region had made it)
         for (const a of r.standin ?? []) if (a.measure) (r.ramps ??= []).push(a.measure); else M.act(a, `standin:${r.name}`);
         return;
       }
+      // (what the region will hold and do, counted before a GPU is asked for: its boxes a frame, at most
+      // MACHINE_LIMITS.regionBodies; a sand region's substeps a frame, from its cell size (the material's sound speed's CFL), at
+      // most MACHINE_LIMITS.sandSubsteps, and its cells' and particles' substeps over the frames it has left, MACHINE_WORK.sand.
+      // What its boxes cost, every cell and particle trying each, is counted frame by frame as it runs: stepRegion)
+      const dx = r.dx ?? 0.006, boxes = wallBoxes(r), pts = fillPoints(r, dx / 2), maxBodies = regionBodies(r, Math.max(1, boxes.length, s.contain ? wallCapacity(r) : 0));
+      const left = Math.round(Math.min(r.seconds ?? Infinity, s.seconds - M.time) * fps);
+      let dims, G, particles;
+      ctx.log?.(`${r.type} '${r.name}': ${maxBodies} boxes at most, ${left} frames left`);
+      if (r.type === 'liquid') {
+        dims = [0, 1, 2].map(c => Math.max(4, Math.ceil((r.max[c] - r.min[c]) / dx))); particles = r.particles ?? Math.max(20000, pts.length * 2);
+      } else {
+        G = [0, 1, 2].map(c => Math.ceil((r.max[c] - r.min[c]) / dx) + 6); particles = r.particles ?? Math.max(20000, pts.length + 1024);
+        r.substeps = Math.ceil(2.5 * Math.sqrt(900 + 4 * 500 / 3) / dx / fps);
+        if (!(r.substeps <= MACHINE_LIMITS.sandSubsteps)) ctx.fail('over_limit', `The sand region '${r.name}' would take ${r.substeps} substeps a frame at dx ${dx} and ${fps} fps, more than the ${MACHINE_LIMITS.sandSubsteps} it may (MACHINE_LIMITS.sandSubsteps).`, { hint: 'A coarser dx or a higher fps.' });
+        plannedMachineWork(ctx.limits, 'sand', (G[0] * G[1] * G[2] + particles) * r.substeps * left, { where: `machine sands '${r.name}'`, product: `cell and particle substeps (${G[0] * G[1] * G[2]} cells and ${particles} particles, ${r.substeps} substeps a frame for ${left} frames)`, ask: 'A coarser dx, a smaller box, fewer particles, or a shorter seconds' });
+      }
+      r.tests = (dims ? dims[0] * dims[1] * dims[2] : G[0] * G[1] * G[2]) + particles;
       if (!gpu) { const { getGpu } = await import('../host/gpu.js'); gpu = await getGpu(); }
-      const renderer = gpu.renderer, dx = r.dx ?? 0.006;
+      const renderer = gpu.renderer;
       if (r.type === 'liquid') {
         const { createLiquid } = await import('../solvers/liquid.js');
-        const dims = [0, 1, 2].map(c => Math.max(4, Math.ceil((r.max[c] - r.min[c]) / dx)));
-        const boxes = wallBoxes(r), pts = fillPoints(r, dx / 2);
-        r.sim = createLiquid(renderer, { nx: dims[0], ny: dims[1], nz: dims[2], dx, origin: r.min, particles: r.particles ?? Math.max(20000, pts.length * 2), maxBodies: Math.max(1, boxes.length), iterations: r.iterations ?? 16, transfer: r.transfer ?? 'apic' });
+        // (contain: bodies put each particle back on the side it came from, so a thin wall or a shard holds the water)
+        r.sim = createLiquid(renderer, { nx: dims[0], ny: dims[1], nz: dims[2], dx, origin: r.min, particles, maxBodies, iterations: r.iterations ?? 16, transfer: r.transfer ?? 'apic', ...(s.contain ? { sided: true } : {}) });
         if (pts.length) r.sim.setParticles(Float32Array.from(pts.flat()));
         r.vp = r.sim.Vp; r.count0 = pts.length;
         // jets from a vessel's tap: the speed its head of water gives (Torricelli, v = sqrt(2 g h)), falling as it drains
         r.jetState = (r.jets ?? []).map(j => { const d = vnorm(j.dir ?? [0, -1, 0]), h = j.head?.height ?? 0.1; return { spec: j, d, out: 0, handle: r.sim.addJet({ centre: j.at, radius: j.radius ?? 0.003, velocity: vscale(d, Math.sqrt(2 * s.gravity * h)) }) }; });
       } else {
         const { createMPM } = await import('../solvers/mpm.js'), { createMpmColliders } = await import('../solvers/mpm-bodies.js');
-        const pm = (r.density ?? 1550) * dx ** 3 / 8, G = [0, 1, 2].map(c => Math.ceil((r.max[c] - r.min[c]) / dx) + 6), origin = r.min.map(v => v - 3 * dx);
-        const boxes = wallBoxes(r), pts = fillPoints(r, dx / 2);
-        r.col = createMpmColliders({ maxBodies: Math.max(1, boxes.length), particleMass: pm, floor: { y: r.floor ?? r.min[1], friction: r.floorFriction ?? 0.6 }, friction: r.friction ?? 0.45 });
-        r.sim = createMPM(renderer, { particles: r.particles ?? Math.max(20000, pts.length + 1024), grid: G, dx, origin, floorY: r.floor ?? r.min[1], boundary: r.col.boundary, ghostWalls: true });
+        const pm = (r.density ?? 1550) * dx ** 3 / 8, origin = r.min.map(v => v - 3 * dx);
+        // (contain (edition 2), or a margin given: the walls as thin as they are. Given the cell size, plates under two and a half
+        // cells thick are held at the grid and every grain is kept on its own side of every wall, `margin` off it (0.4 dx unless
+        // the region says). Else the walls through the grid's nodes only, as Daedala 0.1 had them)
+        const thin = s.contain || r.margin !== undefined;
+        r.col = createMpmColliders({ maxBodies, particleMass: pm, floor: { y: r.floor ?? r.min[1], friction: r.floorFriction ?? 0.6 }, friction: r.friction ?? 0.45, ...(thin ? { dx } : {}), ...(r.margin !== undefined ? { margin: r.margin } : {}) });
+        r.sim = createMPM(renderer, { particles, grid: G, dx, origin, floorY: r.floor ?? r.min[1], boundary: r.col.boundary, ...(r.col.collide ? { collide: r.col.collide } : {}), ghostWalls: true, ...(r.grainFriction !== undefined ? { friction: { sand: r.grainFriction } } : {}) });
         r.sim.setParticles(Float32Array.from(pts.flatMap(p => [p[0], p[1], p[2], 2, 0, 0, 0, 0])));
         r.pm = pm; r.count0 = pts.length;
-        r.substeps = Math.ceil(2.5 * Math.sqrt(900 + 4 * 500 / 3) / dx / fps);
       }
       if (out && r.cache !== false) {
         r.writer = createCacheWriter(confine(outRoot, join(out, r.type, r.name), { what: `The ${r.type} region's cache folder` }), { root: outRoot, kind: 'points', fps: r.cache?.fps ?? fps, box: [r.min, r.max], velocity: true, meta: { start: +M.time.toFixed(5), dx, type: r.type } });
@@ -240,6 +500,9 @@ const machineOp = {
     }
     async function stepRegion(r) {
       const renderer = gpu.renderer, boxes = wallBoxes(r);
+      // (every cell and particle tries every box, every substep: counted, MACHINE_WORK.regionBodies; a liquid's substeps are
+      // its own, counted as one)
+      regionWork.add(r.tests * boxes.length * (r.type === 'sand' ? r.substeps : 1));
       if (r.type === 'liquid') {
         for (const j of r.jetState ?? []) {
           const H = j.spec.head ?? {}, h = (H.height ?? 0.1) - j.out / (H.area ?? 1e9), v = Math.sqrt(2 * s.gravity * Math.max(h, 0));
@@ -252,7 +515,11 @@ const machineOp = {
       } else {
         r.col.setBodies(boxes); r.col.clear(renderer);
         r.sim.step(dtf, r.substeps);
-        applyForces(r, boxes, await r.col.readForces(renderer, dtf), `sand:${r.name}`);
+        let F = await r.col.readForces(renderer, dtf);
+        // (contain: the push the sand gives a body in a frame is at most four times the weight of all of it, so a body that
+        // lands on a heap a frame late is not flung off it)
+        if (s.contain) { const cap = 4 * r.count0 * r.pm * s.gravity; F = F.map(f => { const m = vlen(f.force); return m > cap ? { force: vscale(f.force, cap / m), torque: vscale(f.torque, cap / m) } : f; }); }
+        applyForces(r, boxes, F, `sand:${r.name}`);
       }
       r.frame++;
       const wantPoints = (r.writer && r.frame % r.cacheEvery === 0) || ((r.measures?.length || r.keep?.length) && r.frame % 3 === 0);
@@ -281,6 +548,33 @@ const machineOp = {
           if (fr > o.max) { o.max = fr; o.tMax = M.time; } o.final = fr;
         }
         r.count = count;
+        // (the audit: particles inside a body, deeper than they may be; every few checked frames)
+        // (counted, particles and the colliders found round them: past MACHINE_WORK.auditParticles the particles' audit stops
+        // there, and says so)
+        if (audit?.particles !== false && audit && !particleAudit.stopped && (r.audited = (r.audited ?? 0) + 1) % (audit.every ?? 3) === 0) try {
+          const per = (r.inside ??= new Map()), tiny = { x: 1e-5, y: 1e-5, z: 1e-5 };
+          for (let i = 0; i < P.length / stride; i++) {
+            if (!alive(P, i)) continue;
+            particleAudit.work.add(1);
+            let found = 0;
+            // (the colliders whose bounds hold the particle, by Rapier's broad phase; then how deep it is, by the shape's own
+            // distance function: Rapier's point queries go wrong for some small hulls)
+            const pt = { x: P[i * stride], y: P[i * stride + 1], z: P[i * stride + 2] };
+            M.world.collidersWithAabbIntersectingAabb(pt, tiny, col => {
+              found++;
+              const own = M.ownerOf(col); if (!own?.sdf) return true;
+              const c = col.translation(), q = col.rotation(), lp = qrot([-q.x, -q.y, -q.z, q.w], [pt.x - c.x, pt.y - c.y, pt.z - c.z]), sd = own.sdf.d(lp);
+              if (sd >= 0) return true;
+              const d = -sd, name = own.body.name;
+              const w = per.get(name) ?? { depth: 0, t: M.time, count: 0, over: 0 };
+              w.count++; if (d > audit.limit) w.over++;
+              if (d > w.depth) { w.depth = d; w.t = M.time; }
+              per.set(name, w);
+              return true;
+            });
+            particleAudit.work.add(found);
+          }
+        } catch (e) { if (e?.code !== 'over_limit') throw e; particleAudit.stopped = e.message; }
         for (const m of r.measures ?? []) {
           const n = countIn(P, stride, alive, m), v = r.type === 'liquid' ? n * r.vp * 1000 : n * r.pm;
           // weigh: what the vessel holds pressing down on it (its weight at the box's middle), which a container's walls carry
@@ -303,7 +597,8 @@ const machineOp = {
       if (r.state !== 'running') return;
       r.state = 'stopped'; r.t1 = M.time;
       if (r.writer) { r.manifest = r.writer.close(); r.writer = null; }
-      for (const b of r.walls ?? []) M.setLoad(b, null, `${r.type}:${r.name}`);
+      // (its push on its walls ends with it: those it listed and those contain gave it)
+      for (const b of new Set([...(r.walls ?? []), ...(r.autoWalls ?? [])])) M.setLoad(b, null, `${r.type}:${r.name}`);
       // (what the vessels hold at the end stays in them: their weight is kept, at the middle of each measure's box)
       for (const m of r.measures ?? []) {
         if (m.weigh || !(r.measuresNow[m.name] > 0)) continue;
@@ -314,15 +609,28 @@ const machineOp = {
     }
 
     // ---------------------------------------------------------------- the run, frame by frame
-    const parts = M.parts, tracks = parts.map(() => new Float32Array(frames * 7));
-    const ropePts = M.ropes.map(r => ({ r, n: 2 + r.over.length, data: new Float32Array(frames * (2 + r.over.length) * 3) }));
+    const parts = M.parts, tracks = parts.map(() => new Float32Array(trackFrames * 7));
+    // (ropeContacts: each rope a chain of beads, its shape; else its ends and pulleys)
+    const chains = RC ? RC.createRopeChains(M, {}) : null;
+    const ropePts = M.ropes.map((r, k) => { const n = chains ? chains.chains[k].n : 2 + r.over.length; return { r, n, data: new Float32Array(frames * n * 3), chain: chains?.chains[k] ?? null }; });
+    const recordParts = i => parts.forEach((p, k) => { const { p: x, q } = p.pose(); tracks[k].set([x[0], x[1], x[2], q[0], q[1], q[2], q[3]], i * 7); });
     const record = f => {
-      parts.forEach((p, k) => { const { p: x, q } = p.pose(); tracks[k].set([x[0], x[1], x[2], q[0], q[1], q[2], q[3]], f * 7); });
+      recordParts(f * sub);
       for (const c of cloths) c.frames.set(c.sim.P, f * c.n * 3);
       for (const rp of ropePts) {
+        if (rp.chain) { rp.data.set(rp.chain.P, f * rp.n * 3); continue; }
         const pts = M.ropePoints(rp.r);
         if (pts) pts.forEach((p, k) => rp.data.set(p, (f * rp.n + k) * 3));
         else rp.data.copyWithin(f * rp.n * 3, (f - 1) * rp.n * 3, f * rp.n * 3);   // (cut: held where it was)
+      }
+    };
+    // the chains' push on what they wrap or lie across
+    const stepChains = () => {
+      if (!chains) return;
+      chains.step(dtf);
+      for (const c of chains.chains) {
+        for (const [body, L] of c.loads) if (M.body(body).rb.isDynamic()) M.setLoad(body, { forceAt: L.force, at: L.at }, `rope-contact:${c.name}`);
+        for (const e of M.bodies) if (!c.loads.has(e.name) && e.rb.isDynamic()) M.setLoad(e.name, null, `rope-contact:${c.name}`);
       }
     };
     const t0 = Date.now();
@@ -332,8 +640,10 @@ const machineOp = {
       for (const r of regions) if (r.state === 'running') await stepRegion(r); else if (r.state === 'standin') for (const [name, v, over] of r.ramps ?? []) M.setMeasure(name, v * Math.min(1, (M.time - r.t0) / over));
       for (let k = 0; k < every; k++) {
         M.step();
+        if (sub > 1 && k + 1 < every && (k + 1) % (every / sub) === 0) recordParts((f - 1) * sub + (k + 1) / (every / sub));
         for (const r of regions) if (r.state === 'waiting' && M.couplings.has(r.startName)) await startRegion(r);
       }
+      stepChains();
       record(f);
       if (ctx.progress && f % 60 === 0) ctx.progress(f / frames);
     }
@@ -348,17 +658,53 @@ const machineOp = {
       outsideMax: r.keep?.length ? +(r.outside?.max ?? 0).toFixed(5) : -1, outsideFinal: r.keep?.length ? +(r.outside?.final ?? 0).toFixed(5) : -1, outsideAt: r.keep?.length ? +(r.outside?.tMax ?? 0).toFixed(4) : -1 }]));
     report.cloths = Object.fromEntries(cloths.map(c => [c.name, { points: c.n, stretch: +c.sim.stretch().toFixed(4) }]));
     report.ms = ms;
+    // ---- the interpenetration audit (audit): every part against every other, cloth and ropes against the parts, and the
+    // particles found inside bodies during the run
+    if (audit) {
+      const t0a = Date.now(), { auditRun } = await import('../solvers/machine-audit.js');
+      const pair = (a, b) => (a < b ? `${a}|${b}` : `${b}|${a}`), joined = new Set();
+      for (const j of s.joined ?? []) { const [a, b] = Array.isArray(j) ? j : [j.a, j.b]; joined.add(pair(a, b)); }
+      for (const j of s.joints) if (j.b) joined.add(pair(j.a, j.b));
+      for (const g2 of s.gears) joined.add(pair(g2.a, g2.b));
+      for (const g2 of s.racks) joined.add(pair(g2.gear, g2.rack));
+      const bodyOf = new Map(M.bodies.map(e => [e.name, e]));
+      const auditParts = parts.map((p, k) => { const e = bodyOf.get(p.body), pc = p.piece >= 0 ? e.pieces?.[p.piece] : null, shapes = pc ? (pc.idx ? pc.idx.map(i => e.spec.shapes[i]) : [e.spec.shapes[p.piece]]) : e.spec.shapes; return { name: p.name, body: p.body, piece: p.piece, shapes, data: tracks[k] }; });
+      const freeAt = new Map(M.events.filter(e => e.kind === 'break').map(e => [e.piece, e.t]));
+      const A = auditRun(R, {
+        limits: ctx.limits, parts: auditParts, frames, fps, partFrames: trackFrames, partFps: fps * sub, joined, limit: audit.limit, impact: audit.impact, freeAt,
+        cloths: cloths.map(c => ({ name: c.name, n: c.n, data: c.frames, exclude: new Set(c.pinBody.filter(Boolean)), radius: 0 })),
+        ropes: ropePts.filter(rp => rp.chain).map(rp => ({ name: rp.r.name, n: rp.n, data: rp.data, exclude: rp.chain.exclude, radius: 0 })),
+      });
+      const particles = [];
+      for (const r of regions) for (const [body, w] of r.inside ?? []) particles.push({ region: r.name, body, depth: +w.depth.toFixed(5), at: +w.t.toFixed(3), inside: w.count, deeper: w.over, fails: w.depth > audit.limit });
+      particles.sort((a, b) => b.depth - a.depth);
+      A.particles = particles.slice(0, 40);
+      if (particles.some(x => x.fails)) { A.ok = 0; A.failing += particles.filter(x => x.fails).length; }
+      // (an audit that stopped at its budget is not ok: it says where, and holds what it had found)
+      if (particleAudit.stopped) { A.ok = 0; A.stopped = A.stopped ? `${A.stopped}; ${particleAudit.stopped}` : particleAudit.stopped; }
+      A.joined = [...joined].sort();
+      A.ms = Date.now() - t0a;
+      ctx.log?.(`work: contacts ${work.contacts.total}, pieces ${work.pieces.total}, region boxes ${regionWork.total}, audit ${A.work ?? '?'}, its particles ${particleAudit.work.total}`);
+      report.penetration = A;
+      // (the audit is one of the scene's checks, `reports` below: past the limit it fails `daedala test`, but the run is
+      // written either way)
+    }
     if (out) {
       mkdirSync(out, { recursive: true });
+      // (at trackFps the cloth's and the ropes' frames are blended to the parts' rate: one rate for the whole file)
+      const toSub = (data, n) => { if (sub === 1) return data; const out = new Float32Array(trackFrames * n * 3), w = n * 3; for (let f = 0; f < frames; f++) { out.set(data.subarray(f * w, (f + 1) * w), f * sub * w); if (f + 1 < frames) for (let j = 1; j < sub; j++) { const a = j / sub, o = (f * sub + j) * w; for (let i = 0; i < w; i++) out[o + i] = data[f * w + i] * (1 - a) + data[(f + 1) * w + i] * a; } } return out; };
       const tm = writeTracks(confine(outRoot, join(out, 'tracks'), { what: 'The tracks folder' }), {
-        fps, frames,
+        fps: fps * sub, frames: trackFrames,
         parts: parts.map((p, k) => ({ name: p.name, body: p.body, piece: p.piece, data: tracks[k] })),
-        points: [...cloths.map(c => ({ name: `cloth:${c.name}`, n: c.n, data: c.frames, cells: [c.nx, c.ny], tris: c.tris })), ...ropePts.map(rp => ({ name: `rope:${rp.r.name}`, n: rp.n, data: rp.data }))],
+        points: [...cloths.map(c => ({ name: `cloth:${c.name}`, n: c.n, data: toSub(c.frames, c.n), cells: [c.nx, c.ny], tris: c.tris })), ...ropePts.map(rp => ({ name: `rope:${rp.r.name}`, n: rp.n, data: toSub(rp.data, rp.n) }))],
       }, { root: outRoot });
       const doc = {
         format: 'daedala-machine', version: 1, fps, frames, seconds: (frames - 1) / fps, rate: s.rate,
-        bodies: M.bodies.map(e => ({ name: e.name, kind: e.spec.kind ?? 'dynamic', material: e.mat, at: e.p0, quat: e.q0, mass: e.rb.mass(), ...(e.spec.look ? { look: e.spec.look } : {}), shapes: e.spec.shapes.map(sh => { const { hull, mesh, ...rest } = sh; return hull ? { ...rest, hull: Array.from(hull, v => +v.toFixed(5)) } : mesh ? { ...rest, mesh: true } : rest; }) })),
-        ropes: M.ropes.map(r => ({ name: r.name, over: r.over, ends: r.ends.map(e => (e.kind === 'drum' ? { drum: e.body.name, radius: e.radius, axis: e.axis, wrap: e.wrap } : e.kind === 'body' ? { body: e.body.name } : { world: e.p })), cut: r.alive ? -1 : r.cutAt })),
+        // (a body's draw, for the page to draw it by, with collideAsDrawn given (edition 2's default, or the scene's own): at
+        // edition 1 machine.json is as Daedala 0.1 wrote it)
+        bodies: M.bodies.map(e => ({ name: e.name, kind: e.spec.kind ?? 'dynamic', material: e.mat, at: e.p0, quat: e.q0, mass: e.rb.mass(), ...(e.spec.look ? { look: e.spec.look } : {}), ...(e.spec.draw && s.collideAsDrawn !== undefined ? { draw: e.spec.draw } : {}), shapes: e.spec.shapes.map(sh => { const { hull, mesh, massGroup, ...rest } = sh; return hull ? { ...rest, hull: Array.from(hull, v => +v.toFixed(5)) } : mesh ? { ...rest, mesh: true } : rest; }) })),
+        ropes: M.ropes.map((r, k) => ({ name: r.name, over: r.over, ends: r.ends.map(e => (e.kind === 'drum' ? { drum: e.body.name, radius: e.radius, axis: e.axis, wrap: e.wrap } : e.kind === 'body' ? { body: e.body.name } : { world: e.p })), cut: r.alive ? -1 : r.cutAt, ...(ropePts[k].chain ? { beads: ropePts[k].n, radius: ropePts[k].chain.radius, cutBead: ropePts[k].chain.cut, ...(r.spec.look ? { look: r.spec.look } : {}) } : {}) })),
+        ...(s.collideAsDrawn !== undefined ? { contacts: { collideAsDrawn: !!s.collideAsDrawn, clothContacts: !!s.clothContacts, ropeContacts: !!s.ropeContacts, contain: !!s.contain, ccd: s.ccd ?? 'listed' } } : {}),
         joints: M.joints.map(j => ({ name: j.name, kind: j.kind, a: j.A.name, b: j.B?.name ?? null, at: j.at, axis: j.axis })),
         stages: s.stages.map(st => ({ ...st, ...report.stages[st.name] })),
         regions: regions.map(r => ({ name: r.name, type: r.type, start: r.t0 ?? -1, stop: r.t1 ?? -1, dir: r.manifest ? `${r.type}/${r.name}` : null, dx: r.dx ?? 0.006, fill: r.fill, walls: r.walls, measures: r.measures ?? [], held: r.measuresNow })),
@@ -366,13 +712,13 @@ const machineOp = {
         fuses: report.fuses, hits: M.hits, events: M.events, report,
       };
       // (out is the real folder; whatever stands at machine.json, a link included, is replaced by the rename, not followed)
-      writeFileExclusive(join(out, 'machine.json'), JSON.stringify(doc));
+      writeFileExclusive(fileIn(out, 'machine.json', { what: 'machine.json' }), JSON.stringify(doc), { real: true });
       ctx.output?.(join(out, 'machine.json')); ctx.output?.(join(out, 'tracks', 'tracks.json'));
       report.out = { dir: out, tracks: tm.stored, parts: tm.parts.length };
     }
 
     // the result: a point per part where it ended
-    const P = new Float32Array(parts.length * 3); parts.forEach((p, k) => P.set(tracks[k].subarray((frames - 1) * 7, (frames - 1) * 7 + 3), k * 3));
+    const P = new Float32Array(parts.length * 3); parts.forEach((p, k) => P.set(tracks[k].subarray((trackFrames - 1) * 7, (trackFrames - 1) * 7 + 3), k * 3));
     const g = Geometry.fromPositions(P);
     g.points.set('name', 'str', 1, parts.map(p => p.name));
     g.detail.machine = report;

@@ -9,7 +9,7 @@ import assert from 'node:assert/strict';
 import { graph, cook } from '../../src/index.js';
 import { validateSettings } from '../../src/graph/graph.js';
 import { registry } from '../../src/ops/index.js';
-import { GEO_LIMITS, loopGuard, checkGeometry } from '../../src/geo/limits.js';
+import { GEO_LIMITS, limitsFor, loopGuard, checkGeometry } from '../../src/geo/limits.js';
 import { buildPlant, DESERT_LIMITS, PlantMesh, stem, frames } from '../../src/geo/desert.js';
 import { Shape } from '../../src/geo/plants.js';
 import { clipRecorder, packClip, unpackClip } from '../../src/character/clip.js';
@@ -155,9 +155,12 @@ test("stars: the faint field's magnitude and count, the dome's segments and the 
 test("every node's output is checked against GEO_LIMITS (or the cook's limits), raised only by what its own settings ask", async () => {
   // a 50 x 50 grid is 2,601 points: over a cook's limit of 1,000 (before: cook had no limits)
   await rejectsWith('over_limit', () => run(g => g.grid('g', { size: [1, 1], rows: 50, cols: 50 }), { limits: { points: 1000 } }));
-  // a scatter asks for its points by its count, so it may have them
-  const { values } = await run(g => g.scatter('s', g.grid('g', { size: [1, 1], rows: 2, cols: 2 }), { count: 2000 }), { limits: { points: 1000 } });
+  // a scatter asks for its points by its count, so it may have more than GEO_LIMITS, but never more than a cook's own
+  // limits (round 8: a caller's limits are a ceiling no setting lifts)
+  const { values } = await run(g => g.scatter('s', g.grid('g', { size: [1, 1], rows: 2, cols: 2 }), { count: 2000 }), { limits: { points: 2000 } });
   assert.equal(values.get('s').pointCount, 2000);
+  await rejectsWith('over_limit', () => run(g => g.scatter('s', g.grid('g', { size: [1, 1], rows: 2, cols: 2 }), { count: 2001 }), { limits: { points: 2000 } }));
+  assert.equal(limitsFor(undefined, { points: 2e7 }).points, 2e7);
   // the check itself, on any geometry
   const fake = { pointCount: GEO_LIMITS.points + 1, primCount: 0, vertCount: 0, points: { map: new Map() }, verts: { map: new Map() }, prims: { map: new Map() } };
   assert.throws(() => checkGeometry(fake), e => e.code === 'over_limit' && /GEO_LIMITS\.points/.test(e.message));
@@ -183,7 +186,9 @@ test("every op setting's declared range is enforced, for every type that declare
   const fill = spec => (spec.type === 'enum' ? spec.values[0] : spec.type === 'string' ? 'a' : spec.type === 'bool' ? false : spec.type === 'function' ? () => ({}) : spec.type === 'number' || spec.type === 'int' ? spec.min ?? 0 : spec.type.startsWith('vec') ? Array(+spec.type[3]).fill(spec.min ?? 0) : spec.type === 'expr' ? '1' : []);
   let checked = 0;
   for (const o of registry.values()) {
-    const required = Object.fromEntries(Object.entries(o.settings ?? {}).filter(([, v]) => v.required).map(([k, v]) => [k, fill(v)]));
+    // (a required setting whose own check wants real data gets some: round 8 checks rockface's box)
+    const REAL = { 'rockface.box': [[0, 0, 0], [1, 1, 1]] };
+    const required = Object.fromEntries(Object.entries(o.settings ?? {}).filter(([, v]) => v.required).map(([k, v]) => [k, REAL[`${o.name}.${k}`] ?? fill(v)]));
     for (const [k, spec] of Object.entries(o.settings ?? {})) {
       if (spec.min === undefined && spec.max === undefined) continue;
       assert.ok(RANGED.includes(spec.type), `${o.name}.${k}: a range on a ${spec.type} setting is not enforced`);

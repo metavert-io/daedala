@@ -129,6 +129,65 @@ may change the stable interface described in the README, and a patch version (0.
   enter, with Coulomb friction, that take the push of what they stop (a bucket of sand at rest is pushed down by its
   weight); a silo drains at a steady rate that follows Beverloo's law. The MPM solver's custom boundary now also gets the
   node's mass.
+- Editions: `daedala.json`'s `"edition"` says which edition of Daedala's defaults a project's scenes are written against
+  (1, Daedala 0.1's, when left out; `daedala init` writes the newest, and a loose file takes it). An op setting may default by
+  edition (`editions: { 2: value }`); the resolved value is in the node's cache key, and a setting a scene gives always wins.
+  `daedala project edition` shows a project's edition, `--set N --dry-run` lists the nodes whose defaults would change and
+  what to check again, and `--set N` writes it. `daedala describe` shows each setting's default by edition. The built-in
+  examples stay at edition 1, and every edition-1 output is as it was: every example and test scene's node outputs are the
+  same as Daedala 0.1.1's, the machine's `out` files too (what edition 2 adds to the machine waits for edition 2 or the
+  setting that asks: thin sand walls for `contain` or a region's `margin`, a fractured body's piece meshes and `draw` in
+  machine.json for `collideAsDrawn`, a wall listed twice still given twice). Each graph's edition is its own, fixed when it
+  is built (`graph.edition`): `graph(name, build, { edition })` and `loadGraph(file, { edition })` give it for that graph or
+  that load only (never the whole process's), a scene loaded again after its project moves edition is built at the new one
+  (in the MCP server and the console too), and a project nested in another is its own (its own `daedala.json`'s edition,
+  else 1). A plugin's op settings may declare `editions` too.
+- `machine` at edition 2: collisions and containment on. A body's `draw` (pieces in its frame: primitives, rings, tubes,
+  lathes, extrusions, meshes; `daedala/solvers/machine-drawn`) is both what a page draws and what the machine collides with
+  (`collideAsDrawn`): primitives exactly, rings and tubes as capsules, a lathe's outline cut into convex pieces turned into
+  boxes sector by sector, meshes as hulls; a fractured body's pieces are drawn as their own meshes. Cloth collides with the
+  bodies both ways (`clothContacts`); ropes hang as chains of beads that sag, wrap their pulleys, go round what lies in their
+  way and dangle in two when cut (`ropeContacts`); liquid and sand are kept out of every body in their box (`contain`);
+  small dynamic bodies get continuous collision (`ccd: 'auto'`); and every run is audited for anything passing through
+  anything (`audit`: `detail.machine.penetration`, parts at every frame and halfway between, cloth, ropes and particles,
+  failing the scene's checks past 3 mm unless declared `joined`, whether the run was cooked or read from the cache: an
+  op's `reports(value, settings)` gives checks its result carries). Rapier's ball-against-hull contacts and point projections
+  go wrong for some small flat hulls, so lathes collide as boxes and hulls are measured from their own planes
+  (`daedala/solvers/hull`). `daedala/solvers/cloth` takes an opt-in `contact` hook.
+- `machine`: the audit gives each finding (and `worst`) `point`, the world point of its deepest overlap, next to `pair`,
+  `depth` and `at`. At edition 2 (`wakeOnRule`), a body a rule acts on (release, fix, wake, move, impulse, load, a cut, a
+  motor or unlock on its joint), a fuse burning through a rope it hangs on, or a coupling starting with it wakes with
+  everything attached to it through joints, gears, racks and ropes, so a part that moves only late needs no
+  `canSleep: false`; edition 1 wakes only the body an action names, as before. A gear or rack that names a joint where a
+  body goes says which bodies that joint joins. A hinge motor's `speed` is documented as degrees a second (as it always
+  was), not radians.
+- `machine`: a fractured body's pieces, once broken, are kept out of each other and of what they meet by their hulls' own
+  planes as well as by Rapier's contacts (at edition 2, with `collideAsDrawn`): Rapier can report two small thin hulls
+  apart while they overlap, and shards settled into each other. `trackFps` records the parts' poses between frames too (a
+  multiple of `fps`; the cloth and ropes blended to it), so a small part spinning fast, which a page blends along a chord
+  of its arc, follows its real path, and the audit checks it there. A piece caught between two moving bodies closing on it slips out sideways. With `contain`, a piece that has broken
+  off is judged, and moves the liquid or sand, by its own body, not by what is left of the one it broke from.
+- `daedala/director`: replays (`options.replays: [{ from, to, at, speed, shot, focus }]`). When the run reaches `at`, it
+  waits while a stretch it has already shown plays again, slower, from another angle, between cuts, then goes on; `at(r)`
+  gives the earlier sim time and `replay` (its index) there, and `realAt(s)` the first time a moment is shown. None by
+  default.
+- `daedala/solvers/liquid-surface`: `stretch` draws each particle drawn out behind it along its velocity as seen from the
+  camera (a trail over where it has just been, never ahead of it into a vessel's floor; water going up, which has just
+  bounced, stays round), so a pour's particles, strung out
+  like beads at a liquid's cell size, read as one unbroken stream; `thin: [from, to, scale]`
+  draws fast particles narrower; `colorAt({ W, thick, tint })` and `normal({ W, N })` let a page shade the surface (sand
+  darker where it lies packed, grains on a heap). All off by default.
+- `daedala/solvers/liquid`: `sided` puts each particle back out of a body on the side it came from (judged from where it
+  was before the move), so walls and debris thinner than a cell hold water; off by default (the machine turns it on with
+  `contain`).
+- `daedala/solvers/mpm-bodies`: walls as thin as they are drawn. Given the grid's cell size (`dx`), a plate under two and a
+  half cells thick holds the material at the nodes within half a cell of its faces, and `collide` (passed to `createMPM`)
+  keeps every particle on the side of each body it came from, a `margin` off it (0.4 dx). The momentum it takes goes to the
+  body as the grid's does. A bucket of plate half a cell thick holds every grain of the sand poured into it and is pushed
+  down by its weight within 2 %; through the grid alone every grain fell through it. Pushes are rounded by a dither, so a
+  body's many small pushes add up. `createMPM` takes `friction: { sand }` (a material's own Drucker-Prager coefficient), and
+  the machine op's sand regions take `grainFriction` and `margin`. Sand poured onto a plate in 6 mm cells heaps at 32 degrees
+  with friction 1.0 (10 to 14 degrees at the default 0.62, which still matches Lube's granular collapses at a metre's scale).
 - `daedala/solvers/cloth`: `reactions`, the force the cloth pulls each pinned point with (its weight and the wind on it
   included), and `setPin` to move a pinned point, the sheet following. In `machine`, cloths pin to bodies and pull on them,
   and `pleats` make a sheet that hangs gathered.
@@ -343,12 +402,6 @@ may change the stable interface described in the README, and a patch version (0.
   nostrils), their walls tagged with each cut's own `tag` or `cutTag`.
 - `daedala/solvers/body`: a cut's `soft` (metres) rounds the edge it leaves over about that width (a smooth maximum), as a
   lip's edge is round, instead of a sharp edge that the grid shows as steps where the cut is not square to it.
-
-### Fixed
-
-- `daedala/nodes/vat`: drawn as a mesh, `vatNodes`' normal is decoded in the vertex stage and passed on as a varying. Read in
-  a material's `normalNode` (as `createVatInstances` and the docs do), a soft animation's normal was decoded at each
-  fragment's interpolated point index, a different texel every few pixels: striped shading.
 
 ### Changed
 
@@ -570,8 +623,254 @@ may change the stable interface described in the README, and a patch version (0.
   jaw drops closes the back of the mouth (piece `mouthBack`), and the tongue is narrow where it passes between the lower
   canines and broad beyond them.
 
+### Fixed
+
+- `daedala/nodes/vat`: drawn as a mesh, `vatNodes`' normal is decoded in the vertex stage and passed on as a varying. Read in
+  a material's `normalNode` (as `createVatInstances` and the docs do), a soft animation's normal was decoded at each
+  fragment's interpolated point index, a different texel every few pixels: striped shading.
+- `fracture`: pieces no longer come out with triangles of no area, two points in one place, or holes. Where a plane passed
+  through a point of the mesh, the cut added a second point a hair from it (the branch meant to use the point itself never
+  ran); the cap's ear clipping could not cut past such a pair, nor past the end of a long edge with many points along it,
+  and fell back to a fan of slivers, which every later plane cut into more. A 1 m box cut by 20 seeds came out with 162
+  triangles of no area and 80 pairs; a mesh with a face of no area (as a bevel can leave) came out open. Now a point on
+  the plane is its own crossing, a cap that the first ear from its start would leave a sliver in is cut by the best-shaped
+  ear instead, and a part with points in one place or faces of no area is mended before it is cut (`detail.fracture.mended`
+  counts them; a part that cannot be mended is cut as it came). This is what left the destruction example's pieces with
+  edges shared by four triangles once the bevel op's stones had points in one place. For existing projects: pieces cut
+  without any such sliver are unchanged; the rest have the same shapes and volumes in fewer, cleaner triangles (the
+  destruction example's cut, 971 k triangles where it was 1.59 M), so a rigid run of them comes out differently.
+- `fracture` keeps thin parts and parts far from the origin. The tolerance for a point on a plane (four float32 steps at
+  the part's distance from the origin) was more than the thickness of a part only a few such steps thick: a 2 mm pane
+  at 10 km was welded flat and every piece of it lost, a 4 mm cube there gained a third of its volume. The tolerance is
+  now also at most a thousandth of the part's own thickness (its volume over its area), and a mended part is used only if
+  it still holds something and keeps its volume within a thousandth (else it is cut as it came). Where the cap's loops
+  touch at a point and the turn rule could not chain them, the fallback could drop every cap of that plane (open pieces);
+  it now closes each loop on its own first segment, and only a path that cannot close (a mesh not closed itself) is left
+  out. A part of more than about 125 000 points no longer overflows the stack. For existing projects: parts thicker than
+  that tolerance are cut exactly as before (the destruction example's cut, point for point).
+- The liquid at sea keeps its free list true when the sea's inflow runs it out: the particles the zone then removed were
+  written outside the list and their slots lost for good (175 of 100 000 in a short run at capacity), and the count of
+  particles alive went on counting them. A coupling's passes that take slots are now followed by `passes.fixTop` before
+  any that remove particles (the helpers say so).
+- The liquid at sea reports its volumes in and out from the particles' counts (`fluxBetween`), with `flux.imbalance`: net
+  less gained in particles, 0 when every particle is accounted for. Summed as differences of volumes, net and gained of a
+  run that kept every particle could differ in their last bits and round, to four places, either side of a value on the
+  rounding's edge (80 particles of 0.15 m cells are 0.03375 m^3: 0.0338 against 0.0337), and the checks comparing them
+  (the sea physics test's slab, liquid-lab's notch and pier) failed by chance; they now ask for `imbalance == 0`. A run that
+  ends before it settles takes its start from when the box was filled (it took no particles, an imbalance of all of them).
+- `fracture`: seed points in one place are one seed (they had no plane between them, and both cells were lost: two seeds at a
+  cube's centre left nothing of it). Volumes are worked out about each part's first point, not the origin, and a part still
+  open after mending is cut with the winding it came with (a box 10 km out without its far face was turned inside out).
+- The liquid op: its automatic capacity at sea is the water the box is filled with and room to spare, held to the GPU and
+  the node's values (it checked the room to spare against a fixed 2.7 M and refused boxes the sea fills with 1.8 M
+  particles); a mesh to fill is filled only inside the box (its lattice laid as before, so a mesh inside the box fills as
+  it did); a run of 0 seconds with particles to start no longer crashes reading buffers the GPU did not have yet.
+- The wind example's finest `cell` is 0.035 m: below about 0.031 m the smoke solver's sources were more than one buffer of
+  a GPU's default limits holds, and the run was refused.
+- The liquid at sea (`sea` in the liquid op, `coupleOcean`) comes out the same every time it runs. Two passes depended on
+  the order the GPU ran their work in: the relaxation zone's side faces above the sea read the face next to them while
+  that face was being written in the same pass, and the cells over the sea's level drew which particles to remove by the
+  particle's slot, and slots come off the free list in whatever order the passes that freed and took them ran. The
+  liquid-lab example's `notch` came out differently on every run (the slot's water 0.52 to 0.78 over ten runs, which its
+  check needs above 0.5); now the faces above the sea are drawn in a pass of their own, after the faces they read, and
+  each particle carries an id from where it was made (`tsl.particleId`), which the draw uses as it used the slot. Either
+  change alone still leaves runs that differ. For existing projects: a sea run is one of the runs it could have been
+  before, the same from then on; its statistics are as before (the draw is the same kind of draw).
+- The wind example's shedding check measured the wrong thing: one probe's dominant frequency over 9 s that began
+  during the spin-up. Behind its twisted sculpture the wake is turbulent at every frequency and now and then sheds at
+  twice its rate, so the number was chance: the remesh op's fix for folds (0.1.0) moved the sculpture's mesh by three
+  points and the probe's frequency from 0.34 Hz to 1.09 Hz (a Strouhal number of 0.46, about twice the wake's). Its
+  `windslices` op (version 2) records the probes for `measure` seconds after the spin-up and reports
+  `detail.windslices.shedding`: the peak of the spectrum of the velocity across the stream, averaged over the probes
+  and over three half-overlapping stretches of the record (Welch's method). With 42 probes in the far wake over 30 s it
+  gives 0.19 (0.24 on the mesh before that fix). The tunnel runs 40 s where it ran 15; its slices are as before.
+- Scenes loaded at the same time no longer borrow each other's project. `loadGraph` said which scene it was loading in a
+  variable of the process and made the scene's project's plugins the process's, so two loads in flight together
+  (`Promise.all`, a load never awaited) built one scene with the other's params file and plugins (an op or a
+  `daedala:<plugin>/...` module of the other project, or none of its own), and a graph built in code while a load was
+  running, or after two finished out of order, took that scene's project's edition and params for good. A scene that
+  another scene imports (for its builder functions) was also kept as that load built it, at that load's edition and with its
+  params, and a later load of the scene itself returned it: a sibling of a scene loaded with `{ edition }`, or a scene first
+  imported before its project moved to another edition, came back at the wrong one. Each load's file, edition, plugins and
+  `--set` values are now held for that load only, in an async-local store the scene's modules and the module loader's hooks
+  see and nothing else does, and the scene is always imported under a URL of its own. A graph keeps them, and `cook` runs
+  in them, as do its keys (an op's `keyExtra`, wherever `daedala graph`, the console or another graph's cook asks for
+  them): an op that imports or resolves a `daedala:<plugin>/...` module, or builds a graph, as it cooks gets its own
+  graph's project, edition, params and `--set` values, whatever plugins the script chose meanwhile, and a graph a scene
+  cooks before exporting it, or an op builds and cooks, reads its scene's params file, not the working folder's. A load
+  started inside another load or a cook (a scene that loads a scene, an op that loads one) belongs to the same run and
+  takes that load's `--set` values. A project's plugins load in a sealed load of the core alone: their entry modules see
+  the core's plugins and page modules, the newest edition and no params file or `--set` values, never those of the scene
+  that asked for them, of the plugins the script chose or of the project the working folder is in.
+  `loadGraph` no longer changes the plugins of graphs built in code: those are the working folder's project's, or the ones
+  `usePlugins()` chose, as documented (and such a graph cooks against the plugins it was built against).
+- `loadGraph` takes the scene at its real path: one reached through a link is trusted, built and named (`graph.file`) as
+  the file it is, with its own project's plugins, edition and params, not those of the folder holding the link. A scene is
+  built again in a long-lived process when its project's plugins change (one added, removed or namespaced, or its code
+  hash or integrity), not only its file, params or edition; `--set` values given in another order are the same load. A scene whose import failed is
+  imported afresh the next time it is loaded the same way, even after a load of it another way in between (it was given
+  back the old failure). `loadGraph` is now in `src/project/load-graph.js` (`daedala` still exports it), which the
+  engine's code hash skips, so a change to how scenes are loaded no longer changes every cache key.
+  For existing projects: a scene loaded on its own is built and cooked as before.
+
 ### Security
 
+- `machine`: what a machine may ask for and the work its run may do are bounded (`daedala/solvers/machine-limits`). Its
+  bodies' shapes and draw pieces are checked when the graph is built (`MACHINE_LIMITS`: a piece's segments, rings, radial
+  and collider segments, a torus's arc, a lathe's profile of at most 512 points, a tube's points, an extrusion's outline
+  and holes, `decompose.maxHulls`, a hull of at most 65,536 points, a mesh's triangles, 65,536 colliders in all, 1,024
+  ropes), and what they make is counted as it is made (a lathe's boxes and a mesh's convex pieces stop at the room the
+  machine has; a fractured input's pieces and triangles). A rope's beads (up to 400 a rope with `ropeContacts`) are counted
+  before its recorded points are allocated; before, it counted two points a rope, and a long run could allocate a hundred
+  times what `plannedFits` allowed. A liquid or sand region may be given at most 16,384 boxes and a sand region 4,096
+  substeps a frame, checked before a GPU is asked for. The work found as the run goes is counted against `MACHINE_WORK`
+  (cloth and rope contacts, broken pieces, the regions' boxes, a sand region's substeps, the ropes' beads, the audit and its
+  particles), each budget at least ten times what the largest machine made with Daedala so far asks; a script raises them all
+  with `cook(g, { limits: { work: N } })`, at most 64, and no scene setting can. A shape's surface points are made without
+  making all of them first (a 100 m floor at 2 mm was some 10^10 points before thinning, out of memory at once), and a
+  hull's planes are merged through a grid instead of against every plane kept (65,000 points: a second or two, not a minute and more); both
+  give the points and planes they gave before. The audit tries only parts side by side along one axis (a sweep and prune),
+  keeps each pair under its own key (past 4,096 parts two pairs shared one, and an overlap was read from another pair's
+  result), keeps track of at most 2^20 pairs, and past its budget stops where it is (`penetration.stopped`, not ok) instead
+  of running for hours. When a liquid or sand region stops, its push ends on every body it was given, those `contain` gave
+  it included (they kept their last push for the rest of the run).
+- No writer follows a link at its file's own name. The cache index (which `daedala cache --prune` writes for a project
+  that is not trusted, through MCP too), the outputs record, graph snapshots, the run log, the cook's cache files,
+  streamed caches, tracks, `machine.json`, render's picture (MCP's `--out` check included), export's file and the files
+  a program writes through MCP are each named in their real folder at their own name (`fileIn`), so the rename that
+  writes them replaces a link there and the run log refuses one; a link at a graph's versions folder is refused, so
+  nothing is written or pruned where it leads. `export` writes through `opWriteFile` (`opFile` stays for `load`'s reads).
+  A scan of `src/` holds every writer to it.
+- The MCP root a run keeps is the one it was given, resolved once: `DAEDALA_BOX` where it leads when Daedala loads (one
+  that cannot be resolved lets nothing out), and a run context's root read once, made a string once and resolved once.
+  A relative root read again from another working folder, a link pointed elsewhere afterwards, or a getter or `toString`
+  that answers differently later changes nothing.
+- `daedala.json` and the plugin lockfile are written at their own names in the project's real folder, never through a
+  link there (the rename that writes them replaces the link): written through `confine`, which follows the last step,
+  `init --manifest` and `plugin add` could overwrite where a project's link led (its `.git/config`, a nested project's
+  `daedala.json`). `fileIn` gives that path.
+- A path's folders are walked as it is written: `inRealFolder` cut `..` out of the text before following links, so the
+  params file could be named (`out/back/../p.json`, with `out` a link out of the project) to end up outside the project
+  and the MCP root. It now walks the path the kernel's way and refuses `.` or `..` as its last step; `paramsFileIn`
+  refuses any `..` and checks the path it returns is inside the project (and the root).
+- The MCP root only narrows: inside one, a run context that gives an empty root keeps it and one that gives a root above
+  it is refused (`outside_root`), and `daedala mcp` started inside a root refuses a `--root` outside it.
+- **A process an MCP call started was held to the server's root in what it wrote, not in what it ran.** A bake script
+  that loaded a scene (`loadGraph`) ran it with no check at all, as a program of its own: a scene of an untrusted project
+  inside the root ran. Any process that carries the root (`DAEDALA_BOX`) is now held to everything a call through MCP is
+  when it imports or runs anything: inside the root, a trusted project, no loose files. The root is read once, when
+  Daedala loads in the process: code that deletes or changes `DAEDALA_BOX` afterwards changes nothing, for it or for the
+  processes it starts. A cache folder a script names itself (`cook(g, { cacheDir })`) must be inside the root too. What a
+  trusted script does with `node:fs` itself, not through Daedala, is the project's own code; no root holds it.
+- A project's state goes through the same checked helpers as the files ops read and write. The params file (now a file
+  strictly inside the project, used at its real path), `outputs.json`, graph snapshots, the cache index, the plugin
+  lockfile and `daedala.json` are written by `writeFileExclusive` with its check once the temporary file is made; they
+  and the run log, git's pointer files, thumbnails, scene listings and the picture MCP's `render` sends back are read
+  with `openPlainFile`'s check once open; the run log is added to only once its file is checked open, and rotated only
+  while its folder is still the one checked. A test holds `src/` to it: every reader says whether it holds its path to
+  that check, and raw writes appear only where Daedala writes its own home, its plugin store, a private temporary file,
+  or the command line's own output where the person said.
+- More ops count what they make before they allocate it: `snowcover` and `drift` count the wind's box before the GPU is
+  asked for (at most 24 million cells, the wind op's own cap; its layers within the node's values); the `streets` walk
+  checks its ground grid against the node's limits and counts its trips (at most `GEO_LIMITS.builder` with the draws
+  among them; `wornPaths` takes `limits`); `polyps` count the polyps round a branch without making them and stop as soon
+  as there are too many; `rope` counts its nodes (`ropeNodes`) before it makes them; `colonize` checks each node as it
+  grows (at most `GEO_LIMITS.builder`); `crag` looks at most 2^20 candidate chunks a level, checks its mesh as it is
+  made and makes at most `GEO_LIMITS.builder` points.
+- **On macOS and Windows, a path could spell a folder in another case and pass the checks that compare paths (affects
+  0.1.1).** Their default volumes (APFS, NTFS) ignore case, so `NODE_MODULES` is `node_modules` and `OUT` is `out`, but
+  the checks compared the path's text as the caller wrote it. A file under a package installed in a trusted project ran
+  with that project's trust (and one under an example's `node_modules` as Daedala's own); a pinned plugin could import
+  code from its `out/` folder, which its hash leaves out, name a page module there, or hold a link into it; and the
+  console's page address served a `node_modules` folder in `dist`. Every path is now resolved to one form, each name as
+  the file system holds it (the native realpath, which also settles Unicode forms), and the folder names Daedala refuses
+  (`node_modules`, `out`, `.git`, `.daedala`, `.DS_Store`) are refused in any case on macOS and Windows; elsewhere names
+  match exactly, as before. A project trusted under another spelling of its folder's name stays trusted.
+- **A file Daedala writes is never the folder it must stay in (affects 0.1.1).** Through MCP, `render` with `--out .`
+  passed the root check (the root is inside itself) and wrote its picture beside the root, outside it. A path through MCP
+  that names a file (`--out`) must now be strictly inside the root; `export`'s file, `load`'s model and buffers, and the
+  files `writeImage`, `writeVat` and `writeImpostor` write through MCP are never the project folder or the server's root
+  itself. `render` refuses an `--out` that is a folder, and a picture whose rename fails leaves no temporary file.
+- Readers open exactly the path their check returned: `load` resolved its model's path again before opening it, which
+  followed a link put at the file's name after the check (and the check's `O_NOFOLLOW` was for nothing). Readers of a file
+  a project or a caller chose (a model and its buffers, a cache file, a project's own files, an output being hashed)
+  also make sure, once it is open, that no link came onto any folder of its path since the check (`openPlainFile`'s
+  `real`), and writers make the same sure of the temporary file they write (`writeFileExclusive`'s `real`) before a byte
+  goes in. A process changing the project's folders while Daedala works in them can at most leave an empty temporary file
+  where a link it swapped in led, or make a rename fail.
+- A process an MCP call starts is held to the server's root: a bake (and a page build or shot) gets it as `DAEDALA_BOX`,
+  so what its script writes or reads through Daedala (`writeImage`, `cook`, `export`...) stays inside the root, as the
+  call's own would. The values an agent passes to a bake are the script's to use; what the script does with them itself,
+  not through Daedala, is the project's code, which only runs once the project is trusted.
+- Cache files: the header is checked whole before the body is read (each blob of the type its attribute, topology or
+  field needs and of the length its table says; the topology's arrays agreeing; counts not below zero; a field's dims
+  positive, its cells within `GEO_CEILING.values`, its layers floats). Its JSON text is at most `DGEO_LIMITS.header`
+  (now 32 MiB, from 256 MiB), with at most `DGEO_LIMITS.containers` (2^20) objects and arrays nested at most
+  `DGEO_LIMITS.depth` (256) deep, counted before it is parsed. A cook no longer writes a file its reader would refuse
+  (such a result stays in memory). A field with no layers counts its cells once in the node's limits.
+- **The console's preview of a cached node could take gigabytes from an untrusted project's cache file (affects 0.1.1).**
+  It read up to 512 MiB and decoded it with no limits, then listed every triangle (a polygon of 64 million corners: some
+  1.6 GB). It now reads through the cook's reader (size and header first, held to `GEO_LIMITS` before the body is read,
+  and again once decoded), and keeps only the triangles it shows as it counts them. A preview over the limits answers
+  422 (`over_limit`).
+- Settings: an op's own `check` runs on every setting that has one, whatever its type (`sdf`'s `sign` and `use`,
+  `fieldwrangle`'s `reads` and `writes` were never checked); `SETTING_LIMITS` counts ArrayBuffers, Maps and Sets, and
+  `SETTING_LIMITS.chars` (2^26) bounds the characters of all a setting's strings together.
+- More settings bounded, and more ops check what they make before they allocate it:
+  - `machine`'s `cloths`, `liquids` and `sands` take only the keys the op reads, each in a range: at most 64 cloths, cells
+    at most 512 a side, at most 256 pins, `every` 1 to 512, `substeps` 1 to 1000, `settle` at most 60 s; at most 16 liquid
+    and 16 sand regions, `dx` 1e-4 to 10, `seconds` at most an hour, `particles` at most 16 million, a grid of at most 16
+    (liquid) or 24 (sand) million cells and a fill of at most 2^22 points; the cloths' work (points x substeps x frames)
+    at most 2^34; the recorded frames are checked before they are made. `events.from` is taken again (the solver reads it).
+  - `liquid`: `sea.spinup` at most an hour, `sea.search` at most a day, `sea.gauges` at most 256; `whitewaterOptions` is
+    checked key by key (`count` and `tries` at most 2^24); filling from a mesh tests at most 128 million lattice sites.
+  - `glacier` takes at most 2^22 time steps in a cook (refused before the first when its `years` would need more);
+    `erode.relax` at most 10 million years; `seracs`' `rubble` at most 64.
+  - `pattern`'s `seedSize` at most 256, and its seed spots visit at most 2^28 cells.
+  - `facade`: `height` at most 1000 m, `groundFloor` 100, `fins` 10, `cornice` 100; `window`, `ledge`, `shop` and `roof`
+    each key in a range; a footprint's prim attributes (`height`, `floor`, `window_width`...) are held to the same ranges
+    as the settings they stand for (a height under 1 m or a floor under 2 m is now an error, not a degenerate building);
+    the bays along all walls at most the node's points.
+  - `particles`: at most 256 emitters and 2^32 particles added over a run; `moss`'s `capsules` at most 2^22;
+    `polyps` at most 2^26 places along the branches; `snowbridge` at most 2^28 samples.
+  - Checked against the node's limits before they allocate: `grid`, `sphere`, `box`, `line`, `fill`, `subdivide`,
+    `polyps`, `rockface`, `snowbridge`, `cornice`, `machine`'s frames, the particle pool, `moss`'s surface and shoots,
+    `boids`' column slices; `copytopoints` and `merge` count characters (and `merge` field layers) too.
+- **`export` and `load` could reach outside the project, and an MCP server's root (affects 0.1.1).** `export` wrote its
+  `file` where it pointed (an absolute path, a `..` that climbs out, a link) and made the folders on the way; `load` read
+  its model the same way. A scene whose path came from a param could be pointed anywhere by an agent's `set` through
+  `daedala mcp --root`, overwriting files outside the root or reading models from anywhere. Both are now confined like
+  `machine`'s `out`: inside the scene's project (links followed at every step, the last one included) and, through MCP,
+  inside the server's root, checked in `load`'s cache key and cook alike before a byte is read; `export` writes the real
+  path by an exclusive temporary file and a rename, never through a link, a pipe or a device. A link inside the project
+  to a file inside it still works. `writeImage`, `writeVat` and `writeImpostor` write by rename too and stay inside the
+  server's root when called within an MCP call. A graph built in code (no scene file) reads and writes inside the working
+  folder's project, as `machine`, `cache` and `liquid` already did.
+- Disk cache files are checked before they are read: at most `DGEO_LIMITS.bytes` (1 GiB), a header of at most
+  `DGEO_LIMITS.header` that lists only blobs inside the file, and what it says it holds within the node's limits, all
+  before its body is read; once decoded it is held to the limits again before it is kept in memory, so an entry over
+  them is never kept. A result larger than a cache file may be stays in memory only.
+- Limits count everything a node holds: `checkGeometry` counts field layers and recorded frames as values and the
+  characters of str attributes (`GEO_LIMITS.chars`), on a cooked result and on a cache file from its header. A cook's own
+  `limits` are a ceiling: no op's settings raise past them (`op.limits` raises `GEO_LIMITS` at most to `GEO_CEILING`).
+- Ops check what they are about to make before they allocate it (`ctx.limits`, `plannedFits`): `scatter`,
+  `copytopoints`, `merge` (and every op that merges), `sweep` (whose `sides` are at most 256, as `divisions`), `resample`
+  (`segments` at most 2^24), `sample`, `extrude`, `heightfield`'s layers, `bake`'s sheet, `impostor`'s atlas, `weather`'s
+  walls, `cornice`'s and `snowbridge`'s volumes, the frames `rigid`, `cloth`, `cables` and `mpm` record (with
+  `seconds` at most an hour and `bakeFps` at most 1000), and `conifer`'s trunk; `facade` and `conifer` stop as they grow
+  past the node's points, `kit`'s `Mesh` and `moss` at `GEO_LIMITS.builder`. `liquid`'s `particles` is at most 16 million;
+  `facade`'s roof clutter at most 64 of each; `moss`'s domes at most 64, each at most a metre, its width at most 10 m.
+- Settings: every value is held to `SETTING_LIMITS` (a list's entries, a string's characters, how deep and how large an
+  object, array or any setting is), and every object, array and any setting of the core ops has a check of its keys and
+  what each holds (`src/ops/shapes.js`), except the params a scene's own code reads. Counts and durations have maximums
+  (simulation `seconds` an hour, `shallow` a day; street, traffic, economy and pattern counts). A test lists any setting
+  with neither a bound nor a reason.
+- Loops a setting could make endless are bounded: a deterministic L-system rule counts against the length cap; `leaf`'s
+  `shape` is checked like `twig`'s, its size and width are at most 10 m and a maple lobe of no length is refused;
+  `conifer`'s `overrides` take only a preset's own values within range; `glacier`'s `erode` needs a positive step and at
+  most 10,000 updates; `seracs`' `tier` must be in order; `traffic`, `firespread`, `snowcover`, `drift` and `rime` have
+  maximum durations; `ecoscatter` visits at most 2^26 lattice sites; `bake`'s `occlusion` takes 1 to 256 directions and 1
+  to 64 elevations; particle bursts, rates and pools are capped; `crag`'s levels of detail are checked.
 - `machine`'s `out`, the liquid op's `cache.dir` and the cache op's `dir` are confined: inside the scene's project (links
   followed) and, through MCP, inside the server's root. A liquid's or sand's name must be one plain name (it names its
   cache folder). `createCacheWriter` needs a `root` to stay in and removes only a cache's own files from its folder (never
@@ -624,6 +923,29 @@ may change the stable interface described in the README, and a patch version (0.
   (give `faintCount`, or a brighter `faint`, past that), the dome's segments 3 to 256 a side, a finite latitude, sidereal
   time and seed, a positive radius; `noiseVolume` takes a size up to 256 and a period up to 64, checked even once it is
   made; the faint field's sampling loop is counted.
+- `fracture`'s inputs and work are bounded: a NaN or an infinity in the points or the seeds is refused (`bad_input`; it
+  dropped the mesh without a word), at most 5000 seed points inside a part (`too_big`), the mending's splits, a polygon's
+  fan search, one cap's ear clipping (`EAR_WORK`, then the rest of that cap is a fan, still closed and of the same volume)
+  and the whole cut (`FRACTURE_WORK`, `over_limit`; the destruction example uses a thirtieth of it) have bounds, where a
+  mesh made to be slow ran for minutes or hours or until memory ran out; where thousands of the cut's segments leave one
+  point their order is found by a sort. The pieces are held to the node's limits as each is added. Each part's polygons
+  are found in one counted pass (as many parts as polygons made 4e10 uncounted looks), and the search for seed points
+  stops at the first past the limit, skipping points outside a part's bounds before a ray is cast.
+- The liquid op's capacity is held to what the GPU holds before anything is allocated (`liquidCapacity`: one storage
+  buffer, 48 bytes a particle and 16 a face; 2.8 million particles on WebGPU's default 128 MiB): a capacity given past it,
+  or a grid of more faces than one buffer holds, is refused with `too_big` (16 million particles took 2.7 GB of memory
+  before the GPU refused them, 100 million crashed the process), and the automatic capacity is held to it. `createLiquid`
+  refuses them as well, and `biggestSets` more than `BIGGEST_SAMPLES` (4 M) samples of the sea's height. What the particles
+  and the grid hold together (`liquidValues`: 21 numbers a particle, about 14 a face and 24 a cell) is held to the node's
+  values (`over_limit`; `createLiquid`'s `maxValues`), as one buffer within the device's limit is not enough on a device that
+  allows large ones (16 M particles and a 250^3 grid are some 9 GB). A mesh to fill is held to the most particles a liquid
+  may have as it is filled, in a typed array (a 10 m mesh for a 0.6 m box pushed 375 M numbers into a list first).
+- The wind example's `windslices` op bounds what one run may ask for when the graph is built (`WIND_LIMITS`): spinup,
+  measure and every at most 3600 s, 100 000 steps, 256 probes and 8 M probe records, the spectra's work, and 16 M cells in
+  the grid the slices are resampled onto. A record of fewer than four steps after the spin-up looped without end in its
+  shedding spectrum until memory ran out; a record too short for a spectrum now gives a shedding (and a probe's frequency)
+  of null. What a run holds in all is worked out from its buffers (`runValues`) and held to the node's values, and each of
+  the solver's buffers to what the GPU holds in one (within the counts' bounds a run could still ask for some 7 GB).
 
 ## [0.1.1] - 2026-12-13
 

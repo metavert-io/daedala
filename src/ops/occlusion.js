@@ -12,6 +12,7 @@ import { Geometry, triangulate } from '../geo/geometry.js';
 import { buildBVH } from '../geo/bvh.js';
 import { seenBy, seenRange, hemisphere } from '../geo/occlude.js';
 import { fail } from '../errors.js';
+import * as SH from './shapes.js';
 
 // Big jobs are shared among worker threads (the same arithmetic in each, so the same numbers): DAEDALA_THREADS sets how
 // many (1: none), by default one fewer than the cores, at most 8; below MIN_RAYS rays (DAEDALA_THREADS_MIN overrides it,
@@ -80,7 +81,7 @@ const occlusion = {
     soft: { type: 'bool', default: true, doc: 'A blocked ray shades less the further away it was blocked (1 - t / distance); false: every blocked ray counts fully.' },
     bias: { type: 'number', default: 0.005, min: 0, doc: 'Rays start this far out along the normal (m), off the surface they leave.' },
     self: { type: 'bool', default: true, doc: 'Whether the first input shades itself.' },
-    opacity: { type: 'array', default: [], doc: "By input after the first (in order): how much of a ray that meets it is blocked (1 solid; 0.5 a leafy crown). Default 1 each." },
+    opacity: { type: 'array', check: SH.shaped(SH.listOf(SH.num(0, 1), 256)), default: [], doc: "By input after the first (in order): how much of a ray that meets it is blocked (1 solid; 0.5 a leafy crown). Default 1 each." },
     attribute: { type: 'string', default: 'ao', doc: 'Name of the point attribute or field layer written.' },
     field: { type: 'string', default: '', doc: 'For a height field target: which field (default: its first height field).' },
     step: { type: 'int', default: 1, min: 1, max: 16, doc: 'For a height field target: measure every step-th cell and fill between them (bilinear).' },

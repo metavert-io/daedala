@@ -11,7 +11,7 @@ const strands = {
   settings: {
     nodes: { type: 'int', default: 6, min: 2, max: 64 },
     length: { type: 'number', default: 0.5, min: 0.001, doc: 'Strand length (m) where the points have no length attribute.' },
-    seconds: { type: 'number', default: 3, min: 0 },
+    seconds: { type: 'number', max: 3600, default: 3, min: 0 },
     fps: { type: 'int', default: 60, min: 1, max: 1000 },
     substeps: { type: 'int', default: 2, min: 1, max: 100 },
     level: { type: 'number', default: -1e9, doc: 'The water level (m): nodes below it are in the water.' },

@@ -4,6 +4,7 @@ import { pickField } from './fields.js';
 import { fail } from '../errors.js';
 import { settle, trapGpuErrors } from '../host/gpu.js';
 import { DIRS } from '../solvers/streampower.js';
+import * as SH from './shapes.js';
 
 // Channel diagnostics from a routed surface: drainage area A (m^2), receivers (D8 codes, 8 outlet, -1 none), heights.
 //   slopeArea: least squares of log S = log ks - theta log A over cells with A >= minArea (S to the receiver, S > 0)
@@ -38,7 +39,7 @@ const streampower = {
   inputs: { min: 1, max: 1, doc: "A height field with a 'height' layer (m), and the layers named in the settings." },
   settings: {
     field: { type: 'string', default: '', doc: 'Which field (default: the only one).' },
-    years: { type: 'number', default: 5e6, min: 0, doc: 'Geological time to run, years.' },
+    years: { type: 'number', max: 1e10, default: 5e6, min: 0, doc: 'Geological time to run, years.' },
     dt: { type: 'number', default: 5000, min: 1, doc: 'Years a step. The river solver is implicit (any step is stable); creep and the sediment move one cell a step, so shorter steps give finer deltas.' },
     K: { type: 'number', default: 5e-6, min: 0, doc: 'Erodibility in the stream-power law E = K A^m S, in m^(1-2m)/yr.' },
     m: { type: 'number', default: 0.45, min: 0.1, max: 1, doc: 'Area exponent m (n is 1): the river profiles\' concavity at steady state.' },
@@ -58,7 +59,7 @@ const streampower = {
       type: 'object', default: {}, doc: 'Glaciers: { ela (m, equilibrium line altitude), beta (mass balance per metre above it, 1/yr; 0.004), maxAcc (m/yr; 1.2), maxAbl (m/yr; 6), Kg (abrasion per metre of ice per unit slope, 1/yr; 6e-5) }. {} is off.',
       check: (v, key, op, node) => { if (!Object.keys(v).length) return {}; if (!Number.isFinite(v.ela)) fail('setting_type', `ice needs ela (m), got ${JSON.stringify(v)}.`, { node, op: op.name }); return { ...v }; },
     },
-    lateral: { type: 'object', default: {}, doc: 'Valley floors: big rivers (drainage above Amin, m^2) plane their valleys flat to a half-width of width x sqrt(A) (max m), rising by rise per metre from the river, at rate per year of the excess: { Amin: 2e7, width: 0.008, max: 1200, rate: 1e-4, rise: 0.004 }. {} is off.' },
+    lateral: { type: 'object', check: SH.shaped(SH.obj({ Amin: SH.num(0, 1e15), width: SH.num(0, 1e3), max: SH.num(0, 1e6), rate: SH.num(0, 1e3), rise: SH.num(0, 1e3) })), default: {}, doc: 'Valley floors: big rivers (drainage above Amin, m^2) plane their valleys flat to a half-width of width x sqrt(A) (max m), rising by rise per metre from the river, at rate per year of the excess: { Amin: 2e7, width: 0.008, max: 1200, rate: 1e-4, rise: 0.004 }. {} is off.' },
     Acrit: { type: 'number', default: 0, min: 0, doc: 'Drainage area (m^2) where channels begin: below about half of it only creep shapes the slopes (0: rivers everywhere, the plain stream-power law).' },
     diagnostics: { type: 'number', default: 0, min: 0, doc: 'Drainage area (m^2) above which cells count as channels for the slope-area and Hack fits in detail.streampower (0: 100 cells).' },
   },

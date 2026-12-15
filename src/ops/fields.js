@@ -2,6 +2,7 @@
 import { Geometry, Field, AttribTable } from '../geo/geometry.js';
 import { parse, compileElement } from '../expr.js';
 import { fail } from '../errors.js';
+import { plannedFits } from '../geo/limits.js';
 import { pickField, sampler, codeHelpers, inputsFor } from './code.js';
 import { fbm3 } from '../rand.js';
 
@@ -43,6 +44,8 @@ const heightfield = {
     s.size.forEach((v, k) => { if (dims[k] < 1 || Math.abs(dims[k] * s.dx - v) > 1e-6 * Math.max(1, v)) ctx.fail('setting_range', `size ${v} is not a whole number of ${s.dx} m cells.`, { hint: `Use ${Math.max(1, dims[k]) * s.dx} or another multiple of dx.` }); });
     const n = dims[0] * dims[1];
     if (n > 16e6) ctx.fail('too_big', `The field would have ${(n / 1e6).toFixed(1)} million cells.`, { hint: 'Increase dx or shrink size.' });
+    // (every layer is a value a cell: all of them held to the node's limits before the first is made)
+    plannedFits(ctx.limits, { values: n * Object.keys(s.layers).length }, `heightfield (${n} cells, ${Object.keys(s.layers).length} layers)`);
     const origin = [s.center[0] - dims[0] * s.dx / 2, 0, s.center[1] - dims[1] * s.dx / 2];
     const f = new Field({ kind: 'height', dims, origin, dx: s.dx });
     const table = new AttribTable('cell', n), X = table.add('x').data, Z = table.add('z').data;
@@ -91,6 +94,9 @@ const sample = {
   cook(ctx, [src], s) {
     const [, f] = pickField(ctx, src, s.field);
     const names = s.layers.length ? s.layers : [...f.layers.keys()];
+    // (the points it makes, a layer's value on each, held to the node's limits before they are made)
+    const count = s.positions.length + (s.line.count || 0);
+    plannedFits(ctx.limits, { points: count, values: count * (3 + names.length) }, `sample (${count} points)`);
     const pts = s.positions.slice();
     if (s.line.count) for (let k = 0; k < s.line.count; k++) { const t = k / (s.line.count - 1); pts.push([0, 1].map(c => s.line.from[c] + (s.line.to[c] - s.line.from[c]) * t)); }
     const at = sampler(f, ctx), P = new Float32Array(pts.length * 3);

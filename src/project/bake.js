@@ -5,7 +5,7 @@ import { spawn } from 'node:child_process';
 import { join } from 'node:path';
 import { DaedalaError } from '../errors.js';
 import { readManifest } from './manifest.js';
-import { runContext } from './context.js';
+import { boxEnv, runContext } from './context.js';
 import { logEvent, flushLog } from './log.js';
 import { ensureRegistered } from './registry.js';
 import { fileSummary } from './show.js';
@@ -52,7 +52,9 @@ export async function runBake(dir, name, { quiet = false, extraArgs = [] } = {})
   flushLog(state);
   // the script starts with Daedala's loader hooks, so its own imports of .ts scenes work under node_modules too
   const hooks = `--import=${new URL('../host/loader-import.js', import.meta.url).href}`;
-  const t0 = Date.now(), env = { ...process.env, NODE_OPTIONS: [process.env.NODE_OPTIONS, hooks].filter(Boolean).join(' '), DAEDALA_RUN: c.run, DAEDALA_SOURCE: c.source, DAEDALA_COMMAND: `bake ${bake.name}`, ...(c.agent ? { DAEDALA_AGENT: c.agent } : {}) };
+  // (through MCP, the server's root goes with it: what the script writes or reads through Daedala stays inside it, as the
+  // call's own would; context.js boxEnv)
+  const t0 = Date.now(), env = { ...process.env, NODE_OPTIONS: [process.env.NODE_OPTIONS, hooks].filter(Boolean).join(' '), DAEDALA_RUN: c.run, DAEDALA_SOURCE: c.source, DAEDALA_COMMAND: `bake ${bake.name}`, ...(c.agent ? { DAEDALA_AGENT: c.agent } : {}), ...boxEnv() };
   const tail = [];
   const exit = await new Promise(res => {
     // the extra values reach the command as arguments ("$@"), never as shell text

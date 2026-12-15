@@ -9,11 +9,16 @@
 // The cache folder and the file are the project's state (confine.js): the folder where it really is, only inside its project
 // (or, for a trusted project, where its person linked it) and through no link out of an untrusted one; the file a plain file
 // in it (never a link, a pipe or a device), at most PREVIEW_MAX bytes. A project need not be trusted to be previewed: what
-// is read is its own cache, bounded and decoded with checks (geometry.js decode).
+// is read is its own cache, so it is read as a cook reads one (graph/cook.js readCacheFile: its size and header checked
+// before its body is read, the header held to GEO_LIMITS from what it says the geometry holds), decoded with checks
+// (geometry.js decode) and held to GEO_LIMITS again; and the pack is built in memory the size of the pack, not of the
+// geometry (its triangles sampled as they are counted, never all listed first).
 import { readdirSync } from 'node:fs';
 import { join } from 'node:path';
-import { decode, triangulate } from '../geo/geometry.js';
-import { readPlainFile, statePath } from '../project/confine.js';
+import { decode, dgeoShape } from '../geo/geometry.js';
+import { GEO_LIMITS, checkGeometry } from '../geo/limits.js';
+import { readCacheFile } from '../graph/cook.js';
+import { statePath } from '../project/confine.js';
 
 const FULL = { tris: 3e6, points: 4e6, lines: 2e6, grid: 512 }, LIGHT = { tris: 24000, points: 20000, lines: 20000, grid: 64 };
 
@@ -35,7 +40,10 @@ export function cacheFileFor(cacheDir, key) {
 const lightCache = new Map();
 export function previewFromFile(file, { light = false } = {}) {
   if (light && lightCache.has(file)) { const c = lightCache.get(file); lightCache.delete(file); lightCache.set(file, c); return c; }
-  const buf = readPlainFile(file, { max: PREVIEW_MAX, code: 'bad_cache_file', what: 'A cache file', encoding: null }), r = { pack: previewPack(decode(buf), light ? LIGHT : FULL), bytes: buf.length };
+  const held = g => checkGeometry(g, GEO_LIMITS, 'The cached geometry');
+  const buf = readCacheFile(file, h => held(dgeoShape(h)), { max: PREVIEW_MAX }), g = decode(buf);
+  held(g);
+  const r = { pack: previewPack(g, light ? LIGHT : FULL), bytes: buf.length };
   if (light) { lightCache.set(file, r); let total = 0; for (const v of lightCache.values()) total += v.pack.length; while (total > 64e6 && lightCache.size > 1) { const [k, v] = lightCache.entries().next().value; lightCache.delete(k); total -= v.pack.length; } }
   return r;
 }
@@ -56,13 +64,20 @@ export function previewPack(g, L = FULL) {
   // triangles of the closed polygons, as point indices
   let tris = null, lines = null;
   if (g.primCount) {
-    const { tri } = triangulate(g);
-    if (tri.length) {
-      const nt = tri.length / 3, step = nt > MAX_TRIS ? Math.ceil(nt / MAX_TRIS) : 1;
+    // (the fan triangles of the closed polygons, geometry.js triangulate's, counted first and every step-th kept as it
+    // is met: never the whole list, which a polygon of millions of corners would make gigabytes of)
+    let nt = 0;
+    for (let p = 0; p < g.primCount; p++) if (g.primClosed[p]) nt += Math.max(0, g.primStart[p + 1] - g.primStart[p] - 2);
+    if (nt) {
+      const step = nt > MAX_TRIS ? Math.ceil(nt / MAX_TRIS) : 1;
       if (step > 1) notes.push(`every ${step}th of ${nt} triangles`);
       tris = new Uint32Array(Math.ceil(nt / step) * 3);
-      let o = 0;
-      for (let t = 0; t < nt; t += step) { tris[o++] = g.vertPoint[tri[t * 3]]; tris[o++] = g.vertPoint[tri[t * 3 + 1]]; tris[o++] = g.vertPoint[tri[t * 3 + 2]]; }
+      let o = 0, t = 0;
+      for (let p = 0; p < g.primCount; p++) {
+        if (!g.primClosed[p]) continue;
+        const a = g.primStart[p], b = g.primStart[p + 1];
+        for (let v = a + 1; v + 1 < b; v++, t++) if (t % step === 0) { tris[o++] = g.vertPoint[a]; tris[o++] = g.vertPoint[v]; tris[o++] = g.vertPoint[v + 1]; }
+      }
       tris = tris.subarray(0, o);
     }
     let nl = 0;

@@ -45,3 +45,45 @@ export function waveDisplacement({phase,motion},x,z,time){
  }
  return [dx,dy,dz];
 }
+
+// Project each sightline into XZ. On the interval through an upright
+// obstruction, height varies linearly. Enforcing clearance at both ends
+// is sufficient. Each eye uses the same lift, preserving the shot's motion.
+// The guarantee applies to the supplied samples and cylindrical envelopes.
+export function sightline({eyes,target,blockers,clearance=.12,maxLift=10}={}){
+ const packed=(a,n)=>a!=null&&(Array.isArray(a)||ArrayBuffer.isView(a))&&a.length%n===0&&a.every(Number.isFinite);
+ if(!packed(eyes,3)||!eyes.length||!packed(target,3)||target.length!==3||!packed(blockers,4)||
+    ![clearance,maxLift].every(v=>Number.isFinite(v)&&v>=0))throw RangeError('Supply XYZ eyes, one target and XZ/radius/top obstacles');
+ const [x,y,z]=target;
+ let required=0,obstacle=-1,sample=-1;
+ for(let k=0;k<blockers.length;k+=4){
+  const a=blockers[k]-x,b=blockers[k+1]-z,r=blockers[k+2],rise=blockers[k+3]+clearance-y;
+  if(r<=0)throw RangeError('Obstacle radii must be positive');
+  const c=a*a+b*b-r*r;
+  if(c<=0&&rise>0){
+   if(Number.isFinite(required)){required=Infinity;obstacle=k/4;sample=0}
+   continue;
+  }
+  for(let i=0;i<eyes.length;i+=3){
+   const dx=eyes[i]-x,dz=eyes[i+2]-z,d=dx*dx+dz*dz;
+   let enter=0,exit=1;
+   if(d===0){if(c>0)continue}
+   else{
+    const mid=dx*a+dz*b,disc=mid*mid-c*d;
+    if(disc<0)continue;
+    const half=Math.sqrt(disc);
+    enter=Math.max(0,(mid-half)/d);exit=Math.min(1,(mid+half)/d);
+    if(enter>exit)continue;
+   }
+   // For a top above the subject, the nearest edge is limiting. Below
+   // the subject, the far edge is limiting. At t=0 the subject is fixed.
+   const t=rise>0?enter:exit;
+   if(t<=0)continue;
+   const gap=y+rise/t-eyes[i+1];
+   if(gap>required){required=gap;obstacle=k/4;sample=i/3}
+  }
+ }
+ const feasible=required<=maxLift,lift=Math.min(maxLift,required);
+ const positions=Array.from({length:eyes.length/3},(_,i)=>[eyes[3*i],eyes[3*i+1]+lift,eyes[3*i+2]]);
+ return {positions,lift,required:Number.isFinite(required)?required:null,feasible,obstacle,sample};
+}

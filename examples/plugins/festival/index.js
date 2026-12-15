@@ -1,4 +1,4 @@
-import {rigChase,waveBank} from './spatial.js';
+import {rigChase,waveBank,sightline} from './spatial.js';
 import {createOcean} from 'daedala/solvers/ocean';
 import {findThemes} from './memory.js';
 import {ending} from './finale.js';
@@ -20,7 +20,7 @@ function op(name,summary,settings,solve,example){
   catch(e){ctx.fail('festival_input',e.message,{hint:'Check the input sample rate, point count and music map.'})}
  }};
 }
-export default definePlugin({name:'festival',description:'Audio analysis, show direction and stage motion',version:'1.2.0',requires:{daedala:'>=0.1.1'},
+export default definePlugin({name:'festival',description:'Audio analysis, show direction and stage motion',version:'1.3.0',requires:{daedala:'>=0.1.1'},
  solvers:{spatial:'./spatial.js',hooks:'./hooks.js',typography:'./typography.js',music:'./music.js',director:'./director.js',rig:'./rig.js',lighting:'./lighting.js',screens:'./screens.js',encore:'./encore.js',memory:'./memory.js',finale:'./finale.js',resample:'./resample.js'},
  ops:[
   op('musicMap','Estimate local beats and changes from 12 kHz mono PCM. X is seconds.',{samples:{type:'numbers',required:true,doc:'12 kHz mono PCM normalized to ±1'}},s=>{
@@ -53,6 +53,13 @@ export default definePlugin({name:'festival',description:'Audio analysis, show d
    return [pts,{count:pts.length}];
   },"g.panelProjection('wall',{points:[1,0,2,2,0,1],eye:[0,0,10]})"),
   op('laserScan','Sample a laser projector path on a plane.',{count,time,pattern:int(0,0,4,'Wave, Lissajous, circle, fan or polygon'),spread:num(1,0,40,'Projection radius')},s=>[Array.from({length:s.count},(_,k)=>[...laserScan(s.pattern,k/(s.count-1),s.time,s.spread),0]),{count:s.count}],"g.laserScan('fan',{pattern:2,count:64})"),
+  op('sightline','Find one camera lift to keep a subject visible across sampled eyes. Inspect feasible before using the result.',{
+   eyes:{type:'numbers',required:true,doc:'Camera XYZ triples'},target:{type:'numbers',required:true,doc:'One subject XYZ'},
+   blockers:{type:'numbers',required:true,doc:'Vertical obstacles as center X, center Z, radius and top Y in metres.'},
+   clearance:num(.12,0,100,'Extra height above every top in metres'),maxLift:num(10,0,10000,'Maximum lift in metres')
+  },s=>{
+   const {positions,...report}=sightline(s);return [positions,report];
+  },"g.sightline('dolly',{eyes:[0,2,10],target:[0,2,0],blockers:[0,5,1,3]})"),
   op('rigChase','Lower a bank to a musical cue, then lift it. Limit travel by speed and acceleration.',{
    count, time:num(0,-86400,86400,'Seconds relative to the cue. Negative during preparation.'),
    lead:num(4,.01,600,'Seconds available before the cue.'),stroke:num(3,0,20,'Requested downward travel in metres.'),

@@ -1,7 +1,7 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {createOcean} from 'daedala/solvers/ocean';
-import {rigChase,waveBank,waveDisplacement} from '../spatial.js';
+import {rigChase,waveBank,waveDisplacement,sightline} from '../spatial.js';
 
 test('motor travel stays within speed and acceleration through a seek, hit and release',()=>{
  const opt={count:7,lead:2.7,stroke:12,accel:4,speed:2,delay:.65};
@@ -35,4 +35,32 @@ test('wave bank preserves phase, reproduces full vector displacement and bounds 
   assert.ok(Math.abs(waveDisplacement(compact,...args)[1]-ref[1])<=compact.error+1e-10);
  }
  assert.throws(()=>waveBank(ocean,0),RangeError);
+});
+
+test('one sightline lift preserves every dolly sample and handles opposite slopes',()=>{
+ const path={eyes:[0,2,10,0,3,11,0,1,12],target:[0,2,0],blockers:[0,5,1,3],clearance:0};
+ const a=sightline(path);
+ assert.equal(a.feasible,true);
+ assert.equal(a.lift,4);
+ assert.equal(a.sample,2);
+ assert.deepEqual(a.positions,[[0,6,10],[0,7,11],[0,5,12]]);
+ assert.equal(sightline({...path,eyes:[0,0,10],target:[0,6,0]}).lift,1);
+ assert.equal(sightline({...path,eyes:[0,0,3]}).lift,0);
+ assert.equal(sightline({...path,eyes:[0,0,0]}).lift,0);
+ assert.equal(sightline({...path,eyes:[0,0,0],target:[0,4,0],blockers:[0,0,1,3]}).lift,3);
+ assert.ok(Math.abs(sightline({...path,blockers:[1,5,1,3]}).lift-3.4)<1e-10);
+ assert.equal(sightline({...path,blockers:[1.1,5,1,3]}).lift,0);
+});
+test('sightlines flag buried targets, infeasible travel and malformed obstacles',()=>{
+ const path={eyes:[0,2,10],target:[0,2,0],blockers:[0,5,1,3],clearance:0,maxLift:.3};
+ const a=sightline(path);
+ assert.equal(a.feasible,false);
+ assert.equal(a.required,2.5);
+ assert.equal(a.lift,.3);
+ assert.equal(a.obstacle,0);
+ const b=sightline({...path,blockers:[0,0,1,3]});
+ assert.equal(b.feasible,false);
+ assert.equal(b.required,null);
+ assert.throws(()=>sightline({...path,eyes:[1,2]}),RangeError);
+ assert.throws(()=>sightline({...path,blockers:[0,2,0,3]}),RangeError);
 });

@@ -1,5 +1,7 @@
 import {graph} from 'daedala';
 export default graph('verification',g=>{
+ const move=g.sightline('move',{eyes:[0,2,10,0,3,10],target:[0,2,0],blockers:[0,5,1,3],clearance:0});
+ g.assert('clearance',move,{expect:['points == 2','within(detail.sightline.lift,2.5,0.00001)','within(bbox.size.y,1,0.00001)']});
  const chase=g.rigChase('chase',{count:12,lead:4,stroke:3});
  g.assert('landing',chase,{expect:['points == 12','within(detail.rigChase.offsets[0],3,0.00001)','within(detail.rigChase.offsets[11],3,0.00001)']});
  const bank=g.waveBank('ocean',{count:46});

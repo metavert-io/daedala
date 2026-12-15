@@ -334,6 +334,65 @@ test('motion: a roasting fork carried by its handle points ahead and up, its tin
   assert.ok(down < 0.05, `the fork pointed down by ${down.toFixed(2)} while carried`);
 });
 
+// a fork carried into a chair, roasted with, eaten from and carried out of the chair again (the tines held on a point
+// ahead and below, from a grip by the right knee)
+function forkInChair() {
+  const L = 1.1, fork = { pose: { pos: [0.25, 0.3, 0.75], quat: qframe(normalize([0.3, 0.55, 0.8]), [0, 1, 0]) }, length: L, diameter: 0.0094, type: 'prop' };
+  const acts = [
+    { t0: 0, t1: 0.9, kind: 'crouch', target: { at: [0, 0], facing: [0, 1] } },
+    { t0: 0.9, t1: 2.3, kind: 'pick', target: { prop: 'fork', hand: 'R', hold: 'stick' } },
+    { t0: 2.3, t1: 3.2, kind: 'stand', target: {} },
+    { t0: 3.2, t1: 5.6, kind: 'walk', target: { path: [[0, 0], [0, -1.2], [-0.4, -1.8]] } },
+    { t0: 5.6, t1: 6.4, kind: 'turn', target: { facing: [0, 1] } },
+    { t0: 6.4, t1: 7.9, kind: 'sit', target: { at: [-0.4, 0.44, -1.95], facing: [0, 1] } },
+    { t0: 7.9, t1: 12, kind: 'rotate-stick', target: { prop: 'fork', hand: 'R' } },
+    { t0: 12, t1: 20, kind: 'eat', target: { prop: 'fork', hand: 'R' } },
+    { t0: 20, t1: 21.6, kind: 'stand', target: {} },
+  ];
+  const tip = [-0.3, 0.25, -0.95];
+  const forkPose = frame => {
+    const f = [Math.sin(frame.state.yaw), 0, Math.cos(frame.state.yaw)], r = [-Math.cos(frame.state.yaw), 0, Math.sin(frame.state.yaw)];
+    const g = [0, 1, 2].map(i => frame.state.pelvis[i] + f[i] * 0.4 + r[i] * 0.14 + (i === 1 ? 0.1 : 0)), d = normalize(sub(tip, g));
+    return { pos: [0, 1, 2].map(i => tip[i] - d[i] * L / 2), rot: qframe(d, [0, 1, 0]) };
+  };
+  const P = createPerformer(rig, { actions: acts, objects: { fork }, start: { pos: [0, 0], facing: [0, 1] }, seed: 3, idle: false });
+  const frames = [];
+  P.run({ t0: 0, t1: 21.6, fps: 30, extraAt: (t, seg) => (seg.a.kind === 'rotate-stick' || seg.a.kind === 'eat' ? { forkPose } : {}), onFrame: (t, pose, info) => {
+    const k = info.holds.find(x => x.item === 'fork');
+    frames.push({ t, hand: info.world.pos[S.R.hand].slice(), pelvis: info.world.pos[rig.roles.pelvis].slice(), offset: k ? { pos: k.offset.pos.slice(), rot: k.offset.rot.slice() } : null });
+  } });
+  return frames;
+}
+
+test('motion: roasting with a long fork, the hand turns its handle diagonally across the palm (ROAST_OBLIQUE) about where the palm holds it, and back to the grip it was carried by as the roasting ends', async () => {
+  const { qrot } = await import('../../src/character/math.js');
+  const { palmPoint } = await import('../../src/character/hand.js');
+  const { ROAST_OBLIQUE, ROAST_REGRIP } = await import('../../src/character/motion.js');
+  const frames = forkInChair(), at = t => frames.reduce((b, x) => (Math.abs(x.t - t) < Math.abs(b.t - t) ? x : b));
+  const carried = at(7.88).offset, roasting = at(7.9 + ROAST_REGRIP[1] + 0.5).offset, ended = at(12 - ROAST_REGRIP[0] / 2).offset, after = at(19.9).offset;
+  const axis = o => qrot(o.rot, [0, 1, 0]), turn = (a, b) => Math.acos(Math.min(1, dot(axis(a), axis(b)))) * 180 / Math.PI;
+  // (the hand turns the handle about where it holds it: the handle's point nearest the palm's point, carried, is on it
+  // still)
+  const gp = (() => { const ax = axis(carried), k = dot(sub(palmPoint(rig, 'R'), carried.pos), ax); return carried.pos.map((v, i) => v + ax[i] * k); })();
+  const offAxis = o => { const v = sub(gp, o.pos), ax = axis(o), k = dot(v, ax); return Math.hypot(v[0] - ax[0] * k, v[1] - ax[1] * k, v[2] - ax[2] * k); };
+  assert.ok(Math.abs(turn(carried, roasting) - ROAST_OBLIQUE * 180 / Math.PI) < 1, `the handle turned ${turn(carried, roasting).toFixed(1)} degrees in the palm while roasting`);
+  assert.ok(offAxis(roasting) < 0.001, `the handle moved ${(offAxis(roasting) * 1000).toFixed(1)} mm off where the palm holds it, turning`);
+  for (const [when, o] of [['as the roasting ends', ended], ['after eating', after]]) assert.ok(turn(carried, o) < 0.5 && dist(carried.pos, o.pos) < 0.001, `${when} the grip is ${turn(carried, o).toFixed(1)} degrees and ${(dist(carried.pos, o.pos) * 1000).toFixed(1)} mm from the one it was carried by`);
+  // (turned in the palm over its time, not in a jump)
+  let most = 0; for (let i = 1; i < frames.length; i++) if (frames[i].offset && frames[i - 1].offset) most = Math.max(most, turn(frames[i - 1].offset, frames[i].offset));
+  assert.ok(most < 4, `the handle turned ${most.toFixed(1)} degrees in the palm in one frame`);
+});
+
+test('motion: a fork carried into a chair and out of it goes from the standing carry to the seated one with the hips, not in a jump as the seat is taken or left', () => {
+  const frames = forkInChair();
+  // (the hand's step a frame beyond the hips' own, sitting down and standing up: at the seat's take the hand jumped 37 cm
+  // to where it is carried seated and closed it at a hand's pace, 5 cm a frame, the hips still)
+  const over = (a, b) => { let m = 0, at = 0; for (let i = 1; i < frames.length; i++) { const f = frames[i], g = frames[i - 1]; if (f.t <= a || f.t > b || !f.offset) continue; const x = (dist(f.hand, g.hand) - dist(f.pelvis, g.pelvis)) * 100; if (x > m) { m = x; at = f.t; } } return [m, at]; };
+  const [sitting, sAt] = over(6.4, 7.9), [rising, rAt] = over(20.3, 21.0);
+  assert.ok(sitting < 4.5, `sitting down, the hand ${sitting.toFixed(1)} cm a frame faster than the hips at ${sAt.toFixed(2)} s`);
+  assert.ok(rising < 3, `standing up, the hand ${rising.toFixed(1)} cm a frame faster than the hips at ${rAt.toFixed(2)} s`);
+});
+
 test('motion: squatting to set a thing down on the ground, the knees bend and the back stays as upright as a squat lift keeps it, the head up', async () => {
   const { qrot } = await import('../../src/character/math.js');
   // (Kingma et al. 2006: 42 degrees with the hands 29 cm up, 61 with them 5 cm up)

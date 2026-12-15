@@ -16,7 +16,7 @@ import {
   float, vec2, vec3, vec4, uv, texture, normalView, positionViewDirection, diffuseColor, positionLocal, mix, smoothstep, clamp, fract, floor,
   abs, sin, max, min, dot, step, fwidth, attribute, select, luminance, normalize, length, cos, pow, Fn, positionView, positionGeometry,
   normalGeometry, faceDirection, normalMap as normalMapNode, uniformArray, int, exp, atan, sqrt, normalViewGeometry, specularColor, BRDF_GGX,
-  modelViewMatrix, tangentLocal, normalWorld, positionWorld,
+  modelViewMatrix, tangentLocal, normalWorld, positionWorld, varying,
 } from 'three/tsl';
 
 class SkinLightingModel extends PhysicalLightingModel {
@@ -403,6 +403,10 @@ const THREAD = { denim: [[0.62, 0.44, 0.2], 2], canvas: [[0.42, 0.3, 0.18], 2], 
 //     stitching, flaps with a shadow under them, buttons, snaps and rivets, belt loops, a shirt's placket of buttons, a
 //     fly's curved stitching
 //   inside: the garment's inside drawn too (both faces), darker: a cuff or an open collar shows its lining
+//   seamMap: { map, seam, edge, below, texel } from character/tailor's seamMap (the texture and its ranges): with
+//     seamStyle 'designed', the distances to the seams and the open edges read at the pixel from the map (the `seams`
+//     node still gives how far along, the rows and the rim strip): seams drawn only where they are, however coarse the
+//     garment's triangles
 //   seamStyle: 'designed': `seams` is a vec4 node from character/tailor's seamField ([signed distance to a real seam, along
 //     it, distance to the nearest open edge (-1 on a rim strip), its rows]): a seam is a fine groove, its allowance a
 //     low ridge on its stitched side, its rows of topstitching (on that side, or each side) thin dashes of thread. Each
@@ -419,7 +423,7 @@ const THREAD = { denim: [[0.62, 0.44, 0.2], 2], canvas: [[0.42, 0.3, 0.18], 2], 
 //   shadowOffset (m): shadows looked up that far out along the surface's normal (thin, curved things such as a hat's
 //     brim otherwise shadow themselves in blotches where the light grazes them); shadowLift 0..1: light that thin cloth
 //     lets through into its shadows (a felt brim's), which also softens a coarse shadow map's steps on it
-export function clothMaterial({ map = null, normalMap = null, aoMap = null, looks = [{ look: 'canvas' }], garment = null, uvScale = 2, seams = null, wrinkles = null, body = null, wear = 0, dust = 0, knees = 0, details = null, inside = false, seamStyle = null, stain = null, ao = null, shadowOffset = 0, shadowLift = 0 } = {}) {
+export function clothMaterial({ map = null, normalMap = null, aoMap = null, looks = [{ look: 'canvas' }], garment = null, uvScale = 2, seams = null, seamMap = null, wrinkles = null, body = null, wear = 0, dust = 0, knees = 0, details = null, inside = false, seamStyle = null, stain = null, ao = null, shadowOffset = 0, shadowLift = 0 } = {}) {
   const m = new MeshPhysicalNodeMaterial();
   if (inside) m.side = DoubleSide;
   const uvn = uv();
@@ -490,12 +494,33 @@ export function clothMaterial({ map = null, normalMap = null, aoMap = null, look
     return v;
   };
   const is = (name) => perLook(L => float(L.look === name ? 1 : 0));
+  // the folds' region, read per vertex only: [its bend this frame times the vertex's weight, 1 where it folds loosely
+  // (hips, shoulders, the waist), the weight where it is a hip's, the weight where it is an elbow's], blended across a
+  // triangle as values. (The region is an index: blended between corners in two regions it passes through the numbers
+  // of others, and a pixel just inside a waist's corner (9) would read 8.99 and take a shoulder's bend, its folds'
+  // height jumping there and their normal turned black.)
+  const foldV = wrinkles ? (() => {
+    const W = wrinkles.attr, r = W.x, on = step(0.5, r);
+    const bend = wrinkles.act.element(int(r.sub(0.5).max(0))).mul(on).mul(W.y);
+    return varying(vec4(bend, step(4.5, r), step(4.5, r).mul(step(r, 6.5)).mul(W.y), on.mul(step(r, 2.5)).mul(W.y)), 'vClothFold');
+  })() : null;
   let col = perLook(lookColor), rough = perLook(L => float(roughOf(L))), sh = perLook(L => float(sheenOf(L)));
   let h = perLook(lookRelief), metal = float(0);
   if (aoMap) col = col.mul(texture(aoMap, uvn).r.mul(0.6).add(0.4));
   // seams, stitches, hems and the cut edges
   if (seams && seamStyle === 'designed') {
-    const sd = seams.x, arc = seams.y, ed = seams.z, rowsN = seams.w, rimS = step(ed, -0.5), edgeOn = step(-0.5, ed);
+    let sd = seams.x, ed = seams.z;
+    const arc = seams.y, rowsN = seams.w, rimS = step(seams.z, -0.5);
+    if (seamMap) {
+      // (the seam's and the open edge's distances at the pixel, from character/tailor's seamMap; where its signed distance
+      // crosses zero between two seams' sides, well short of its unsigned one, it is not a seam: the unsigned one is used)
+      const f = texture(seamMap.map, uvn), S = seamMap.seam ?? 0.02, E = seamMap.edge ?? 0.032, E0 = seamMap.below ?? 0.004;
+      const r = f.r.mul(2).sub(1).mul(S), un = f.g.mul(S);
+      const tol = max(float((seamMap.texel ?? 0.0015) * 1.5), fwidth(uvn).length().mul(uvScale));
+      sd = select(abs(r).add(tol).lessThan(un), un, r);
+      ed = select(rimS.greaterThan(0.5), float(-1), f.b.mul(E + E0).sub(E0));
+    }
+    const edgeOn = step(-0.5, ed);
     const nr = abs(rowsN), both = step(rowsN, -0.5), side = select(both.greaterThan(0.5), abs(sd), sd);
     const tw = perLook(L => float((L.threadWidth ?? (L.look === 'denim' ? 0.0004 : 0.00045)) / 2)), sl = perLook(L => float(L.stitch ?? (L.look === 'denim' ? 0.0034 : 0.003)));
     const g1 = perLook(L => float(L.rowGap?.[0] ?? (L.look === 'denim' ? 0.0042 : 0.004))), g2 = perLook(L => float(L.rowGap?.[1] ?? (L.look === 'denim' ? 0.0105 : 0.0095)));
@@ -555,18 +580,25 @@ export function clothMaterial({ map = null, normalMap = null, aoMap = null, look
     }
   }
   // folds where the joints bend
+  let foldKeep = float(1);
   if (wrinkles) {
-    const W = wrinkles.attr, id = W.x, wt = W.y, along = W.z, side = W.w;
-    const act = select(id.greaterThan(0.5), wrinkles.act.element(int(id.sub(1).max(0))), float(0));
-    const big = step(4.5, id);                            // hips, shoulders and the waist fold more loosely
+    const along = wrinkles.attr.z, side = wrinkles.attr.w, big = foldV.y;   // hips, shoulders and the waist fold more loosely
     const lam = mix(float(0.024), float(0.036), big), amp = mix(float(0.0024), float(0.0032), big);
+    // (where a triangle's corners are in two regions, each measured `along` from its own joint: across it the folds' phase
+    // runs several times faster than along any one limb, fine stripes and checks a pixel or two wide. The folds fade
+    // there by how fast it runs: its gradient over the rest-space surface, from the pixel's derivatives, in waves per
+    // wavelength, is at most 1 on a limb's own triangles, where `along` is a distance along one axis)
+    const ph = along.div(lam), sx = g.dFdx(), sy = g.dFdy(), cr = sx.cross(sy);
+    const phGrad = length(sy.cross(cr).mul(ph.dFdx()).add(cr.cross(sx).mul(ph.dFdy()))).div(cr.dot(cr).max(1e-30));
+    foldKeep = float(1).sub(smoothstep(1.5, 3, phGrad.mul(lam)));
+    const bend = foldV.x.mul(foldKeep);
     const wob = vnoise(g.mul(22)).mul(2.6).add(vnoise(g.mul(60)).mul(0.6));
     const closing = smoothstep(-0.25, 0.45, side), opening = smoothstep(-0.2, -0.6, side);
     const folds = sin(along.div(lam).mul(2 * Math.PI).add(wob)).mul(amp).mul(closing);
     // (the stretched side: long shallow pull lines along the limb)
     const pull = sin(g.x.mul(170).add(g.z.mul(170)).add(wob)).mul(0.00012).mul(opening);
-    h = h.add(folds.add(pull).mul(act).mul(wt));
-    col = col.mul(float(1).sub(act.mul(wt).mul(closing).mul(0.12).mul(sin(along.div(lam).mul(2 * Math.PI).add(wob)).mul(-0.5).add(0.5))));
+    h = h.add(folds.add(pull).mul(bend));
+    col = col.mul(float(1).sub(bend.mul(closing).mul(0.12).mul(sin(along.div(lam).mul(2 * Math.PI).add(wob)).mul(-0.5).add(0.5))));
   }
   // wear and dust where the body's heights say
   if (body) {
@@ -577,7 +609,7 @@ export function clothMaterial({ map = null, normalMap = null, aoMap = null, look
       const knee = exp(y.sub(body.kneeY).div(0.045).pow(2).negate()).mul(front);
       const seat = exp(y.sub(body.hipY - 0.05).div(0.05).pow(2).negate()).mul(back).mul(smoothstep(0.03, 0.08, abs(g.x)));
       // (whiskers: pale streaks fanning from the front of each hip, where a seated leg creases the cloth)
-      const whisk = wrinkles ? select(wrinkles.attr.x.greaterThan(4.5).and(wrinkles.attr.x.lessThan(6.5)), wrinkles.attr.y, float(0)).mul(front)
+      const whisk = wrinkles ? foldV.z.mul(foldKeep).mul(front)
         .mul(pow(sin(wrinkles.attr.z.div(0.022).mul(2 * Math.PI).add(vnoise(g.mul(30)).mul(2))).mul(0.5).add(0.5), 6)) : float(0);
       let creases = float(0);
       if (body.hipX != null) {
@@ -599,7 +631,7 @@ export function clothMaterial({ map = null, normalMap = null, aoMap = null, look
       // canvas: sun-faded across the shoulders, worn paler at the elbows
       const sun = smoothstep(0.35, 0.8, nG.y).mul(is('canvas')).mul(wear);
       col = mix(col, col.mul(1.25).add(vec3(0.03, 0.025, 0.015)), sun.mul(0.5));
-      if (wrinkles) { const el = select(wrinkles.attr.x.lessThan(2.5), wrinkles.attr.y, float(0)).mul(is('canvas')).mul(wear); col = mix(col, col.mul(1.2), el.mul(n3).mul(0.6)); }
+      if (wrinkles) { const el = foldV.w.mul(is('canvas')).mul(wear); col = mix(col, col.mul(1.2), el.mul(n3).mul(0.6)); }
     }
     if (dust > 0 || knees > 0) {
       const dustCol = vec3(0.6, 0.5, 0.38);

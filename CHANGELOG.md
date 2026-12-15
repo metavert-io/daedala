@@ -16,12 +16,32 @@ shot never serve from those, through a link either).
 
 ### Added
 
+- `character/hand`: a handle held diagonally across the palm: `gripOffset`'s `oblique` (radians) turns a power grip's
+  axis about the palm's normal, its index end toward the fingers; `gripAxis` (that axis), `turnInPalm` (a hold turned so
+  in the palm, about the point of it the palm holds), `palmPoint`.
+- `character/motion`: roasting with a fork longer than `ROAST_LONG`, the hand turns its handle diagonally across the
+  palm (`ROAST_OBLIQUE`, 40 degrees: from the index finger's knuckle to the heel of the hand) over `ROAST_REGRIP`, the
+  fist as it closed on the fork, and back to the grip it was carried by as the roasting ends. Held along the knuckles, a
+  fork pointing on from the forearm at the fire bent the wrist 60 degrees toward the little finger.
+- `character/seat`: `sitState` and `riseState` give `carryBlend` (`{ from, to, w }`): what a hand carries goes from where
+  it is carried standing to where it is carried seated over the second half of the way down (and back as the hips rise),
+  and `character/motion` blends the carry by it. A fork carried into a chair jumped 37 cm to the seated carry as the
+  seat was taken.
 - `character/skinmap`: coordinates on a hand's skin from a fitted skeleton (`handCoords`: along each finger from its
   knuckle to its tip, across it, its back or palm side; the back and palm of the hand), for shading nails and creases the
   mesh is too coarse for.
 - `character/tailor`: the seams a garment really has (`lineAlong` a limb's side, `lineAround` the trunk, `lineThrough`
   points on the front, back or top, `smoothLine`) and the per-vertex field a material stitches from (`seamField`: signed
   distance, how far along, the edge distance, rows on one side or each).
+- `character/tailor`: `seamMap`, a garment's seams and open edges drawn into a texture over its uv layout (signed and
+  unsigned distance to the nearest seam, distance to its own island's open edges), so a material draws seams at the pixel
+  instead of from values at the vertices: designed lines measured across the surface and only on faces turned the same
+  way, the uv islands' borders stitched on one side (an island meeting itself too), a mesh split where its uvs are not
+  no seam, each island's field carried on outward so a filtered lookup at its edge is exact. `lineAlong`, `lineAround`
+  and `lineThrough` take `index` (the triangles): each point exactly where the surface is met, not the nearest vertices.
+- `nodes/human`: `clothMaterial` option `seamMap` (from `character/tailor`'s `seamMap`): with `seamStyle: 'designed'`,
+  the seams' and the open edges' distances read at the pixel; where the signed distance crosses zero between two seams'
+  sides, far from both, no seam is drawn.
 - `character/headwear`: a band fitted round a head (`headBand`), a six-panel cap (`capMesh`: puffed panels, eyelets, a
   covered button, a curved bill with rows of stitching, the opening over its strap) and a wide-brimmed felt hat
   (`hatMesh`: crown creased, dented and pinched, a band, a bound brim curled at the sides, a sweatband, the stain line),
@@ -259,6 +279,9 @@ shot never serve from those, through a link either).
   nostrils), their walls tagged with each cut's own `tag` or `cutTag`.
 - `daedala/solvers/body`: a cut's `soft` (metres) rounds the edge it leaves over about that width (a smooth maximum), as a
   lip's edge is round, instead of a sharp edge that the grid shows as steps where the cut is not square to it.
+- `character/face`: a `part` control (the lips parted alone, no jaw: what goes with a jaw that is a bone); `faceAt`'s
+  cues take `jaw` (rad: the jaw at least this open, a bite say); a yawn narrows the eyes (the upper lids more than half
+  down at its height, with the squint).
 - `daedala render`: `--cam x,y,z,tx,ty,tz` and `--fov` (a camera of your own), `--clip 'y<2.5'` (every triangle, line and
   cell cut at an axis plane, the side named kept and framed), `--frames 0,15,30,45` (a filmstrip of up to 16 recorded
   frames, framed alike), `--wireframe`, `--normals` (faces coloured by their world normal), `--axes` (the world's axes and a
@@ -314,7 +337,33 @@ shot never serve from those, through a link either).
 
 ### Changed
 
+- `character/motion`: a long thing carried by its handle, seated, is held further along the thigh as the trunk leans
+  forward over it (`STICK_LEAN`), and getting into or out of a chair its standing carry is taken from where the shoulder
+  is over the hips with the trunk upright: sitting down the chest came down onto the handle's end, and the hand swung
+  down and forward with the leaning shoulder at 5 cm a frame.
 - `character/rig`: the hip's extension limit is 30 degrees (was 25): a trailing leg at a sharp turn reaches its foot.
+- `character/motion`, eating: each bite brings the food's end to the lips (its tip just in front of the mouth, its line
+  under the upper lip), the hand holding it out along a line from the mouth that the arm reaches with the wrist well
+  inside its bend and the forearm's twist, the hand and the food clear of the face's front and of a hat's brim or a cap's
+  bill (`biteHold`, once a bite, from the face as the bite begins); the hand rises to it from its rest (the first bite
+  from where it drew the food off the tines), stays from 0.4 to 0.48 of the bite and draws away along the food's line.
+  Off a fork the food is reached for as the fork comes up and taken nearer its end deeper on the tines
+  (`EAT_HOLD_AT`), so the end out at the tines' tip is held out from the fingers to be bitten (taken by its middle, the
+  fist came up over the mouth and hid it).
+  The mouth is the lips' bones' middle carried with the head (or `MOUTH_FROM_EYES` from the eyes' middle on a face
+  without lip bones), and `frame.face` its forward, up and left, both as the head was at the end of the last frame (the
+  head turns after the arms); `extra.mouthAt(world, rig)` is now given that world. Held at the chin with a fixed turn,
+  the food came up to the forehead under a hat's brim with the mouth open at nothing. The fork the food came off is
+  carried on as a long thing is carried by 0.36 of the meal (laid on the ground, it was swung up in a frame as the next
+  action took it), and while eating both hands are held where the body has them, so the trunk no longer reaches for
+  them (it bent and straightened by steps, the shoulders jumping several centimetres a frame and a fork's tines with
+  them).
+- `character/motion`, `stretch`: the arms go up and out by the sides of the head, the elbows bent out to the sides
+  (`STRETCH_UP`, `STRETCH_OUT` of the arm's length over and out from the shoulder, bowed out `STRETCH_BOW` on the way),
+  fisted, the palms in toward the head and back, the trunk not bending for them. Straight up from the lap with the palms
+  in, the hands passed open across the face and met over it in a triangle, the palms to the front: a gesture.
+- `character/motion`: `run`'s `extraAt` may return `easeBack` (rad/s): how fast the trunk comes back from a reach when
+  nothing is reached for (1 by default, the body's own pace), for an action that eases out of a lean slowly.
 - `character/motion`: `run`'s `extraAt` may return `trunk: { pitch, flex }` (a lean from outside: back from a fire's
   heat, say), `face` cues for `character/face`, and `fire` for the idle life's warming hands.
 - `character/ik`: `solveDLS` holds a variable that its step would take past a bound at that bound and solves the step
@@ -572,6 +621,29 @@ shot never serve from those, through a link either).
 
 ### Fixed
 
+- `nodes/human`: `clothMaterial`'s folds (`wrinkles`) no longer draw black dashes where a garment's folding regions meet
+  (along a jacket's hem over the lap, a sleeve, the top of the trousers). The region is an index per vertex; read at the
+  pixel, it was blended across triangles whose corners are in two regions, so just inside a waist's corner (9) it read
+  8.99 and took the right shoulder's bend, and between a waist's and a hip's corner it passed through the numbers of every
+  region between: the folds' height jumped inside the triangle and the normal from it turned edge-on. The region is now
+  read in the vertex stage only: each vertex's bend (its region's, by its weight), how loosely its region folds and the
+  hips' and elbows' weights for denim's whiskers and canvas's worn elbows go to the pixel as values, blended smoothly.
+  Each region also measures `along` from its own joint, so across such a triangle the folds' phase ran several waves
+  (fine stripes and checks a pixel or two wide, at a shirt's hips and the top of the trousers): the folds and whiskers
+  now fade where their phase runs over 1.5 to 3 times faster across the surface than one wave a wavelength (from the
+  pixel's derivatives in the rest space; a limb's own triangles never do).
+- `character/tailor`: on a coarse garment mesh, seams no longer show as straight-edged patches of ridge, groove and
+  stitching across its panels. A per-vertex seam field interpolated over triangles centimetres across changed sign inside
+  them wherever two neighbouring vertices had different nearest seams (and at the edge of a seam's reach), drawing seams
+  that are not there; `seamMap` draws them at the pixel. Lines through points on the top (`lineThrough`) no longer jump
+  to another part of the mesh where no vertex lies within `radius` of a sample (a shoulder seam dropped to the trunk's
+  side): with `index` each sample is put on the triangles.
+- `character/face`: `faceFromBones` no longer opens a jaw that is a bone a second time. Its mouth shapes went to the `open`
+  control, whose MakeHuman unit (mouth-open) drops the jaw in the mesh by about 35 mm at full weight: drawn over the
+  baked jaw, a syllable gaped 30-45 mm and a yawn 60-67 mm, past what a jaw opens. With a jaw bone the lips now part with
+  it (`part`) and `open` stays 0, so the mouth opens as far as the bone (a syllable at 0.13 rad about 12 mm, a yawn at
+  0.34 rad about 35 mm); a jaw held past speech's range (a yawn, a bite) keeps one shape instead of syllables coming and
+  going on it.
 - `daedala/nodes/vat`: drawn as a mesh, `vatNodes`' normal is decoded in the vertex stage and passed on as a varying. Read in
   a material's `normalNode` (as `createVatInstances` and the docs do), a soft animation's normal was decoded at each
   fragment's interpolated point index, a different texel every few pixels: striped shading.

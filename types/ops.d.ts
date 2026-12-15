@@ -1475,11 +1475,11 @@ export interface MicroreliefSettings {
   siteFade?: number;
   /** Swells: { heights: [three heights, m, large to small], scale (1: features about 9, 3.4 and 1 m across), calm (their share at the centre), grow: [[from, to, amount]...] (more of them with distance) }. Default: {}. */
   swells?: SettingsObject;
-  /** Coppice mounds: { count, tries, ring: { inner, width, bias }, size: [least, spread, power], radius: [at size 0, per size], height: [at size 0, per size], tail: [least, spread], gap, bare: [every, from] }. Drawn values are [least, spread] (least + spread x a draw 0..1). Default: {}. */
+  /** Coppice mounds: { count, tries, ring: { inner, width, bias }, size: [least, spread, power], radius: [at size 0, per size], height: [at size 0, per size], tail: [least, spread], gap, bare: [every, from] }. Drawn values are [least, spread] (least + spread x a draw 0..1). size's least is 0 or more, radius at size 0 at least 0.001 m, tail's least at least 0.01. Default: {}. */
   mounds?: SettingsObject;
-  /** Hollows: { count, tries, ring, rx, rz, depth (drawn [least, spread], m), gap, moundGap }. Default: {}. */
+  /** Hollows: { count, tries, ring, rx, rz, depth (drawn [least, spread], m), gap, moundGap }. rx's and rz's least at least 0.001 m. Default: {}. */
   hollows?: SettingsObject;
-  /** Rills: { count, tries, ring, length, width, depth, meander, wave, phase (drawn), margin, moundGap, gap, reach }. Default: {}. */
+  /** Rills: { count, tries, ring, length, width, depth, meander, wave, phase (drawn), margin, moundGap, gap, reach }. length's least at least 0.01 m, width's and wave's at least 0.001 m. Default: {}. */
   rills?: SettingsObject;
   /** Write the layers sand, rill, crust, trample and settled (0..1) for a material. Default: true. */
   maps?: boolean;

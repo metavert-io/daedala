@@ -151,3 +151,94 @@ test('the microrelief op: sites unchanged to the bit, the layers written, bad si
   await rejectsWith('setting_value', () => small({ rills: { downhill: 'south' } }));
   await rejectsWith('over_limit', () => run(g => g.microrelief('m', g.heightfield('h', { size: [400, 400], dx: 0.25 }), { mounds: { count: 4000, tries: 40000, ring: { inner: 6, width: 190 }, gap: 0 }, maps: false })));
 });
+
+// A size that divides is drawn from a least above zero: a mound with no radius or tail (the op's tail measure stepped by
+// R / 20 = 0 and never ended), a rill with no length, width or wave (0 / 0 in every cell along it), a hollow with no radii.
+test('microRelief refuses features with no size; a feature handed in with none is no channel, never NaN', async () => {
+  for (const [o, re] of [
+    [{ mounds: { count: 1, radius: [0, 0] } }, /mounds\.radius\[0\]/], [{ mounds: { count: 1, tail: [0, 0] } }, /mounds\.tail\[0\]/],
+    [{ mounds: { count: 1, size: [-0.5, 0.2] } }, /mounds\.size\[0\]/], [{ hollows: { count: 1, rx: [0, 0] } }, /hollows\.rx\[0\]/],
+    [{ hollows: { count: 1, rz: [0, 0] } }, /hollows\.rz\[0\]/], [{ rills: { count: 1, length: [0, 0] } }, /rills\.length\[0\]/],
+    [{ rills: { count: 1, width: [0, 0] } }, /rills\.width\[0\]/], [{ rills: { count: 1, wave: [0, 0] } }, /rills\.wave\[0\]/],
+  ]) refused(() => base(o), re);
+  // (the least sizes still make features, with finite heights)
+  const R = base({ mounds: { count: 4, radius: [1e-3, 0], tail: [0.01, 0] }, hollows: { count: 2, rx: [1e-3, 0], rz: [1e-3, 0] }, rills: { count: 3, length: [0.01, 0], width: [1e-3, 0], wave: [1e-3, 0] } });
+  assert.ok(R.mounds.length && R.hollows.length && R.rills.length);
+  for (let x = -24; x <= 24; x += 0.37) for (let z = -24; z <= 24; z += 0.41) assert.ok(Number.isFinite(R.heightAt(x, z)));
+  // (a rill handed in with no length, width or wave cuts no channel)
+  const k = { a: [3, 3], b: [3, 3], width: 0.15, depth: 0.02, meander: 0.2, wave: 2, phase: 0 };
+  for (const kk of [k, { ...k, b: [5, 3], width: 0 }, { ...k, b: [5, 3], wave: 0 }]) for (const [x, z] of [[3, 3], [4, 3], [3.5, 3.02]]) assert.equal(base().rillAt(kk, x, z), 0);
+  // and reliefMaps skips such features rather than writing NaN over what is there (a byte NaN is 0)
+  const B = base(), maps = r => reliefMaps(r, { origin: [-24, -24], size: 48, n: 256, litter: { n: 128 } });
+  const want = maps(B), q = B.rills[0], m = B.mounds[0], h = B.hollows[0];
+  const odd = { ...B, rills: [...B.rills, { ...q, b: q.a }, { ...q, width: 0 }, { ...q, wave: 0 }], mounds: [...B.mounds, { ...m, radius: 0 }], hollows: [...B.hollows, { ...h, rx: 0 }] };
+  const got = maps(odd);
+  assert.deepEqual(got.features.data, want.features.data); assert.deepEqual(got.litter.data, want.litter.data);
+  // the op: refused, where before the tail measure never ended
+  const run = (o, limits) => cook(graph('t', g => g.microrelief('m', g.heightfield('h', { size: [20, 20], dx: 1 }), o)), { cache: false, log: () => {}, ...(limits ? { limits } : {}) });
+  await rejectsWith('setting_range', () => run({ mounds: { count: 1, radius: [0, 0] } }));
+  await rejectsWith('setting_range', () => run({ mounds: { count: 1, tail: [0, 0] } }));
+});
+
+// The work is counted before it is done: the placement's tries (each against the clearing, every route and site and every
+// feature placed so far) and the maps' passes (the trampled ground: every cell of its box against every site and route), on
+// the op's WORK_LIMITS.microrelief, a caller's count, or RELIEF_LIMITS.work.
+test('microrelief counts its placement and its maps before it does them; standalone callers are held too', async () => {
+  const run = (o, limits) => cook(graph('t', g => g.microrelief('m', g.heightfield('h', { size: [2, 2], dx: 1 }), o)), { cache: false, log: () => {}, ...(limits ? { limits } : {}) });
+  const many = n => Array.from({ length: n }, (_, i) => ({ id: `s${i}`, at: [100 + i, 100], r: 0.1 }));
+  const far = n => Array.from({ length: n }, (_, i) => [[200 + i, 200], [201 + i, 200]]);
+  // (a field of four cells: before, the tries ran uncounted and only the cells were held to the budget)
+  const tight = { work: 1e-3 };   // (WORK_LIMITS.microrelief / 1000: about 4.3 million)
+  const e = await rejectsWith('over_limit', () => run({ sites: many(50), routes: far(50), mounds: { count: 4096, tries: 100000, gap: 1e4 }, hollows: { count: 0 }, rills: { count: 0 }, maps: false }, tight));
+  assert.match(e.message, /WORK_LIMITS\.microrelief/);
+  await run({ sites: many(50), routes: far(50), mounds: { count: 4096, tries: 30000, gap: 1e4 }, hollows: { count: 0 }, rills: { count: 0 }, maps: false }, tight);
+  // the trampled ground's box against every route, on a field of 64 x 64 (before: only the cells were counted)
+  const span = Array.from({ length: 2000 }, (_, i) => [[-32 + (i % 64), -32], [31 - (i % 64), 31]]);
+  const field = (o, limits) => cook(graph('t', g => g.microrelief('m', g.heightfield('h', { size: [64, 64], dx: 1 }), o)), { cache: false, log: () => {}, ...(limits ? { limits } : {}) });
+  const none = { mounds: { count: 0 }, hollows: { count: 0 }, rills: { count: 0 } };
+  await rejectsWith('over_limit', () => field({ ...none, routes: span }, tight));
+  await field({ ...none, routes: span, maps: false }, tight);
+  // a caller's count, and RELIEF_LIMITS.work for a worker's own calls
+  const counter = budget => { let t = 0; return { add(n) { t += n; if (t > budget) throw Object.assign(new Error(`past ${budget}`), { code: 'over_limit' }); }, get total() { return t; } }; };
+  assert.throws(() => microRelief({ sites: many(50), routes: far(50), mounds: { count: 4096, tries: 100000, gap: 1e4 }, work: counter(1e6) }), /past 1000000/);
+  const c = counter(Infinity); base({ work: c }); assert.ok(c.total > 1000, `placement counted: ${c.total}`);
+  const R = base(), routes = Array.from({ length: 300 }, (_, i) => [[-24 + i * 0.16, -24], [24 - i * 0.16, 24]]);
+  assert.throws(() => reliefMaps(R, { origin: [-24, -24], size: 48, n: 128, trample: { routes }, work: counter(1e6) }), /past 1000000/);
+  assert.equal(RELIEF_LIMITS.work, 2 ** 32);
+  refused(() => reliefMaps(R, { origin: [-24, -24], size: 48, n: 4096, trample: { routes } }), /RELIEF_LIMITS\.work/);
+  refused(() => base({ work: 5 }), /work must be a count/);
+});
+
+// The feature map reliefMaps makes for the op (RGBA bytes over the field: a value a cell) is held to its sizes and
+// counted on the node's account before the input is copied.
+test('the microrelief op reserves its feature map and holds it to RELIEF_LIMITS before it copies its input', async () => {
+  const [op] = (await import('../../src/ops/microrelief.js')).default;
+  const { nodeMemory, GEO_LIMITS } = await import('../../src/geo/limits.js');
+  const { values } = await cook(graph('t', g => g.heightfield('h', { size: [100, 100], dx: 1 })), { cache: false, log: () => {} });
+  const src = values.get('h'), defaults = Object.fromEntries(Object.entries(op.settings).map(([k, v]) => [k, v.default]));
+  const order = [];
+  const ctxOf = () => { const mem = nodeMemory(GEO_LIMITS, 'microrelief'); return { limits: GEO_LIMITS, alloc: mem.alloc, reserve: (n, what) => { order.push(['reserve', n]); return mem.reserve(n, what); }, fail: (code, msg) => { throw Object.assign(new Error(msg), { code }); } }; };
+  const clone = src.clone.bind(src); src.clone = () => { order.push(['clone']); return clone(); };
+  op.cook(ctxOf(), [src], { ...defaults, mounds: { count: 3 }, hollows: { count: 1 }, rills: { count: 1 } });
+  assert.deepEqual(order.slice(0, 2), [['reserve', 100 * 100], ['clone']]);
+  order.length = 0;
+  op.cook(ctxOf(), [src], { ...defaults, maps: false, mounds: { count: 3 } });
+  assert.deepEqual(order, [['clone']], 'no maps, nothing to reserve');
+  // (a field past RELIEF_LIMITS.texels is refused before it is copied or anything placed)
+  const big = { fields: new Map([['terrain', { dims: [5000, 5000], layers: new Map([['height', { length: 25e6 }]]), count: 25e6 }]]), points: { map: new Map() }, verts: { map: new Map() }, prims: { map: new Map() }, clone() { order.push(['clone']); return this; } };
+  order.length = 0;
+  assert.throws(() => op.cook({ ...ctxOf(), limits: { ...GEO_LIMITS, values: 2e8 } }, [big], defaults), /RELIEF_LIMITS\.texels/);
+  assert.deepEqual(order, []);
+});
+
+test('reliefMaps takes size and n as one number each or two, and refuses a list of one', () => {
+  const R = base();
+  for (const o of [{ size: [10, 10], n: [400] }, { size: [10], n: [40, 40] }, { size: [10, 10, 10], n: [40, 40] }, { size: 10, n: [4, 4, 4] }]) refused(() => reliefMaps(R, { origin: [0, 0], ...o }), /size and n/);
+  const a = reliefMaps(R, { origin: [-5, -5], size: [10, 10], n: [40, 40] }), b = reliefMaps(R, { origin: [-5, -5], size: 10, n: 40 });
+  assert.deepEqual(a.features.data, b.features.data);
+  // (its own settings: what divides is above zero)
+  refused(() => reliefMaps(R, { origin: [0, 0], size: 10, n: 40, sand: { width: 0 } }), /sand\.width/);
+  refused(() => reliefMaps(R, { origin: [0, 0], size: 10, n: 40, litter: { n: 20, spread: 0 } }), /litter\.spread/);
+  refused(() => reliefMaps(R, { origin: [0, 0], size: 10, n: 40, trample: { routeEdge: [0.2] } }), /routeEdge/);
+  refused(() => reliefMaps(R, { origin: [0, 0], size: 10, n: 40, trample: { routes: [[[0, 0]]] } }), /trample\.routes\[0\]/);
+});

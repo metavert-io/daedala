@@ -28,12 +28,22 @@
 //     and the last flood's low-water threads between them
 //
 // Drawn settings are [least, spread] or [least, spread, power]; rings { inner, width, bias } (src/ground/common.js).
-// Everything is bounded by RELIEF_LIMITS; every loop that searches for a place by RELIEF_LIMITS.tries.
+// Everything is bounded by RELIEF_LIMITS; every loop that searches for a place by RELIEF_LIMITS.tries. The work microRelief's
+// placement and reliefMaps' passes take is counted before it is done: on `work` when given (geo/limits.js workCounter: the
+// microrelief op's), else on a count of its own held to RELIEF_LIMITS.work (each call its own).
 import { fail } from '../errors.js';
 import { overLimit } from '../geo/limits.js';
 import { seeded, smooth, segmentDistance, draw, ringDistance, finite, point, drawn, ring, list } from './common.js';
 
-export const RELIEF_LIMITS = Object.freeze({ features: 4096, tries: 1 << 20, sites: 4096, routes: 4096, extent: 1e5, texels: 1 << 24 });
+export const RELIEF_LIMITS = Object.freeze({ features: 4096, tries: 1 << 20, sites: 4096, routes: 4096, extent: 1e5, texels: 1 << 24, work: 2 ** 32 });
+
+// the count work goes on: the caller's (anything with add(n), such as geo/limits.js workCounter), or one of its own held to
+// RELIEF_LIMITS.work
+function workOf(who, work) {
+  if (work != null) { if (typeof work.add !== 'function') fail('setting_type', `${who}: work must be a count with add(n) (geo/limits.js workCounter), or left out`); return work; }
+  let total = 0;
+  return { add(n) { total += n; if (!(total <= RELIEF_LIMITS.work)) overLimit(`${who}: more than RELIEF_LIMITS.work (${RELIEF_LIMITS.work}) evaluations`, 'Use fewer tries, features, sites or routes, or a smaller map.'); } };
+}
 
 // ---------------------------------------------------------------------------------------------------- gradient noise
 const GX = [1, -1, 1, -1, 1.414, -1.414, 0, 0], GZ = [1, 1, -1, -1, 0, 0, 1.414, -1.414];
@@ -89,22 +99,26 @@ export function microRelief(o = {}) {
   sw.heights.forEach((h, i) => finite(W, `swells.heights[${i}]`, h, { min: 0, max: 100 }));
   finite(W, 'swells.scale', sw.scale, { min: 1e-4, max: 1e4 }); finite(W, 'swells.calm', sw.calm, { min: 0, max: 100 });
   list(W, 'swells.grow', sw.grow, 16).forEach((g, i) => { if (!Array.isArray(g) || g.length !== 3) fail('setting_type', `${W}: swells.grow[${i}] must be [from, to, amount]`); g.forEach((v, k) => finite(W, `swells.grow[${i}][${k}]`, v, { min: -X, max: X })); });
-  const feature = (name, keys) => {
+  // (a size that divides is drawn from a least above zero, so no feature is made with none: a mound's radius and tail (kept
+  // to 3 and 2 places), a hollow's radii, a rill's length (its ends kept to 3 places), width and wave)
+  const feature = (name, keys, least = {}) => {
     const f = { ...D[name], ...(o[name] ?? {}) };
     finite(W, `${name}.count`, f.count, { int: true, min: 0, max: RELIEF_LIMITS.features });
     finite(W, `${name}.tries`, f.tries, { int: true, min: 0, max: RELIEF_LIMITS.tries });
     ring(W, `${name}.ring`, f.ring, X);
-    for (const k of keys) drawn(W, `${name}.${k}`, f[k], { min: -X, max: X });
+    for (const k of keys) { drawn(W, `${name}.${k}`, f[k], { min: -X, max: X }); if (least[k] !== undefined) finite(W, `${name}.${k}[0]`, f[k][0], { min: least[k], max: X }); }
     return f;
   };
-  const M = feature('mounds', ['size', 'tail']), H = feature('hollows', ['rx', 'rz', 'depth']), K = feature('rills', ['length', 'width', 'depth', 'meander', 'wave', 'phase']);
-  for (const k of ['radius', 'height']) { if (!Array.isArray(M[k]) || M[k].length !== 2) fail('setting_type', `${W}: mounds.${k} must be [at size 0, per unit of size]`); M[k].forEach((v, i) => finite(W, `mounds.${k}[${i}]`, v, { min: 0, max: X })); }
+  const M = feature('mounds', ['size', 'tail'], { size: 0, tail: 0.01 }), H = feature('hollows', ['rx', 'rz', 'depth'], { rx: 1e-3, rz: 1e-3 });
+  const K = feature('rills', ['length', 'width', 'depth', 'meander', 'wave', 'phase'], { length: 0.01, width: 1e-3, wave: 1e-3 });
+  for (const k of ['radius', 'height']) { if (!Array.isArray(M[k]) || M[k].length !== 2) fail('setting_type', `${W}: mounds.${k} must be [at size 0, per unit of size]`); M[k].forEach((v, i) => finite(W, `mounds.${k}[${i}]`, v, { min: i === 0 && k === 'radius' ? 1e-3 : 0, max: X })); }
   finite(W, 'mounds.gap', M.gap, { min: 0, max: X });
   if (M.bare !== null && (!Array.isArray(M.bare) || M.bare.length !== 2)) fail('setting_type', `${W}: mounds.bare must be [every, from] (every n-th mound has no shrub, starting at the from-th), or null`);
   if (M.bare) { finite(W, 'mounds.bare[0]', M.bare[0], { int: true, min: 1, max: RELIEF_LIMITS.features }); finite(W, 'mounds.bare[1]', M.bare[1], { int: true, min: 0, max: RELIEF_LIMITS.features }); }
   for (const k of ['gap', 'moundGap']) finite(W, `hollows.${k}`, H[k], { min: 0, max: X });
   for (const k of ['margin', 'moundGap', 'gap', 'reach']) finite(W, `rills.${k}`, K[k], { min: 0, max: X });
   if (K.downhill !== null && typeof K.downhill !== 'function') fail('setting_type', `${W}: rills.downhill must be a function (x, z, random) -> the bearing the ground falls toward (degrees clockwise from -z), or null (straight away from the centre)`);
+  const work = workOf(W, o.work);
   const [cx, cz] = centre;
   const dist = (x, z) => Math.hypot(x - cx, z - cz);
 
@@ -112,13 +126,16 @@ export function microRelief(o = {}) {
   const clearOf = (x, z, m) => dist(x, z) > clear + m && routes.every(([a, b]) => segmentDistance(x, z, a, b) > routeMargin + m) && sites.every(S => Math.hypot(x - S.at[0], z - S.at[1]) > S.r + siteMargin + m);
   const R = seeded(seed), mounds = [], hollows = [], rills = [];
   const onRing = rg => { const a = R() * Math.PI * 2, r = ringDistance(rg, R()); return [cx + Math.cos(a) * r, cz + Math.sin(a) * r]; };
+  // (each try counted before it is made: the clearing, every route and site, every feature placed so far)
   for (let tries = 0; tries < M.tries && mounds.length < M.count; tries++) {
+    work.add(1 + routes.length + sites.length + mounds.length);
     const [x, z] = onRing(M.ring);
     const size = draw(M.size, R), radius = M.radius[0] + M.radius[1] * size, height = M.height[0] + M.height[1] * size;
     if (!clearOf(x, z, radius) || mounds.some(m => Math.hypot(m.x - x, m.z - z) < m.radius + radius + M.gap)) continue;
     mounds.push({ x: +x.toFixed(3), z: +z.toFixed(3), radius: +radius.toFixed(3), height: +height.toFixed(3), tail: +draw(M.tail, R).toFixed(2), size: +size.toFixed(3), bare: !!M.bare && mounds.length % M.bare[0] === M.bare[1] });
   }
   for (let tries = 0; tries < H.tries && hollows.length < H.count; tries++) {
+    work.add(1 + routes.length + sites.length + mounds.length + hollows.length);
     const [x, z] = onRing(H.ring);
     const rx = draw(H.rx, R), rz = draw(H.rz, R), depth = draw(H.depth, R), yaw = R() * Math.PI, e = Math.max(rx, rz);
     if (!clearOf(x, z, e) || mounds.some(m => Math.hypot(m.x - x, m.z - z) < m.radius * m.tail + e + H.moundGap) || hollows.some(h => Math.hypot(h.x - x, h.z - z) < h.rx + rx + H.gap)) continue;
@@ -127,6 +144,7 @@ export function microRelief(o = {}) {
   // (a rill runs down the fall the caller gives at its middle, or straight away from the centre)
   const downhill = K.downhill ?? ((x, z) => Math.atan2(x - cx, -(z - cz)) * 180 / Math.PI);
   for (let tries = 0; tries < K.tries && rills.length < K.count; tries++) {
+    work.add(9 * (1 + routes.length + sites.length + mounds.length) + rills.length + 1);
     const [x, z] = onRing(K.ring);
     const bearing = downhill(x, z, R);
     if (!Number.isFinite(bearing)) fail('setting_type', `${W}: rills.downhill returned ${bearing} at (${x.toFixed(2)}, ${z.toFixed(2)})`);
@@ -154,6 +172,7 @@ export function microRelief(o = {}) {
   };
   const rillAt = (k, x, z) => {
     const [ax, az] = k.a, [bx, bz] = k.b, dx = bx - ax, dz = bz - az, L = Math.hypot(dx, dz), tx = dx / L, tz = dz / L;
+    if (L === 0 || k.width === 0 || k.wave === 0) return 0;   // (one with no length, width or wave has no channel)
     const s = (x - ax) * tx + (z - az) * tz; if (s < -0.5 || s > L + 0.5) return 0;
     const off = (x - ax) * -tz + (z - az) * tx - k.meander * Math.sin(s / k.wave * 2 * Math.PI / 2.4 + k.phase) * Math.sin(Math.PI * Math.max(0, Math.min(1, s / L))) ** 0.5;
     const w = k.width, e = Math.abs(off) / w; if (e >= 1) return 0;
@@ -211,22 +230,38 @@ export function reliefMaps(relief, o = {}) {
   const W = 'reliefMaps', origin = point(W, 'origin', o.origin, RELIEF_LIMITS.extent);
   // (a square: size and n single numbers; a rectangle: size [w, d] and n [nx, nz])
   const sizes = Array.isArray(o.size) ? o.size : [o.size, o.size], ns = Array.isArray(o.n) ? o.n : [o.n, o.n];
+  if (sizes.length !== 2 || ns.length !== 2) fail('setting_type', `${W}: size and n are single numbers (a square) or two each, [w, d] and [nx, nz] (a rectangle), got size ${JSON.stringify(o.size)?.slice(0, 40)} and n ${JSON.stringify(o.n)?.slice(0, 40)}`);
   sizes.forEach((v, i) => finite(W, `size[${i}]`, v, { min: 1e-3, max: RELIEF_LIMITS.extent })); ns.forEach((v, i) => finite(W, `n[${i}]`, v, { int: true, min: 1, max: 1 << 14 }));
   const size = o.size, [nx, nz] = ns;
   const D = MAPS_DEFAULTS, sand = { ...D.sand, ...(o.sand ?? {}) }, rill = { ...D.rill, ...(o.rill ?? {}) }, crust = { ...D.crust, ...(o.crust ?? {}) };
   const tr = { ...D.trample, ...(o.trample ?? {}) }, lt = { ...D.litter, ...(o.litter ?? {}) };
+  // (the maps' own settings: finite, and what divides above zero)
+  const two = (k, v, min, max) => { if (!Array.isArray(v) || v.length !== 2) fail('setting_type', `${W}: ${k} must be two numbers`); v.forEach((x, i) => finite(W, `${k}[${i}]`, x, { min, max })); };
+  const X = RELIEF_LIMITS.extent;
+  finite(W, 'sand.tail', sand.tail, { min: 1e-3, max: 1e3 }); finite(W, 'sand.width', sand.width, { min: 1e-3, max: 1e3 }); two('sand.edge', sand.edge, 0, 1e3); finite(W, 'sand.pad', sand.pad, { min: 0, max: X });
+  two('rill.edge', rill.edge, 0, 1e3); finite(W, 'rill.pad', rill.pad, { min: 0, max: X }); two('crust.edge', crust.edge, 0, 1e3); finite(W, 'crust.pad', crust.pad, { min: 0, max: X });
+  for (const k of ['weight', 'routeWeight']) finite(W, `trample.${k}`, tr[k], { min: 0, max: 1e3 });
+  finite(W, 'trample.reach', tr.reach, { min: 0, max: X }); finite(W, 'trample.inner', tr.inner, { min: 0, max: 1e3 }); two('trample.routeEdge', tr.routeEdge, 0, X);
+  if (!tr.bySite || typeof tr.bySite !== 'object') fail('setting_type', `${W}: trample.bySite must be { [site id]: [weight, reach] }`);
+  for (const [id, v] of Object.entries(tr.bySite)) two(`trample.bySite.${id}`, v, 0, X);
   finite(W, 'litter.n', lt.n, { int: true, min: 0, max: 1 << 14 });
+  if (lt.n) { finite(W, 'litter.upwind', lt.upwind, { min: -1e3, max: 1e3 }); finite(W, 'litter.spread', lt.spread, { min: 1e-3, max: 1e3 }); two('litter.leaves', lt.leaves, 0, 1e3); two('litter.shade', lt.shade, 0, 1e3); }
+  const work = workOf(W, o.work);
   if (Array.isArray(o.n) && lt.n) fail('setting_value', `${W}: a litter map is made over a square only (size and n single numbers)`);
   if (nx * nz > RELIEF_LIMITS.texels || lt.n * lt.n > RELIEF_LIMITS.texels) overLimit(`${W}: more than RELIEF_LIMITS.texels (${RELIEF_LIMITS.texels}) texels in a map`, 'Lower n (or litter.n), or cover a smaller area.');
   const routes = list(W, 'trample.routes', tr.routes ?? relief.routes, RELIEF_LIMITS.routes);
+  routes.forEach((r, i) => { if (!Array.isArray(r) || r.length !== 2) fail('setting_type', `${W}: trample.routes[${i}] must be [[x, z], [x, z]]`); point(W, `trample.routes[${i}][0]`, r[0], X); point(W, `trample.routes[${i}][1]`, r[1], X); });
   const [wx, wz] = relief.downwind, bo = origin, bdx = sizes[0] / nx, bdz = sizes[1] / nz, data = new Uint8Array(nx * nz * 4);
-  const box = (x0, z0, x1, z1, f) => {
+  // (each pass over a box counted before it runs: its cells x what each looks at)
+  const box = (x0, z0, x1, z1, f, per = 1) => {
     const i0 = Math.max(0, Math.floor((x0 - bo[0]) / bdx)), i1 = Math.min(nx - 1, Math.ceil((x1 - bo[0]) / bdx)), j0 = Math.max(0, Math.floor((z0 - bo[1]) / bdz)), j1 = Math.min(nz - 1, Math.ceil((z1 - bo[1]) / bdz));
+    work.add(i1 >= i0 && j1 >= j0 ? (i1 - i0 + 1) * (j1 - j0 + 1) * per : 0);
     for (let j = j0; j <= j1; j++) for (let i = i0; i <= i1; i++) f(bo[0] + (i + 0.5) * bdx, bo[1] + (j + 0.5) * bdz, (j * nx + i) * 4);
   };
   const put = (o2, c, v) => { data[o2 + c] = Math.max(data[o2 + c], Math.round(Math.max(0, Math.min(1, v)) * 255)); };
   // sand on the mounds and trailing downwind of them
   for (const m of relief.mounds) {
+    if (m.radius === 0) continue;   // (one with no radius has no sand: its sums would be 0 / 0 at its middle)
     const Rr = m.radius * m.tail + sand.pad;
     box(m.x - Rr, m.z - Rr, m.x + Rr, m.z + Rr, (x, z, o2) => {
       const dx = x - m.x, dz = z - m.z, al = dx * wx + dz * wz, ac = -dx * wz + dz * wx;
@@ -237,6 +272,7 @@ export function reliefMaps(relief, o = {}) {
   // the rills' floors (washed sand), a little wider than the channel
   for (const k of relief.rills) {
     const [ax, az] = k.a, [bx, bz] = k.b, L = Math.hypot(bx - ax, bz - az), tx = (bx - ax) / L, tz = (bz - az) / L, pad = k.meander + k.width + rill.pad;
+    if (L === 0 || k.width === 0 || k.wave === 0) continue;   // (one with no length, width or wave has no floor)
     box(Math.min(ax, bx) - pad, Math.min(az, bz) - pad, Math.max(ax, bx) + pad, Math.max(az, bz) + pad, (x, z, o2) => {
       const s = (x - ax) * tx + (z - az) * tz; if (s < -0.3 || s > L + 0.3) return;
       const off = (x - ax) * -tz + (z - az) * tx - k.meander * Math.sin(s / k.wave * 2 * Math.PI / 2.4 + k.phase) * Math.sin(Math.PI * Math.max(0, Math.min(1, s / L))) ** 0.5;
@@ -246,6 +282,7 @@ export function reliefMaps(relief, o = {}) {
   }
   // the hollows' crust
   for (const h of relief.hollows) {
+    if (h.rx === 0 || h.rz === 0) continue;   // (one with no breadth has no crust)
     const Rr = Math.max(h.rx, h.rz) + crust.pad, c = Math.cos(h.yaw), s = Math.sin(h.yaw);
     box(h.x - Rr, h.z - Rr, h.x + Rr, h.z + Rr, (x, z, o2) => { const u = (x - h.x) * c + (z - h.z) * s, v = -(x - h.x) * s + (z - h.z) * c; put(o2, 2, 1 - smooth(crust.edge[0], crust.edge[1], Math.hypot(u / h.rx, v / h.rz))); });
   }
@@ -260,15 +297,16 @@ export function reliefMaps(relief, o = {}) {
     for (const S of relief.sites) { const [w, reach] = tw(S); t = Math.max(t, w * (1 - smooth(S.r * tr.inner, S.r + reach, Math.hypot(x - S.at[0], z - S.at[1])))); }
     for (const [a, b] of routes) t = Math.max(t, tr.routeWeight * (1 - smooth(tr.routeEdge[0], tr.routeEdge[1], segmentDistance(x, z, a, b))));
     put(o2, 3, t);
-  });
+  }, relief.sites.length + routes.length);
   const features = Array.isArray(o.n) ? { data, origin: bo, size: sizes, nx, nz } : { data, origin: bo, size, n: nx };
   // ---- the litter under the shrubs (the mounds that have one), centred a little upwind on the mound's head
   let litter = null;
   if (lt.n > 0) {
     const ln = lt.n, ldx = sizes[0] / ln, L = new Uint8Array(ln * ln * 4), up = [-wx, -wz];
     for (const m of relief.mounds) {
-      if (m.bare) continue;
+      if (m.bare || m.radius === 0) continue;
       const xm = m.x + up[0] * m.radius * lt.upwind, zm = m.z + up[1] * m.radius * lt.upwind, Rr = m.radius * lt.spread;
+      { const i0 = Math.max(0, Math.floor((xm - Rr - bo[0]) / ldx)), i1 = Math.min(ln - 1, Math.ceil((xm + Rr - bo[0]) / ldx)), j0 = Math.max(0, Math.floor((zm - Rr - bo[1]) / ldx)), j1 = Math.min(ln - 1, Math.ceil((zm + Rr - bo[1]) / ldx)); work.add(i1 >= i0 && j1 >= j0 ? (i1 - i0 + 1) * (j1 - j0 + 1) : 0); }
       for (let j = Math.max(0, Math.floor((zm - Rr - bo[1]) / ldx)); j <= Math.min(ln - 1, Math.ceil((zm + Rr - bo[1]) / ldx)); j++) for (let i = Math.max(0, Math.floor((xm - Rr - bo[0]) / ldx)); i <= Math.min(ln - 1, Math.ceil((xm + Rr - bo[0]) / ldx)); i++) {
         const x = bo[0] + (i + 0.5) * ldx, z = bo[1] + (j + 0.5) * ldx, d = Math.hypot(x - xm, z - zm) / Rr, o2 = (j * ln + i) * 4;
         L[o2] = Math.max(L[o2], Math.round((1 - smooth(lt.leaves[0], lt.leaves[1], d)) * 255)); L[o2 + 1] = Math.max(L[o2 + 1], Math.round((1 - smooth(lt.shade[0], lt.shade[1], d)) * 255));
@@ -286,6 +324,8 @@ export function reliefMaps(relief, o = {}) {
     finite(W, 'exposure.scale', ex.scale, { min: edx, max: sizes[0] / 2 }); finite(W, 'exposure.depth', ex.depth, { min: 1e-5, max: 100 });
     const m = Math.ceil(ex.scale / edx), w2 = en + 2 * m;
     if (w2 * w2 > RELIEF_LIMITS.texels) overLimit(`${W}: an exposure map of ${w2} x ${w2} samples, more than RELIEF_LIMITS.texels (${RELIEF_LIMITS.texels})`, 'Lower exposure.n or its scale.');
+    // (each sample a height: the relief's swells and every feature and site; then nine looks a texel)
+    work.add(w2 * w2 * (1 + relief.mounds.length + relief.hollows.length + relief.rills.length + relief.sites.length) + en * en * 9);
     const Hg = new Float64Array(w2 * w2);
     for (let j = 0; j < w2; j++) for (let i = 0; i < w2; i++) Hg[j * w2 + i] = relief.heightAt(bo[0] + (i - m + 0.5) * edx, bo[1] + (j - m + 0.5) * edx);
     const ring = Array.from({ length: 8 }, (_, k) => [Math.round(Math.cos(k * Math.PI / 4) * ex.scale / edx), Math.round(Math.sin(k * Math.PI / 4) * ex.scale / edx)]);

@@ -114,7 +114,7 @@ export const WORK_LIMITS = Object.freeze({
   succession: 2 ** 34,      // succession: patch steps, years x (patches x (species + 16 + species^2 / 8) + 8 a plant + each flying species' seed rain transforms)
   corridor: 2 ** 33,        // seracs' corridors: lane segments, every segment of every lane for each place tested against them (sites, blocks' corners) (counted as they go)
   rimeRays: 2 ** 29,        // rime: ray casts, points x occluders, and four a triangle put in a ray tree
-  microrelief: 2 ** 32,     // microrelief: evaluations, the field's cells x (1 + mounds, hollows and rills + sites)
+  microrelief: 2 ** 32,     // microrelief: evaluations, each placement try x (1 + routes + sites + features placed) (nine of them a rill's), the field's cells x (1 + mounds, hollows and rills + 2 x sites), 1,764 a mound for its tail, and the maps' boxes' cells (the trampled ground's x (sites + routes)) (counted as they go)
 });
 // The most the cook's own limits.work may multiply them by
 export const WORK_CEILING = 64;

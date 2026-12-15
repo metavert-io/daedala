@@ -1,7 +1,7 @@
 // microrelief: the centimetre-to-decimetre relief of ground people use, added to a height field (src/ground/relief.js):
 // swells, coppice mounds trailing downwind, hollows, rills, and flat sites where things were set down.
 import { microRelief, reliefMaps, RELIEF_LIMITS } from '../ground/relief.js';
-import { plannedFits, plannedWork } from '../geo/limits.js';
+import { plannedFits, workCounter, overLimit } from '../geo/limits.js';
 import { fail } from '../errors.js';
 import { pickField } from './code.js';
 import * as SH from './shapes.js';
@@ -38,9 +38,9 @@ const microrelief = {
     bounds: { type: 'vec2', default: [5, 25], min: 0, max: RELIEF_LIMITS.extent, doc: 'Features are drawn only between these distances from the centre (m).' },
     siteFade: { type: 'number', default: 0.7, min: 1e-4, max: RELIEF_LIMITS.extent, doc: 'How far beyond a site the relief takes to come in (m).' },
     swells: { type: 'object', default: {}, doc: 'Swells: { heights: [three heights, m, large to small], scale (1: features about 9, 3.4 and 1 m across), calm (their share at the centre), grow: [[from, to, amount]...] (more of them with distance) }.', check: checkSwells },
-    mounds: { type: 'object', default: {}, doc: "Coppice mounds: { count, tries, ring: { inner, width, bias }, size: [least, spread, power], radius: [at size 0, per size], height: [at size 0, per size], tail: [least, spread], gap, bare: [every, from] }. Drawn values are [least, spread] (least + spread x a draw 0..1).", check: checkMounds },
-    hollows: { type: 'object', default: {}, doc: 'Hollows: { count, tries, ring, rx, rz, depth (drawn [least, spread], m), gap, moundGap }.', check: checkHollows },
-    rills: { type: 'object', default: {}, doc: 'Rills: { count, tries, ring, length, width, depth, meander, wave, phase (drawn), margin, moundGap, gap, reach }.', check: checkRills },
+    mounds: { type: 'object', default: {}, doc: "Coppice mounds: { count, tries, ring: { inner, width, bias }, size: [least, spread, power], radius: [at size 0, per size], height: [at size 0, per size], tail: [least, spread], gap, bare: [every, from] }. Drawn values are [least, spread] (least + spread x a draw 0..1). size's least is 0 or more, radius at size 0 at least 0.001 m, tail's least at least 0.01.", check: checkMounds },
+    hollows: { type: 'object', default: {}, doc: "Hollows: { count, tries, ring, rx, rz, depth (drawn [least, spread], m), gap, moundGap }. rx's and rz's least at least 0.001 m.", check: checkHollows },
+    rills: { type: 'object', default: {}, doc: "Rills: { count, tries, ring, length, width, depth, meander, wave, phase (drawn), margin, moundGap, gap, reach }. length's least at least 0.01 m, width's and wave's at least 0.001 m.", check: checkRills },
     maps: { type: 'bool', default: true, doc: 'Write the layers sand, rill, crust, trample and settled (0..1) for a material.' },
   },
   reads: ['field: the layer the relief is added to'],
@@ -61,19 +61,28 @@ const microrelief = {
       for (const f of src.fields.values()) { if (!f.layers.size) held += f.count ?? 0; for (const d of f.layers.values()) held += d.length; }
       const adds = s.maps ? ['sand', 'rill', 'crust', 'trample', 'settled'].filter(l => !f0.layers.has(l)).length : 0;
       plannedFits(ctx.limits, { values: held + adds * cells }, `microrelief (the input's ${held} values and ${adds} layers of ${f0.dims[0]} x ${f0.dims[1]} cells)`);
+      // (with maps: reliefMaps' feature map over the field, RGBA bytes (a value a cell), held to its sizes and counted on
+      // the node's account before anything is copied or placed)
+      if (s.maps) {
+        if (f0.dims[0] > 1 << 14 || f0.dims[1] > 1 << 14 || cells > RELIEF_LIMITS.texels) overLimit(`microrelief: maps over ${f0.dims[0]} x ${f0.dims[1]} cells, more than reliefMaps makes (16384 a side, RELIEF_LIMITS.texels (${RELIEF_LIMITS.texels}) in all)`, 'Use a coarser field or a smaller area, or maps: false.');
+        ctx.reserve(cells, `microrelief's feature map (${f0.dims[0]} x ${f0.dims[1]} RGBA texels)`);
+      }
     }
+    // (the work, held to WORK_LIMITS.microrelief, each part counted before it is done: the placement's tries as they are
+    // made (microRelief), every cell against every feature and site, each mound's tail, and the maps' passes (reliefMaps))
+    const work = workCounter(ctx.limits, 'microrelief', { where: 'microrelief', product: 'evaluations', ask: 'Use a coarser field, a smaller area, fewer tries or fewer features' });
     const g = src.clone();
     const [name, f] = pickField(ctx, g, s.field);
     if (!f.layers.has(s.layer)) ctx.fail('missing_layer', `microrelief: field '${name}' has no layer '${s.layer}'.`, { hint: `Layers: ${[...f.layers.keys()].join(', ')}.` });
     const [fx, fz] = s.fall, fallen = Math.hypot(fx, fz) > 1e-9;
     const relief = microRelief({
       seed: s.seed, centre: s.centre, sites: s.sites, routes: s.routes, downwind: s.downwind, clear: s.clear, bounds: s.bounds, siteFade: s.siteFade,
-      swells: s.swells, mounds: s.mounds, hollows: s.hollows, rills: { ...s.rills, downhill: fallen ? () => Math.atan2(fx, -fz) * 180 / Math.PI : null },
+      swells: s.swells, mounds: s.mounds, hollows: s.hollows, rills: { ...s.rills, downhill: fallen ? () => Math.atan2(fx, -fz) * 180 / Math.PI : null }, work,
     });
     const [nx, nz] = f.dims, dx = f.dx, [ox, , oz] = f.origin;
-    // (the work: every cell against every feature, held to WORK_LIMITS.microrelief before the loop)
+    // (every cell: its height against every feature and site, and how settled it is against every site again)
     const nf = relief.mounds.length + relief.hollows.length + relief.rills.length;
-    plannedWork(ctx.limits, 'microrelief', nx * nz * (1 + nf + s.sites.length), { where: 'microrelief', product: `evaluations (${nx} x ${nz} cells x (1 + ${nf} features + ${s.sites.length} sites))`, ask: 'Use a coarser field, a smaller area or fewer features' });
+    work.add(nx * nz * (1 + nf + 2 * s.sites.length));
     const H = f.layer(s.layer);
     let siteChange = 0, lo = Infinity, hi = -Infinity;
     for (let k = 0; k < nz; k++) for (let i = 0; i < nx; i++) {
@@ -83,14 +92,18 @@ const microrelief = {
       if (relief.settledAt(x, z) >= 1) siteChange = Math.max(siteChange, Math.abs(d));
     }
     // (how far each mound's sand lies downwind of its shrub: the centroid of its height along the wind, in its radii)
+    // (a mound with no extent along the wind has no tail to measure: R / 20 would never step)
     const [wx, wz] = relief.downwind; let tails = 0;
+    work.add(relief.mounds.length * 42 * 42);
     for (const m of relief.mounds) {
       let w = 0, a = 0; const R = m.radius * m.tail * 1.4, st = R / 20;
+      if (!(R > 0)) continue;
       for (let u = -R; u <= R; u += st) for (let v = -R; v <= R; v += st) { const h = relief.moundAt(m, m.x + u, m.z + v); w += h; a += h * (u * wx + v * wz); }
       tails += w > 0 ? a / w / m.radius : 0;
     }
     if (s.maps) {
-      const { features } = reliefMaps(relief, { origin: [ox, oz], size: [nx * dx, nz * dx], n: [nx, nz] });
+      const { features } = reliefMaps(relief, { origin: [ox, oz], size: [nx * dx, nz * dx], n: [nx, nz], work });
+      work.add(nx * nz * (4 + s.sites.length));
       const layers = ['sand', 'rill', 'crust', 'trample'].map(l => (f.layers.has(l) ? f.layer(l) : f.addLayer(l)));
       const settled = f.layers.has('settled') ? f.layer('settled') : f.addLayer('settled');
       for (let c = 0; c < nx * nz; c++) { for (let q = 0; q < 4; q++) layers[q][c] = features.data[c * 4 + q] / 255; }

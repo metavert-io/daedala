@@ -59,7 +59,7 @@ const ALLOWED = {
   'src/ops/load.js': { why: "the output's float copies, attributes and topology, the model file's own counts held to GLTF_LIMITS first; mul is 16 numbers; reserved: the model file and its buffer files as they are read (kept whole, or a megabyte at a time for the cache key) and a data: URI's buffer as it is decoded, counted with ctx.reserve before each is made (the accessors' numbers, the placed and joined copies and the weld's arrays through ctx.alloc)", typed: 6, array: 1, buffer: 3, reserved: 3 },
   'src/ops/index.js': { why: "fixed: one entry an edition of Daedala (LATEST_EDITION), for an op's description", array: 1 },
   'src/ops/medium.js': { why: 'fixed: three lookup layers of 256 x 3; the lookup\'s field fixed at 256 x 3', from: 1, layer: 1 },
-  'src/ops/microrelief.js': { why: "the relief's layers on the field (sand, rill, crust, trample, settled: one a cell each), after plannedFits for the input's values and those layers", layer: 2 },
+  'src/ops/microrelief.js': { why: "the relief's layers on the field (sand, rill, crust, trample, settled: one a cell each), after plannedFits for the input's values and those layers (reliefMaps' feature map, RGBA bytes a cell, made in ground/relief.js, is counted with ctx.reserve first, held to RELIEF_LIMITS.texels, before the input is copied)", layer: 2 },
   'src/ops/modify.js': { why: "merge's attributes and topology after plannedFits for every input's points, prims, vertices, values and characters; subset's topology and its copies of the points, vertices and prims kept (at most the input's own; noise's displacements, normal's normals, blast's flags, subset's numbers and lists, smooth's neighbours and places through ctx.alloc and ctx.reserve)", typed: 3, dynamic: 1, from: 3, array: 1, select: 3 },
   'src/ops/moss.js': { why: 'copies of plain arrays held to GEO_LIMITS.builder as each piece is added and before shoots are laid out; the leaf tables fixed', typed: 2, from: 5, array: 2 },
   'src/ops/pattern.js': { why: "the atlas field of the pattern's W x W texels (its two layers the solver's read-back, reserved first)", layer: 1 },
@@ -243,7 +243,7 @@ const COUNTING = {
   bake: 'fits alloc', cache: 'alloc', curves: 'fits alloc', desert: 'alloc', fracture: 'alloc reserve', impostor: 'fits alloc reserve',
   instance: 'fits alloc', leaf: 'alloc', load: 'alloc reserve', modify: 'fits alloc reserve', sources: 'fits alloc reserve', trees: 'fits alloc reserve', facade: 'alloc',
   crag: 'fits alloc reserve', machine: 'fits alloc reserve',
-  rime: 'fits reserve work',
+  rime: 'fits reserve work', microrelief: 'fits reserve work',
 };
 const CALL ={ fits: 'plannedFits', alloc: 'ctx.alloc', reserve: 'ctx.reserve', work: 'plannedWork' };
 test('the ops that count what they hold still call plannedFits, ctx.alloc and ctx.reserve as they did (in their code, not a comment)', () => {

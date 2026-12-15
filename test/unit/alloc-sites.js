@@ -23,7 +23,8 @@
 // reserve (the same for reserve), fits (plannedFits) and work (plannedWork and workCounter: a budget for its loops). So
 // are the calls of the helpers that allocate for an op in their own modules, as the kind helper: meshTree and meshQuery (a
 // ray tree over a geometry's polygons), fieldTriangles and triGeo (a height field as triangles, and a geometry of them),
-// triangulate, pointNormals, and .clone() (a copy of a whole geometry); no raw site of the file that calls them, but an
+// triangulate, pointNormals, reliefMaps (ground/relief.js: a relief's maps, RGBA bytes over a field) and .clone() (a copy
+// of a whole geometry); no raw site of the file that calls them, but an
 // op that calls one counts in that file too (security-r14-alloc-inventory.test.js). Not counted as raw: a Geometry's attributes as an op adds them to
 // its output (table.add: the output's counts, which plannedFits and the cook's checkGeometry hold to its limits, times an
 // attribute's size), three.js's BufferAttribute
@@ -55,7 +56,7 @@ export { codeOf };
 const TYPED = '(?:Float32|Float64|Int8|Int16|Int32|Uint8|Uint8Clamped|Uint16|Uint32|BigInt64|BigUint64)Array';
 export const RAW = ['typed', 'dynamic', 'from', 'array', 'buffer', 'gpu', 'texture', 'layer', 'select'];
 export const COUNTED = ['alloc', 'reserve', 'fits', 'work'];
-export const HELPERS = ['meshTree', 'meshQuery', 'fieldTriangles', 'triGeo', 'triangulate', 'pointNormals', 'clone'];
+export const HELPERS = ['meshTree', 'meshQuery', 'fieldTriangles', 'triGeo', 'triangulate', 'pointNormals', 'reliefMaps', 'clone'];
 // built-in classes that are not arrays: new on one of them is no allocation this scan counts
 const BUILTINS = new Set(['Map', 'Set', 'WeakMap', 'WeakSet', 'WeakRef', 'Error', 'TypeError', 'RangeError', 'SyntaxError', 'Promise', 'URL', 'URLSearchParams', 'Worker', 'DataView', 'Date', 'RegExp', 'Proxy', 'Function', 'Object', 'TextEncoder', 'TextDecoder', 'AbortController', 'FinalizationRegistry', 'Intl']);
 const TEXTURES = 'DataTexture|Data3DTexture|DataArrayTexture|StorageTexture|Storage3DTexture|StorageArrayTexture|RenderTarget';

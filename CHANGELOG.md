@@ -147,8 +147,14 @@ may change the stable interface described in the README, and a patch version (0.
   rill floor, crust, trampled and leaf-litter maps a material reads; `braidedBed` a dry wash's bed of bars and low-water
   threads; `gradientNoise`; an `exposure` map of crests and hollows for a density. `test/physics/microrelief.ts` holds the
   sites flat and the mounds' sand in their lee. The op's routes, swells, mounds, hollows and rills are held to their
-  shapes (the keys each takes and their ranges), as every op's object settings are; its output is held to the node's
-  limits before the field is copied, and its work (cells x features and sites) to `WORK_LIMITS.microrelief`.
+  shapes (the keys each takes and their ranges), as every op's object settings are; a size that divides is drawn from a
+  least above zero (a mound's radius at size 0 at least 1 mm and its tail's least 0.01, size's least 0 or more, a
+  hollow's radii 1 mm, a rill's length 1 cm, its width and wave 1 mm). Its output, and with `maps` the feature map
+  `reliefMaps` makes (a value a cell, at most `RELIEF_LIMITS.texels`), are held to the node's limits before the field is
+  copied; its work (the placement's tries, the cells against the features and sites, the tails, the maps' passes) is
+  counted before it is done against `WORK_LIMITS.microrelief`. `microRelief` and `reliefMaps` count their own on a
+  caller's `work` (a `workCounter`), else against `RELIEF_LIMITS.work` (2^32); `reliefMaps` checks its own settings and
+  takes `size` and `n` as one number or two each.
 - `daedala/nodes/litter`: `scatterLitter`, what lies loose near the camera as instanced meshes: pebbles (sunk by their
   size, coloured from a stone palette), twigs and bark chips, placed by a function, a density (`keep`), exclusions and
   sources (`aroundSources`: under shrubs, blown downwind; `annulus`), from one seeded draw; pebbles' `jitter` of

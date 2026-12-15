@@ -195,6 +195,18 @@ test('idle: breathing at a rest rate, a sway, fidgets that vary and never repeat
   assert.deepEqual(idlePlan(100, 400, 9, { posture: 'sit', warmth: 0.8 }), plan, 'the same seed, the same plan');
 });
 
+test('idle: standing a while, the weight goes from one foot to the other again and again', () => {
+  for (const seed of [3, 7, 11, 693]) {
+    const plan = idlePlan(10, 100, seed, { posture: 'stand' }), W = plan.weight;
+    // (90 s: whatever the lengths and the pauses, at least three shifts; it was one, and then still)
+    assert.ok(W.length >= 3, `seed ${seed}: ${W.length} shifts of the weight in 90 s`);
+    for (let i = 1; i < W.length; i++) {
+      assert.notEqual(W[i].side, W[i - 1].side, `seed ${seed}: onto the other foot each time`);
+      assert.ok(W[i].t0 > W[i - 1].t1, 'one after another');
+    }
+  }
+});
+
 test('hazard: a grid sampled and extrapolated, the far end held, a release outside the hot zone, an exposure', () => {
   // a field linear in x inside the grid: trilinear is exact there; beyond it, 1/d^2 from the centre
   const dims = [5, 4, 5], min = [-1, 0, -1], max = [1, 1, 1], n = 5 * 4 * 5, values = new Float32Array(n * 2);

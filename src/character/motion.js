@@ -115,6 +115,9 @@ const HAT_SIDE = 1.6;
 const HAT_LEVEL = 0.2;
 // and its hand comes in to the edge from this far (m) out beside it
 const HAT_IN = 0.12;
+// and from there in to the edge without stopping, the finger and thumb closing as it comes onto it: going in this long
+// (s) after the reach is all the way up (as the head comes level), taking HAT_CLOSE
+const HAT_WAIT = 0.08, HAT_CLOSE = 0.3;
 // a look's distance from the eyes is taken as at least this (m) while the gaze turns to it
 const GAZE_NEAR = 0.3;
 // seated, with someone passing in front (`makeWay` 0..1 in a frame's extras), the feet are drawn back this far (m)
@@ -1623,11 +1626,13 @@ export function createPerformer(rig, { actor = 'actor', actions, ground = () => 
         const rot = handRot(h, normalize(add(add(scale(side, -0.8), scale(hf, 0.3)), scale(hu, -0.45))), scale(hu, -1), frame);
         const p = sub(add(edge, scale(hu, lift)), qrot(rot, pinchAt[h]));
         // (on its way from where it rests: out to its side, up and back, never across the front; and forward and in to the
-        // edge from beside the temple once the head has come level, HAT_IN out that way until a quarter second after the
-        // reach is all the way there (the hand, at a hand's pace, gets there a little after its target))
-        const ww = clamp(U.w, 0, 1), o = normalize(add(add(scale(side, 1), scale(hu, 0.4)), scale(hf, -0.6))), d_ = Math.max(0.5, (U.t1 ?? 1) - (U.t0 ?? 0)), uIn = (Math.min(0.7, d_ * 0.3) + 0.25) / d_, stage = add(p, scale(o, HAT_IN * (1 - smooth((U.u - uIn) / (0.3 / d_)))));
+        // edge from beside the temple, HAT_IN out that way, without stopping there: in over HAT_CLOSE as soon as the reach is
+        // up, the finger and thumb closing as they come onto the edge, so the hand takes it as it arrives (held out there a
+        // quarter second, the finger and thumb already shut, it hovered over the brim before it took it))
+        const ww = clamp(U.w, 0, 1), o = normalize(add(add(scale(side, 1), scale(hu, 0.4)), scale(hf, -0.6))), d_ = Math.max(0.5, (U.t1 ?? 1) - (U.t0 ?? 0));
+        const uIn = (Math.min(0.7, d_ * 0.3) + HAT_WAIT) / d_, kIn = smooth((U.u - uIn) / (HAT_CLOSE / d_)), stage = add(p, scale(o, HAT_IN * (1 - kIn)));
         const bow = ww >= 1 ? stage : add(stage, scale(o, IDLE_ROUND * Math.sin(Math.PI * ww) / Math.max(ww, 0.15)));
-        return { ...out(bow, rot, gripPose(rig, h, { kind: 'pinch' }), 0.8), pole: normalize(add(add(side, scale(hu, -0.5)), scale(hf, -0.2))) };
+        return { ...out(bow, rot, gripPose(rig, h, { kind: 'pinch' }), 0.8 * smooth((kIn - 0.45) / 0.55)), pole: normalize(add(add(side, scale(hu, -0.5)), scale(hf, -0.2))) };
       }
       case 'scratch': {
         if (h !== U.side) return null;

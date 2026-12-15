@@ -548,6 +548,12 @@ may change the stable interface described in the README, and a patch version (0.
 - `character/motion`, a hand-over: each hand comes to the thing from its own body, turned the way it reaches (not the way
   the body faces), and holds the end nearer it (`HANDOVER_END`): reaching back over a shoulder for a matchbox held out
   from behind, the taker's hand came at it from the giver's side, into the giver's hand.
+- `character/motion`: the hat fidget's hand goes in to the brim's edge as soon as its reach is up (`HAT_WAIT`, then
+  `HAT_CLOSE`), the finger and thumb closing as they come onto it: held out beside the brim a quarter second with the
+  finger and thumb already shut, it hovered over the brim before it took it.
+- `character/idle`: standing, the weight goes from one foot to the other again and again, onto the other foot each time
+  (`idlePlan`'s weight track may repeat): it shifted once, and a figure waiting half a minute and more stood as still as a
+  post after it.
 - `character/motion`: seated, `makeWay` (0..1, a frame's extras) draws the feet back toward the chair (`MAKE_WAY`, 20 cm)
   while someone passes in front.
 - `character/motion`, the gaze: the eyes and the head's spring move by angle about the eyes, the way round the front of

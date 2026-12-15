@@ -573,3 +573,38 @@ test('motion: seated, a hand setting a cap right comes up beside the head and ta
   assert.ok(before === 0, `a hand or forearm before the eyes ${before} times (${at})`);
   assert.ok(nearest < 0.035, `the pinch came no nearer than ${(nearest * 100).toFixed(1)} cm to the bill's side`);
 });
+
+test('motion: a hand setting a cap right closes on the bill as it arrives, never hovering over it with the fingers shut', () => {
+  const rig2 = createRig(humanoidSkeleton({ height: 1.7 }), { roles: ROLES_MAKEHUMAN });
+  const R2 = rig2.roles, head = R2.head, S2 = R2.sides;
+  const C2 = bodyCapsules(rig2, { extra: [{ name: 'crown', bone: head, a: [0, 0.12, 0.01], b: [0, 0.13, 0.0], r: 0.08 }, { name: 'bill', bone: head, a: [-0.06, 0.1, 0.13], b: [0.06, 0.1, 0.13], r: 0.013 }] });
+  const restQ = fk(rig2, restPose(rig2)).rot[head];
+  let worst = 0, at = '', n = 0;
+  for (const seed of [23, 31, 43, 57]) {
+    const P = createPerformer(rig2, { actions: [
+      { t0: 0, t1: 1.5, kind: 'sit', target: { at: [0, 0.45, 0], facing: [0, 1] } },
+      { t0: 1.5, t1: 60, kind: 'sit', target: { idle: true } },
+    ], objects: {}, seed, capsules: C2, idle: { kinds: { sit: ['hat'] } } });
+    const lookAt = t => [[Math.sin(t * 0.1) * 3, 8, 6], [0, 0.25, 1.6], [1.6, 1.1, 0.9]][Math.floor(t / 7) % 3];
+    // (per fidget: the wrist's distances from the bill's side while the reach is full and the finger and thumb are shut)
+    let shut = [];
+    const done = () => { if (shut.length) { const near = Math.min(...shut.map(x => x.d)); for (const x of shut) if (x.d - near > worst) { worst = x.d - near; at = `seed ${seed}, ${x.t.toFixed(2)} s`; } } shut = []; };
+    P.run({ t0: 0, t1: 60, fps: 30, extraAt: t => ({ look: lookAt(t) }), onFrame: (t, pose, info) => {
+      const w = info.world, q = w.rot[head], turn = v => qrot(q, qrot(qconj(restQ), v));
+      let on = false;
+      for (const h of ['L', 'R']) {
+        const T = info.hands[h]?.target; if (T?.idle !== 'hat') continue;
+        on = true;
+        if (T.w < 0.99 || (T.gripW ?? 0) < 0.6) continue;
+        n++;
+        shut.push({ t, d: dist(w.pos[S2[h].hand], add(w.pos[head], turn([h === 'L' ? 0.073 : -0.073, 0.1, 0.13]))) });
+      }
+      if (!on) done();
+    } });
+    done();
+  }
+  assert.ok(n > 30, 'no hand closed on the cap');
+  // (held out beside the brim with the finger and thumb already shut, the wrist was 10-17 cm further off than when it took
+  // it; the head turning up or aside as it is held moves the bill a few cm)
+  assert.ok(worst < 0.06, `with the fingers shut the hand was ${(worst * 100).toFixed(1)} cm further off the bill than when it took it (${at})`);
+});

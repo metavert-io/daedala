@@ -621,6 +621,13 @@ shot never serve from those, through a link either).
 
 ### Fixed
 
+- `nodes/human`: `clothMaterial`'s folds (`wrinkles`) no longer draw black dashes where a garment's folding regions meet
+  (along a jacket's hem over the lap, a sleeve, the top of the trousers). The region is an index per vertex; read at the
+  pixel, it was blended across triangles whose corners are in two regions, so just inside a waist's corner (9) it read
+  8.99 and took the right shoulder's bend, and between a waist's and a hip's corner it passed through the numbers of every
+  region between: the folds' height jumped inside the triangle and the normal from it turned edge-on. The region is now
+  read in the vertex stage only: each vertex's bend (its region's, by its weight), how loosely its region folds and the
+  hips' and elbows' weights for denim's whiskers and canvas's worn elbows go to the pixel as values, blended smoothly.
 - `character/tailor`: on a coarse garment mesh, seams no longer show as straight-edged patches of ridge, groove and
   stitching across its panels. A per-vertex seam field interpolated over triangles centimetres across changed sign inside
   them wherever two neighbouring vertices had different nearest seams (and at the edge of a seam's reach), drawing seams

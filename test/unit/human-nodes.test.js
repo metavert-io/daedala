@@ -1,10 +1,18 @@
 // The materials for people (nodes/human) build without a GPU: skin with its scattering lighting model, cloth by each
-// look (several garments in one mesh by a per-vertex index), hair, eyes, brows and teeth.
-import { test } from 'node:test';
+// look (several garments in one mesh by a per-vertex index), hair, eyes, brows and teeth. Drawn on the GPU (headless,
+// skipped without one): the cloth's folds across triangles whose corners are in different folding regions.
+import { test, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { Texture } from 'three/webgpu';
-import { attribute } from 'three/tsl';
+import * as TSL from 'three/tsl';
+const { attribute } = TSL;
 import { skinMaterial, clothMaterial, hairMaterial, eyeMaterial, cardMaterial, teethMaterial, SkinNodeMaterial } from '../../src/nodes/human.js';
+import { getGpu, closeGpu } from '../../src/host/gpu.js';
+
+let gpu = null, gpuReason = null;
+try { gpu = await getGpu(); } catch (e) { gpuReason = `no WebGPU here: ${e.message}`; }
+const gpuTest = (name, fn) => test(name, { skip: gpuReason ?? false }, fn);
+after(closeGpu);
 
 test('materials for people build, each with its nodes', () => {
   const tex = new Texture();
@@ -96,4 +104,66 @@ test('cloth reads its seams and edges at the pixel from a seam map when given on
   assert.ok(!reads(without.colorNode, sm) && !reads(without.normalNode, sm) && without.colorNode && without.normalNode);
   // (the map is for designed seams; without seams it is not read)
   assert.ok(!reads(clothMaterial({ map: tex, seamMap: { map: sm }, looks: [{ look: 'canvas' }] }).colorNode, sm));
+});
+
+// A strip of cloth 16 x 8 cm seen square on, its columns of corners in the waist's folding region and, between them, in
+// none or a hip's (as where a jacket's hem meets the top of the trousers): every triangle has corners in two regions.
+// Seated: the hips and the waist bent, the elbows, knees and shoulders straight.
+const FOLD_COLUMNS = [9, 0, 9, 5, 9, 6, 9, 0, 9], SEATED = [0, 0, 0, 0, 1, 1, 0, 0, 1];
+function foldStrip(THREE) {
+  const geo = new THREE.PlaneGeometry(0.16, 0.08, FOLD_COLUMNS.length - 1, 1), P = geo.attributes.position, wr = new Float32Array(P.count * 4);
+  for (let v = 0; v < P.count; v++) {
+    const x = P.getX(v), r = FOLD_COLUMNS[Math.round((x + 0.08) / 0.02)];
+    wr.set([r, r ? 1 : 0, x, 1], v * 4);   // [region, weight, along the limb (m), side: +1 where it folds]
+  }
+  geo.setAttribute('wrinkle', new THREE.BufferAttribute(wr, 4));
+  return geo;
+}
+
+// (every way from these nodes to the wrinkle attribute: which of its components, and whether through a vertex-stage value)
+function wrinkleReads(roots) {
+  const out = [], seen = new Set();
+  const walk = (n, parent, inVertex) => {
+    if (!n || typeof n !== 'object') return;
+    if (typeof n.getAttributeName === 'function' && n.getAttributeName() === 'wrinkle') { out.push({ components: parent?.components ?? 'xyzw', inVertex }); return; }
+    const key = `${n.uuid}|${inVertex}`; if (seen.has(key)) return; seen.add(key);
+    for (const c of n.getChildren?.() ?? []) walk(c, n, inVertex || n.isVaryingNode === true);
+  };
+  for (const r of roots) walk(r, null, false);
+  return out;
+}
+
+test('cloth reads a fold\'s region only per vertex, so a triangle blends the bends of its corners\' regions as values', () => {
+  const cloth = clothMaterial({ looks: [{ look: 'denim', procedural: true }, { look: 'canvas' }], garment: attribute('garment', 'float'),
+    wrinkles: { attr: attribute('wrinkle', 'vec4'), act: TSL.uniformArray(SEATED, 'float') }, body: { hipY: 1, kneeY: 0.52, ankleY: 0.09, waistY: 1.1, chestY: 1.4, hipX: 0.1, crotchY: 0.93 }, wear: 0.8 });
+  const reads = wrinkleReads([cloth.colorNode, cloth.normalNode]);
+  assert.ok(reads.some(r => !r.inVertex) && reads.some(r => r.inVertex), 'the folds read the attribute per pixel (along, side) and per vertex (the region)');
+  // (the region is the attribute's x: an index, meaningless between two corners' values)
+  assert.ok(!reads.some(r => !r.inVertex && /x/.test(r.components)), 'the region is not read per pixel');
+});
+
+gpuTest('cloth folds stay smooth across triangles whose corners are in different folding regions', async () => {
+  const { THREE, renderer } = gpu;
+  const W = 192, H = 96, geo = foldStrip(THREE);
+  const cloth = clothMaterial({ looks: [{ look: 'felt' }], wrinkles: { attr: attribute('wrinkle', 'vec4'), act: TSL.uniformArray(SEATED, 'float') } });
+  // (drawn: the cloth's normal in the view, square on)
+  const m = new THREE.MeshBasicNodeMaterial(); m.colorNode = TSL.vec4(cloth.normalNode.mul(0.5).add(0.5), 1);
+  const scene = new THREE.Scene(); scene.add(new THREE.Mesh(geo, m));
+  const cam = new THREE.OrthographicCamera(-0.08, 0.08, 0.04, -0.04, 0.1, 2); cam.position.set(0, 0, 1); cam.lookAt(0, 0, 0); cam.updateMatrixWorld();
+  const rt = new THREE.RenderTarget(W, H, { type: THREE.FloatType });
+  renderer.setRenderTarget(rt); renderer.setClearColor(0x000000, 0); renderer.clear(); renderer.render(scene, cam); renderer.setRenderTarget(null);
+  const px = await renderer.readRenderTargetPixelsAsync(rt, 0, 0, W, H); rt.dispose(); m.dispose(); geo.dispose();
+  const N = i => { const v = [px[i * 4] * 2 - 1, px[i * 4 + 1] * 2 - 1, px[i * 4 + 2] * 2 - 1], l = Math.hypot(...v) || 1; return v.map(x => x / l); };
+  // the folds tilt the normal by up to ~45 deg and turn it gradually from pixel to pixel; a region's index blended across a
+  // triangle makes the bend jump inside it, and the normal with it, turned near edge-on (black on a lit cloth)
+  let drawn = 0, tilted = 0, steep = 0, least = 1, turn = 0;
+  for (let y = 2; y < H - 2; y++) for (let x = 2; x < W - 3; x++) {
+    const i = y * W + x; if (px[i * 4 + 3] < 0.5) continue;
+    const a = N(i), b = N(i + 1); drawn++;
+    if (a[2] < 0.995) tilted++; if (a[2] < 0.5) steep++; least = Math.min(least, a[2]);
+    turn = Math.max(turn, Math.acos(Math.min(1, a[0] * b[0] + a[1] * b[1] + a[2] * b[2])) * 180 / Math.PI);
+  }
+  assert.ok(drawn > W * H * 0.9 && tilted > drawn * 0.3, `the strip and its folds drawn (${drawn} pixels, ${tilted} tilted)`);
+  assert.equal(steep, 0, `${steep} pixels with the normal tilted past 60 deg (the least facing: ${least.toFixed(3)})`);
+  assert.ok(turn < 50, `the normal turns up to ${turn.toFixed(1)} deg from one pixel to the next`);
 });

@@ -174,7 +174,9 @@ settings and functions in full.
   opens the mouth twice over. Clothes: `clothMaterial` options `seams`
   (a [seam distance, along, hem distance] attribute: raised seams, rows of stitches in the look's thread, folded hems,
   dark cut edges), `wrinkles: { attr, act: uniformArray(9) }` (folds where elbows, knees, hips, shoulders and the waist
-  bend, set each frame from the joints), `body` + `wear` + `dust` + `knees` (denim fades and whiskers, sun-faded canvas,
+  bend, set each frame from the joints; the attribute's region (1-9, 0 none) is read per vertex only, so a triangle
+  whose corners are in different regions blends their bends as values: an index read at the pixel would pass through
+  the numbers of other regions), `body` + `wear` + `dust` + `knees` (denim fades and whiskers, sun-faded canvas,
   hem and boot dust), `details` (pockets, flaps with their shadow, buttons, snaps, rivets, belt loops, a placket, a
   fly, placed in rest space), `inside` (both faces, the inside darker). `bumpNormal(height, baseNormal)` turns any
   height in metres into a normal.

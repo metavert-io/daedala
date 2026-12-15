@@ -108,16 +108,34 @@ test('cloth reads its seams and edges at the pixel from a seam map when given on
 
 // A strip of cloth 16 x 8 cm seen square on, its columns of corners in the waist's folding region and, between them, in
 // none or a hip's (as where a jacket's hem meets the top of the trousers): every triangle has corners in two regions.
-// Seated: the hips and the waist bent, the elbows, knees and shoulders straight.
-const FOLD_COLUMNS = [9, 0, 9, 5, 9, 6, 9, 0, 9], SEATED = [0, 0, 0, 0, 1, 1, 0, 0, 1];
-function foldStrip(THREE) {
-  const geo = new THREE.PlaneGeometry(0.16, 0.08, FOLD_COLUMNS.length - 1, 1), P = geo.attributes.position, wr = new Float32Array(P.count * 4);
+// Seated: the hips and the waist bent, the elbows, knees and shoulders straight. `along` runs on smoothly across the
+// regions, or is measured in each from its own joint (0 in none) as a garment's has it; or the whole strip is the waist's
+const FOLD_COLUMNS = { mixed: [9, 0, 9, 5, 9, 6, 9, 0, 9], waist: [9, 9, 9, 9, 9, 9, 9, 9, 9] }, SEATED = [0, 0, 0, 0, 1, 1, 0, 0, 1];
+const ALONG = { smooth: x => x, ownJoint: (x, r) => (r === 9 ? -0.09 + x * 0.2 : r === 0 ? 0 : 0.04 + x * 0.3) };
+// (the strip's normal drawn on the GPU: how many pixels tilt, how far, how much it turns from one pixel to the next)
+async function drawFolds({ THREE, renderer }, columns, alongOf) {
+  const W = 192, H = 96, geo = new THREE.PlaneGeometry(0.16, 0.08, columns.length - 1, 1), P = geo.attributes.position, wr = new Float32Array(P.count * 4);
   for (let v = 0; v < P.count; v++) {
-    const x = P.getX(v), r = FOLD_COLUMNS[Math.round((x + 0.08) / 0.02)];
-    wr.set([r, r ? 1 : 0, x, 1], v * 4);   // [region, weight, along the limb (m), side: +1 where it folds]
+    const x = P.getX(v), r = columns[Math.round((x + 0.08) / 0.02)];
+    wr.set([r, r ? 1 : 0, alongOf(x, r), 1], v * 4);   // [region, weight, along the limb (m), side: +1 where it folds]
   }
   geo.setAttribute('wrinkle', new THREE.BufferAttribute(wr, 4));
-  return geo;
+  const cloth = clothMaterial({ looks: [{ look: 'felt' }], wrinkles: { attr: attribute('wrinkle', 'vec4'), act: TSL.uniformArray(SEATED, 'float') } });
+  const m = new THREE.MeshBasicNodeMaterial(); m.colorNode = TSL.vec4(cloth.normalNode.mul(0.5).add(0.5), 1);
+  const scene = new THREE.Scene(); scene.add(new THREE.Mesh(geo, m));
+  const cam = new THREE.OrthographicCamera(-0.08, 0.08, 0.04, -0.04, 0.1, 2); cam.position.set(0, 0, 1); cam.lookAt(0, 0, 0); cam.updateMatrixWorld();
+  const rt = new THREE.RenderTarget(W, H, { type: THREE.FloatType });
+  renderer.setRenderTarget(rt); renderer.setClearColor(0x000000, 0); renderer.clear(); renderer.render(scene, cam); renderer.setRenderTarget(null);
+  const px = await renderer.readRenderTargetPixelsAsync(rt, 0, 0, W, H); rt.dispose(); m.dispose(); geo.dispose();
+  const N = i => { const v = [px[i * 4] * 2 - 1, px[i * 4 + 1] * 2 - 1, px[i * 4 + 2] * 2 - 1], l = Math.hypot(...v) || 1; return v.map(x => x / l); };
+  const s = { drawn: 0, tilted: 0, steep: 0, least: 1, turn: 0 };
+  for (let y = 2; y < H - 2; y++) for (let x = 2; x < W - 3; x++) {
+    const i = y * W + x; if (px[i * 4 + 3] < 0.5) continue;
+    const a = N(i), b = N(i + 1); s.drawn++;
+    if (a[2] < 0.995) s.tilted++; if (a[2] < 0.5) s.steep++; s.least = Math.min(s.least, a[2]);
+    s.turn = Math.max(s.turn, Math.acos(Math.min(1, a[0] * b[0] + a[1] * b[1] + a[2] * b[2])) * 180 / Math.PI);
+  }
+  return s;
 }
 
 // (every way from these nodes to the wrinkle attribute: which of its components, and whether through a vertex-stage value)
@@ -143,27 +161,18 @@ test('cloth reads a fold\'s region only per vertex, so a triangle blends the ben
 });
 
 gpuTest('cloth folds stay smooth across triangles whose corners are in different folding regions', async () => {
-  const { THREE, renderer } = gpu;
-  const W = 192, H = 96, geo = foldStrip(THREE);
-  const cloth = clothMaterial({ looks: [{ look: 'felt' }], wrinkles: { attr: attribute('wrinkle', 'vec4'), act: TSL.uniformArray(SEATED, 'float') } });
-  // (drawn: the cloth's normal in the view, square on)
-  const m = new THREE.MeshBasicNodeMaterial(); m.colorNode = TSL.vec4(cloth.normalNode.mul(0.5).add(0.5), 1);
-  const scene = new THREE.Scene(); scene.add(new THREE.Mesh(geo, m));
-  const cam = new THREE.OrthographicCamera(-0.08, 0.08, 0.04, -0.04, 0.1, 2); cam.position.set(0, 0, 1); cam.lookAt(0, 0, 0); cam.updateMatrixWorld();
-  const rt = new THREE.RenderTarget(W, H, { type: THREE.FloatType });
-  renderer.setRenderTarget(rt); renderer.setClearColor(0x000000, 0); renderer.clear(); renderer.render(scene, cam); renderer.setRenderTarget(null);
-  const px = await renderer.readRenderTargetPixelsAsync(rt, 0, 0, W, H); rt.dispose(); m.dispose(); geo.dispose();
-  const N = i => { const v = [px[i * 4] * 2 - 1, px[i * 4 + 1] * 2 - 1, px[i * 4 + 2] * 2 - 1], l = Math.hypot(...v) || 1; return v.map(x => x / l); };
   // the folds tilt the normal by up to ~45 deg and turn it gradually from pixel to pixel; a region's index blended across a
   // triangle makes the bend jump inside it, and the normal with it, turned near edge-on (black on a lit cloth)
-  let drawn = 0, tilted = 0, steep = 0, least = 1, turn = 0;
-  for (let y = 2; y < H - 2; y++) for (let x = 2; x < W - 3; x++) {
-    const i = y * W + x; if (px[i * 4 + 3] < 0.5) continue;
-    const a = N(i), b = N(i + 1); drawn++;
-    if (a[2] < 0.995) tilted++; if (a[2] < 0.5) steep++; least = Math.min(least, a[2]);
-    turn = Math.max(turn, Math.acos(Math.min(1, a[0] * b[0] + a[1] * b[1] + a[2] * b[2])) * 180 / Math.PI);
-  }
-  assert.ok(drawn > W * H * 0.9 && tilted > drawn * 0.3, `the strip and its folds drawn (${drawn} pixels, ${tilted} tilted)`);
-  assert.equal(steep, 0, `${steep} pixels with the normal tilted past 60 deg (the least facing: ${least.toFixed(3)})`);
-  assert.ok(turn < 50, `the normal turns up to ${turn.toFixed(1)} deg from one pixel to the next`);
+  const s = await drawFolds(gpu, FOLD_COLUMNS.mixed, ALONG.smooth);
+  assert.ok(s.drawn > 192 * 96 * 0.9 && s.tilted > s.drawn * 0.3, `the strip and its folds drawn (${s.drawn} pixels, ${s.tilted} tilted)`);
+  assert.equal(s.steep, 0, `${s.steep} pixels with the normal tilted past 60 deg (the least facing: ${s.least.toFixed(3)})`);
+  assert.ok(s.turn < 50, `the normal turns up to ${s.turn.toFixed(1)} deg from one pixel to the next`);
+  // `along` measured in each region from its own joint: the phase runs several waves across each triangle, and its folds
+  // fade there instead of drawing stripes a pixel or two wide
+  const r = await drawFolds(gpu, FOLD_COLUMNS.mixed, ALONG.ownJoint);
+  assert.equal(r.steep, 0, `measured from each joint: ${r.steep} pixels tilted past 60 deg (the least facing: ${r.least.toFixed(3)})`);
+  assert.ok(r.turn < 50, `measured from each joint: the normal turns up to ${r.turn.toFixed(1)} deg from one pixel to the next`);
+  // (within one region nothing fades: the folds are drawn over most of the strip)
+  const w = await drawFolds(gpu, FOLD_COLUMNS.waist, ALONG.smooth);
+  assert.ok(w.tilted > w.drawn * 0.8 && w.steep === 0, `one region: ${w.tilted} of ${w.drawn} pixels tilted, ${w.steep} past 60 deg`);
 });

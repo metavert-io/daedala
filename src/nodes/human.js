@@ -580,10 +580,18 @@ export function clothMaterial({ map = null, normalMap = null, aoMap = null, look
     }
   }
   // folds where the joints bend
+  let foldKeep = float(1);
   if (wrinkles) {
-    const along = wrinkles.attr.z, side = wrinkles.attr.w;
-    const bend = foldV.x, big = foldV.y;                  // hips, shoulders and the waist fold more loosely
+    const along = wrinkles.attr.z, side = wrinkles.attr.w, big = foldV.y;   // hips, shoulders and the waist fold more loosely
     const lam = mix(float(0.024), float(0.036), big), amp = mix(float(0.0024), float(0.0032), big);
+    // (where a triangle's corners are in two regions, each measured `along` from its own joint: across it the folds' phase
+    // runs several times faster than along any one limb, fine stripes and checks a pixel or two wide. The folds fade
+    // there by how fast it runs: its gradient over the rest-space surface, from the pixel's derivatives, in waves per
+    // wavelength, is at most 1 on a limb's own triangles, where `along` is a distance along one axis)
+    const ph = along.div(lam), sx = g.dFdx(), sy = g.dFdy(), cr = sx.cross(sy);
+    const phGrad = length(sy.cross(cr).mul(ph.dFdx()).add(cr.cross(sx).mul(ph.dFdy()))).div(cr.dot(cr).max(1e-30));
+    foldKeep = float(1).sub(smoothstep(1.5, 3, phGrad.mul(lam)));
+    const bend = foldV.x.mul(foldKeep);
     const wob = vnoise(g.mul(22)).mul(2.6).add(vnoise(g.mul(60)).mul(0.6));
     const closing = smoothstep(-0.25, 0.45, side), opening = smoothstep(-0.2, -0.6, side);
     const folds = sin(along.div(lam).mul(2 * Math.PI).add(wob)).mul(amp).mul(closing);
@@ -601,7 +609,7 @@ export function clothMaterial({ map = null, normalMap = null, aoMap = null, look
       const knee = exp(y.sub(body.kneeY).div(0.045).pow(2).negate()).mul(front);
       const seat = exp(y.sub(body.hipY - 0.05).div(0.05).pow(2).negate()).mul(back).mul(smoothstep(0.03, 0.08, abs(g.x)));
       // (whiskers: pale streaks fanning from the front of each hip, where a seated leg creases the cloth)
-      const whisk = wrinkles ? foldV.z.mul(front)
+      const whisk = wrinkles ? foldV.z.mul(foldKeep).mul(front)
         .mul(pow(sin(wrinkles.attr.z.div(0.022).mul(2 * Math.PI).add(vnoise(g.mul(30)).mul(2))).mul(0.5).add(0.5), 6)) : float(0);
       let creases = float(0);
       if (body.hipX != null) {

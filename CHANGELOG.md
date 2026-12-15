@@ -628,6 +628,10 @@ shot never serve from those, through a link either).
   region between: the folds' height jumped inside the triangle and the normal from it turned edge-on. The region is now
   read in the vertex stage only: each vertex's bend (its region's, by its weight), how loosely its region folds and the
   hips' and elbows' weights for denim's whiskers and canvas's worn elbows go to the pixel as values, blended smoothly.
+  Each region also measures `along` from its own joint, so across such a triangle the folds' phase ran several waves
+  (fine stripes and checks a pixel or two wide, at a shirt's hips and the top of the trousers): the folds and whiskers
+  now fade where their phase runs over 1.5 to 3 times faster across the surface than one wave a wavelength (from the
+  pixel's derivatives in the rest space; a limb's own triangles never do).
 - `character/tailor`: on a coarse garment mesh, seams no longer show as straight-edged patches of ridge, groove and
   stitching across its panels. A per-vertex seam field interpolated over triangles centimetres across changed sign inside
   them wherever two neighbouring vertices had different nearest seams (and at the edge of a seam's reach), drawing seams

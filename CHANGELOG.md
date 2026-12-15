@@ -530,6 +530,30 @@ may change the stable interface described in the README, and a patch version (0.
   last)`). The bound used to grow with the turn the elbow had, measured from each frame's own solve: as a hand's target
   circled slowly through minutes of small contacts, the kept turn wound round 160 degrees and the upper arm came up
   beside the neck.
+- `character/motion`, squatting to reach low: the trunk leans no further from upright than people hold it in a squat lift
+  (`squatTrunk(h)`: 42 degrees with the hands 29 cm over the ground, 61 at 5 cm, after Kingma, Faber, Bakker and van
+  Dieen 2006, Phys Ther 86:1091, fig. 4) while setting a thing down under 35 cm, the hips dropping up to 14 cm lower
+  instead; and the head bows no more than 45 degrees below the level, the eyes looking the rest of the way (`SQUAT_HEAD_DOWN`). A
+  hand at a fork leaning on a cooler put the trunk 70 degrees over with the face turned straight down and the hat at the
+  knees.
+- `character/motion`: a long thing carried by its handle (a roasting fork, `hold: 'stick'` and longer than `STICK_LONG`)
+  points ahead and up (`STICK_UP`, about 30 degrees) from the hand at the hip, from over the thigh seated and from past
+  the knee squatting; hung from a relaxed hand it pointed at the ground, the tines and the hot dog on them dragging there
+  through a walk and a sit-down.
+- `character/motion`: the hat fidget takes the brim or the cap's bill at its edge on the hand's side (`brimEdge(world,
+  hf, side, toSide)`, `HAT_SIDE`), the hand coming up beside the head out to its side and back, waiting there until the
+  head has come level (`HAT_LEVEL`: a face turned up to the sky comes level for it) and then in to the edge from beside the
+  temple (`HAT_IN`), the fingers in over the top of it and the thumb under it, the elbow out. Taken from in front, the
+  fingers pointing back at the head, the hand crossed before the eyes under the bill.
+- `character/motion`, a hand-over: each hand comes to the thing from its own body, turned the way it reaches (not the way
+  the body faces), and holds the end nearer it (`HANDOVER_END`): reaching back over a shoulder for a matchbox held out
+  from behind, the taker's hand came at it from the giver's side, into the giver's hand.
+- `character/motion`: seated, `makeWay` (0..1, a frame's extras) draws the feet back toward the chair (`MAKE_WAY`, 20 cm)
+  while someone passes in front.
+- `character/motion`, the gaze: the eyes and the head's spring move by angle about the eyes, the way round the front of
+  the body, and by distance (`GAZE_NEAR`), not as a point in a straight line: a look that swapped from behind to in front
+  went through the body and under the head, the head bowing toward the feet half way (a turn into a chair, a walk
+  setting off the other way). Looking steeply up or down (`GAZE_STEEP`), where a bearing means little, it moves as a point.
 
 - MPM sand packs: below its contact density (the gathered density over the nodes it is at, 0.62 of packed) a grain carries no
   pressure, and from there it stiffens as it packs (fully at packed). A loose cloud dropped into a box settles to its packed

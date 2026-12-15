@@ -25,7 +25,9 @@
 // paletteFrom(ground, { varnished, spread, brown, grey, rust, pale, value, greySaturation }) draws one from a ground's own
 // colour (value: every kind but the pale darker or lighter by that factor; greySaturation: the greys' share of its colour).
 //
-// The look, each control off unless given (the tile is then exactly as it always was):
+// The look, each control off unless given (the tile is then exactly as it always was). A drawn [least, spread] gives
+// least + spread x a draw 0..1, the whole of it within the control's range (round 1..16, bury 0..0.95, grit.size 0.3..8,
+// grit.rank and coat.strength 0..1):
 //   profile 'dome' (with round [least, spread]: its shoulders' exponent, 2 an ellipse's (subrounded), higher a flatter top
 //     (subangular); facets 0..1 folding its faces into planes): a rounded stone with thickness instead of a flat slab;
 //   bury [least, spread]: the share of a stone's thickness under the sand (it shows a smaller footprint, meeting the sand
@@ -152,7 +154,15 @@ export function stoneTile(o = {}) {
   // (the look's controls, each off unless given: the tile is then exactly as it always was)
   const profile = o.profile ?? 'slab';
   if (profile !== 'slab' && profile !== 'dome') fail('setting_value', `${W}: profile must be 'slab' or 'dome', got ${JSON.stringify(profile)}`);
-  const pair = (k, v, lo, hi) => { if (v == null) return null; if (!Array.isArray(v) || v.length !== 2) fail('setting_type', `${W}: ${k} must be [least, spread]`); finite(W, `${k}[0]`, v[0], { min: lo, max: hi }); finite(W, `${k}[1]`, v[1], { min: 0, max: hi - lo }); return v; };
+  // (a drawn pair: least + spread x a draw 0..1, so least and least + spread both within lo..hi: a burial of a whole stone
+  // or more would leave nothing to show, and (1 - bury^2) below zero makes a dome's edge NaN)
+  const pair = (k, v, lo, hi) => {
+    if (v == null) return null;
+    if (!Array.isArray(v) || v.length !== 2) fail('setting_type', `${W}: ${k} must be [least, spread]`);
+    finite(W, `${k}[0]`, v[0], { min: lo, max: hi }); finite(W, `${k}[1]`, v[1], { min: 0, max: hi - lo });
+    if (v[0] + v[1] > hi + 1e-9 * Math.max(1, Math.abs(hi))) fail('setting_range', `${W}: ${k}[1] takes least + spread past ${hi} (${v[0]} + ${v[1]})`);
+    return v;
+  };
   const round = pair('round', o.round ?? (profile === 'dome' ? [2, 2.5] : null), 1, 16), bury = pair('bury', o.bury, 0, 0.95);
   const facets = finite(W, 'facets', o.facets ?? 0, { min: 0, max: 1 }), rimPx = finite(W, 'rim', o.rim ?? 2.6, { min: 0.5, max: 64 });
   const lip = o.lip ?? null, occ = o.occlusion ?? null, grit = o.grit ?? null, cluster = o.cluster ?? null, jitter = o.jitter ?? null, lipW = lip ? lip.width : 0;
@@ -229,7 +239,8 @@ export function stoneTile(o = {}) {
       if (tot && hit / tot < overlap && (!clusterAt || rnd() < clusterAt(cx / N, cz / N) ** clusterPow)) best = [cx, cz];
     }
     if (!best) continue;
-    const [cx, cz] = best, k = stones++, rk0 = Math.min(1, Math.max(0, 0.65 * rnd() + 0.35 * (1 - (r - r0) / (r1 - r0)))), hk = rnd();
+    // (its rank: a draw and its size, smaller ranked higher; with one radius for all, every size the middle's)
+    const [cx, cz] = best, k = stones++, rk0 = Math.min(1, Math.max(0, 0.65 * rnd() + 0.35 * (r1 > r0 ? 1 - (r - r0) / (r1 - r0) : 0.5))), hk = rnd();
     const rk = clusterAt ? Math.min(1, Math.max(0, rk0 * (1 - clusterRank) + (1 - clusterAt(cx / N, cz / N)) * clusterRank)) : rk0;
     // its kind and colour
     const pick = rnd() * cum[cum.length - 1], kind = Math.max(0, cum.findIndex(c => pick <= c)), P = palette[kind], ca = P.from, cb = P.to, mixv = rnd();

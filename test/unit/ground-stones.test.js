@@ -80,3 +80,32 @@ test('stoneTile: settings checked, work bounded (STONE_LIMITS)', () => {
   // big stones on a fine grid: refused before it starts, by the work it would take
   assert.throws(() => stoneTile({ size: 4096, tile: 4, cover: 1, radius: [0.5, 1], slope: 0, tries: 64 }), e => e.code === 'over_limit' && /STONE_LIMITS\.work/.test(e.message));
 });
+
+// One radius for every stone (radius [r, r]) is allowed: the size's share of a stone's rank was (r - r0) / (r1 - r0) = 0 / 0,
+// so every rank was NaN, the rank bytes 0 and the cover curve empty (nothing kept even at density 1).
+test('stoneTile: one radius for all still ranks the stones, and the cover kept reaches the cover at density 1', () => {
+  const t = stoneTile({ size: 128, tile: 0.5, cover: 0.7, radius: [0.01, 0.01] });
+  assert.ok(t.cover > 0.5, `cover ${t.cover}`);
+  assert.ok(Math.abs(t.coverAt(1) - t.cover) < 1e-12, `kept at density 1: ${t.coverAt(1)} of ${t.cover}`);
+  assert.ok(t.coverAt(0) === 0 && t.coverAt(0.5) > 0 && t.coverAt(0.5) < t.cover, `half: ${t.coverAt(0.5)}`);
+  const ranks = stones(t).map(s => s.rank);
+  assert.ok(ranks.every(r => r > 0.1 && r < 0.9), 'every stone ranked, by its draw alone');
+  for (const v of t.coverCurve) assert.ok(Number.isFinite(v));
+});
+
+// A drawn pair's least and its spread together stay within the control's range: bury [0.6, 0.5] drew burials past the
+// whole stone (1 - bury^2 below zero: a dome's edge NaN, and a division by 1 - bury at or below zero).
+test('stoneTile: a drawn pair is held to its range as a whole (least + spread)', () => {
+  refused(() => small({ profile: 'dome', bury: [0.6, 0.5] }), /bury\[1\]/);
+  refused(() => small({ bury: [0.9, 0.1] }), /bury\[1\]/);
+  refused(() => small({ profile: 'dome', round: [10, 7] }), /round\[1\]/);
+  refused(() => small({ coat: { share: 0.3, from: [90, 64, 46], to: [60, 44, 34], strength: [0.7, 0.5] } }), /coat\.strength\[1\]/);
+  refused(() => small({ grit: { cover: 0.2, rank: [0.5, 0.6] } }), /grit\.rank\[1\]/);
+  refused(() => small({ grit: { cover: 0.2, size: [4, 5] } }), /grit\.size\[1\]/);
+  // (the whole range still taken: a burial of 0.95 at most, every height finite)
+  const t = small({ profile: 'dome', bury: [0.5, 0.45] });
+  assert.ok(t.stones > 50);
+  for (let o = 0; o < t.size * t.size * 4; o++) assert.ok(Number.isInteger(t.data[o]));
+  const H = []; for (let o = 0; o < t.size * t.size; o++) H.push(t.data[o * 4]);
+  assert.ok(H.some(v => v > 0), 'stones show');
+});

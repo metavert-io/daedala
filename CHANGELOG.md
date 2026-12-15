@@ -133,7 +133,9 @@ may change the stable interface described in the README, and a patch version (0.
   (dark at their feet, for `pavedGround`'s `stones.occlusion`), `grit` (the fine fraction in the matrix, partly showing,
   following its stones' ranks), `cluster` (gathered at several scales, the clusters thinned last), `jitter` (each stone's
   own value and saturation), `rim` (how far in a stone's foot is rounded, so the march meets no cliff); and
-  `paletteFrom`, stones drawn from a ground's own colour (its `value`, its greys' saturation).
+  `paletteFrom`, stones drawn from a ground's own colour (its `value`, its greys' saturation). A drawn `[least, spread]`
+  is held to its control's range as a whole, least + spread (`bury` at most 0.95); one radius for every stone
+  (`radius: [r, r]`) ranks them by their draw alone.
 - `daedala/ground/marks` (plain JavaScript): `createMarks`, a map of the marks people, animals and things leave: boot
   prints along each walk (heel and forefoot pressed in, lugs, the sand kicked back from the toe), alternating feet at a
   stride that grows with speed, each along its heading; crouches and kneels, paw prints, where an animal lay, feet's

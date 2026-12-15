@@ -96,7 +96,12 @@ settings and functions in full.
   action (a wait, `rotate-stick`, `eat`), the seat is taken at the end of the sit's window and the settling back runs
   1.1 s into that action (`sitTiming`), so give a sit 1.5 s and the action after it the rest. A hand holding something
   keeps it and stays off the armrests; a long one held by its handle (a roasting fork, `hold: 'stick'`) is carried pointing
-  ahead and up, never trailing on the ground. Squatting to set a thing down low, the trunk leans no further than a squat lift
+  ahead and up, never trailing on the ground, and into or out of a chair goes from the standing carry to the seated one
+  with the hips (`carryBlend`), held further along the thigh while the trunk leans over it. Roasting with a fork longer
+  than `ROAST_LONG`, the hand turns the handle diagonally across its palm (`ROAST_OBLIQUE`, 40 degrees off the knuckles:
+  index knuckle to the heel of the hand) as the roasting starts and back as it ends; plan the fork's hold
+  for that grip (`turnInPalm(rig, side, offset, ROAST_OBLIQUE)` from `character/hand`). `gripOffset` takes `oblique`
+  for a handle held so. Squatting to set a thing down low, the trunk leans no further than a squat lift
   (`squatTrunk(h)`: 42 degrees for hands 29 cm up, 61 at 5 cm) and the hips drop instead; the head bows at most 45
   degrees, the eyes doing the rest. Looks turn by angle round the front of the body (a look swapped from behind to ahead
   no longer bows the head on the way); the hat fidget takes the brim's edge from beside the head, the head levelled, the

@@ -24,7 +24,7 @@
 import { add, sub, scale, dot, cross, normalize, length, dist, lerp, clamp, smooth, smoother, qid, qmul, qconj, qnorm, qrot, qaxis, qslerp, qbetween, qbasis, yawQ, reject, pmul, pinv, qangle } from './math.js';
 import { fk, restPose, fromAngles, limitJoint, tailOf, localQuats } from './rig.js';
 import { solveLimb, setChain, lookAt, solveDLS } from './ik.js';
-import { gripOffset, gripPose, applyGrip, handFrame } from './hand.js';
+import { gripOffset, gripPose, applyGrip, handFrame, turnInPalm } from './hand.js';
 import { planGait, gaitAt } from './gait.js';
 import * as Seat from './seat.js';
 import { breathAt, swayAt, idlePlan, idleAt } from './idle.js';
@@ -75,6 +75,15 @@ const GATHER_MEET = [0.26, 0.1], GATHER_BESIDE = 0.13;
 // eating off a fork longer than EAT_SLIDE_FROM (m), the hand slides up its shaft to EAT_GRIP_AT of its length from its
 // middle (toward the tip) while the hot dog is taken off
 const EAT_SLIDE_FROM = 0.8, EAT_GRIP_AT = 0.03;
+// roasting with a fork longer than ROAST_LONG (m), held out to the fire at length, the hand turns its handle diagonally
+// across the palm, ROAST_OBLIQUE (radians) off the knuckles' line, the end at the index finger's side toward the fingers
+// (the line from the index finger's knuckle to the heel of the hand: on MakeHuman's hands 40 degrees off the knuckles',
+// the heel taken at the palm's edge 0.4 of the way from the wrist to the little finger's knuckle), as a stick is held,
+// over ROAST_REGRIP (s from the roasting's start), and back to the grip it was carried by as it ends (the same s before
+// its end): held along the knuckles, a fork pointing on from the forearm at the fire bends the wrist hard toward the
+// little finger (60 degrees and more; a wrist takes about 30-35). (Turned back as the hand slid up the shaft to eat, the
+// butt end swung into the forearm.)
+export const ROAST_OBLIQUE = 40 * Math.PI / 180, ROAST_REGRIP = [0.1, 0.9], ROAST_LONG = 0.8;
 // a meal's food is finished this long before its eat action ends (s): the hand holding it holds nothing from then on
 const EAT_DONE = 1.5;
 // seated, a hand resting on a thigh: its wrist this far over the thigh's surface (the wrist's half-thickness over the palm)
@@ -101,6 +110,9 @@ const WORK_SPEED = 2.4, WORK_TURN = 20, WORK_SPEED_HEAVY = 1.5;
 const BLOW_OFF = 0.62;
 // a long thing carried by its handle (longer than this, m) points this far (rad) above the level, ahead
 const STICK_LONG = 0.5, STICK_UP = 0.5;
+// seated, a long thing's hand goes this much further along the thigh (of its length) as the trunk leans forward this far
+// (radians: the pelvis's tilt and the spine's bend together)
+const STICK_LEAN = [0.2, 0.6];
 // squatting to reach low (Kingma, Faber, Bakker and van Dieen 2006, Phys Ther 86:1091, fig. 4: a 20 kg box lifted in a squat
 // with the back as upright as one can, between the feet: the trunk 42 degrees from vertical with the hands starting 29 cm
 // up, 61 with them 5 cm up): the trunk's limit by the hands' height over the ground (rad), what each radian past it costs
@@ -208,7 +220,7 @@ export function measure(rig) {
     toeFwd, stanceSide, walkSide: Math.abs(hipOff[0]) * 0.62, standH, forearm: dist(el, wr),
     pelvisH: pelvis[1], hipOff: sub(hipL, pelvis), thigh: dist(hipL, knee), shin: dist(knee, ankle), leg: dist(hipL, knee) + dist(knee, ankle),
     ankleH: ankle[1], ballFwd: Math.max(0.09, (toe[2] - ankle[2]) * 0.7), heelBack: 0.05, footSide: Math.abs(ankle[0]),
-    shoulderH: sh[1], arm: dist(sh, el) + dist(el, wr), upperArm: dist(sh, el), eyeH: eye[1], height: eye[1] + 0.11,
+    shoulderH: sh[1], shoulderOff: sub(sh, pelvis), arm: dist(sh, el) + dist(el, wr), upperArm: dist(sh, el), eyeH: eye[1], height: eye[1] + 0.11,
     restFoot: { L: w.rot[L.foot], R: w.rot[Rr.foot] }, restHand: { L: w.rot[L.hand], R: w.rot[Rr.hand] },
   };
 }
@@ -949,6 +961,17 @@ export function createPerformer(rig, { actor = 'actor', actions, ground = () => 
           // hand's reach, and back down to the handle once the fork is laid to rest: a regrip in two stages)
           let regrip = null, grip = hold.grip;
           const o = objects[T.prop];
+          // (roasting with a long fork: its handle turned diagonally across the palm over ROAST_REGRIP from the start, about
+          // the point of it the palm holds, and back as the roasting ends; the fist stays as it closed on the fork (closed
+          // again on the turned handle, the index finger lay straight along it))
+          const dR = a.t1 - a.t0;
+          if (a.kind === 'rotate-stick' && !T.stir && o?.length > ROAST_LONG && ROAST_OBLIQUE > 0 && dR >= 2 * ROAST_REGRIP[1]) {
+            seg.forkBase = seg.forkBase ?? hold.offset;
+            const turned = (seg.forkTurned ??= turnInPalm(rig, hold.hand, seg.forkBase, ROAST_OBLIQUE));
+            const back = u > 0.5, u0 = back ? 1 - ROAST_REGRIP[1] / dR : ROAST_REGRIP[0] / dR, u1 = back ? 1 - ROAST_REGRIP[0] / dR : ROAST_REGRIP[1] / dR;
+            const w = back ? 1 - ease(u, u0, u1) : ease(u, u0, u1);
+            regrip = { id: T.prop, offset: lerpPose(seg.forkBase, turned, w), u0, u1, stage: back ? 2 : 1 };
+          }
           if (a.kind === 'eat' && o?.length > EAT_SLIDE_FROM) {
             seg.forkBase = seg.forkBase ?? hold.offset;
             const at0 = alongOf(seg.forkBase, hold.hand), at1 = EAT_GRIP_AT * o.length;
@@ -1075,15 +1098,21 @@ export function createPerformer(rig, { actor = 'actor', actions, ground = () => 
     if (hold === 'two-hands') return { pos: add(add(frame.chest, scale(fwd, 0.3)), add(scale(right, s * 0.17), [0, -0.4, 0])), rot: handRot(h, normalize(add(fwd, scale(right, -s * 0.5))), scale(right, -s), frame) };
     // (a long thing held by its handle (a roasting fork, a hot dog on its tines): carried as a person carries one, the hand
     // at the hip a little ahead, the forearm forward, the thing pointing ahead and STICK_UP above the level, out a little to
-    // the hand's side, its far end well clear of the ground; seated, from over the thigh; low down, from past the knee.
-    // Hung from a relaxed hand it pointed down at the ground, the tines and the hot dog dragging there)
+    // the hand's side, its far end well clear of the ground; seated, from over the thigh (further along it toward the knee
+    // as the trunk leans forward over it, STICK_LEAN: sitting down, the chest came down onto the handle's end); low down,
+    // from past the knee. Hung from a relaxed hand it pointed down at the ground, the tines and the hot dog dragging there)
     // (not where a pick of it ends: the loading or the putting back that follows takes it from the hand as the pick left it)
     const stick = hold === 'stick' && !picking && [...holds.values()].find(v => v.hand === h && v.kind === 'stick');
     if (stick && (o?.length ?? 0) > STICK_LONG) {
       const k = frame.state.kind, low = k === 'crouch' || k === 'kneel';
-      let p = k === 'sit' ? overThigh(h, frame.world, 0.6, 0.1)
+      const lean = clamp(((frame.state.pelvisPitch ?? 0) + (frame.state.spine?.flex ?? 0)) / STICK_LEAN[1], 0, 1);
+      // (getting into or out of a chair (`carryBlend`), standing, from where the shoulder is over the hips with the trunk
+      // upright, as the trunk leans: from the leaning shoulder the hand swung down and forward with it, 5 cm a frame)
+      const off = dims.shoulderOff, upright = add(frame.state.pelvis, add(scale(fwd, off[2]), add(scale(right, s * Math.abs(off[0])), [0, off[1], 0])));
+      const from = frame.state.carryBlend ? lerp(sh, upright, lean) : sh;
+      let p = k === 'sit' ? overThigh(h, frame.world, 0.6 + STICK_LEAN[0] * lean, 0.1)
         : low ? add(add(knee(h), scale(fwd, 0.12)), add(scale(right, s * 0.04), [0, 0.06, 0]))
-        : add(add(sh, [0, -dims.upperArm - 0.08, 0]), add(scale(fwd, 0.24), scale(right, s * 0.02)));
+        : add(add(from, [0, -dims.upperArm - 0.08, 0]), add(scale(fwd, 0.24), scale(right, s * 0.02)));
       // (within an easy reach of the shoulder, as a rest is)
       { const d = sub(p, sh), Ld = length(d), far = dims.arm * 0.9; if (Ld > far) p = add(sh, scale(d, far / Ld)); }
       const dir = normalize(add(add(scale(fwd, Math.cos(STICK_UP)), [0, Math.sin(STICK_UP), 0]), scale(right, s * 0.15)));
@@ -1853,7 +1882,8 @@ export function createPerformer(rig, { actor = 'actor', actions, ground = () => 
       else if (idleHand) targets[h] = idleHand;
       else if (heldHere.length) {
         const hold = heldHere[0][1];
-        const o = objects[heldHere[0][0]] ?? {}, pbc = s.postureBlend;
+        // (changing posture, or into or out of a chair (`carryBlend`), from the one posture's carry to the other's with the body)
+        const o = objects[heldHere[0][0]] ?? {}, pbc = s.postureBlend ?? s.carryBlend;
         const carry = pbc ? lerpPose(carryPose(h, hold.kind, { ...frame, state: { ...frame.state, kind: pbc.from } }, o), carryPose(h, hold.kind, { ...frame, state: { ...frame.state, kind: pbc.to } }, o), pbc.w) : carryPose(h, hold.kind, frame, o);
         // (where a carried thing is held is the body's own (in front of its chest, at its knee): the body does not bend
         // to reach for it, which would carry the place along and keep the bend for ever)

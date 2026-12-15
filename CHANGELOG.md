@@ -16,6 +16,17 @@ shot never serve from those, through a link either).
 
 ### Added
 
+- `character/hand`: a handle held diagonally across the palm: `gripOffset`'s `oblique` (radians) turns a power grip's
+  axis about the palm's normal, its index end toward the fingers; `gripAxis` (that axis), `turnInPalm` (a hold turned so
+  in the palm, about the point of it the palm holds), `palmPoint`.
+- `character/motion`: roasting with a fork longer than `ROAST_LONG`, the hand turns its handle diagonally across the
+  palm (`ROAST_OBLIQUE`, 40 degrees: from the index finger's knuckle to the heel of the hand) over `ROAST_REGRIP`, the
+  fist as it closed on the fork, and back to the grip it was carried by as the roasting ends. Held along the knuckles, a
+  fork pointing on from the forearm at the fire bent the wrist 60 degrees toward the little finger.
+- `character/seat`: `sitState` and `riseState` give `carryBlend` (`{ from, to, w }`): what a hand carries goes from where
+  it is carried standing to where it is carried seated over the second half of the way down (and back as the hips rise),
+  and `character/motion` blends the carry by it. A fork carried into a chair jumped 37 cm to the seated carry as the
+  seat was taken.
 - `character/skinmap`: coordinates on a hand's skin from a fitted skeleton (`handCoords`: along each finger from its
   knuckle to its tip, across it, its back or palm side; the back and palm of the hand), for shading nails and creases the
   mesh is too coarse for.
@@ -326,6 +337,10 @@ shot never serve from those, through a link either).
 
 ### Changed
 
+- `character/motion`: a long thing carried by its handle, seated, is held further along the thigh as the trunk leans
+  forward over it (`STICK_LEAN`), and getting into or out of a chair its standing carry is taken from where the shoulder
+  is over the hips with the trunk upright: sitting down the chest came down onto the handle's end, and the hand swung
+  down and forward with the leaning shoulder at 5 cm a frame.
 - `character/rig`: the hip's extension limit is 30 degrees (was 25): a trailing leg at a sharp turn reaches its foot.
 - `character/motion`: `run`'s `extraAt` may return `trunk: { pitch, flex }` (a lean from outside: back from a fire's
   heat, say), `face` cues for `character/face`, and `fire` for the idle life's warming hands.

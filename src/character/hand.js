@@ -3,10 +3,18 @@
 //
 // handFrame(rig, side) -> { palm, along, across, centre, thickness } in the hand bone's own frame: the palm's normal, the
 //   direction to the fingers, across the knuckles toward the thumb, the palm's centre and its half thickness (m)
-// gripOffset(rig, side, { kind: 'power' | 'pinch' | 'cradle', radius, at, twist }) -> { pos, rot }: the object's pose
-//   in the hand bone's frame. For a round thing (stick, split, log, handle) its long axis (+Y) runs across the palm toward
-//   the thumb, `at` metres along it from its middle sits in the palm; a pinch holds a small thing between the thumb's and
-//   the index finger's tips.
+// gripOffset(rig, side, { kind: 'power' | 'pinch' | 'cradle', radius, at, twist, oblique }) -> { pos, rot }: the
+//   object's pose in the hand bone's frame. For a round thing (stick, split, log, handle) its long axis (+Y) runs across
+//   the palm toward the thumb, `at` metres along it from its middle sits in the palm; `oblique` (radians) turns that axis
+//   about the palm's normal, its +Y end toward the fingers: a handle held diagonally across the palm, from the heel of the
+//   hand to the index finger's base, as a stick is held, rather than along the knuckles. A pinch holds a small thing
+//   between the thumb's and the index finger's tips.
+// gripAxis(rig, side, oblique) -> the axis (+Y) of a power grip turned so, in the hand bone's frame
+// palmPoint(rig, side) -> the palm's point a held thing passes nearest, in the hand bone's frame
+// turnInPalm(rig, side, offset, angle) -> a hold (an offset as gripOffset's) turned in the palm about the palm's normal by
+//   `angle`, the end at the index finger's side toward the fingers, about the point of it the palm holds (where its axis
+//   passes nearest the palm, 0.6 of the way from the wrist to the middle finger's knuckle): a handle taken along the
+//   knuckles turned diagonally across the palm
 // gripPose(rig, side, { kind, radius }) -> Map(bone -> quaternion): the fingers and thumb closed round a cylinder of that
 //   radius until each phalanx touches it (power), the tips meeting (pinch), slightly cupped ('cup', shielding a flame),
 //   'relaxed' (a hand at rest: a little more curl toward the little finger), or 'open'
@@ -32,7 +40,28 @@ export function handFrame(rig, side) {
   return { palm, along: length(along) > 0.5 ? along : along0, across, centre, thickness: 0.016, knuckles: knuck };
 }
 
-export function gripOffset(rig, side, { kind = 'power', radius = 0.015, at = 0, twist = 0 } = {}) {
+// a power grip's axis in the hand bone's frame: across the palm toward the thumb, turned `oblique` about the palm's normal
+// with its +Y end toward the fingers
+export function gripAxis(rig, side, oblique = 0) {
+  const F = handFrame(rig, side);
+  if (!oblique) return F.across;
+  const n = cross(F.palm, F.across), s = dot(n, F.along) >= 0 ? 1 : -1;
+  return normalize(add(scale(F.across, Math.cos(oblique)), scale(n, s * Math.sin(oblique))));
+}
+
+// (the palm's point a held thing passes nearest, in the hand bone's frame: 0.6 of the way to the middle finger's knuckle)
+export function palmPoint(rig, side) {
+  const S = rig.roles.sides[side], w = restWorld(rig), mid = S.fingers.middle?.[0] ?? -1;
+  return mid >= 0 ? scale(qrot(qconj(w.rot[S.hand]), sub(w.pos[mid], w.pos[S.hand])), 0.6) : [0, 0.05, 0];
+}
+
+export function turnInPalm(rig, side, off, angle) {
+  const F = handFrame(rig, side), n = cross(F.palm, F.across), R = qaxis(F.palm, (dot(n, F.along) >= 0 ? 1 : -1) * angle);
+  const ax = qrot(off.rot, [0, 1, 0]), gp = add(off.pos, scale(ax, dot(sub(palmPoint(rig, side), off.pos), ax)));
+  return { pos: add(gp, qrot(R, sub(off.pos, gp))), rot: qmul(R, off.rot) };
+}
+
+export function gripOffset(rig, side, { kind = 'power', radius = 0.015, at = 0, twist = 0, oblique = 0 } = {}) {
   const F = handFrame(rig, side);
   if (kind === 'pinch') {
     // between the thumb's and index finger's tips once pinched: the object's +Y along the index finger
@@ -47,8 +76,9 @@ export function gripOffset(rig, side, { kind = 'power', radius = 0.015, at = 0, 
     const Y = F.across, Z = F.palm, X = normalize(cross(Y, Z));
     return { pos: add(F.centre, scale(F.palm, F.thickness + radius)), rot: qbasis(X, Y, cross(X, Y)) };
   }
-  // power grip: the object's axis across the palm toward the thumb, its centre a radius and the palm's thickness off it
-  const Y = F.across, Z0 = F.palm, X0 = normalize(cross(Y, Z0));
+  // power grip: the object's axis across the palm toward the thumb (or turned diagonally across it), its centre a radius
+  // and the palm's thickness off it
+  const Y = gripAxis(rig, side, oblique), Z0 = F.palm, X0 = normalize(cross(Y, Z0));
   // (turned about its own axis by `twist`: a split's bark against the palm or the fingers)
   const rot = qmul(qbasis(X0, Y, cross(X0, Y)), qaxis([0, 1, 0], twist));
   const pos = sub(add(F.centre, scale(F.palm, F.thickness + radius)), scale(Y, at));

@@ -17,7 +17,9 @@
 //   chairOf({ at, facing, armrest }) -> chair     at: the seat's point [x, y, z]; facing [x, z]; armrest { out, up, fwd }
 //     (m: half the arms' spacing, their height over `at`, how far forward of `at` the hands grip them) or null
 //   prepareRise(sit, dims, chair) -> state          the seated state with the feet drawn back and the bottom forward
-//   riseState(from, to, u, dims)                    the body's state standing up (u 0..1)
+//   riseState(from, to, u, dims)                    the body's state standing up (u 0..1); this and sitState carry
+//                                                   `carryBlend` { from, to, w }: how far what a hand carries has gone
+//                                                   from where it is carried in the one posture to the other's
 //   sitTiming(d, tail) -> timing                    a sit-down's phases (shares of its window of d s; past 1 into `tail`
 //                                                   s seated after it, at most SIT_SETTLE)
 //   sitState(from, to, u, dims, prepared, timing)   the body's state sitting down (u from 0 to timing.end)
@@ -126,6 +128,9 @@ export function riseState(from, to, u, dims) {
   for (const h of ['L', 'R']) s.feet[h] = { ...to.feet[h], planted: true, heel: 0 };
   s.phase = u < 0.3 ? 'flexion' : u < 0.42 ? 'momentum transfer' : u < 0.88 ? 'extension' : 'stabilisation';
   s.seated = u < SEAT_OFF;
+  // (what a hand carries goes from where it is carried seated to where it is carried standing as the hips rise, not in a
+  // jump as the seat is left)
+  s.carryBlend = { from: 'sit', to: 'stand', w: hy };
   // (the weight must be over the feet from the moment the seat is left: the performer leans the trunk to keep it there)
   s.balanceW = smooth((u - SEAT_OFF + 0.1) / 0.1);
   return s;
@@ -188,6 +193,9 @@ export function sitState(from, to, u, dims, prepared, T = sitTiming()) {
   const turnW = single ? smooth((u - T.turn[0]) / (T.turn[1] - T.turn[0])) : 0.3 * stepW('L') + 0.7 * stepW('R');
   s.base = lerp(from.base, to.base, hx); s.yaw = lerpAng(from.yaw, to.yaw, turnW);
   s.kind = u < ON ? 'stand' : 'sit';
+  // (what a hand carries goes from where it is carried standing to where it is carried seated over the second half of the
+  // way down, as the thighs come forward under it, not in a jump as the seat is taken)
+  if (u < ON) s.carryBlend = { from: 'stand', to: 'sit', w: smooth((u - ON / 2) / (ON / 2)) };
   s.phase = u < T.phases[0] ? 'step back' : u < ON ? 'lowering' : u < T.phases[1] ? 'settling back' : 'seated';
   s.seated = u >= ON;
   // (until the seat is taken the weight stays over the feet: over one of them while the other steps)

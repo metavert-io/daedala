@@ -312,15 +312,24 @@ may change the stable interface described in the README, and a patch version (0.
   (a jet that started at a word made the run's need NaN, which no capacity check refused, so a fill of any size or a jet
   of any flow ran on a capacity of 4,096), a need that is not a count fails closed, and the solver emits at most its
   capacity in one call and refuses a fill of more than eight times it. The mesh a liquid fills has its ray tree counted
-  first. The machine's liquid regions count their jets' emission, each frame before it is run, against their particles
-  and their work budget, and a machine jet's radius must be above 0 and its dir not zero.
+  first. A liquid takes at most 64 jets and 256 fills. A jet is counted for the frames it is on, a whole frame each, as
+  the run turns it on (it was counted for `stop - start`: ten thousand jets on for 1e-36 s needed some two thousand
+  particles, then each emitted through every substep of its frame, some 62 million dispatches); what the jets emit
+  together in a frame is held to the capacity; what they emit each substep (its dispatches and particles) is counted with
+  the run's work, before it runs and with each substep a frame takes past the fewest, as are the fills' lattices and
+  dispatches; and a fill of no lattice points dispatches nothing (it dispatched a million threads). The machine's liquid
+  regions count their jets' emission, each frame before it is run, against their particles and their work budget, and a
+  machine jet's radius must be above 0 and its dir not zero.
 - **remesh counted a mesh with a point that is not a number, or long slivers, as a few triangles (affects 0.1.1).** A point
   that is not finite is refused (`bad_input`); the estimate is at least the triangles' sides over the edge length; one
   that is not a count fails closed; and the isotropic passes count their splits as they happen, against the work budget
   and the node's account. **rime** had no budget and no account: its rays (`WORK_LIMITS.rimeRays`), its trees and what it
-  adds are counted first, and its height fields cut to where a ray can reach (the same results). The allocation scan finds
-  `Array.from`, `Buffer.from` and `concat` and `createTexture`, and an op that calls an allocating helper (a ray tree, a
-  field's triangles, a clone...) must count it.
+  adds are counted first, and its height fields cut to where a ray can reach (the same results). A point whose normal or
+  start is not a number (a mesh through `transform` with scale 0) casts no ray and takes no rime: its ray opened every box
+  of the ray tree and tested every triangle, a million points against a million triangles some 10^12 tests within the
+  budget, and its rime was NaN. The ray tree answers no hit at once for an origin or a direction that is not finite. The
+  allocation scan finds `Array.from`, `Buffer.from` and `concat` and `createTexture`, and an op that calls an allocating
+  helper (a ray tree, a field's triangles, a clone...) must count it.
 - **Ops allocated what their settings or inputs asked before checking it (affects 0.1.1).** Every op and solver, the
   machine and its regions included, now counts what it will hold in its node's account before it is made:
   `ctx.alloc(Type, n, what)` makes a typed array once it fits, `ctx.reserve(n, what)` counts what a solver or the GPU is

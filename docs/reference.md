@@ -260,7 +260,7 @@ budget in `WORK_LIMITS` (`src/geo/limits.js`), each in its op's own units:
 | `strandsRecord` | strands' record: its search's terms (half the frames x frequencies) + frames read x 32,768 | 2^32 |
 | `smokeProbes` | smoke's probes: their search's terms, probes x half the frames x frequencies | 2^32 |
 | `smoke` | smoke: cell passes, max(cells, 65,536) x frames x substeps x (iterations + 32) | 7 x 10^11 |
-| `liquid` | liquid: cell passes, each substep counted as it is taken, (max(cells, 131,072) x (iterations + 16) + particles x 4) a substep, and read-backs, whitewater, a mesh fill's rays, the sea's search (liquidWork) | 2.5 x 10^11 |
+| `liquid` | liquid: cell passes, each substep counted as it is taken, (max(cells, 131,072) x (iterations + 16) + particles x 4) a substep, what the jets emit each substep they are on (8,192 a dispatch, 4 a particle), and read-backs, whitewater, the fills' lattices and dispatches, a mesh fill's rays, the sea's search (liquidWork) | 2.5 x 10^11 |
 | `firebrands` | firespread's embers: the firebrands its torching and crowning cells send, each spotted (counted as they come) | 2^31 |
 | `crevasses` | glacier's crevasse lines: cells looked at for their spacing, round each seed and traced point (counted as they go) | 2^33 |
 | `routeLegs` | route's searches: the cells of every leg's box, summed (each an A* over 16 headings) | 2^26 |

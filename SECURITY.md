@@ -320,8 +320,11 @@ A cache file that is itself a link is never read.
   copy) would pass its node's account fails with `over_limit` ("would ...") before anything is made, where it used to
   allocate and then fail, or run the process out of memory. A few settings have a maximum now: `snap` (network, blocks)
   1000, succession's species overrides 4096, an L-system rule's choices 64, a machine rope's pulleys 256.
-- **liquid's sea.** `sea.ocean` is checked as the ocean op checks its own (known keys, `components` 4 to 512,
-  `swellComponents` at most 64) and each `sea.sides` entry may appear once.
+- **liquid's sea, jets and fills.** `sea.ocean` is checked as the ocean op checks its own (known keys, `components` 4 to
+  512, `swellComponents` at most 64) and each `sea.sides` entry may appear once. A liquid takes at most 64 jets and 256
+  fills. A jet is counted as on for the whole of every frame whose time falls in its `[start, stop)`, as the run turns it
+  on, so a jet on for less than a frame needs room for a frame of its flow; what the jets emit and the fills lay are
+  counted with the run's work.
 - **Inside an MCP root, the command line does what an MCP call may.** A bake script (or a page build) started through MCP
   that runs `daedala` with `--allow-loose`, `--trust` or `--yes`, or to trust or add a project or a plugin, make a project
   or start the console, is refused (`not_allowed`); run those in your own terminal.

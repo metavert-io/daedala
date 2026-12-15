@@ -21,7 +21,7 @@ import { OWN_ROOT, OWN_VERSION, daedalaFor } from '../project/copy.js';
 export { OWN_ROOT, OWN_VERSION, daedalaFor };
 
 // commands that run long: always a process of their own
-const LONG = new Set(['cook', 'inspect', 'render', 'test', 'bake', 'doctor', 'demo', 'init', 'build-page']);
+const LONG = new Set(['cook', 'inspect', 'render', 'test', 'bake', 'doctor', 'demo', 'init', 'build-page', 'shot']);
 // commands that load a project's scenes or plugins: they need the project's own Daedala
 const LOADS = new Set(['graph', 'cook', 'inspect', 'render', 'test', 'params', 'describe', 'find', 'doctor', 'bake', 'plugin', 'demo', 'catalog', 'build-page']);
 const SCENE_ARG = new Set(['graph', 'cook', 'inspect', 'render']);
@@ -55,7 +55,7 @@ export function classify(argv) {
 
 // The projects a command line works on, as trust sees them (project/trust.js trustRootOf: with a daedala.json or without
 // one): --project; else every scene or folder it names (graph, cook, inspect, render, test, params), the project it names
-// (build-page, view, project thumbnail); else the working folder's. A file in no project counts as its own folder, so
+// (build-page, view, shot, project thumbnail); else the working folder's. A file in no project counts as its own folder, so
 // nothing the console runs escapes the trust check. Read from the parsed command line (an option's value is not an
 // option), resolved from the command's own working folder.
 export function projectsOf(argv, cwd, c = classify(argv)) {
@@ -69,7 +69,7 @@ export function projectsOf(argv, cwd, c = classify(argv)) {
   if (SCENE_ARG.has(c.cmd)) roots.push(...w.slice(1, 2).map(of));
   else if (c.cmd === 'test') roots.push(...w.slice(1).map(of));
   else if (c.cmd === 'params' && c.sub !== 'set' && c.sub !== 'unset') roots.push(...w.slice(1).map(of));
-  else if ((c.cmd === 'build-page' || c.cmd === 'view') && w[1]) { const r = named(w[1]); roots.push(trustRootOf(r) ?? r); }
+  else if ((c.cmd === 'build-page' || c.cmd === 'view' || c.cmd === 'shot') && w[1]) { const r = named(w[1]); roots.push(trustRootOf(r) ?? r); }
   else if (c.cmd === 'project' && c.sub === 'thumbnail' && w[2]) { const r = named(w[2]); roots.push(trustRootOf(r) ?? r); }
   if (typeof c.opts?.project === 'string' && c.opts.project) { const r = named(c.opts.project); roots.push(trustRootOf(r) ?? r); }
   if (!roots.length) roots.push(trustRootOf(here) ?? here);
@@ -83,7 +83,8 @@ export const projectOf = (argv, cwd, c = classify(argv)) => projectsOf(argv, cwd
 // untrusted project's own plugins out.
 export function runsProjectCode(c) {
   if (c.plugin) return true;   // a plugin's command
-  if (['graph', 'cook', 'inspect', 'render', 'test', 'bake', 'build-page'].includes(c.cmd)) return true;
+  // (shot: the page is the project's code, run in a browser)
+  if (['graph', 'cook', 'inspect', 'render', 'test', 'bake', 'build-page', 'shot'].includes(c.cmd)) return true;
   if (c.cmd === 'params') return c.sub !== 'set' && c.sub !== 'unset';
   if (c.cmd === 'project') return c.sub === 'thumbnail';
   if (c.cmd === 'plugin') return ['test', 'run'].includes(c.sub);

@@ -140,6 +140,7 @@ test('every reader and writer of a file a project or a caller chose goes through
     'plugins/sources.js': 'Daedala\'s plugin store and a private temporary folder', 'console/auth.js': 'Daedala\'s home: the console\'s token and sessions',
     'console/cli.js': 'Daedala\'s home (the console config) and a private temporary page', 'console/server.js': 'Daedala\'s home: the console\'s runtime file',
     'console/jobs.js': 'a job\'s output in a private temporary folder Daedala made (mkdtemp)',
+    'project/pageshot.js': 'a page shot\'s browser profile: a private temporary folder Daedala made (mkdtemp), removed after the shot (the picture itself goes through writeFileExclusive and fileIn real)',
     'project/home.js': 'Daedala\'s home itself (made 0700)',
     'host/image.js': 'scriptFolder: outside an MCP call, the folder of a file the program named itself, as it gave it (within one, makeFolder)',
   };

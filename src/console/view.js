@@ -147,6 +147,69 @@ export class PageBuilds {
   }
 }
 
+// a path's segments from base to file: none a dot file or folder, nor node_modules, .git or .daedala (by any spelling
+// the file system matches: confine.js namedIn; the paths here are real ones, each name as the file system holds it)
+const clean = (base, file) => { const r = relative(base, file); return !!r && !r.startsWith('..') && !isAbsolute(r) && !r.split(sep).some(s => s.startsWith('.') || namedIn(SKIP_DIRS, s)); };
+const openReal = f => { try { return openPlainFile(f, { what: 'A page file', real: true }); } catch { return null; } };
+const closeOpened = o => { if (o) { try { closeSync(o.fd); } catch { /* closed */ } } };
+
+// The file under a trusted project's built page (dist), or, for data a bake wrote after the build, in the page's public
+// folder, that a path names: { file, opened: { fd, size, mtimeMs }, immutable } or null. segs: the path inside the page, one
+// decoded segment at a time (pageSegments); outputsOf(root, fresh): the project's declared outputs. Real paths: a link that
+// leads out of dist (or the project), or to a dot file, serves nothing; a dist that leads out of the project serves nothing.
+// The file is opened here, once, at the real path that was checked (openPlainFile real: no link at its name, no pipe or
+// device, and once open its path must still be that and name that file), and sent from that descriptor (sendFile): a page
+// file swapped for a link, or a folder of it for a link elsewhere, after the check is never what is sent. The caller sends
+// it, which closes the descriptor. The one copy of this: the console's page address and `daedala shot` serve with it.
+export function locatePageFile(root, segs, outputsOf = r => outputFiles(r)) {
+  let manifest, realRoot;
+  try { manifest = readManifest(root).manifest; realRoot = realPath(root); } catch { return null; }
+  const spec = pageSpec(root, manifest);
+  if (!spec) return null;
+  let distReal;
+  try { distReal = realPath(spec.dist); } catch { distReal = null; }
+  // dist is a folder of the project: a link that leads out of it serves nothing
+  if (distReal && !(distReal.startsWith(realRoot + sep))) distReal = null;
+  const rel = segs.join('/');
+  let hit = null;
+  if (distReal) {
+    let f = resolve(distReal, ...segs);
+    try {
+      if (statSync(f).isDirectory()) f = join(f, 'index.html');
+      const real = realPath(f);
+      if (clean(distReal, real)) { const opened = openReal(real); if (opened) hit = { file: real, opened, immutable: segs.includes('assets') && hashed(basename(real)) }; }
+    } catch { /* not in dist */ }
+  }
+  // a declared output in the page's public folder (web/public/data/x.bin for data/x.bin, with dist web/dist: what the
+  // build copies into dist), served when dist has no copy, or an older one
+  if (rel) {
+    const distRel = relative(root, spec.dist).split(sep).join('/'), pub = `${dirname(distRel) === '.' ? '' : `${dirname(distRel)}/`}public/${rel}`;
+    if (outputsOf(root).includes(pub) || (!hit && outputsOf(root, true).includes(pub))) {
+      try {
+        const f = realPath(join(root, pub));
+        if (clean(realRoot, f)) {
+          const opened = openReal(f);
+          if (opened && (!hit || opened.mtimeMs > hit.opened.mtimeMs)) { closeOpened(hit?.opened); hit = { file: f, opened, immutable: false }; } else closeOpened(opened);
+        }
+      } catch { /* gone */ }
+    }
+  }
+  return hit;
+}
+
+// The path inside a page, one decoded segment at a time: null for a path that is not one (a .., a dot file, an encoded
+// slash or a NUL, a segment that does not decode). '' segments (a trailing /) are left out.
+export function pageSegments(path) {
+  const segs = [];
+  for (const s of String(path).split('/')) {
+    let d;
+    try { d = decodeURIComponent(s); } catch { d = null; }
+    if (d === null || d.startsWith('.') || /[\\/\0]/.test(d)) return null;
+    if (d) segs.push(d);
+  }
+  return segs;
+}
+
 // The request handler of the page address. ctx: { viewPort(), consolePort(), names(), allowed() (host names, with the
 // public page address's), devices, token(), builds (PageBuilds), consoleOriginFor(req), tickets (Tickets),
 // client(req) ({ proto }: https behind a TLS proxy) }.
@@ -225,54 +288,6 @@ fetch('/~daedala/enter',{method:'POST',credentials:'same-origin',cache:'no-store
   }
 
   const pageStatusSafe = dir => { try { return pageStatus(dir); } catch { return null; } };
-  // a path's segments from base to file: none a dot file or folder, nor node_modules, .git or .daedala (by any spelling
-  // the file system matches: confine.js namedIn; the paths here are real ones, each name as the file system holds it)
-  const clean = (base, file) => { const r = relative(base, file); return !!r && !r.startsWith('..') && !isAbsolute(r) && !r.split(sep).some(s => s.startsWith('.') || namedIn(SKIP_DIRS, s)); };
-
-  // the file under dist (or, for data a bake wrote after the build, in the page's public folder) a path names:
-  // { file, st, immutable } or null. Real paths: a link that leads out of dist (or the project), or to a dot file, serves
-  // nothing.
-  // The file is opened here, once, at the real path that was checked (openPlainFile real: no link at its name, no pipe or
-  // device, and once open its path must still be that and name that file), and sent from that descriptor (sendFile): a
-  // page file swapped for a link, or a folder of it for a link elsewhere, after the check is never what is sent.
-  // { file, opened: { fd, size, mtimeMs }, immutable }; the caller sends it, which closes the descriptor.
-  const openReal = f => { try { return openPlainFile(f, { what: 'A page file', real: true }); } catch { return null; } };
-  const close = o => { if (o) { try { closeSync(o.fd); } catch { /* closed */ } } };
-  function locate(root, segs) {
-    let manifest, realRoot;
-    try { manifest = readManifest(root).manifest; realRoot = realPath(root); } catch { return null; }
-    const spec = pageSpec(root, manifest);
-    if (!spec) return null;
-    let distReal;
-    try { distReal = realPath(spec.dist); } catch { distReal = null; }
-    // dist is a folder of the project: a link that leads out of it serves nothing
-    if (distReal && !(distReal.startsWith(realRoot + sep))) distReal = null;
-    const rel = segs.join('/');
-    let hit = null;
-    if (distReal) {
-      let f = resolve(distReal, ...segs);
-      try {
-        if (statSync(f).isDirectory()) f = join(f, 'index.html');
-        const real = realPath(f);
-        if (clean(distReal, real)) { const opened = openReal(real); if (opened) hit = { file: real, opened, immutable: segs.includes('assets') && hashed(basename(real)) }; }
-      } catch { /* not in dist */ }
-    }
-    // a declared output in the page's public folder (web/public/data/x.bin for data/x.bin, with dist web/dist: what the
-    // build copies into dist), served when dist has no copy, or an older one
-    if (rel) {
-      const distRel = relative(root, spec.dist).split(sep).join('/'), pub = `${dirname(distRel) === '.' ? '' : `${dirname(distRel)}/`}public/${rel}`;
-      if (outputsOf(root).includes(pub) || (!hit && outputsOf(root, true).includes(pub))) {
-        try {
-          const f = realPath(join(root, pub));
-          if (clean(realRoot, f)) {
-            const opened = openReal(f);
-            if (opened && (!hit || opened.mtimeMs > hit.opened.mtimeMs)) { close(hit?.opened); hit = { file: f, opened, immutable: false }; } else close(opened);
-          }
-        } catch { /* gone */ }
-      }
-    }
-    return hit;
-  }
   const plain = (res, status, text) => { res.writeHead(status, { ...BASE, 'content-type': 'text/plain; charset=utf-8', 'cache-control': 'no-store' }); return res.end(text); };
 
   return async function handle(req, res) {
@@ -309,13 +324,8 @@ fetch('/~daedala/enter',{method:'POST',credentials:'same-origin',cache:'no-store
       }
       if (!mv[2]) { res.writeHead(301, { ...BASE, location: `/view/${encodeURIComponent(slug)}/`, 'cache-control': 'no-store' }); return res.end(); }
       // the path inside the page, one decoded segment at a time: no .., no dot files, no encoded slashes
-      const segs = [];
-      for (const s of mv[2].slice(1).split('/')) {
-        let d;
-        try { d = decodeURIComponent(s); } catch { d = null; }
-        if (d === null || d.startsWith('.') || /[\\/\0]/.test(d)) return plain(res, 400, 'Bad path.');
-        if (d) segs.push(d);
-      }
+      const segs = pageSegments(mv[2].slice(1));
+      if (!segs) return plain(res, 400, 'Bad path.');
       const atEntry = segs.length === 0;
       if (atEntry) {
         const st = pageStatusSafe(root);
@@ -327,7 +337,7 @@ fetch('/~daedala/enter',{method:'POST',credentials:'same-origin',cache:'no-store
           return ownPage(res, 404, `${p.title ?? p.name}: not built`, `<h1>${esc(p.title ?? p.name)}: the page is not built yet</h1><p>${st.canBuild ? 'Open it from the console: View builds it first.' : `Its daedala.json says where the page is (${esc(st.dist)}) but not how to build it (page.build).`}</p>${to && st.canBuild ? `<p><a class="btn" href="${esc(to)}">Build and open it through the console</a></p>` : ''}`);
         }
       }
-      const hit = locate(root, atEntry ? ['index.html'] : segs);
+      const hit = locatePageFile(root, atEntry ? ['index.html'] : segs, outputsOf);
       if (!hit) return plain(res, 404, 'Not found.');
       return sendFile(req, res, hit.file, hit.opened, { immutable: hit.immutable });
     } catch (e) {

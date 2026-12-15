@@ -52,3 +52,39 @@ test('a project with neither page.preview nor page.url keeps its fingerprint byt
   manifest(dir, { name: 'kept', scenes: ['scenes/*.ts'], bakes: [{ name: 'data', run: 'node bake.mjs' }], page: { ...page, dist: 'site/out', entry: 'start.html' } });
   assert.equal(fingerprint(dir).hash, createHash('sha256').update(JSON.stringify(before)).digest('hex'));
 });
+
+// ------------------------------------------------------------------ MCP: own names only
+function scene() {
+  const dir = tempDir();
+  mkdirSync(join(dir, 'scenes'));
+  manifest(dir, { name: 'mcp', scenes: ['scenes/*.ts'] });
+  writeFileSync(join(dir, 'scenes', 's.ts'), "import { graph } from 'daedala'; export default graph('s', g => { g.box('b', {}); });\n");
+  return trusted(dir);
+}
+
+test('MCP: a tool named constructor or toString is no tool, and an inherited name is no argument', async () => {
+  const dir = scene(), ctx = { root: dir, cwd: dir }, who = { source: 'mcp' };
+  for (const name of ['constructor', 'toString', '__proto__', 'hasOwnProperty', 'valueOf']) {
+    for (const args of [{}, { a: 1 }]) {
+      const r = await call(name, args, who, ctx);
+      assert.equal(r.code, 2, `${name}: ${JSON.stringify(r.result)}`);
+      assert.equal(r.result.error.code, 'unknown_tool', `${name}: ${JSON.stringify(r.result.error)}`);
+    }
+  }
+  const scenePath = join(dir, 'scenes', 's.ts');
+  // (arguments as a client sends them: parsed JSON, where __proto__ is a key of its own)
+  for (const extra of ['{"__proto__": {"x": 1}}', '{"toString": ["arbitrary", 123]}', '{"constructor": 5}', '{"hasOwnProperty": "x"}']) {
+    const a = { scene: scenePath, node: 'b', ...JSON.parse(extra) };
+    for (const tool of ['daedala_render', 'daedala_inspect', 'daedala_test', 'daedala_catalog']) {
+      const r = await call(tool, tool === 'daedala_catalog' ? JSON.parse(extra) : tool === 'daedala_test' ? { scene: scenePath, ...JSON.parse(extra) } : a, who, ctx);
+      assert.equal(r.code, 2, `${tool} ${extra}: ${JSON.stringify(r.result).slice(0, 200)}`);
+      assert.equal(r.result.error.code, 'usage', `${tool} ${extra}`);
+      assert.match(r.result.error.message, /There is no argument/);
+    }
+  }
+  // a required argument is the call's own: one only inherited is missing
+  const proto = Object.create({ scene: scenePath, node: 'b' });
+  const r = await call('daedala_inspect', proto, who, ctx);
+  assert.equal(r.result.error.code, 'usage');
+  assert.match(r.result.error.message, /is needed/);
+});

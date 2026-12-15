@@ -275,7 +275,8 @@ keeps its trust as it is.
   ready, or that they could not start.
 - MCP: typed tools `daedala_catalog`, `daedala_inspect` (`by`), `daedala_render` (every render option; the picture comes
   back) and `daedala_test`, each argument checked for its type, range and length before anything runs, from the limits
-  the command line holds to; `daedala_run` takes the render options and `by` too, checked the same way.
+  the command line holds to; `daedala_run` takes the render options and `by` too, checked the same way. A tool and an
+  argument are looked up by their own names only (`constructor`, `toString` or `__proto__` is no tool and no argument).
 - `load`: each triangle's material by name (prim attribute `mat`, the names in `detail.load.materials`), the model's empty
   nodes (`detail.load.empties`: name, position, quaternion, scale and their custom properties, `extras`), and with `weld` a
   corner's own uv and normal where they differ from its welded point's (vertex attributes `uv`, `N`).

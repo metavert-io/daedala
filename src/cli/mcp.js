@@ -138,10 +138,12 @@ function badValue(k, v, spec) {
 }
 // A typed tool's arguments, or daedala_run's fields (strict: false leaves other fields alone): null when every one fits
 // (and, for a render, the pixels it would draw fit RENDER_LIMITS), else the refusal to send back.
+// (an argument's name is the client's: looked up as an own property only, so __proto__, constructor or toString is no
+// argument a tool takes, and an inherited one never stands for one that is missing)
 export function checkArgs(props, a, { required = [], strict = true } = {}) {
-  for (const k of required) if (a[k] === undefined) return refuse('usage', `${k} is needed.`);
+  for (const k of required) if (!Object.hasOwn(a, k) || a[k] === undefined) return refuse('usage', `${k} is needed.`);
   for (const [k, v] of Object.entries(a)) {
-    const spec = props[k];
+    const spec = Object.hasOwn(props, k) ? props[k] : null;
     if (!spec) { if (strict) return refuse('usage', `There is no argument '${String(k).slice(0, 40)}' here.`, `Arguments: ${Object.keys(props).join(', ')}.`); continue; }
     if (v === undefined) continue;
     const why = badValue(k, v, spec);
@@ -330,7 +332,8 @@ export async function call(name, a = {}, who = { source: 'mcp' }, ctx = {}) {
   if (name === 'daedala_find') return capture(['find', ...(typeof a.words === 'string' ? a.words.split(/\s+/).filter(w => w && !w.startsWith('-')) : [])], { ...who, box: root });
   if (name === 'daedala_describe') { const op = typeof a.op === 'string' ? a.op : ''; if (op.startsWith('-')) return refuse('usage', `'${op.slice(0, 40)}' is not an op name.`); return capture(['describe', op], { ...who, box: root }); }
   // the typed tools: every argument checked first (type, range, length: ARGS), then run as daedala_run runs them
-  const typed = TYPED(root)[name];
+  // (a tool's name is the client's: an own property of the typed tools only, so constructor or toString is no tool)
+  const typedTools = TYPED(root), typed = typeof name === 'string' && Object.hasOwn(typedTools, name) ? typedTools[name] : null;
   if (typed) {
     const no = checkArgs(typed.properties, a, { required: typed.required });
     if (no) return no;

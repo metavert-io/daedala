@@ -62,7 +62,8 @@ export function mcpRefusal(argv, { forbidden = TRUSTING, commands = [...MCP_ACTI
   try { c = commandOf(argv); } catch (e) { return e; }
   if (c.cmd === null) return null;
   if (!commands.includes(c.cmd)) return new DaedalaError('not_allowed', `\`${c.cmd}\` is not available through MCP, nor in a process an MCP call started.`, { hint: `There: ${commands.join(', ')}. The user can run \`daedala ${c.cmd}\` in their terminal or the console.` });
-  if (MCP_SUBS[c.cmd]) {
+  // (the command is the caller's word: an own entry of MCP_SUBS only)
+  if (Object.hasOwn(MCP_SUBS, c.cmd)) {
     const sub = c.sub ?? MCP_SUBS[c.cmd][0];
     if (!MCP_SUBS[c.cmd].includes(sub)) {
       const why = c.cmd === 'project' && sub === 'add' ? ' (registering a project is the user\'s act)' : sub === 'trust' ? ' (trusting is the user\'s act)' : '';

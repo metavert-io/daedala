@@ -84,9 +84,10 @@ may change the stable interface described in the README, and a patch version (0.
   turns), placed on its own texel grid across the light (no crawling as the camera moves), its depth bias and normal offset
   in its own texels with the depth bias scaled by the slope, handed over to the next map over the end of its slice
   (`blend`, 0 to 0.5; at 0 a hard hand-over, the shader's starting a float32 step short of the slice's end, as WGSL's
-  smoothstep may not have its edges meet) and to the light's own map after the last, which is snapped to its grid too and fades out at its edges. `base` gives the light's
-  own map the same slope-scaled bias; `active` skips a map that could shadow nothing. Each map is a three.js ShadowNode, so
-  a material's received shadow position and shadow work as before. Plain-JavaScript helpers (`sliceSphere`,
+  smoothstep may not have its edges meet) and to the light's own map after the last, which is snapped to its grid too
+  and fades out at its edges. `base` gives the light's own map the same slope-scaled bias; `active` skips a map that
+  could shadow nothing. Each map is a three.js ShadowNode, so a material's received shadow position and shadow work as
+  before. Plain-JavaScript helpers (`sliceSphere`,
   `cascadeLayout`, `lightFrame`, `snapToTexels`, `cascadeBias`) are checked against brute force: every corner of a slice in
   its sphere and no smaller sphere on the axis, each hand-over inside the next sphere, the light's frame equal to its shadow
   camera's, and the maps moving only by whole texels across the light as the camera moves.

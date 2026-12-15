@@ -253,7 +253,8 @@ may change the stable interface described in the README, and a patch version (0.
   of the sites and routes; on the sites the ground is the settled ground exactly. `reliefMaps` makes the windblown sand,
   rill floor, crust, trampled and leaf-litter maps a material reads; `braidedBed` a dry wash's bed of bars and low-water
   threads; `gradientNoise`; an `exposure` map of crests and hollows for a density. `test/physics/microrelief.ts` holds the
-  sites flat and the mounds' sand in their lee.
+  sites flat and the mounds' sand in their lee. The op's routes, swells, mounds, hollows and rills are held to their
+  shapes (the keys each takes and their ranges), as every op's object settings are.
 - `daedala/nodes/litter`: `scatterLitter`, what lies loose near the camera as instanced meshes: pebbles (sunk by their
   size, coloured from a stone palette), twigs and bark chips, placed by a function, a density (`keep`), exclusions and
   sources (`aroundSources`: under shrubs, blown downwind; `annulus`), from one seeded draw; pebbles' `jitter` of

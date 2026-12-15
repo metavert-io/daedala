@@ -142,5 +142,12 @@ test('the microrelief op: sites unchanged to the bit, the layers written, bad si
   for (const k of D.rills) { const L = Math.hypot(k.b[0] - k.a[0], k.b[1] - k.a[1]); assert.ok(((k.b[0] - k.a[0]) * -0.7071 + (k.b[1] - k.a[1]) * -0.7071) / L > 0.999, 'rills down the fall'); }
   await rejectsWith('setting_value', () => run(g => g.microrelief('m', g.heightfield('h', { size: [4, 4], dx: 0.5 }), { sites: [{ at: [0], r: 1 }] })));
   await rejectsWith('missing_layer', () => run(g => g.microrelief('m', g.heightfield('h', { size: [4, 4], dx: 0.5 }), { layer: 'ground' })));
+  // the nested settings are held to their shapes: a misspelt key, a route of one point, a count past the limit
+  const small = o => run(g => g.microrelief('m', g.heightfield('h', { size: [4, 4], dx: 0.5 }), o));
+  await rejectsWith('setting_value', () => small({ mounds: { cuont: 3 } }));
+  await rejectsWith('setting_value', () => small({ routes: [[[0, 0]]] }));
+  await rejectsWith('setting_value', () => small({ hollows: { count: 1e6 } }));
+  await rejectsWith('setting_value', () => small({ swells: { heights: [0.1, 0.1] } }));
+  await rejectsWith('setting_value', () => small({ rills: { downhill: 'south' } }));
   await rejectsWith('over_limit', () => run(g => g.microrelief('m', g.heightfield('h', { size: [400, 400], dx: 0.25 }), { mounds: { count: 4000, tries: 40000, ring: { inner: 6, width: 190 }, gap: 0 }, maps: false })));
 });

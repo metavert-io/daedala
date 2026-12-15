@@ -4,11 +4,22 @@ import { microRelief, reliefMaps, RELIEF_LIMITS } from '../ground/relief.js';
 import { overLimit } from '../geo/limits.js';
 import { fail } from '../errors.js';
 import { pickField } from './code.js';
+import * as SH from './shapes.js';
 
 const checkSites = (v, key, op, node) => v.map((S, i) => {
   if (!S || typeof S !== 'object' || !Array.isArray(S.at) || S.at.length !== 2 || !S.at.every(Number.isFinite) || !(Number.isFinite(S.r) && S.r >= 0)) fail('setting_value', `${op.name} setting '${key}'[${i}] must be { id, at: [x, z], r } with a radius of 0 or more.`, { node, op: op.name });
   return { id: String(S.id ?? i), at: [S.at[0], S.at[1]], r: S.r };
 });
+// (the nested settings' shapes: the keys microRelief reads and the ranges it holds them to, so a misspelt key is an error)
+const X = RELIEF_LIMITS.extent;
+const DRAWN = SH.either(SH.vec(2, -X, X), SH.vec(3, -X, X));
+const RING = SH.obj({ inner: SH.num(0, X), width: SH.num(0, X), bias: SH.num(0.05, 20) });
+const PLACED = { count: SH.int(0, RELIEF_LIMITS.features), tries: SH.int(0, RELIEF_LIMITS.tries), ring: RING };
+const checkRoutes = SH.shaped(SH.listOf(SH.listOf(SH.vec(2, -X, X), 2, 2), RELIEF_LIMITS.routes));
+const checkSwells = SH.shaped(SH.obj({ heights: SH.vec(3, 0, 100), scale: SH.num(1e-4, 1e4), calm: SH.num(0, 100), grow: SH.listOf(SH.vec(3, -X, X), 16) }));
+const checkMounds = SH.shaped(SH.obj({ ...PLACED, size: DRAWN, tail: DRAWN, radius: SH.vec(2, 0, X), height: SH.vec(2, 0, X), gap: SH.num(0, X), bare: SH.either(SH.vec(2, 0, RELIEF_LIMITS.features), SH.oneOf(null)) }));
+const checkHollows = SH.shaped(SH.obj({ ...PLACED, rx: DRAWN, rz: DRAWN, depth: DRAWN, gap: SH.num(0, X), moundGap: SH.num(0, X) }));
+const checkRills = SH.shaped(SH.obj({ ...PLACED, length: DRAWN, width: DRAWN, depth: DRAWN, meander: DRAWN, wave: DRAWN, phase: DRAWN, margin: SH.num(0, X), moundGap: SH.num(0, X), gap: SH.num(0, X), reach: SH.num(0, X) }));
 
 const microrelief = {
   name: 'microrelief', version: 1, category: 'fields',
@@ -20,16 +31,16 @@ const microrelief = {
     seed: { type: 'int', default: 1, min: 0, max: 0xffffffff, doc: 'Where the mounds, hollows and rills fall.' },
     centre: { type: 'vec2', default: [0, 0], min: -RELIEF_LIMITS.extent, max: RELIEF_LIMITS.extent, doc: 'The middle of the place (x, z): swells are calmest there and features are placed on rings round it.' },
     sites: { type: 'array', default: [], doc: "Flat places: [{ id, at: [x, z], r }] (m). The ground is left as it is within r and the relief fades in over siteFade beyond.", check: checkSites },
-    routes: { type: 'array', default: [], doc: 'Paths kept clear of mounds, hollows and rills: [[[x, z], [x, z]], ...].' },
+    routes: { type: 'array', default: [], doc: 'Paths kept clear of mounds, hollows and rills: [[[x, z], [x, z]], ...].', check: checkRoutes },
     downwind: { type: 'vec2', default: [0, 1], min: -1, max: 1, doc: 'The way the prevailing wind blows (a unit direction in x, z): mounds trail that way.' },
     fall: { type: 'vec2', default: [0, 0], min: -1, max: 1, doc: 'The way the ground falls, which the rills run down (a direction in x, z); [0, 0]: straight away from the centre.' },
     clear: { type: 'number', default: 5.5, min: 0, max: RELIEF_LIMITS.extent, doc: 'No features within this distance of the centre (m).' },
     bounds: { type: 'vec2', default: [5, 25], min: 0, max: RELIEF_LIMITS.extent, doc: 'Features are drawn only between these distances from the centre (m).' },
     siteFade: { type: 'number', default: 0.7, min: 1e-4, max: RELIEF_LIMITS.extent, doc: 'How far beyond a site the relief takes to come in (m).' },
-    swells: { type: 'object', default: {}, doc: 'Swells: { heights: [three heights, m, large to small], scale (1: features about 9, 3.4 and 1 m across), calm (their share at the centre), grow: [[from, to, amount]...] (more of them with distance) }.' },
-    mounds: { type: 'object', default: {}, doc: "Coppice mounds: { count, tries, ring: { inner, width, bias }, size: [least, spread, power], radius: [at size 0, per size], height: [at size 0, per size], tail: [least, spread], gap, bare: [every, from] }. Drawn values are [least, spread] (least + spread x a draw 0..1)." },
-    hollows: { type: 'object', default: {}, doc: 'Hollows: { count, tries, ring, rx, rz, depth (drawn [least, spread], m), gap, moundGap }.' },
-    rills: { type: 'object', default: {}, doc: 'Rills: { count, tries, ring, length, width, depth, meander, wave, phase (drawn), margin, moundGap, gap, reach }.' },
+    swells: { type: 'object', default: {}, doc: 'Swells: { heights: [three heights, m, large to small], scale (1: features about 9, 3.4 and 1 m across), calm (their share at the centre), grow: [[from, to, amount]...] (more of them with distance) }.', check: checkSwells },
+    mounds: { type: 'object', default: {}, doc: "Coppice mounds: { count, tries, ring: { inner, width, bias }, size: [least, spread, power], radius: [at size 0, per size], height: [at size 0, per size], tail: [least, spread], gap, bare: [every, from] }. Drawn values are [least, spread] (least + spread x a draw 0..1).", check: checkMounds },
+    hollows: { type: 'object', default: {}, doc: 'Hollows: { count, tries, ring, rx, rz, depth (drawn [least, spread], m), gap, moundGap }.', check: checkHollows },
+    rills: { type: 'object', default: {}, doc: 'Rills: { count, tries, ring, length, width, depth, meander, wave, phase (drawn), margin, moundGap, gap, reach }.', check: checkRills },
     maps: { type: 'bool', default: true, doc: 'Write the layers sand, rill, crust, trample and settled (0..1) for a material.' },
   },
   reads: ['field: the layer the relief is added to'],

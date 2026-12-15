@@ -342,6 +342,28 @@ shot never serve from those, through a link either).
   is over the hips with the trunk upright: sitting down the chest came down onto the handle's end, and the hand swung
   down and forward with the leaning shoulder at 5 cm a frame.
 - `character/rig`: the hip's extension limit is 30 degrees (was 25): a trailing leg at a sharp turn reaches its foot.
+- `character/motion`, eating: each bite brings the food's end to the lips (its tip just in front of the mouth, its line
+  under the upper lip), the hand holding it out along a line from the mouth that the arm reaches with the wrist well
+  inside its bend and the forearm's twist, the hand and the food clear of the face's front and of a hat's brim or a cap's
+  bill (`biteHold`, once a bite, from the face as the bite begins); the hand rises to it from its rest (the first bite
+  from where it drew the food off the tines), stays from 0.4 to 0.48 of the bite and draws away along the food's line.
+  Off a fork the food is reached for as the fork comes up and taken nearer its end deeper on the tines
+  (`EAT_HOLD_AT`), so the end out at the tines' tip is held out from the fingers to be bitten (taken by its middle, the
+  fist came up over the mouth and hid it).
+  The mouth is the lips' bones' middle carried with the head (or `MOUTH_FROM_EYES` from the eyes' middle on a face
+  without lip bones), and `frame.face` its forward, up and left, both as the head was at the end of the last frame (the
+  head turns after the arms); `extra.mouthAt(world, rig)` is now given that world. Held at the chin with a fixed turn,
+  the food came up to the forehead under a hat's brim with the mouth open at nothing. The fork the food came off is
+  carried on as a long thing is carried by 0.36 of the meal (laid on the ground, it was swung up in a frame as the next
+  action took it), and while eating both hands are held where the body has them, so the trunk no longer reaches for
+  them (it bent and straightened by steps, the shoulders jumping several centimetres a frame and a fork's tines with
+  them).
+- `character/motion`, `stretch`: the arms go up and out by the sides of the head, the elbows bent out to the sides
+  (`STRETCH_UP`, `STRETCH_OUT` of the arm's length over and out from the shoulder, bowed out `STRETCH_BOW` on the way),
+  fisted, the palms in toward the head and back, the trunk not bending for them. Straight up from the lap with the palms
+  in, the hands passed open across the face and met over it in a triangle, the palms to the front: a gesture.
+- `character/motion`: `run`'s `extraAt` may return `easeBack` (rad/s): how fast the trunk comes back from a reach when
+  nothing is reached for (1 by default, the body's own pace), for an action that eases out of a lean slowly.
 - `character/motion`: `run`'s `extraAt` may return `trunk: { pitch, flex }` (a lean from outside: back from a fire's
   heat, say), `face` cues for `character/face`, and `fire` for the idle life's warming hands.
 - `character/ik`: `solveDLS` holds a variable that its step would take past a bound at that bound and solves the step

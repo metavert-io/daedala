@@ -22,7 +22,7 @@
 //   the pocket at the front of its hip over the STOW_IN before t, the hold ends at t (the thing is gone from the scene), and
 //   the hand goes back to what it was doing over STOW_OUT.
 import { add, sub, scale, dot, cross, normalize, length, dist, lerp, clamp, smooth, smoother, qid, qmul, qconj, qnorm, qrot, qaxis, qslerp, qbetween, qbasis, yawQ, reject, pmul, pinv, qangle } from './math.js';
-import { fk, restPose, fromAngles, limitJoint, tailOf, localQuats } from './rig.js';
+import { fk, restPose, fromAngles, limitJoint, tailOf, localQuats, jointAngles } from './rig.js';
 import { solveLimb, setChain, lookAt, solveDLS } from './ik.js';
 import { gripOffset, gripPose, applyGrip, handFrame, turnInPalm } from './hand.js';
 import { planGait, gaitAt } from './gait.js';
@@ -86,6 +86,30 @@ const EAT_SLIDE_FROM = 0.8, EAT_GRIP_AT = 0.03;
 export const ROAST_OBLIQUE = 40 * Math.PI / 180, ROAST_REGRIP = [0.1, 0.9], ROAST_LONG = 0.8;
 // a meal's food is finished this long before its eat action ends (s): the hand holding it holds nothing from then on
 const EAT_DONE = 1.5;
+// eating, bite by bite (each bite's cycle 0..1): the hand on its way to the mouth from EAT_RISE[0] to EAT_RISE[1] of it,
+// at the mouth until EAT_AWAY[0] (the jaw opens as it arrives and closes on it), and drawn away by EAT_AWAY[1]. The food
+// held with its far end (from the wrist) at the lips: that end's tip EAT_LIPS in front of the mouth's point and its line
+// EAT_UNDER below it (a thick thing's top just under the upper lip, the lower lip coming down off it as the jaw opens),
+// pointing out from the mouth along the face's forward, down by one of EAT_DOWN and out to the hand's side by one of
+// EAT_SIDE for each of that (those and its turn about its own line the ones the arm reaches best, the hand and the food
+// EAT_FACE off the face's front and EAT_WORN off what is worn on the head, the arm clear of the body, the wrist and the
+// forearm's twist EAT_WRIST (rad) inside their limits); the last EAT_IN (m) of the way in along the food's own line
+export const EAT_RISE = [0.08, 0.4], EAT_AWAY = [0.48, 0.8];
+const EAT_LIPS = 0.005, EAT_UNDER = 0.008, EAT_DOWN = [0.2, 0.5, 0.8, 1.1, 1.4], EAT_SIDE = [0, 0.3, 0.6, 0.9], EAT_IN = 0.08, EAT_FACE = 0.01, EAT_WORN = 0.02, EAT_WRIST = 0.3;
+// taking the food off the fork: reached for from 0.06 of the meal, closed on it EAT_HOLD_AT of its length from its middle
+// (toward the end deeper on the tines) by 0.18, drawn off along the tines by EAT_PULL (m) by 0.22; the
+// fork then brought to where a long thing is carried (seated, from over the thigh, pointing ahead and up) by EAT_CARRY of
+// the meal. Both hands are held where the body has them: the trunk does not bend to reach for either (it bent to the
+// fork's tip and back by steps, the shoulders jumping several centimetres a frame, and the fork with them)
+const EAT_PULL = 0.16, EAT_CARRY = 0.36, EAT_HOLD_AT = -0.25;
+// the mouth where a face has no lip bones: in the head's rest frame from the eyes' middle (m)
+const MOUTH_FROM_EYES = [0, -0.06, 0.03];
+// a seated (or standing) stretch: both hands up over the head and out to the sides, STRETCH_UP and STRETCH_OUT of the arm's
+// length over and out from the shoulder (the elbows bent out to the sides), fisted, the palms in toward the head and back;
+// on their way up and down bowed out STRETCH_BOW (m) further to the side at the middle, by the shoulders, never across the
+// face. (At 0.68 over, the elbows at the shoulders' height and the forearms upright, the arms read as held up, not
+// stretched)
+export const STRETCH_UP = 0.82, STRETCH_OUT = 0.3, STRETCH_BOW = 0.1;
 // seated, a hand resting on a thigh: its wrist this far over the thigh's surface (the wrist's half-thickness over the palm)
 const SEAT_WRIST = 0.035;
 // loading a fork: the hand slides up its shaft to this share of its length short of its middle toward the tip (a long
@@ -866,12 +890,23 @@ export function createPerformer(rig, { actor = 'actor', actions, ground = () => 
         break;
       }
       case 'stretch': {
-        // both arms up over the head, palms in, held a breath, and down again (sitting or standing)
+        // both arms up and out over the head, the elbows bent out to the sides, the hands fisted with the palms in toward the
+        // head and back, held a breath, and down again (sitting or standing); on the way the hands go up and down by the
+        // sides, out past the shoulders, never across the face, and over a hat's brim. (Straight up from the lap with the
+        // palms in, the hands passed open in front of the face and met over it, the palms to the front: a gesture, not a
+        // stretch)
         const k = ease(u, 0.05, 0.35) * (1 - ease(u, 0.65, 0.95));
+        const seated = frame.state.kind === 'sit';
         for (const h of ['L', 'R']) {
-          const sgn = h === 'L' ? -1 : 1;
-          const top = { pos: add(add(frame.shoulder[h], [0, dims.arm * 0.8, 0]), add(scale(fwd, 0.03), scale(right, -sgn * 0.07))), rot: handRot(h, [0, 1, 0], scale(right, -sgn), frame) };
-          out[h] = { ...lerpPose(frame.restHand[h], top, k), w: 1, grip: gripPose(rig, h, { kind: 'open' }), gripW: k };
+          const sgn = h === 'L' ? -1 : 1, side = scale(right, sgn);
+          const top = { pos: add(frame.shoulder[h], add([0, dims.arm * STRETCH_UP, 0], add(scale(side, dims.arm * STRETCH_OUT), scale(fwd, -0.04)))),
+            rot: handRot(h, normalize(add([0, 1, 0], add(scale(side, -0.2), scale(fwd, -0.15)))), normalize(add(scale(side, -0.6), scale(fwd, -0.8))), frame) };
+          const p = lerpPose(frame.restHand[h], top, k);
+          // (the elbow out to its side and a little back, from the arm's own way of hanging)
+          const pole0 = normalize(add([0, -1, 0], add(scale(side, seated ? 1.0 : 0.9), scale(fwd, seated ? -0.7 : -0.3))));
+          const pole1 = normalize(add(side, add([0, -0.15, 0], scale(fwd, -0.25))));
+          // (the trunk does not bend to reach for them: they go where the arms take them)
+          out[h] = { pos: add(p.pos, scale(side, STRETCH_BOW * Math.sin(Math.PI * k))), rot: p.rot, w: 1, grip: gripPose(rig, h, { kind: 'power', radius: 0.012 }), gripW: 0.9 * k, pole: normalize(lerp(pole0, pole1, k)), carried: true };
         }
         break;
       }
@@ -980,27 +1015,47 @@ export function createPerformer(rig, { actor = 'actor', actions, ground = () => 
             regrip = { id: T.prop, offset: lerpPose(seg.forkBase, slid, w), u0: second ? 0.3 : 0.02, u1: second ? 0.42 : 0.12, stage: second ? 2 : 1 };
             grip = gripPose(rig, hold.hand, { kind: 'power', radius: clamp((diameterAt(o, at0) + (diameterAt(o, at1) - diameterAt(o, at0)) * w) / 2, 0.004, 0.06) });
           }
-          const fk_ = pmul(frame.forkPose, pinv(regrip?.offset ?? hold.offset));
-          out[hold.hand] = { ...fk_, w: 1, grip, gripW: 1, regrip };
+          let fk_ = pmul(frame.forkPose, pinv(regrip?.offset ?? hold.offset));
+          // (the food taken off it, the fork is carried as a long thing is: held up by the thigh pointing ahead, where the
+          // eating leaves it and the next action takes it up (laid to rest with its tines on the ground, it was swung up in
+          // a moment as the next action took it, and the wrist could not take the turn its handle asked of it there))
+          if (a.kind === 'eat' && u > 0.22) fk_ = lerpPose(fk_, carryPose(hold.hand, hold.kind, frame, o ?? {}), ease(u, 0.22, EAT_CARRY));
+          // (eating, the fork is held where the body has it: the trunk does not bend to reach for it)
+          out[hold.hand] = { ...fk_, w: 1, grip, gripW: 1, regrip, carried: a.kind === 'eat' };
         }
         if (a.kind === 'eat' && T.food) {
           const food = T.food, o = objects[food] ?? { diameter: 0.023, length: 0.14 };
-          const g = gripFor('L', o, { at: 0 });
+          // (taken EAT_HOLD_AT of its length back from its middle, toward the end deeper on the tines, so the end out at the
+          // tines' tip is held out from the fingers to be bitten: taken by its middle, the fist came up over the mouth and
+          // hid it)
+          const g = gripFor('L', o, { at: EAT_HOLD_AT * (o.length ?? 0.14) });
           const mouth = frame.mouth;
           if (u < 0.22 && frame.foodPose) {
             // (the hot dog where the fork really has it: the fork in the right hand as it is, not as it was asked to be)
             const forkNow = hold ? objNow(T.prop) : null;
             const foodAt = forkNow ? pmul(forkNow, { pos: [0, (objects[T.prop]?.length ?? 0.9) / 2 - 0.07, 0], rot: [0, 0, 0, 1] }) : frame.foodPose;
             if (!holds.has(food)) placedAt.set(food, foodAt);
-            const tgt = pmul(foodAt, pinv(g.offset));
-            out.L = { ...lerpPose(seg.handStart?.L ?? frame.restHand.L, tgt, ease(u, 0, 0.16)), w: 1, grip: g.fingers, gripW: ease(u, 0.12, 0.18), grasp: u >= 0.18 ? [food] : null };
-          } else if (mouth) {
-            // four bites: the hand up to the mouth and back down to the lap between them, the last bite finishing it
+            // (closed on it, then drawn off the tines along them, past their end)
+            const tgt = pmul(foodAt, pinv(g.offset)), off_ = scale(qrot(foodAt.rot, [0, 1, 0]), EAT_PULL * ease(u, 0.185, 0.22));
+            // (reaching out for it as the fork comes up, not while its tines are still out over the fire, out of reach)
+            const p = lerpPose(seg.handStart?.L ?? frame.restHand.L, tgt, ease(u, 0.06, 0.17));
+            out.L = { pos: add(p.pos, off_), rot: p.rot, w: 1, grip: g.fingers, gripW: ease(u, 0.12, 0.18), grasp: u >= 0.18 ? [food] : null, carried: true };
+          } else if (mouth && frame.face) {
+            // four bites: the hand up to the mouth, the food's end to the lips (the jaw opens as it comes and closes on it),
+            // and back down to the lap between them, the last bite finishing it; the hand after it to its rest
             const k = Math.min(3, Math.floor((u - 0.22) / 0.19)), v = ((u - 0.22) - k * 0.19) / 0.19;
-            const up = Math.sin(Math.PI * clamp(v * 1.15, 0, 1));
-            const lap = add(frame.state.pelvis, add(scale(fwd, 0.28), add(scale(right, -0.12), [0, 0.12, 0])));
-            const at = lerp(lap, add(mouth, add(scale(fwd, 0.035), [0, -0.01, 0])), up);
-            out.L = { pos: at, rot: handRot('L', normalize(add(scale(right, 1), [0, 0.35, 0])), scale(fwd, -1), frame), w: 1, grip: g.fingers, gripW: 1, toFace: true };
+            const fh = holds.get(food);
+            // (from where the hand is as the bite begins: the first from the fork's tip, where it drew the food off)
+            if (seg.bite?.k !== k) seg.bite = { k, from: handNow.L ?? frame.restHand.L };
+            const lap = k < 3 ? { pos: add(frame.state.pelvis, add(scale(fwd, 0.28), add(scale(right, -0.12), [0, 0.12, 0]))), rot: handRot('L', normalize(add(fwd, [0, 0.5, 0])), right, frame) } : frame.restHand.L;
+            if (!fh || fh.hand !== 'L') { out.L = { ...lerpPose(seg.bite.from, lap, ease(v, 0, 0.3)), w: 1, grip: g.fingers, gripW: 1, carried: true }; break; }
+            seg.bite.hold = seg.bite.hold ?? biteHold(frame, fh.offset, o, 'L');
+            const B = biteHand(frame, fh.offset, o, 'L', seg.bite.hold), n = B.out;
+            // (the way in: round to the food's own line out from the mouth, then along it; the way out the same, back)
+            const arc = (S_, E_, e, ctl) => ({ pos: add(add(scale(S_.pos, (1 - e) * (1 - e)), scale(ctl, 2 * e * (1 - e))), scale(E_.pos, e * e)), rot: qslerp(S_.rot, E_.rot, e) });
+            const ctl = add(B.pos, scale(n, EAT_IN));
+            const pose = v < EAT_RISE[1] ? arc(seg.bite.from, B, ease(v, EAT_RISE[0], EAT_RISE[1]), ctl) : v < EAT_AWAY[0] ? B : v < EAT_AWAY[1] ? arc(B, lap, ease(v, EAT_AWAY[0], EAT_AWAY[1]), ctl) : lap;
+            out.L = { pos: pose.pos, rot: pose.rot, w: 1, grip: g.fingers, gripW: 1, toFace: true, carried: true };
           }
         }
         break;
@@ -1222,6 +1277,75 @@ export function createPerformer(rig, { actor = 'actor', actions, ground = () => 
     // the hand bone's local palm is +X (left) or -X (right)
     const X = h === 'L' ? Pm : scale(Pm, -1), Z = cross(X, Y);
     return qbasis(X, Y, Z);
+  }
+  // the face as a world has it: the mouth (the lips' middle: their bones' ends as the rest pose has them, carried with the
+  // head, so the jaw opening does not move it; without lip bones, MOUTH_FROM_EYES from the eyes' middle) and the face's
+  // own forward, up and left
+  const faceRest = (() => {
+    const h = R.head; if (h < 0) return null;
+    const W0 = fk(rig, restPose(rig)), L = R.lips ?? {}, ids = [L.upper, L.lower, L.cornerL, L.cornerR];
+    let m;
+    if (ids.every(i => i != null && i >= 0)) m = scale(ids.reduce((s_, i) => add(s_, tailOf(rig, W0, i)), [0, 0, 0]), 1 / ids.length);
+    else { const e = R.eye?.L >= 0 && R.eye?.R >= 0 ? scale(add(W0.pos[R.eye.L], W0.pos[R.eye.R]), 0.5) : W0.pos[h]; m = add(e, MOUTH_FROM_EYES); }
+    return { mouth: sub(m, W0.pos[h]), rot: W0.rot[h] };
+  })();
+  function faceOf(world) {
+    if (!faceRest) return null;
+    const dq = qmul(world.rot[R.head], qconj(faceRest.rot)), fw = qrot(dq, rig.forward ?? [0, 0, 1]), up = qrot(dq, [0, 1, 0]);
+    return { mouth: add(world.pos[R.head], qrot(dq, faceRest.mouth)), fwd: fw, up, left: normalize(cross(up, fw)) };
+  }
+  // the hand holding a thing to be bitten (its hold `off` in the hand's frame, a long thing along its local Y, o.length long)
+  // with its end away from the wrist at the lips: the thing pointing out from the mouth along the face's forward, `down` down
+  // and `side` out to the hand's side for each of that, turned about its own line so that the wrist lies under it toward
+  // the hand's side, and by `roll` more. The hand's pose, and `out`: the thing's line out from the mouth
+  function biteHand(frame, off, o, h, { down = EAT_DOWN[0], side = EAT_SIDE[0], roll = 0 } = {}) {
+    const F = frame.face, toSide = scale(F.left, h === 'L' ? 1 : -1);
+    const out = normalize(add(F.fwd, add(scale(F.up, -down), scale(toSide, side))));
+    const ax = qrot(off.rot, [0, 1, 0]), s = dot(ax, off.pos) >= 0 ? 1 : -1, Y = scale(out, -s);
+    const c = add(sub(frame.mouth, scale(F.up, EAT_UNDER)), scale(out, EAT_LIPS + (o.length ?? 0.14) / 2));
+    const rot0 = qbetween([0, 1, 0], Y), wl = qrot(qconj(off.rot), scale(off.pos, -1));
+    const v0 = reject(qrot(rot0, wl), Y), want = reject(add(scale(F.up, -1), scale(toSide, 0.5)), Y);
+    const th = (length(v0) > 1e-6 && length(want) > 1e-6 ? Math.atan2(dot(cross(v0, want), Y), dot(v0, want)) : 0) + roll;
+    return { ...pmul({ pos: c, rot: qnorm(qmul(qaxis(Y, th), rot0)) }, pinv(off)), out };
+  }
+  // (how it is held for the bite: of EAT_DOWN's and EAT_SIDE's slopes and the turns about its line, the one the arm reaches
+  // best, its hand turned as asked within the wrist's bend, with the wrist and the arm clear of the body, tried by solving
+  // the arm as it will be solved; once for each bite, from the face as the bite begins. Held with the turn that put the
+  // wrist under it, the hand was asked for more than the wrist gives, and the food came up to the cheek, the nose or the
+  // hat's brim instead of the lips)
+  function biteHold(frame, off, o, h) {
+    const f = fwdOf(frame.state.yaw), r = rightOf(frame.state.yaw), sg = h === 'L' ? -1 : 1, seated = frame.state.kind === 'sit';
+    const pole = normalize(add([0, -1, 0], add(scale(r, sg * (seated ? 1.0 : 0.9)), scale(f, seated ? -0.7 : -0.3))));
+    // (the face's front, from the chin to the brow a little in front of the skin, and what is worn on the head, as the head
+    // was a frame ago: the hand and the food keep EAT_FACE off the one (the food but its bitten end) and EAT_WORN off the
+    // other, with the forearm)
+    const F = frame.face, m = frame.mouth, hR = CAPS?.caps[CAPS.index.get('hand' + h)]?.r ?? 0.024, L = o.length ?? 0.14, fr = (o.diameter ?? 0.023) / 2;
+    const chin = sub(m, add(scale(F.up, 0.04), scale(F.fwd, 0.012))), brow = add(m, scale(F.up, 0.075));
+    const Pw = CAPS ? posed(CAPS, frame.faceWorld ?? frame.world) : null, worn = Pw ? CAPS.caps.map((c, i) => (c.group === 'worn' ? Pw[i] : null)).filter(Boolean) : [];
+    const ev = q => {
+      const B = biteHand(frame, off, o, h, q), P = { root: frame.pose.root, d: frame.pose.d.slice() }, W = { pos: frame.world.pos.slice(), rot: frame.world.rot.slice() };
+      const ha = add(B.pos, qrot(B.rot, [0, 0.02, 0])), hb = add(B.pos, qrot(B.rot, knuckles[h] ?? [0, 0.08, 0]));
+      const fa = add(m, scale(B.out, EAT_LIPS + 0.03)), fb = add(m, scale(B.out, EAT_LIPS + L - fr));
+      let near = Math.max(0, EAT_FACE + hR + 0.012 - segSeg(ha, hb, chin, brow).d, EAT_FACE + fr + 0.012 - segSeg(fa, fb, chin, brow).d);
+      const sv = solveLimb(rig, P, h, 'arm', { pos: B.pos, rot: B.rot, pole }, W), hr = W.rot[R.sides[h].hand];
+      // (the wrist and the forearm's twist kept EAT_WRIST inside their limits: at the edge of them, the trunk leaning in to
+      // meet the bite took the hand past them, and the food tipped up into the nose)
+      let edge = 0;
+      for (const [i, keys] of [[R.sides[h].hand, ['flex', 'abd']], [R.sides[h].forearmTwist, ['twist']]]) {
+        const J = i >= 0 ? rig.joint[i]?.lim : null; if (!J) continue;
+        const A = jointAngles(rig, i, P.d[i]);
+        for (const k_ of keys) if (J[k_] && J[k_][1] > J[k_][0]) edge += Math.max(0, A[k_] - (J[k_][1] * Math.PI / 180 - EAT_WRIST), (J[k_][0] * Math.PI / 180 + EAT_WRIST) - A[k_]);
+      }
+      const c = Math.abs(hr[0] * B.rot[0] + hr[1] * B.rot[1] + hr[2] * B.rot[2] + hr[3] * B.rot[3]);
+      // (and where it would not be moved: the wrist out of the body (outOfBody), the arm clear of it (clearLimbs))
+      const moved = CAPS ? dist(outOfBody(B.pos, frame.world, h), B.pos) + Math.max(0, limbPen(limbIds['arm' + h], W).depth) : 0;
+      for (const C of worn) for (const [a_, b_, r_] of [[ha, hb, hR], [fa, fb, fr], [W.pos[R.sides[h].forearm], B.pos, CAPS.caps[CAPS.index.get('forearm' + h)]?.r ?? 0.03]]) { const g = segSeg(a_, b_, C.a, C.b); near = Math.max(near, EAT_WORN + r_ + radiusAt(C, g.t) - g.d); }
+      return 2 * Math.acos(Math.min(1, c)) + edge * 2 + sv.error * 10 + moved * 30 + near * 20 + Math.abs(q.roll) * 0.02;
+    };
+    let best = null;
+    for (const down of EAT_DOWN) for (const side of EAT_SIDE) for (let k = -12; k < 12; k++) { const q = { down, side, roll: k * Math.PI / 12 }, c = ev(q); if (!best || c < best.c) best = { q, c }; }
+    for (const st of [Math.PI / 24, Math.PI / 48, Math.PI / 96]) for (const sgn of [-1, 1]) { const q = { ...best.q, roll: best.q.roll + sgn * st }, c = ev(q); if (c < best.c) best = { q, c }; }
+    return best.q;
   }
   const lerpPose = (a, b, u) => ({ pos: lerp(a.pos, b.pos, u), rot: qslerp(a.rot, b.rot, u) });
   // (a hand's way from one side of the body to the other bows out forward, so that its middle is HAND_ROUND further in
@@ -1747,6 +1871,8 @@ export function createPerformer(rig, { actor = 'actor', actions, ground = () => 
 
   // ---------------------------------------------------------------------------------------------- solving a frame
   let prevSpineAdj = [0, 0, 0, 0, 0, 0];
+  // (the last frame's world as it was finished: where the face was)
+  let lastFinal = null;
   const splayNow = { L: 0, R: 0 };
   const paceTrack = { early: { L: null, R: null }, late: { L: null, R: null } };
   const handNow = { L: null, R: null };
@@ -1789,9 +1915,12 @@ export function createPerformer(rig, { actor = 'actor', actions, ground = () => 
     // (the legs set on their feet first, so what the hands do from the knees and thighs (resting on them, holding a bundle
     // in front of them) sees them where they are; they are solved again once the trunk has bent to reach)
     for (const h of ['L', 'R']) if (s.feet[h]) { const ft = footTarget(s.feet[h], h, s); world = solveLimb(rig, pose, h, 'leg', { pos: ft.pos, rot: ft.rot, pole: normalize(add(fwdOf(s.feet[h].yaw ?? s.yaw), [0, s.kneeDown?.side === h ? -1.4 : 0, 0])) }, world).world; }
+    // (the face as the head was at the end of the last frame: the head turns after the arms are solved, so a hand brought
+    // to the mouth goes where the mouth is, not where it was before the head's turn; the first frame, as it is now)
+    const faceWorld = lastFinal && t - lastFinal.t > 1e-6 && t - lastFinal.t < 0.1 ? lastFinal.world : world, face_ = faceOf(faceWorld);
     const frame = {
       state: s, world, roles: R, t, chest: scale(add(world.pos[S.L.upperarm], world.pos[S.R.upperarm]), 0.5),
-      shoulder: { L: world.pos[S.L.upperarm], R: world.pos[S.R.upperarm] }, restHand: {}, handNow, pose, forkPose: null, foodPose: null, mouth: extra.mouthAt?.(world, rig) ?? null, meet: extra.meet,
+      shoulder: { L: world.pos[S.L.upperarm], R: world.pos[S.R.upperarm] }, restHand: {}, handNow, pose, forkPose: null, foodPose: null, mouth: extra.mouthAt?.(faceWorld, rig) ?? face_?.mouth ?? null, face: face_, faceWorld, meet: extra.meet,
       // (where along a held thing (its local Y from its middle) the hand holds it now)
       gripAlong: id => { const hd = holds.get(id); return hd ? alongOf(hd.offset, hd.hand) : null; },
     };
@@ -1981,7 +2110,8 @@ export function createPerformer(rig, { actor = 'actor', actions, ground = () => 
     // (walking, the legs' own gait sets the pelvis: no bending to reach, a carried load is held where the arms have it)
     const reaching = !s.gait && ['L', 'R'].some(h => !targets[h].relaxed && !targets[h].noReach && !targets[h].carried && (targets[h].w ?? 1) >= 1 && dist(world.pos[S[h].upperarm], targets[h].pos) > dims.arm * 0.8);
     if (!reaching) {
-      const dt = 1 / (extra.fps ?? 30), lim = [1, 1, 1, 1, 0.3, 0.3].map(v => v * dt);
+      // (at the body's pace, or slower where the action asks: `extra.easeBack`, rad/s)
+      const dt = 1 / (extra.fps ?? 30), e = extra.easeBack ?? 1, lim = [e, e, e, e, 0.3 * e, 0.3 * e].map(v => v * dt);
       prevSpineAdj = prevSpineAdj.map((v, i) => v - clamp(v, -lim[i], lim[i]));
     }
     // (and whenever the head, bowed, is on a hand or a working arm's way: the trunk straightens or turns off it)
@@ -2092,6 +2222,7 @@ export function createPerformer(rig, { actor = 'actor', actions, ground = () => 
     if (capsules) world = clearLimbs(pose, world, targets, s, t);
     face(pose, t, extra);
     world = fk(rig, pose);
+    lastFinal = { t, world };
     return { pose, world, targets, work, feetInfo, handsInfo, state: s };
   }
   function footTarget(F, h, s) {

@@ -45,7 +45,13 @@ settings and functions in full.
   gives that stage's window (`u0`, `u1` of the action), a second blend for a page to replay; every change of hold, a
   place's turn, a pick's slide down a fork, an eat's slide up it and back, carries its `u0`, `u1`: record them as stages
   and blend them in turn), give | take
-  { item } (to: 'dog': held out low at `extra.meet`), strike, shield { point }, blow { point }, stretch (both arms up over the head and down), look-at. Bake with
+  { item } (to: 'dog': held out low at `extra.meet`), strike, shield { point }, blow { point }, eat { food, prop, bites }
+  (the left hand takes the food off the fork `extra.forkPose` holds up (`extra.foodPose`), then four bites, each the
+  food's end to the lips: the mouth is `extra.mouthAt(world, rig)` or the lips' bones' middle, as the head was a frame
+  ago, `frame.face` its axes; the fork carried on once the food is off it; give the jaw's cues with the bite: open by
+  0.4 of its cycle, held on the food to 0.48), stretch (both arms up and out by the sides of the head, the elbows out,
+  fisted, the palms in and back: never across the face), look-at. `extraAt` may also return `trunk: { pitch, flex }`
+  (a lean from outside) and `easeBack` (rad/s, the trunk's pace back from a reach). Bake with
   `character/clip` (`clipRecorder`, `finish({ tolerance })`, `packClip`; pages `unpackClip` + `createSampler`: any time,
   any order, so a page can jump). A planted foot whose target cannot be kept is the usual sign of a posture asking too
   much: kneel nearer, or give the reach a hip hinge. Dogs: `character/dog`: `dogSkeleton(proportions)` (`DOG_PROPORTIONS`:

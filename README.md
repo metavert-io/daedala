@@ -38,7 +38,14 @@ export default graph('pond', g => {
 
 `daedala cook` runs it, `daedala inspect` gives a node's numbers, `daedala render` a picture of it, and `daedala test`
 runs its checks. Every command takes `--json` and prints one JSON object. Settings are typed in your editor too: the
-package ships TypeScript types for every op, generated from the same schemas.
+package ships TypeScript types for every op, generated from the same schemas, and for every page module
+(`daedala/solvers/cloth`, `daedala/collide`...), so a page that imports only those is typed as well.
+
+To look closer: `daedala inspect <scene> <node> --by part` gives each part's (or material's) prims and box, and
+`daedala render` takes a camera of your own (`--cam x,y,z,tx,ty,tz`, `--fov`), a plane to cut at and see inside
+(`--clip 'y<2.5'`), a filmstrip of frames (`--frames 0,15,30`), `--wireframe`, `--normals`, `--axes`, several nodes at
+once (`a,b`), and `--audit-hit` for a machine's worst contact. `daedala shot` takes a project's page in a headless browser
+once the page says it is ready, and lists the page's console errors.
 
 ## Examples
 
@@ -62,18 +69,24 @@ the first view bakes the data and builds the page. Each folder's README says how
 ## Using Daedala from an agent
 
 Daedala is built to be driven by agents: everything is a command with `--json`, every op describes itself, and errors say
-what to do next. `daedala mcp` serves three tools over MCP (stdio), which give the same answers as the command line:
+what to do next. `daedala mcp` serves seven tools over MCP (stdio), which give the same answers as the command line:
 
 - `daedala_find`: the ops matching some words;
 - `daedala_describe`: one op's settings, inputs, example and pitfalls;
-- `daedala_run`: graph, cook, inspect, render (the picture comes back too), test, and the project commands.
+- `daedala_catalog`: everything Daedala can do, page modules with their functions' signatures;
+- `daedala_inspect`, `daedala_render` (the picture comes back too) and `daedala_test`, with typed arguments, each checked
+  for its type, range and length before anything runs;
+- `daedala_run`: graph, cook, inspect, render, test, and the project commands.
 
 **Claude Code:**
 
 ```sh
 claude mcp add daedala -- daedala mcp
-daedala skill        # where the agent skill is, and how to install it
+daedala skill --target claude --out ~/.claude/skills/daedala   # the agent skill: SKILL.md and its topic references
 ```
+
+`daedala skill` says where each agent keeps its skills (`--target claude`, `agy`, `gemini` or `cursor`) and writes the
+skill's folder there with `--out`.
 
 **Other clients** (Codex, Gemini CLI, Cursor and anything that reads an `mcpServers` file):
 

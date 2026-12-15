@@ -119,6 +119,22 @@ export const WORK_LIMITS = Object.freeze({
 // The most the cook's own limits.work may multiply them by
 export const WORK_CEILING = 64;
 
+// What one render may draw (render(), `daedala render`, the MCP render tools): its width and height in pixels, the frames of
+// a filmstrip, the geometries drawn together, and the pixels drawn in all, width x height x frames x nodes (a sheet's four
+// views share the picture, so they count once). 2^26 pixels is 8192 x 8192, or a 1920 x 1080 filmstrip of 16 frames of two
+// nodes. Checked before the GPU is asked for anything (renderFits).
+export const RENDER_LIMITS = Object.freeze({ width: 8192, height: 8192, frames: 16, nodes: 8, pixels: 1 << 26 });
+/** Throws over_limit unless a render of width x height pixels, frames frames and nodes geometries fits RENDER_LIMITS. */
+export function renderFits({ width, height, frames = 1, nodes = 1 }) {
+  const L = RENDER_LIMITS;
+  if (!Number.isInteger(width) || !Number.isInteger(height) || width < 1 || height < 1) throw new DaedalaError('bad_size', `A picture's size is whole pixels, at least 1 x 1 (got ${String(width).slice(0, 20)} x ${String(height).slice(0, 20)}).`, { hint: 'e.g. 960x640' });
+  if (width > L.width || height > L.height) overLimit(`A picture of ${width} x ${height} pixels is larger than the ${L.width} x ${L.height} a render may be (RENDER_LIMITS.width, height)`, 'Ask for a smaller --size.');
+  if (!(Number.isInteger(frames) && frames >= 1 && frames <= L.frames)) overLimit(`A render of ${frames} frames is more than the ${L.frames} a filmstrip may have (RENDER_LIMITS.frames)`, 'Fewer frames.');
+  if (!(Number.isInteger(nodes) && nodes >= 1 && nodes <= L.nodes)) overLimit(`A render of ${nodes} nodes is more than the ${L.nodes} drawn together a render may have (RENDER_LIMITS.nodes)`, 'Fewer nodes: render them in groups.');
+  const pixels = width * height * frames * nodes;
+  if (!(pixels <= L.pixels)) overLimit(`A render of ${width} x ${height} pixels x ${frames} frame${frames > 1 ? 's' : ''} x ${nodes} node${nodes > 1 ? 's' : ''} would draw ${pixels} pixels, more than the ${L.pixels} a render may (RENDER_LIMITS.pixels)`, 'A smaller --size, fewer --frames or fewer nodes.');
+}
+
 // What one node may hold while it cooks, in values (4-byte words: a Float32 is one, a Float64 two, a Uint8 a quarter):
 // its typed arrays and its GPU buffers together, the op's own through ctx.alloc and what a solver it starts will allocate
 // through ctx.reserve, counted before they are made. No one array may be larger than the node's whole output may be

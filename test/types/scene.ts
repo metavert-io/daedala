@@ -1,7 +1,7 @@
 // Type-checked by test/unit/types.test.js (tsc -p test/types): a scene that uses 'daedala' as a project would, with the
 // mistakes the generated op types catch marked @ts-expect-error (tsc fails if any of them stops being an error).
-import { graph, cook, loadGraph, DaedalaError, definePlugin } from 'daedala';
-import type { HeightfieldSettings, NodeRef } from 'daedala';
+import { graph, cook, loadGraph, DaedalaError, definePlugin, render, geoToDrawPieces, emptiesOf } from 'daedala';
+import type { HeightfieldSettings, NodeRef, Geometry, DrawPiece } from 'daedala';
 
 export default graph('typed', g => {
   const ground = g.heightfield('ground', { size: [20, 20], dx: 0.1, layers: { height: '0.6 * exp(-(x * x + z * z) / 20) - 0.15' } });
@@ -40,6 +40,17 @@ export async function script(): Promise<void> {
   try { await cook(g); } catch (e) { if (e instanceof DaedalaError) console.log(e.code, e.hint, first); }
   const n: NodeRef | undefined = undefined;
   void n;
+  // render: one geometry or several, a camera of its own, a clip, a filmstrip, checks drawn over
+  const a = r.values.get('rain') as Geometry, b = r.values.get('rocks') as Geometry;
+  const img = await render([a, b], { cam: '4,2.5,5,0,1,0', fov: 40, clip: 'y<2', frames: [0, 15, 30], wireframe: true, normals: false, axes: true, width: 640, height: 400 });
+  const tiles: number[] | undefined = img.frames;
+  await render(a, { cam: { eye: [4, 2, 5], look: [0, 1, 0] }, clip: { axis: 1, op: '<=', value: 2 } });
+  // @ts-expect-error: there is no option 'wirefame' (misspelt)
+  await render(a, { wirefame: true });
+  // the machine's draw pieces from a cooked node, and a loaded model's empties
+  const pieces: DrawPiece[] = geoToDrawPieces(a, { by: 'part', only: ['anvil'], frame: { at: [0, 0, 0], quat: [0, 0, 0, 1] } });
+  const pivot = emptiesOf(a)['pivot']?.position;
+  void tiles; void pieces; void pivot;
 }
 
 export const plugin = definePlugin({ name: 'contours', version: '0.1.0', ops: [] });

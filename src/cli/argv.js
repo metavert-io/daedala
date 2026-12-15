@@ -8,14 +8,16 @@
 import { DaedalaError } from '../errors.js';
 
 // the core's options: flags, and options that take a value (--set is repeatable)
-export const CORE_FLAGS = ['json', 'force', 'manifest', 'add', 'follow', 'prune', 'unused', 'all', 'dry-run', 'verify', 'stale', 'from-page', 'bake', 'no-bake', 'if-stale', 'yes', 'no-trust', 'allow-loose'];
-export const CORE_VALUES = ['out', 'view', 'color', 'frame', 'size', 'depth', 'project', 'since', 'limit', 'run', 'source', 'type', 'older-than', 'at', 'key', 'by', 'max-size', 'keep-recent', 'daedala', 'checker', 'url', 'alt', 'kind', 'category', 'diff', 'to', 'root'];
+export const CORE_FLAGS = ['json', 'force', 'manifest', 'add', 'follow', 'prune', 'unused', 'all', 'dry-run', 'verify', 'stale', 'from-page', 'bake', 'no-bake', 'if-stale', 'yes', 'no-trust', 'allow-loose',
+  'wireframe', 'normals', 'axes', 'audit-hit', 'fail-on-error'];
+export const CORE_VALUES = ['out', 'view', 'color', 'frame', 'size', 'depth', 'project', 'since', 'limit', 'run', 'source', 'type', 'older-than', 'at', 'key', 'by', 'max-size', 'keep-recent', 'daedala', 'checker', 'url', 'alt', 'kind', 'category', 'diff', 'to', 'root',
+  'frames', 'cam', 'fov', 'clip', 'target', 'wait', 'timeout', 'ready', 'query'];
 // `daedala plugin`'s own
 export const PLUGIN_FLAGS = ['json', 'trust', 'namespaced', 'yes', 'help'];
 export const PLUGIN_VALUES = ['project', 'dir', 'subdir'];
 // the core's commands (plugins' commands may not take these names)
 export const CORE_COMMANDS = new Set(['find', 'describe', 'graph', 'cook', 'inspect', 'render', 'test', 'doctor', 'project', 'bake', 'log', 'cache', 'outputs',
-  'params', 'profile', 'history', 'init', 'demo', 'skill', 'plugin', 'mcp', 'version', 'console', 'catalog', 'guide', 'view', 'build-page']);
+  'params', 'profile', 'history', 'init', 'demo', 'skill', 'plugin', 'mcp', 'version', 'console', 'catalog', 'guide', 'view', 'build-page', 'shot']);
 const HELP_ONLY = new Set(['--help', '-h', '--json']);
 
 // What an agent may run through the MCP server (cli/mcp.js), and so what the command line may run in a process an MCP call
@@ -60,7 +62,8 @@ export function mcpRefusal(argv, { forbidden = TRUSTING, commands = [...MCP_ACTI
   try { c = commandOf(argv); } catch (e) { return e; }
   if (c.cmd === null) return null;
   if (!commands.includes(c.cmd)) return new DaedalaError('not_allowed', `\`${c.cmd}\` is not available through MCP, nor in a process an MCP call started.`, { hint: `There: ${commands.join(', ')}. The user can run \`daedala ${c.cmd}\` in their terminal or the console.` });
-  if (MCP_SUBS[c.cmd]) {
+  // (the command is the caller's word: an own entry of MCP_SUBS only)
+  if (Object.hasOwn(MCP_SUBS, c.cmd)) {
     const sub = c.sub ?? MCP_SUBS[c.cmd][0];
     if (!MCP_SUBS[c.cmd].includes(sub)) {
       const why = c.cmd === 'project' && sub === 'add' ? ' (registering a project is the user\'s act)' : sub === 'trust' ? ' (trusting is the user\'s act)' : '';

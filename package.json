@@ -41,122 +41,474 @@
       "types": "./types/index.d.ts",
       "default": "./src/index.js"
     },
-    "./vite": "./src/plugins/vite.js",
-    "./solvers/swe": "./src/solvers/swe.js",
-    "./solvers/wind": "./src/solvers/wind.js",
-    "./solvers/snowpack": "./src/solvers/snowpack.js",
-    "./solvers/smoke": "./src/solvers/smoke.js",
-    "./solvers/cables": "./src/solvers/cables.js",
-    "./solvers/rope": "./src/solvers/rope.js",
-    "./solvers/mpm": "./src/solvers/mpm.js",
-    "./solvers/particles": "./src/solvers/particles.js",
-    "./solvers/gait": "./src/solvers/gait.js",
-    "./solvers/body": "./src/solvers/body.js",
-    "./solvers/crowd": "./src/solvers/crowd.js",
-    "./kit": "./src/geo/kit.js",
-    "./gear": "./src/geo/gear.js",
-    "./solvers/cloth": "./src/solvers/cloth.js",
-    "./solvers/rigid": "./src/solvers/rigid.js",
-    "./solvers/ocean": "./src/solvers/ocean.js",
-    "./solvers/strands": "./src/solvers/strands.js",
-    "./solvers/sdf": "./src/solvers/sdf.js",
-    "./solvers/settle": "./src/solvers/settle.js",
-    "./solvers/path": "./src/solvers/path.js",
-    "./solvers/route": "./src/solvers/route.js",
-    "./solvers/crag": "./src/solvers/crag.js",
-    "./solvers/wet": "./src/solvers/wet.js",
-    "./solvers/ripples": "./src/solvers/ripples.js",
-    "./solvers/boids": "./src/solvers/boids.js",
-    "./solvers/caustics": "./src/solvers/caustics.js",
-    "./solvers/medium": "./src/solvers/medium.js",
-    "./solvers/pattern": "./src/solvers/pattern.js",
-    "./solvers/creature": "./src/solvers/creature.js",
-    "./solvers/firespread": "./src/solvers/firespread.js",
-    "./math/dmath": "./src/math/dmath.js",
-    "./solvers/urbanfire": "./src/solvers/urbanfire.js",
-    "./solvers/campfire": "./src/solvers/campfire.js",
-    "./nodes/trees": "./src/nodes/trees.js",
-    "./nodes/rope": "./src/nodes/rope.js",
-    "./nodes/terrain": "./src/nodes/terrain.js",
-    "./nodes/sky": "./src/nodes/sky.js",
-    "./nodes/stars": "./src/nodes/stars.js",
-    "./nodes/twilight": "./src/nodes/twilight.js",
-    "./nodes/sunshadow": "./src/nodes/sunshadow.js",
-    "./nodes/snow": "./src/nodes/snow.js",
-    "./nodes/impostor": "./src/nodes/impostor.js",
-    "./nodes/forest": "./src/nodes/forest.js",
-    "./nodes/vat": "./src/nodes/vat.js",
-    "./nodes/vat-core": "./src/nodes/vat-core.js",
-    "./solvers/combustion": "./src/solvers/combustion.js",
-    "./nodes/fire": "./src/nodes/fire.js",
-    "./nodes/plumes": "./src/nodes/plumes.js",
-    "./nodes/char": "./src/nodes/char.js",
-    "./nodes/wood": "./src/nodes/wood.js",
-    "./nodes/ground": "./src/nodes/ground.js",
-    "./nodes/litter": "./src/nodes/litter.js",
-    "./ground/stones": "./src/ground/stones.js",
-    "./ground/marks": "./src/ground/marks.js",
-    "./ground/relief": "./src/ground/relief.js",
-    "./nodes/water": "./src/nodes/water.js",
-    "./nodes/grass": "./src/nodes/grass.js",
-    "./perf": "./src/perf/dynres.js",
-    "./nodes/fish": "./src/nodes/fish.js",
-    "./solvers/lightning": "./src/solvers/lightning.js",
-    "./solvers/succession": "./src/solvers/succession.js",
-    "./solvers/burnstate": "./src/solvers/burnstate.js",
-    "./solvers/embers": "./src/solvers/embers.js",
-    "./sound": "./src/sound/index.js",
-    "./collide": "./src/collide/index.js",
-    "./collide/worker": "./src/collide/worker.js",
-    "./walk": "./src/walk/index.js",
-    "./pick": "./src/pick/index.js",
-    "./solvers/liquid": "./src/solvers/liquid.js",
-    "./solvers/liquid-swe": "./src/solvers/liquid-swe.js",
-    "./solvers/liquid-ocean": "./src/solvers/liquid-ocean.js",
-    "./solvers/liquid-rigid": "./src/solvers/liquid-rigid.js",
-    "./solvers/liquid-whitewater": "./src/solvers/liquid-whitewater.js",
-    "./solvers/liquid-surface": "./src/solvers/liquid-surface.js",
-    "./solvers/liquid-mesh": "./src/solvers/liquid-mesh.js",
-    "./city": "./src/city/index.js",
-    "./solvers/tectonics": "./src/solvers/tectonics.js",
-    "./solvers/streampower": "./src/solvers/streampower.js",
-    "./solvers/climate": "./src/solvers/climate.js",
-    "./solvers/hydrology": "./src/solvers/hydrology.js",
-    "./solvers/ecoscatter": "./src/solvers/ecoscatter.js",
-    "./solvers/desertscatter": "./src/solvers/desertscatter.js",
-    "./desert": "./src/geo/desert.js",
-    "./cache": "./src/cache/player.js",
-    "./cache/writer": "./src/cache/writer.js",
-    "./cache/format": "./src/cache/format.js",
-    "./solvers/machine": "./src/solvers/machine.js",
-    "./solvers/mpm-bodies": "./src/solvers/mpm-bodies.js",
-    "./solvers/machine-drawn": "./src/solvers/machine-drawn.js",
-    "./solvers/machine-limits": "./src/solvers/machine-limits.js",
-    "./tracks": "./src/tracks/player.js",
-    "./tracks/format": "./src/tracks/format.js",
-    "./tracks/writer": "./src/tracks/writer.js",
-    "./director": "./src/director/index.js",
-    "./character/math": "./src/character/math.js",
-    "./character/rig": "./src/character/rig.js",
-    "./character/ik": "./src/character/ik.js",
-    "./character/hand": "./src/character/hand.js",
-    "./character/motion": "./src/character/motion.js",
-    "./character/gait": "./src/character/gait.js",
-    "./character/seat": "./src/character/seat.js",
-    "./character/collide": "./src/character/collide.js",
-    "./character/face": "./src/character/face.js",
-    "./character/hair": "./src/character/hair.js",
-    "./character/headwear": "./src/character/headwear.js",
-    "./character/idle": "./src/character/idle.js",
-    "./character/hazard": "./src/character/hazard.js",
-    "./character/clip": "./src/character/clip.js",
-    "./character/makehuman": "./src/character/makehuman.js",
-    "./character/skinmap": "./src/character/skinmap.js",
-    "./character/tailor": "./src/character/tailor.js",
-    "./character/dog": "./src/character/dog.js",
-    "./character/quadruped": "./src/character/quadruped.js",
-    "./nodes/human": "./src/nodes/human.js",
-    "./nodes/fur": "./src/nodes/fur.js"
+    "./vite": {
+      "types": "./types/modules.d.ts",
+      "default": "./src/plugins/vite.js"
+    },
+    "./solvers/swe": {
+      "types": "./types/modules.d.ts",
+      "default": "./src/solvers/swe.js"
+    },
+    "./solvers/wind": {
+      "types": "./types/modules.d.ts",
+      "default": "./src/solvers/wind.js"
+    },
+    "./solvers/snowpack": {
+      "types": "./types/modules.d.ts",
+      "default": "./src/solvers/snowpack.js"
+    },
+    "./solvers/smoke": {
+      "types": "./types/modules.d.ts",
+      "default": "./src/solvers/smoke.js"
+    },
+    "./solvers/cables": {
+      "types": "./types/modules.d.ts",
+      "default": "./src/solvers/cables.js"
+    },
+    "./solvers/rope": {
+      "types": "./types/modules.d.ts",
+      "default": "./src/solvers/rope.js"
+    },
+    "./solvers/mpm": {
+      "types": "./types/modules.d.ts",
+      "default": "./src/solvers/mpm.js"
+    },
+    "./solvers/particles": {
+      "types": "./types/modules.d.ts",
+      "default": "./src/solvers/particles.js"
+    },
+    "./solvers/gait": {
+      "types": "./types/modules.d.ts",
+      "default": "./src/solvers/gait.js"
+    },
+    "./solvers/body": {
+      "types": "./types/modules.d.ts",
+      "default": "./src/solvers/body.js"
+    },
+    "./solvers/crowd": {
+      "types": "./types/modules.d.ts",
+      "default": "./src/solvers/crowd.js"
+    },
+    "./kit": {
+      "types": "./types/modules.d.ts",
+      "default": "./src/geo/kit.js"
+    },
+    "./gear": {
+      "types": "./types/modules.d.ts",
+      "default": "./src/geo/gear.js"
+    },
+    "./pieces": {
+      "types": "./types/modules.d.ts",
+      "default": "./src/geo/pieces.js"
+    },
+    "./solvers/cloth": {
+      "types": "./types/modules.d.ts",
+      "default": "./src/solvers/cloth.js"
+    },
+    "./solvers/rigid": {
+      "types": "./types/modules.d.ts",
+      "default": "./src/solvers/rigid.js"
+    },
+    "./solvers/ocean": {
+      "types": "./types/modules.d.ts",
+      "default": "./src/solvers/ocean.js"
+    },
+    "./solvers/strands": {
+      "types": "./types/modules.d.ts",
+      "default": "./src/solvers/strands.js"
+    },
+    "./solvers/sdf": {
+      "types": "./types/modules.d.ts",
+      "default": "./src/solvers/sdf.js"
+    },
+    "./solvers/settle": {
+      "types": "./types/modules.d.ts",
+      "default": "./src/solvers/settle.js"
+    },
+    "./solvers/path": {
+      "types": "./types/modules.d.ts",
+      "default": "./src/solvers/path.js"
+    },
+    "./solvers/route": {
+      "types": "./types/modules.d.ts",
+      "default": "./src/solvers/route.js"
+    },
+    "./solvers/crag": {
+      "types": "./types/modules.d.ts",
+      "default": "./src/solvers/crag.js"
+    },
+    "./solvers/wet": {
+      "types": "./types/modules.d.ts",
+      "default": "./src/solvers/wet.js"
+    },
+    "./solvers/ripples": {
+      "types": "./types/modules.d.ts",
+      "default": "./src/solvers/ripples.js"
+    },
+    "./solvers/boids": {
+      "types": "./types/modules.d.ts",
+      "default": "./src/solvers/boids.js"
+    },
+    "./solvers/caustics": {
+      "types": "./types/modules.d.ts",
+      "default": "./src/solvers/caustics.js"
+    },
+    "./solvers/medium": {
+      "types": "./types/modules.d.ts",
+      "default": "./src/solvers/medium.js"
+    },
+    "./solvers/pattern": {
+      "types": "./types/modules.d.ts",
+      "default": "./src/solvers/pattern.js"
+    },
+    "./solvers/creature": {
+      "types": "./types/modules.d.ts",
+      "default": "./src/solvers/creature.js"
+    },
+    "./solvers/firespread": {
+      "types": "./types/modules.d.ts",
+      "default": "./src/solvers/firespread.js"
+    },
+    "./math/dmath": {
+      "types": "./types/modules.d.ts",
+      "default": "./src/math/dmath.js"
+    },
+    "./solvers/urbanfire": {
+      "types": "./types/modules.d.ts",
+      "default": "./src/solvers/urbanfire.js"
+    },
+    "./solvers/campfire": {
+      "types": "./types/modules.d.ts",
+      "default": "./src/solvers/campfire.js"
+    },
+    "./nodes/trees": {
+      "types": "./types/modules.d.ts",
+      "default": "./src/nodes/trees.js"
+    },
+    "./nodes/rope": {
+      "types": "./types/modules.d.ts",
+      "default": "./src/nodes/rope.js"
+    },
+    "./nodes/terrain": {
+      "types": "./types/modules.d.ts",
+      "default": "./src/nodes/terrain.js"
+    },
+    "./nodes/sky": {
+      "types": "./types/modules.d.ts",
+      "default": "./src/nodes/sky.js"
+    },
+    "./nodes/stars": {
+      "types": "./types/modules.d.ts",
+      "default": "./src/nodes/stars.js"
+    },
+    "./nodes/twilight": {
+      "types": "./types/modules.d.ts",
+      "default": "./src/nodes/twilight.js"
+    },
+    "./nodes/sunshadow": {
+      "types": "./types/modules.d.ts",
+      "default": "./src/nodes/sunshadow.js"
+    },
+    "./nodes/snow": {
+      "types": "./types/modules.d.ts",
+      "default": "./src/nodes/snow.js"
+    },
+    "./nodes/impostor": {
+      "types": "./types/modules.d.ts",
+      "default": "./src/nodes/impostor.js"
+    },
+    "./nodes/forest": {
+      "types": "./types/modules.d.ts",
+      "default": "./src/nodes/forest.js"
+    },
+    "./nodes/vat": {
+      "types": "./types/modules.d.ts",
+      "default": "./src/nodes/vat.js"
+    },
+    "./nodes/vat-core": {
+      "types": "./types/modules.d.ts",
+      "default": "./src/nodes/vat-core.js"
+    },
+    "./solvers/combustion": {
+      "types": "./types/modules.d.ts",
+      "default": "./src/solvers/combustion.js"
+    },
+    "./nodes/fire": {
+      "types": "./types/modules.d.ts",
+      "default": "./src/nodes/fire.js"
+    },
+    "./nodes/plumes": {
+      "types": "./types/modules.d.ts",
+      "default": "./src/nodes/plumes.js"
+    },
+    "./nodes/char": {
+      "types": "./types/modules.d.ts",
+      "default": "./src/nodes/char.js"
+    },
+    "./nodes/wood": {
+      "types": "./types/modules.d.ts",
+      "default": "./src/nodes/wood.js"
+    },
+    "./nodes/ground": {
+      "types": "./types/modules.d.ts",
+      "default": "./src/nodes/ground.js"
+    },
+    "./nodes/litter": {
+      "types": "./types/modules.d.ts",
+      "default": "./src/nodes/litter.js"
+    },
+    "./ground/stones": {
+      "types": "./types/modules.d.ts",
+      "default": "./src/ground/stones.js"
+    },
+    "./ground/marks": {
+      "types": "./types/modules.d.ts",
+      "default": "./src/ground/marks.js"
+    },
+    "./ground/relief": {
+      "types": "./types/modules.d.ts",
+      "default": "./src/ground/relief.js"
+    },
+    "./nodes/water": {
+      "types": "./types/modules.d.ts",
+      "default": "./src/nodes/water.js"
+    },
+    "./nodes/grass": {
+      "types": "./types/modules.d.ts",
+      "default": "./src/nodes/grass.js"
+    },
+    "./perf": {
+      "types": "./types/modules.d.ts",
+      "default": "./src/perf/dynres.js"
+    },
+    "./nodes/fish": {
+      "types": "./types/modules.d.ts",
+      "default": "./src/nodes/fish.js"
+    },
+    "./solvers/lightning": {
+      "types": "./types/modules.d.ts",
+      "default": "./src/solvers/lightning.js"
+    },
+    "./solvers/succession": {
+      "types": "./types/modules.d.ts",
+      "default": "./src/solvers/succession.js"
+    },
+    "./solvers/burnstate": {
+      "types": "./types/modules.d.ts",
+      "default": "./src/solvers/burnstate.js"
+    },
+    "./solvers/embers": {
+      "types": "./types/modules.d.ts",
+      "default": "./src/solvers/embers.js"
+    },
+    "./sound": {
+      "types": "./types/modules.d.ts",
+      "default": "./src/sound/index.js"
+    },
+    "./collide": {
+      "types": "./types/modules.d.ts",
+      "default": "./src/collide/index.js"
+    },
+    "./collide/worker": {
+      "types": "./types/modules.d.ts",
+      "default": "./src/collide/worker.js"
+    },
+    "./walk": {
+      "types": "./types/modules.d.ts",
+      "default": "./src/walk/index.js"
+    },
+    "./pick": {
+      "types": "./types/modules.d.ts",
+      "default": "./src/pick/index.js"
+    },
+    "./solvers/liquid": {
+      "types": "./types/modules.d.ts",
+      "default": "./src/solvers/liquid.js"
+    },
+    "./solvers/liquid-swe": {
+      "types": "./types/modules.d.ts",
+      "default": "./src/solvers/liquid-swe.js"
+    },
+    "./solvers/liquid-ocean": {
+      "types": "./types/modules.d.ts",
+      "default": "./src/solvers/liquid-ocean.js"
+    },
+    "./solvers/liquid-rigid": {
+      "types": "./types/modules.d.ts",
+      "default": "./src/solvers/liquid-rigid.js"
+    },
+    "./solvers/liquid-whitewater": {
+      "types": "./types/modules.d.ts",
+      "default": "./src/solvers/liquid-whitewater.js"
+    },
+    "./solvers/liquid-surface": {
+      "types": "./types/modules.d.ts",
+      "default": "./src/solvers/liquid-surface.js"
+    },
+    "./solvers/liquid-mesh": {
+      "types": "./types/modules.d.ts",
+      "default": "./src/solvers/liquid-mesh.js"
+    },
+    "./city": {
+      "types": "./types/modules.d.ts",
+      "default": "./src/city/index.js"
+    },
+    "./solvers/tectonics": {
+      "types": "./types/modules.d.ts",
+      "default": "./src/solvers/tectonics.js"
+    },
+    "./solvers/streampower": {
+      "types": "./types/modules.d.ts",
+      "default": "./src/solvers/streampower.js"
+    },
+    "./solvers/climate": {
+      "types": "./types/modules.d.ts",
+      "default": "./src/solvers/climate.js"
+    },
+    "./solvers/hydrology": {
+      "types": "./types/modules.d.ts",
+      "default": "./src/solvers/hydrology.js"
+    },
+    "./solvers/ecoscatter": {
+      "types": "./types/modules.d.ts",
+      "default": "./src/solvers/ecoscatter.js"
+    },
+    "./solvers/desertscatter": {
+      "types": "./types/modules.d.ts",
+      "default": "./src/solvers/desertscatter.js"
+    },
+    "./desert": {
+      "types": "./types/modules.d.ts",
+      "default": "./src/geo/desert.js"
+    },
+    "./cache": {
+      "types": "./types/modules.d.ts",
+      "default": "./src/cache/player.js"
+    },
+    "./cache/writer": {
+      "types": "./types/modules.d.ts",
+      "default": "./src/cache/writer.js"
+    },
+    "./cache/format": {
+      "types": "./types/modules.d.ts",
+      "default": "./src/cache/format.js"
+    },
+    "./solvers/machine": {
+      "types": "./types/modules.d.ts",
+      "default": "./src/solvers/machine.js"
+    },
+    "./solvers/mpm-bodies": {
+      "types": "./types/modules.d.ts",
+      "default": "./src/solvers/mpm-bodies.js"
+    },
+    "./solvers/machine-drawn": {
+      "types": "./types/modules.d.ts",
+      "default": "./src/solvers/machine-drawn.js"
+    },
+    "./solvers/machine-limits": {
+      "types": "./types/modules.d.ts",
+      "default": "./src/solvers/machine-limits.js"
+    },
+    "./tracks": {
+      "types": "./types/modules.d.ts",
+      "default": "./src/tracks/player.js"
+    },
+    "./tracks/format": {
+      "types": "./types/modules.d.ts",
+      "default": "./src/tracks/format.js"
+    },
+    "./tracks/writer": {
+      "types": "./types/modules.d.ts",
+      "default": "./src/tracks/writer.js"
+    },
+    "./director": {
+      "types": "./types/modules.d.ts",
+      "default": "./src/director/index.js"
+    },
+    "./character/math": {
+      "types": "./types/modules.d.ts",
+      "default": "./src/character/math.js"
+    },
+    "./character/rig": {
+      "types": "./types/modules.d.ts",
+      "default": "./src/character/rig.js"
+    },
+    "./character/ik": {
+      "types": "./types/modules.d.ts",
+      "default": "./src/character/ik.js"
+    },
+    "./character/hand": {
+      "types": "./types/modules.d.ts",
+      "default": "./src/character/hand.js"
+    },
+    "./character/motion": {
+      "types": "./types/modules.d.ts",
+      "default": "./src/character/motion.js"
+    },
+    "./character/gait": {
+      "types": "./types/modules.d.ts",
+      "default": "./src/character/gait.js"
+    },
+    "./character/seat": {
+      "types": "./types/modules.d.ts",
+      "default": "./src/character/seat.js"
+    },
+    "./character/collide": {
+      "types": "./types/modules.d.ts",
+      "default": "./src/character/collide.js"
+    },
+    "./character/face": {
+      "types": "./types/modules.d.ts",
+      "default": "./src/character/face.js"
+    },
+    "./character/hair": {
+      "types": "./types/modules.d.ts",
+      "default": "./src/character/hair.js"
+    },
+    "./character/headwear": {
+      "types": "./types/modules.d.ts",
+      "default": "./src/character/headwear.js"
+    },
+    "./character/idle": {
+      "types": "./types/modules.d.ts",
+      "default": "./src/character/idle.js"
+    },
+    "./character/hazard": {
+      "types": "./types/modules.d.ts",
+      "default": "./src/character/hazard.js"
+    },
+    "./character/clip": {
+      "types": "./types/modules.d.ts",
+      "default": "./src/character/clip.js"
+    },
+    "./character/makehuman": {
+      "types": "./types/modules.d.ts",
+      "default": "./src/character/makehuman.js"
+    },
+    "./character/skinmap": {
+      "types": "./types/modules.d.ts",
+      "default": "./src/character/skinmap.js"
+    },
+    "./character/tailor": {
+      "types": "./types/modules.d.ts",
+      "default": "./src/character/tailor.js"
+    },
+    "./character/dog": {
+      "types": "./types/modules.d.ts",
+      "default": "./src/character/dog.js"
+    },
+    "./character/quadruped": {
+      "types": "./types/modules.d.ts",
+      "default": "./src/character/quadruped.js"
+    },
+    "./nodes/human": {
+      "types": "./types/modules.d.ts",
+      "default": "./src/nodes/human.js"
+    },
+    "./nodes/fur": {
+      "types": "./types/modules.d.ts",
+      "default": "./src/nodes/fur.js"
+    }
   },
   "files": [
     "bin",

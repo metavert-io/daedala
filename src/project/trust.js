@@ -5,7 +5,8 @@
 // is imported or run: not by the command line, not by the console, not through MCP.
 //
 // Trust is recorded in <daedala home>/projects.trust.json (mode 0600), by the project's real path, with a fingerprint of
-// what it runs: the commands above as they are written, its scene globs and the list of its own plugins. When that
+// what it runs: the commands above as they are written, the addresses its page is opened at (page.preview and page.url,
+// besides page.dev), its scene globs and the list of its own plugins. When that
 // changes (a pull brings a new bake, or a plugin folder appears) the project is "changed" and runs nothing until it is
 // trusted again. The fingerprint covers what runs, not the source of scenes and plugins, which are the project's code and
 // change with every edit; and not what its commands run in turn (package.json scripts, a bundler's config).
@@ -129,7 +130,14 @@ export function runnableProblem(path, opts = {}) {
 }
 
 // ------------------------------------------------------------------ the fingerprint: what a project runs
-const PAGE_COMMANDS = ['build', 'shot', 'run', 'dev'];
+// the page's commands, and the addresses a page shot (and a thumbnail from the page) opens in a browser and fetches: a
+// pulled change that points preview or url somewhere else is shown and asked about, as a new command is. (Appended, and
+// added only when present: a project with neither keeps the fingerprint it had.) dist and entry are not here: they only
+// choose which of the project's own files a browser is served, inside its real root, never dot files or folders,
+// node_modules, .git or .daedala from the project's folder down, never a link out (console/view.js locatePageFile, and
+// manifest.js refuses a dist or entry that names one); those files' contents are the project's code, which
+// no fingerprint covers, so their folder's name would add nothing a change to the files themselves could not do.
+const PAGE_COMMANDS = ['build', 'shot', 'run', 'dev', 'preview', 'url'];
 const PLUGIN_EXT = ['.js', '.mjs', '.ts'];
 // Daedala's own files in its home (the registry, for the migration)
 const readHomeJson = f => { try { return JSON.parse(readFileSync(f, 'utf8')); } catch { return undefined; } };

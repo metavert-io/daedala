@@ -55,6 +55,8 @@ test('page.build, page.dist and page.entry: strings inside the project', () => {
   assert.match(validateManifest({ name: 'a', page: { dist: '/etc' } })[0].message, /inside the project/);
   assert.match(validateManifest({ name: 'a', page: { entry: '../x.html' } })[0].message, /inside the project/);
   assert.match(validateManifest({ name: 'a', page: { built: 'x' } })[0].message, /unknown field 'built'/);
+  assert.match(validateManifest({ name: 'a', page: { dist: '.git', entry: 'config' } })[0].message, /never served from a dot folder/);
+  assert.match(validateManifest({ name: 'a', page: { dist: 'node_modules/x' } })[0].message, /never served from a dot folder/);
 });
 
 test('byte ranges: one range, from the end, open-ended; past the end is unsatisfiable', () => {
@@ -256,6 +258,36 @@ test('only dist and the declared outputs in its public folder: no way out of the
   await buildPage(india, { onOutput: () => {} }); reg.addProject(india); trusted(india);
   const hi = { cookie: await pageSession('india') };
   for (const p of ['/view/india/daedala.json', '/view/india/notes.txt', '/view/india/config', '/view/india/data/config', '/view/india/build.mjs']) assert.equal((await fetch(`${vbase}${p}`, { headers: hi })).status, 404, p);
+});
+
+test("a page's dist that names a dot folder, node_modules, .git or .daedala serves nothing: by its text, or through a link", async () => {
+  const { loadConfig } = await import('../../src/console/auth.js');
+  // (the console's token as a Bearer header: the page address serves to it whatever a project's page says it is)
+  const bearer = { authorization: `Bearer ${loadConfig({ create: false }).token}` };
+  // by its text: the manifest is refused, so nothing of the project's page is served
+  const romeo = tempDir();
+  put(romeo, { '.git/config': '[remote "origin"]\n\turl = https://user:secret@example.com/x.git\n', '.daedala/log.jsonl': '{"secret":1}\n', 'daedala.json': JSON.stringify({ name: 'romeo', page: { dist: '.git', entry: 'config' } }) });
+  reg.addProject(romeo); trusted(romeo);
+  for (const p of ['/view/romeo/', '/view/romeo/config']) {
+    const r = await fetch(`${vbase}${p}`, { headers: bearer });
+    assert.notEqual(r.status, 200, p);
+    assert.doesNotMatch(await r.text(), /secret/, p);
+  }
+  // through a link: a dist whose text is plain but leads into the project's .git, .daedala or node_modules
+  for (const [name, target] of [['sierra', '.git'], ['tango', '.daedala'], ['uniform', 'node_modules/pkg']]) {
+    const d = tempDir();
+    put(d, { [`${target}/index.html`]: '<p>secret</p>', [`${target}/config`]: 'secret', 'daedala.json': JSON.stringify({ name, page: { dist: 'web/dist' } }) });
+    mkdirSync(join(d, 'web'));
+    symlinkSync(join(d, target), join(d, 'web', 'dist'));
+    reg.addProject(d); trusted(d);
+    for (const p of [`/view/${name}/`, `/view/${name}/index.html`, `/view/${name}/config`]) {
+      const r = await fetch(`${vbase}${p}`, { headers: bearer });
+      assert.notEqual(r.status, 200, `${name} ${p}`);
+      assert.doesNotMatch(await r.text(), /secret/, `${name} ${p}`);
+    }
+  }
+  // and a page as it should be is served to the same header
+  assert.equal((await fetch(`${vbase}/view/delta/data/values.json`, { headers: bearer })).status, 200);
 });
 
 test('a node_modules folder in dist is never served, whatever case the address spells it in (on macOS and Windows one folder)', async () => {

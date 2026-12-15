@@ -11,6 +11,8 @@
 //
 // URL options: ?shot (no text or controls: for thumbnails and films), ?t=<s> (the clock frozen there), ?cam=x,y,z,tx,ty,tz,
 // ?notour. window.__demo: { ready, fps, clock, seek(t), play(), camera, controls, renderer } for scripted capture.
+// window.__daedalaReady: false until the first frame is drawn, then true; { error } when the page cannot start (what
+// `daedala shot` waits for).
 // Data comes from ./data/ (a bake writes it to web/public/data/); when it is missing the loading screen says how to bake.
 import * as THREE from 'three/webgpu';
 import { pass } from 'three/tsl';
@@ -19,6 +21,7 @@ import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 
 const q = new URLSearchParams(location.search);
 export const params = { shot: q.has('shot'), t: q.has('t') ? parseFloat(q.get('t')) : null, get: k => q.get(k), has: k => q.has(k) };
+globalThis.__daedalaReady = false;
 
 // ---------------------------------------------------------------- loading screen, progress, failure
 const ui = { loaded: 0, expected: 0, failed: false, done: false, load: null, fill: null, msg: null };
@@ -65,6 +68,7 @@ function progress() {
 export function fail(html) {
   if (ui.done || ui.failed) return;
   ui.failed = true;
+  globalThis.__daedalaReady = { error: html.replace(/<[^>]+>/g, '') };
   if (ui.fill) ui.fill.parentNode.style.display = 'none';
   if (ui.msg) ui.msg.innerHTML = html;
   else document.body.textContent = html.replace(/<[^>]+>/g, '');
@@ -215,7 +219,7 @@ export async function createApp(o = {}) {
       controls.update(); update?.(clock);
       post.render();
       frames++; acc += real; if (acc > 1) { state.fps = frames / acc; frames = 0; acc = 0; }
-      if (!state.ready) { state.ready = true; finishLoading(); }
+      if (!state.ready) { state.ready = true; finishLoading(); globalThis.__daedalaReady = true; }
     });
   }
   return { THREE, renderer, scene, camera, controls, post, scenePass, clock, panel, state, start, orbit, expect: n => { ui.expected = n; progress(); } };

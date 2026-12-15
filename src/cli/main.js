@@ -3,6 +3,7 @@
 // Exit status: 0 success, 1 failure (error or failed check), 2 bad command line.
 import { readdirSync, statSync, lstatSync, readFileSync, existsSync } from 'node:fs';
 import { basename, dirname, join, resolve, relative, extname, sep } from 'node:path';
+import { homedir } from 'node:os';
 import { fileURLToPath } from 'node:url';
 import { pluginMain } from '../plugins/cli.js';
 import { loadPluginSet } from '../plugins/load.js';
@@ -10,6 +11,8 @@ import { reserveCommands } from '../plugins/set.js';
 import { listPlugins } from '../plugins/report.js';
 import { loadGraph, cook, stats, render, registry, describeOp, DaedalaError, getGpu } from '../index.js';
 import { engineOf } from '../graph/graph.js';
+import { RENDER_RANGES, RENDER_VIEWS, auditHitCamera, parseCam, parseClip, parseFrames } from '../render/render.js';
+import { renderFits } from '../geo/limits.js';
 import { suggest } from '../errors.js';
 import { MANIFEST, inferManifest, writeManifest, findProjectRoot as findProjectRootFrom } from '../project/manifest.js';
 import { thumbnailInfo } from '../project/thumbnail.js';
@@ -40,9 +43,14 @@ const HELP = `daedala ${pkg.version}: procedural 3D and physics simulation for a
   daedala describe <op>                settings, inputs, example and pitfalls of one op
   daedala graph <scene>                the scene's nodes, settings and cache keys
   daedala cook <scene> [node...]       cook the outputs (or the named nodes); --force ignores the cache
-  daedala inspect <scene> <node>       counts, bounds, attribute ranges, mesh defects, fields, frames
-  daedala render <scene> <node>        a PNG: --view persp|top|front|side|sheet --color <attrib> --frame <n>
-                                       --checker <squares> (a checker texture through uv) --size 960x640 --out <file.png>
+  daedala inspect <scene> <node>       counts, bounds, attribute ranges, mesh defects, fields, frames; --by <prim attrib>
+                                       (part, mat...) each group's prims and box; --force cooks again
+  daedala render <scene> <node[,node]> a PNG: --view persp|top|front|side|sheet --color <attrib> --frame <n>
+                                       --checker <squares> (a checker texture through uv) --size 960x640 --out <file.png>;
+                                       --cam x,y,z,tx,ty,tz --fov <deg> (a camera of your own), --clip 'y<2.5' (cut at a
+                                       plane, to see inside), --frames 0,15,30 (a filmstrip), --wireframe, --normals, --axes,
+                                       --audit-hit (a machine's deepest interpenetration, close up); several nodes are drawn
+                                       together, each tinted; --force cooks again
   daedala test <scene|folder>...       run every assert; known failures are reported, not failed
   daedala doctor                       check Node, the GPU and WebGPU; says what to do when something is missing
   daedala project list                 the registered projects (a folder that is gone is marked missing)
@@ -83,7 +91,7 @@ const HELP = `daedala ${pkg.version}: procedural 3D and physics simulation for a
   daedala init --manifest <dir>        write only daedala.json for an existing project (inferred from package.json); it
                                        shows the commands it takes from there and asks before it writes and trusts (--yes)
   daedala demo [dir]                   render a gallery of the bundled examples to <dir>/index.html (default ./daedala-demo)
-  daedala skill                        where the agent skill is, and how to install it
+  daedala skill                        where the agent skill is, and how to install it (--target claude|agy|gemini|cursor)
   daedala catalog [words]              everything Daedala can do: ops, solvers, nodes, page modules, commands, plugins and
                                        presets, each with how to use it (--kind op|solver|node|module|command|plugin|preset,
                                        --category <c>[,<c>…]; a name alone gives that entry in full)
@@ -92,6 +100,10 @@ const HELP = `daedala ${pkg.version}: procedural 3D and physics simulation for a
                                        page address); opening one builds the page first when it is out of date
   daedala build-page [project]         build a project's page: its daedala.json's page.build, baking first when every
                                        declared output is missing (--bake always, --no-bake never, --if-stale only when needed)
+  daedala shot [project]               a picture of the project's page in a headless browser (its built page, served on
+                                       127.0.0.1 for the shot, or --url), once the page says it is ready, with its console
+                                       errors: --out <file.png> --size 1280x720 --ready <selector> --wait <ms> --timeout <ms>
+                                       --query 'shot&t=4' --fail-on-error (Playwright when installed, else Chrome)
   daedala plugin <list|show|add|...>   plugins: ops, solvers, nodes, commands and presets from a project's plugins/,
                                        GitHub, npm or a path; add pins and hashes them (daedala plugin --help)
   daedala mcp                          serve the tools to agents over MCP (stdio): find, describe, run; paths stay inside the
@@ -112,7 +124,7 @@ const HELP = `daedala ${pkg.version}: procedural 3D and physics simulation for a
 
 // the command line's options: one reading of it, shared with the console and plugins (argv.js)
 const parseArgs = parseCore;
-const usage = m => Object.assign(new DaedalaError('usage', m, { hint: 'Run `daedala --help`.' }), { exitCode: 2 });
+const usage = (m, hint = 'Run `daedala --help`.') => Object.assign(new DaedalaError('usage', m, { hint }), { exitCode: 2 });
 
 // where output goes: stdout, or a capture (the MCP server runs commands through capture(), since its stdout is the protocol)
 const stdoutSink = s => process.stdout.write(s);
@@ -207,26 +219,45 @@ async function command(args) {
 
     case 'inspect': {
       need(2, 'a scene file and a node name');
+      if (args.by !== undefined && !ATTRIB_NAME.test(String(args.by))) throw usage('--by names a prim attribute, e.g. --by part or --by mat');
       const g = await loadGraph(sceneTrusted(rest[0]));
-      const r = await cook(g, { targets: [rest[1]] });
-      const s = stats(r.values.get(rest[1]));
+      g.node(rest[1]);   // (a node the graph has, before anything cooks)
+      const r = await cook(g, { targets: [rest[1]], force: args.force });
+      const geo = r.values.get(rest[1]), s = stats(geo);
+      if (args.by !== undefined) s.groups = groupStats(geo, String(args.by), rest[1]);
       out(args, { ok: true, node: rest[1], stats: s }, JSON.stringify(s, null, 2));
       return 0;
     }
 
     case 'render': {
       need(2, 'a scene file and a node name');
-      const g = await loadGraph(sceneTrusted(rest[0]));
-      const [w, h] = (args.size ?? '960x640').split('x').map(Number);
-      if (!(w > 0 && h > 0)) throw usage('--size must look like 960x640');
+      // the nodes (one, or several drawn together: a,b), the picture's size and every option, checked before the scene loads
+      const targets = String(rest[1]).split(',').map(x => x.trim());
+      if (!targets.length || targets.some(t => !NODE_NAME.test(t))) throw usage(`render takes a node name, or several joined by commas (a,b), each letters, digits, _ and - (got '${String(rest[1]).slice(0, 80)}')`);
+      if (new Set(targets).size !== targets.length) throw usage('render: a node named twice');
+      const sz = /^(\d{1,5})x(\d{1,5})$/.exec(String(args.size ?? '960x640'));
+      if (!sz) throw usage('--size must look like 960x640');
+      const [w, h] = [Number(sz[1]), Number(sz[2])];
       const view = args.view ?? 'persp';
-      if (!['persp', 'top', 'front', 'side', 'sheet'].includes(view)) throw usage('--view is persp, top, front, side or sheet');
-      if (args.frame !== undefined && !/^\d+$/.test(String(args.frame))) throw usage('--frame needs a frame number, e.g. --frame 12');
-      if (args.checker !== undefined && !(Number(args.checker) > 0)) throw usage('--checker needs a number of squares, e.g. --checker 16');
-      // the default picture: out/ beside the scene, its name made only of safe characters, and out/ (once links are
-      // followed) still beside the scene
+      if (!RENDER_VIEWS.includes(view)) throw usage(`--view is ${RENDER_VIEWS.join(', ')}`);
+      if (args.frame !== undefined && !(/^-?\d{1,9}$/.test(String(args.frame)) && Math.abs(Number(args.frame)) <= RENDER_RANGES.frame)) throw usage('--frame needs a frame number, e.g. --frame 12 (negative: from the end)');
+      const [c0, c1] = RENDER_RANGES.checker;
+      if (args.checker !== undefined && !(Number(args.checker) >= c0 && Number(args.checker) <= c1)) throw usage(`--checker needs a number of squares from ${c0} to ${c1}, e.g. --checker 16`);
+      const [f0, f1] = RENDER_RANGES.fov, fov = args.fov !== undefined ? Number(args.fov) : undefined;
+      if (fov !== undefined && !(fov >= f0 && fov <= f1)) throw usage(`--fov must be from ${f0} to ${f1} degrees`);
+      if (args.color !== undefined && !ATTRIB_NAME.test(String(args.color))) throw usage('--color names a point attribute or a volume layer, e.g. --color v');
+      const cam = parseCam(args.cam), clip = parseClip(args.clip), frames = parseFrames(args.frames);
+      if (args['audit-hit'] && (cam || frames)) throw usage('--audit-hit places the camera and picks the frame itself: leave out --cam and --frames');
+      // (the pixels it would draw, before anything cooks: RENDER_LIMITS)
+      renderFits({ width: w, height: h, frames: frames?.length ?? 1, nodes: targets.length });
+      const g = await loadGraph(sceneTrusted(rest[0]));
+      for (const t of targets) g.node(t);   // (every node one the graph has, before anything cooks)
+      // the default picture: out/ beside the scene, its name made only of safe characters (and saying how it was drawn, so
+      // one kind of picture never writes over another), and out/ (once links are followed) still beside the scene
       const part = x => String(x).replace(/[^A-Za-z0-9._-]+/g, '_').replace(/^\.+/, '_');
-      const outDir = join(dirname(g.file), 'out'), name = `${part(rest[1])}-${view}${args.color ? `-${part(args.color)}` : ''}${args.checker ? '-checker' : ''}${args.frame !== undefined ? `-f${Number(args.frame)}` : ''}.png`;
+      const how = [args['audit-hit'] ? 'audit' : cam ? 'cam' : view, args.color ? part(args.color) : '', args.checker ? 'checker' : '', args.frame !== undefined ? `f${Number(args.frame)}` : '', frames ? 'strip' : '',
+        clip ? 'clip' : '', args.wireframe ? 'wire' : '', args.normals ? 'normals' : '', args.axes ? 'axes' : ''].filter(Boolean).join('-');
+      const outDir = join(dirname(g.file), 'out'), name = `${part(targets.join('+'))}-${how}.png`;
       // where the picture goes, resolved once (links followed the kernel's way: confine.js realish) and used as resolved
       const real = p => { try { return realish(p); } catch { return null; } };
       let file;
@@ -248,14 +279,30 @@ async function command(args) {
       if (box && !isStrictlyInside(rootReal(box), file)) throw new DaedalaError('outside_root', `The picture (${file}) is not a file inside this MCP server's root (${box}), so it is not written.`, { hint: `Give --out a file inside ${box}.` });
       // the arguments and where the picture goes are checked first, before anything cooks or renders: bad input fails
       // the same way with a GPU or without one
-      const r = await cook(g, { targets: [rest[1]] });
-      const img = await render(r.values.get(rest[1]), { view, width: w, height: h, color: args.color, frame: args.frame !== undefined ? Number(args.frame) : undefined, checker: args.checker !== undefined ? Number(args.checker) : undefined });
+      const r = await cook(g, { targets, force: args.force });
+      const geos = targets.map(t => r.values.get(t));
+      // --audit-hit: the machine's deepest interpenetration, seen close up, at the frame of its time where a node records
+      // frames (auditHitCamera)
+      let audit = null;
+      if (args['audit-hit']) {
+        audit = auditHitCamera(geos);
+        if (!audit) throw new DaedalaError('no_finding', `${targets.join(', ')} ${targets.length > 1 ? 'have' : 'has'} no interpenetration finding to look at (detail.machine.penetration).`, { hint: "--audit-hit is for a machine node whose audit found a contact: the audit runs at edition 2 or with the machine's audit setting; `daedala inspect <scene> <node>` shows detail.machine.penetration." });
+      }
+      const frame = args.frame !== undefined ? Number(args.frame) : audit?.frame ?? undefined;
+      const img = await render(geos.length === 1 ? geos[0] : geos, {
+        view, width: w, height: h, color: args.color, frame, frames: frames ?? undefined,
+        checker: args.checker !== undefined ? Number(args.checker) : undefined,
+        cam: cam ?? audit?.cam ?? undefined, fov, clip: clip ?? undefined,
+        wireframe: !!args.wireframe, normals: !!args.normals, axes: !!args.axes,
+      });
       // (its folder made where it was resolved, each folder in its real parent: never through a link that came onto it since)
       makeFolder(dirname(file), { what: "The picture's folder", code: 'bad_out' });
       // written beside it and renamed over it (a link already at that name is replaced, never written through; a failed
       // rename leaves no temporary file), the folder checked again as it is written (real: the path realish gave)
       writeFileExclusive(fileIn(dirname(file), basename(file), { what: 'The picture', real: true }), img.png, { real: true });
-      out(args, { ok: true, file, width: img.width, height: img.height, views: img.views, color: img.range }, `${file}${img.range ? `  (${img.range.attrib} ${img.range.of}: ${img.range.min.toPrecision(4)} .. ${img.range.max.toPrecision(4)})` : ''}`);
+      const auditHit = audit ? { pair: audit.pair, depth: audit.depth, at: audit.at, point: audit.point, frame: frame ?? null, shown: args.frame !== undefined ? `frame ${frame}` : audit.shown, cam: audit.cam } : null;
+      out(args, { ok: true, file, width: img.width, height: img.height, views: img.views, nodes: targets, ...(img.frames ? { frames: img.frames } : {}), ...(auditHit ? { auditHit } : {}), color: img.range },
+        `${file}${img.range ? `  (${img.range.attrib} ${img.range.of}: ${img.range.min.toPrecision(4)} .. ${img.range.max.toPrecision(4)})` : ''}${auditHit ? `\n${auditHit.pair}: ${(auditHit.depth * 1000).toFixed(1)} mm at ${auditHit.at} s, shown ${auditHit.shown}` : ''}`);
       return 0;
     }
 
@@ -400,8 +447,7 @@ async function command(args) {
     }
 
     case 'catalog': {
-      const { buildCatalog, searchCatalog } = await import('./catalog.js');
-      const KINDS = ['op', 'solver', 'node', 'module', 'command', 'plugin', 'preset'];
+      const { buildCatalog, searchCatalog, CATALOG_KINDS: KINDS } = await import('./catalog.js');
       if (args.kind !== undefined && !KINDS.includes(args.kind)) throw usage(`--kind is one of ${KINDS.join(', ')}`);
       const all = await buildCatalog({ cwd: args.project ? resolveProjectDir(args.project) : process.cwd(), help: HELP });
       const q = rest.join(' ');
@@ -454,6 +500,18 @@ async function command(args) {
       return 0;
     }
 
+    case 'shot': {
+      // a picture of the project's page in a browser, and what the page reported (project/pageshot.js): its built page
+      // (served on 127.0.0.1 for the shot alone) or its running one
+      const { pageShot } = await import('../project/pageshot.js');
+      const root = resolveProjectDir(rest[0] ?? args.project);
+      const r = await pageShot(root, { url: args.url, out: args.out, size: args.size, wait: args.wait, timeout: args.timeout, ready: args.ready, query: args.query, failOnError: !!args['fail-on-error'] });
+      out(args, { ok: true, ...r }, [`${r.file} (${r.width} x ${r.height}, ${r.url}, with ${r.with}, ready by ${r.ready}, ${r.ms} ms)`,
+        `${r.errors.length} error${r.errors.length === 1 ? '' : 's'}, ${r.warnings.length} warning${r.warnings.length === 1 ? '' : 's'}`,
+        ...r.errors.slice(0, 10).map(e => `  error: ${plainText(e)}`), ...r.warnings.slice(0, 5).map(w => `  warning: ${plainText(w)}`)].join('\n'));
+      return 0;
+    }
+
     case 'guide': {
       const file = resolve(dirname(fileURLToPath(import.meta.url)), '..', '..', 'docs', 'guide.md');
       if (!existsSync(file)) throw new DaedalaError('not_found', `This copy of Daedala has no guide (${file}).`);
@@ -469,8 +527,25 @@ async function command(args) {
     }
 
     case 'skill': {
-      const file = resolve(dirname(fileURLToPath(import.meta.url)), '..', '..', 'skill', 'daedala', 'SKILL.md');
-      out(args, { ok: true, file, install: `mkdir -p ~/.claude/skills/daedala && cp ${file} ~/.claude/skills/daedala/` }, `${file}\ninstall for Claude Code: mkdir -p ~/.claude/skills/daedala && cp ${file} ~/.claude/skills/daedala/`);
+      // the agent skill: SKILL.md and its topic references (references/*.md), one folder, laid out the same for every agent
+      // that reads SKILL.md skills; each agent keeps its skills in a folder of its own (SKILL_TARGETS)
+      const dir = resolve(dirname(fileURLToPath(import.meta.url)), '..', '..', 'skill', 'daedala'), file = join(dir, 'SKILL.md');
+      const refs = readdirSync(join(dir, 'references')).filter(f => f.endsWith('.md')).sort(), files = ['SKILL.md', ...refs.map(f => `references/${f}`)];
+      const want = args.target === undefined ? null : String(args.target).toLowerCase();
+      if (want !== null && !Object.hasOwn(SKILL_TARGETS, want)) throw usage(`unknown --target '${String(args.target).slice(0, 40)}'`, `Targets: ${Object.keys(SKILL_TARGETS).join(', ')}.`);
+      const q = quotePath;
+      const target = k => { const t = SKILL_TARGETS[k], dest = join(homedir(), ...t.dest); return { name: t.name, dest, project: t.project, write: `daedala skill --target ${k} --out ${q(dest)}`, copy: `mkdir -p ${q(dest)} && cp -R ${q(dir)}/. ${q(dest)}/`, mcp: t.mcp }; };
+      if (args.out !== undefined) {
+        // the layout written where the person said: the folder (made when it is not there) and SKILL.md and references/ in it,
+        // each file at its own name, never through a link (cache/writer.js writeFilesIn)
+        if (want === null) throw usage('--out writes the skill for one agent: give --target too', `Targets: ${Object.keys(SKILL_TARGETS).join(', ')}.`);
+        const top = writeFilesIn(String(args.out), Object.fromEntries(files.map(f => [f, readFileSync(join(dir, ...f.split('/')))])), { what: 'The skill folder' });
+        out(args, { ok: true, target: want, dir: top, files, mcp: SKILL_TARGETS[want].mcp }, `wrote the skill for ${SKILL_TARGETS[want].name} to ${top}: ${files.join(', ')}\nits MCP server: ${SKILL_TARGETS[want].mcp}`);
+        return 0;
+      }
+      const shown = want ? [want] : Object.keys(SKILL_TARGETS), targets = Object.fromEntries(shown.map(k => [k, target(k)]));
+      out(args, { ok: true, dir, file, files, install: target(want ?? 'claude').copy, targets },
+        [`${dir} (${files.join(', ')})`, ...shown.map(k => { const t = targets[k]; return `${t.name}:\n  skill: ${t.write}${t.project ? `  (a project's own: ${t.project})` : ''}\n  mcp:   ${t.mcp}`; })].join('\n'));
       return 0;
     }
 
@@ -779,11 +854,20 @@ async function command(args) {
     }
 
     default: {
-      const s = suggest(cmd, ['find', 'describe', 'graph', 'cook', 'inspect', 'render', 'test', 'doctor', 'init', 'demo', 'skill', 'mcp', 'console', 'version', 'project', 'bake', 'log', 'cache', 'history', 'outputs', 'params', 'profile', 'catalog', 'guide', 'view', 'build-page']);
+      const s = suggest(cmd, ['find', 'describe', 'graph', 'cook', 'inspect', 'render', 'test', 'doctor', 'init', 'demo', 'skill', 'mcp', 'console', 'version', 'project', 'bake', 'log', 'cache', 'history', 'outputs', 'params', 'profile', 'catalog', 'guide', 'view', 'build-page', 'shot']);
       throw usage(`unknown command '${cmd}'${s.length ? `; did you mean ${s.join(' or ')}?` : ''}`);
     }
   }
 }
+
+// Where each agent that reads SKILL.md skills keeps them (under the home folder; `project` a project's own), and how it is
+// given Daedala's MCP server
+export const SKILL_TARGETS = Object.freeze({
+  claude: { name: 'Claude Code', dest: ['.claude', 'skills', 'daedala'], project: '.claude/skills/daedala', mcp: 'claude mcp add daedala -- npx daedala mcp' },
+  agy: { name: 'Antigravity CLI (agy)', dest: ['.gemini', 'antigravity-cli', 'skills', 'daedala'], project: null, mcp: '"mcpServers": { "daedala": { "command": "npx", "args": ["daedala", "mcp"] } } in its MCP settings' },
+  gemini: { name: 'Gemini CLI', dest: ['.gemini', 'skills', 'daedala'], project: '.gemini/skills/daedala', mcp: 'gemini mcp add daedala npx daedala mcp' },
+  cursor: { name: 'Cursor', dest: ['.cursor', 'skills', 'daedala'], project: '.cursor/skills/daedala', mcp: '"mcpServers": { "daedala": { "command": "npx", "args": ["daedala", "mcp"] } } in .cursor/mcp.json' },
+});
 
 // The core's command names (from the help above), which plugin commands may not take.
 let core = null;
@@ -803,6 +887,36 @@ function sceneTrusted(file) {
   const at = realish(String(file));
   assertRunnable(at, { what: 'its scenes' });
   return at;
+}
+// a node's name (graph.js's rule) and an attribute's (geometry.js's), as the command line takes them
+export const NODE_NAME = /^[A-Za-z_][A-Za-z0-9_-]{0,255}$/;
+export const ATTRIB_NAME = /^[A-Za-z_][A-Za-z0-9_]{0,255}$/;
+// inspect --by: the node's prims grouped by one prim attribute (its value; for load's part, the part's name), each group's
+// prims, corners and box; at most GROUPS_SHOWN groups listed (count says how many there are)
+const GROUPS_SHOWN = 1024;
+function groupStats(geo, by, node) {
+  if (!geo.prims.has(by)) throw new DaedalaError('missing_attribute', `Node '${node}' has no prim attribute '${by}'.`, { hint: `Its prim attributes: ${geo.prims.names().join(', ') || '(none)'}.` });
+  const a = geo.prims.get(by), names = by === 'part' ? geo.detail?.load?.parts : null, groups = new Map();
+  for (let p = 0; p < geo.primCount; p++) {
+    const raw = a.size === 1 ? a.data[p] : Array.from(a.data.slice(p * a.size, (p + 1) * a.size)).join(',');
+    const key = names && Number.isInteger(raw) && typeof names[raw]?.name === 'string' ? names[raw].name : String(raw);
+    let gr = groups.get(key);
+    if (!gr) groups.set(key, gr = { key, prims: 0, verts: 0, mn: [Infinity, Infinity, Infinity], mx: [-Infinity, -Infinity, -Infinity] });
+    gr.prims++;
+    for (let v = geo.primStart[p]; v < geo.primStart[p + 1]; v++) {
+      gr.verts++;
+      const pt = geo.vertPoint[v];
+      for (let c = 0; c < 3; c++) { const x = geo.P[pt * 3 + c]; if (x < gr.mn[c]) gr.mn[c] = x; if (x > gr.mx[c]) gr.mx[c] = x; }
+    }
+  }
+  const r6 = n => Math.round(n * 1e6) / 1e6, list = [...groups.values()];
+  return {
+    by, count: list.length, ...(list.length > GROUPS_SHOWN ? { shown: GROUPS_SHOWN } : {}),
+    items: list.slice(0, GROUPS_SHOWN).map(gr => ({
+      key: gr.key, prims: gr.prims, verts: gr.verts,
+      bbox: Number.isFinite(gr.mn[0]) ? { min: gr.mn.map(r6), max: gr.mx.map(r6), size: gr.mx.map((v, i) => r6(v - gr.mn[i])), center: gr.mx.map((v, i) => r6((v + gr.mn[i]) / 2)) } : null,
+    })),
+  };
 }
 const withTrust = p => { if (p.missing) return p; try { const t = projectTrust(p.dir); return { ...p, trust: t.state }; } catch { return p; } };
 // (a file checked by assertRunnable first: looked into where it really is, as a plain file, its first 4 MB)

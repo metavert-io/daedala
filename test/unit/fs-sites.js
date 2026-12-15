@@ -112,18 +112,20 @@ export function sitesIn(file, src) {
   }
   const lines = code.split('\n'), quoted = quotedAll.split('\n');
   const spaceOf = n => spaces.has(n);
+  // (a name starts where it is not inside another name nor after a member's dot; a spread's three dots are no member's, so
+  // [...readdirSync(d)] is a call)
   lines.forEach((l, k) => {
     const q = quoted[k] ?? '', at = api => out.push({ file, line: k + 1, api });
-    for (const m of l.matchAll(/(?<![\w$.])([\w$]+)\s*(?:\?\.\s*)?\(/g)) if (names.has(m[1])) at(names.get(m[1]));
-    for (const m of l.matchAll(/(?<![\w$.])([\w$]+)\s*\??\.\s*([\w$]+)\s*(?:\?\.\s*)?\(/g)) if (spaceOf(m[1]) && API.has(m[2])) at(m[2]);
-    for (const m of l.matchAll(/(?<![\w$.])([\w$]+)\s*\??\.\s*promises\s*\??\.\s*([\w$]+)\s*(?:\?\.\s*)?\(/g)) if (spaceOf(m[1]) && API.has(m[2])) at(m[2]);
+    for (const m of l.matchAll(/(?<![\w$])(?<![^.]\.)(?<!^\.)([\w$]+)\s*(?:\?\.\s*)?\(/g)) if (names.has(m[1])) at(names.get(m[1]));
+    for (const m of l.matchAll(/(?<![\w$])(?<![^.]\.)(?<!^\.)([\w$]+)\s*\??\.\s*([\w$]+)\s*(?:\?\.\s*)?\(/g)) if (spaceOf(m[1]) && API.has(m[2])) at(m[2]);
+    for (const m of l.matchAll(/(?<![\w$])(?<![^.]\.)(?<!^\.)([\w$]+)\s*\??\.\s*promises\s*\??\.\s*([\w$]+)\s*(?:\?\.\s*)?\(/g)) if (spaceOf(m[1]) && API.has(m[2])) at(m[2]);
     // fs['x'](...) (the name written out: read with the strings kept), and fs[name](...) (not: any call at all)
     for (const m of q.matchAll(new RegExp(`(?<![\\w$.])([\\w$]+)\\s*(?:\\??\\.\\s*promises\\s*)?(?:\\?\\.)?\\s*\\[\\s*${MOD}\\s*\\]\\s*(?:\\?\\.\\s*)?\\(`, 'g'))) if (spaceOf(m[1]) && API.has(m[3])) at(m[3]);
-    for (const m of l.matchAll(/(?<![\w$.])([\w$]+)\s*(?:\??\.\s*promises\s*)?(?:\?\.)?\s*\[([^\]]*)\]\s*(?:\?\.\s*)?\(/g)) if (spaceOf(m[1]) && !/^\s*(''|""|``)\s*$/.test(m[2])) at('fs[]');
+    for (const m of l.matchAll(/(?<![\w$])(?<![^.]\.)(?<!^\.)([\w$]+)\s*(?:\??\.\s*promises\s*)?(?:\?\.)?\s*\[([^\]]*)\]\s*(?:\?\.\s*)?\(/g)) if (spaceOf(m[1]) && !/^\s*(''|""|``)\s*$/.test(m[2])) at('fs[]');
     // a call on one of the modules itself: getBuiltinModule('node:fs').x(...), (await import('node:fs')).x(...)
     for (const m of q.matchAll(new RegExp(`${modCall()}\\s*\\)?\\s*\\??\\.\\s*([\\w$]+)\\s*(?:\\?\\.\\s*)?\\(`, 'g'))) if (FS_MODULES.has(m[2]) && API.has(m[3])) at(m[3]);
     // import(): of anything but a fixed string (a template with ${...} is not one); of the modules themselves
-    for (const m of l.matchAll(/(?<![\w$.])import\s*\(\s*([^)]?)/g)) {
+    for (const m of l.matchAll(/(?<![\w$])(?<![^.]\.)(?<!^\.)import\s*\(\s*([^)]?)/g)) {
       if (!/['"`]/.test(m[1])) at('import()');
       else if (m[1] === '`' && /^`[^`]*\$\{/.test(l.slice(m.index + m[0].length - 1))) at('import()');
     }
@@ -136,7 +138,7 @@ export function sitesIn(file, src) {
     // a re-export of the modules: export { x } from 'node:fs', export * from 'node:fs'
     for (const m of q.matchAll(new RegExp(`\\bexport\\s*(?:\\*\\s*(?:as\\s+[\\w$]+\\s*)?|\\{[^}]*\\}\\s*)from\\s*${MOD}`, 'g'))) if (FS_MODULES.has(m[2])) at('import(fs)');
     for (const r of requires) for (const _ of l.matchAll(new RegExp(`(?<![\\w$.])${escape(r)}\\s*\\(`, 'g'))) at('require()');
-    for (const _ of l.matchAll(/(?<![\w$.])createRequire\s*\([^()]*\)\s*\(/g)) at('require()');
+    for (const _ of l.matchAll(/(?<![\w$])(?<![^.]\.)(?<!^\.)createRequire\s*\([^()]*\)\s*\(/g)) at('require()');
     for (const _ of l.matchAll(/\bnew\s+Worker\s*\(/g)) at('Worker');
   });
   return out;

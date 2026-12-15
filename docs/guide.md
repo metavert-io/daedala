@@ -450,11 +450,14 @@ builds its page.
 
 ## 9. Agents: MCP and the skill
 
-`daedala mcp` serves Daedala's tools over MCP (stdio). It has three tools, which give the same answers as the command
-line:
+`daedala mcp` serves Daedala's tools over MCP (stdio). They give the same answers as the command line:
 
 - `daedala_find`: ops matching some words;
 - `daedala_describe`: one op's settings, inputs, example and pitfalls;
+- `daedala_catalog`: everything Daedala can do, page modules with their functions' signatures;
+- `daedala_inspect` (`by` groups a node's prims by an attribute), `daedala_render` (one node or several, a camera of its own,
+  a clip plane, a filmstrip, wireframe, normals, axes, a machine's worst contact; the picture comes back) and
+  `daedala_test`: typed arguments, each checked for its type, range and length before anything runs;
 - `daedala_run`, with an action:
   - on a scene file: `graph`, `cook`, `inspect`, `render` (the picture comes back too), `test`;
   - on projects: `project`, `bake`, `log`, `cache`, `history`, `outputs`, `params`, `profile`, `plugin`, `catalog`;
@@ -472,8 +475,11 @@ those stay yours.
 
 ```sh
 claude mcp add daedala -- daedala mcp
-daedala skill          # where the agent skill is, and how to install it
+daedala skill --target claude --out ~/.claude/skills/daedala   # the agent skill: SKILL.md and its topic references
 ```
+
+`daedala skill` says where each agent keeps its skills (`--target claude`, `agy`, `gemini` or `cursor`); `--out` writes
+the skill's folder there.
 
 **Other clients** (Cursor, Codex, Gemini CLI and anything that reads an `mcpServers` file):
 

@@ -1,0 +1,119 @@
+# Daedala: Machines, rigid bodies, cloth, sand, the director and sound
+
+What is in here: machine (and drawFrom), tracks, mpm and mpm-bodies, rigid, floating, fracture, cloth, the director, sound and impacts. Read SKILL.md first; `daedala describe <op>` and `daedala catalog <name>` give the
+settings and functions in full.
+
+- **Cloth:** `cloth` takes a polygon sheet (`pin` > 0 holds points), `ties` to anchors with a `strength` (N) that break,
+  `wind` with `gust`, a ground, and `rain` (mm/h) that pools where the cloth faces up and pours off a free edge once that edge
+  drops below the pool (detail.cloth.spilled). Pages import `daedala/solvers/cloth` (plain JS) and read `spills` each step.
+  Keep sheets coarse (a few hundred points); long-range tethers keep wet cloth from stretching. `tension` (0.01 to 0.04)
+  shortens the rest lengths so a sheet pinned where it was laid out pulls taut (a pitched fly, a sail): without it a pinned
+  sheet only sags. `obstacles` (boxes) keep it out
+  of signs, poles and crates.
+  `createCloth({ ..., reactions: true })` gives `reactions`, the force the cloth pulls each pinned point with (its weight and
+  the wind on it included), and `setPin(i, [x, y, z])` moves a pinned point (a sail's mast, a curtain's ring); the sheet
+  follows. In `machine`, cloths pin to bodies and pull on them, and `pleats: { depth, width }` makes a sheet folded so it
+  hangs gathered (each pleat several cells wide).
+- **Rigid bodies live:** `daedala/solvers/rigid` is the rigid op's world (convex-hull pieces, glue that breaks past
+  `glueStrength`, static triangle meshes). A page loads Rapier (`@dimforge/rapier3d-simd-compat`, `await R.init()`), makes
+  `createRigidWorld(R, {...})`, `addStatic(V, I)`, `addPieces(pieces, { cluster, velocity })`, then `step()` and
+  `transform(k)` each frame; `events` lists the pieces that broke free on the last step.
+- **Chain-reaction machines:** `machine` runs one on Rapier from start to end: bodies of simple shapes and named materials
+  (steel, brass, oak, felt, glass, cork, rubber...; `materials` adds your own), hinges, sliders, ball joints, welds and
+  springs (limits in degrees or metres from the starting pose, motors, Coulomb `friction` in the joint), ropes over fixed
+  pulleys and onto drums (they only pull), gears and racks, fuses a flame or a focused beam burns through, bellows whose jet
+  cloth feels, floating hulls, trigger boxes, and `rules` (`when` a condition, `do` actions: release, cut, start a motor,
+  light a fuse, start a coupling). `stages` are checked in order: `detail.machine.stages.<name>.t`, `.done` and `.ok`, and
+  `detail.machine.sequence` (`ordered`, `complete`, `firstFailed`); `measures` (height, x, z, moved, turned, speed, angle,
+  turns, rope, tension) give min, max and final. Check stage times with `ordered(a, b, ...)` (a stage that never started
+  has t -1). Cloth pinned to bodies, liquid regions and sand regions are coupled frame by frame, both ways (liquid and sand on
+  the GPU; `couple: false` runs each region's `standin` actions instead, a load and a measure ramp, for quick runs). `out`
+  writes tracks, machine.json and the regions' caches for a page. `daedala catalog solvers/machine` lists every condition
+  and action. A page runs one live with `daedala/solvers/machine`: `createMachine(R, spec)` (plain JavaScript; pass the loaded
+  Rapier module), then `step()`, `pose(name)`, `hits`, `events` and `report()`. Small fast bodies want `ccd: true` and a
+  rate of 600 or more.
+- **Playing a baked run back:** `daedala/tracks`' `loadTracks(url)` (or `{ load(file) }`) reads where every part of a run was
+  at every frame: `pose(part, t)` (positions blended, rotations slerped), `apply(part, t, object3d)`, `matrix(part, t)` for an
+  InstancedMesh, `pointsAt(name, t)` for cloth and ropes, `moving(part, t)`; scrub forwards or back. A part that stands still
+  keeps one frame. `daedala/tracks/writer`'s `writeTracks(dir, { fps, frames, parts, points }, { root })` writes them in Node
+  (inside `root`, default the folder itself; never through a link) and `loadTracksIn(dir)` reads them back there. A
+  machine's `out` and a region's cache stay inside the scene's project; a liquid's or sand's `name` is one plain name.
+- **Checking a machine's water and sand stayed put:** a region's `keep: [{ body, box } or { body, cyl: { r: [r0, r1], y: [y0, y1] } }]`
+  says where it belongs; assert `detail.machine.regions.<name>.outsideMax <= 0.02` and a measure's
+  `detail.machine.measures.<name>.fraction >= 0.97` (the share of it all that ends where it should).
+- **Sand that pushes on what holds it:** `daedala/solvers/mpm-bodies`' `createMpmColliders({ maxBodies, particleMass, floor, dx })`
+  gives the material point method rounded boxes that sand, snow or mud cannot enter (Coulomb friction on their faces) and that
+  take the push of what they stop: pass `boundary: col.boundary, collide: col.collide, ghostWalls: true` to `createMPM`, then
+  each frame `setBodies([...])`, `clear(renderer)`, `step`, and `await readForces(renderer, dt)` (a force and a torque per body:
+  a bucket of sand at rest gives its weight). Given `dx`, walls may be as thin as they are drawn (half a cell: a 3 mm copper
+  bucket at dx 6 mm): every grain is kept on its own side of every wall, `margin` (0.4 dx) off it. A hole drains at Beverloo's
+  rate with an empty annulus two or three cells wide, so make holes several cells across.
+- **Heaps of sand at their angle of repose:** a machine's sand region holds sand in walls as thin as they are drawn; for heaps
+  only a few cells tall to stand at 30 to 35 degrees, give the region `grainFriction: 1.0` (the default 0.62 matches large
+  granular collapses, but heaps come out flat at a bench's scale).
+- **Floating and mooring:** `rigid` with `water: { level, current, waves }` floats every piece (Archimedes on a grid of slabs,
+  drag toward the water) and `moorings: [{ at, anchor, length }]` ties them with lines that only pull. Pages use the rigid
+  world: `addFloater(k, { points, volumes, heights, water(x, z, t), flow(x, y, z, t) })`, `addRope(k, at, to, length)` (to a
+  world point or `{ piece, at }`), `addKinematic([...])` + `moveKinematic(k, position)` for a float riding the tide.
+- **A machine that collides as it is drawn (edition 2):** give each body `draw: [pieces]` instead of `shapes` (a piece is
+  box, roundBox, sphere, cylinder, capsule, cone, torus, tube, lathe, extrude or mesh, at, rotate | quat, material, look,
+  mass, collide), and draw the page from them with `daedala/solvers/machine-drawn`'s `drawnGeometry(piece)` and
+  `pieceQuat(piece)` (machine.json keeps each body's `draw`): the colliders are made from the same pieces. Cloth and ropes
+  collide with the bodies; `rope:<name>` points are a chain of beads (machine.json's `ropes[].beads`, `cutBead`). Read
+  `detail.machine.penetration` after a run (the worst overlaps of parts, cloth, ropes and particles, each with `point`, the
+  world point of its deepest overlap: frame a camera on it); declare parts made to touch in `joined: [{ a, b, why }]`. A
+  body a rule acts on wakes with what is attached to it (`wakeOnRule`): leave out `canSleep: false` for parts that only
+  move late. A small part that spins fast (a shard) wants `trackFps: 2 * fps`. A hinge motor's `speed` is in degrees a
+  second, not radians. Its sizes and work are bounded (`MACHINE_LIMITS` in `daedala/solvers/machine-limits`, its `machine...` work budgets in `WORK_LIMITS`:
+  a draw piece's segments up to 2,048, a lathe's profile 512 points, 65,536 colliders in all, 16,384 boxes a region): an
+  `over_limit` names the one it hit; an audit past its budget says `penetration.stopped` and fails its check. Edition 1
+  (no `"edition"` in daedala.json) is Daedala 0.1's machine exactly; a nested project has its own edition.
+- **A replay of a quick moment:** `createDirector({ ..., options: { replays: [{ from, to, at, speed: 0.2, shot, focus }] } })`
+  plays `from`..`to` again from another angle once the run reaches `at` (`at(r).replay` is its index there).
+- **A camera that follows a run:** `daedala/director`'s `createDirector({ stages: [{ name, t, done, focus: [x, y, z] |
+  { part, offset } | { points }, shot: { kind: 'static' | 'track' | 'orbit' | 'push' | 'crane' | 'wide', eye, eyeOffset,
+  distance, azimuth, elevation, fov, lead, hold, slow, slowAround: [t0, t1], cut, follow, ease } }], duration, poseOf(part, t)
+  -> { p }, overview: { centre, radius, eye, look }, options: { intro, reveal, minShot, smooth, ... } })` plans an opening on
+  the overview, a shot per stage that fired (t >= 0) from its t - lead until the next one's, slow motion eased in and out
+  (sim time against playback time: `timeline.simAt(r)`, `realAt(s)`, exact inverses), and a closing arc back to the
+  overview. `at(r)` -> { eye, look, fov, simTime, speed, shot, stage, active, cut } is pure in the playback time r (scrub,
+  replay, run backwards: the same picture), following moving parts by a window average of `poseOf` (no lag on steady
+  motion). Pass daedala/tracks' pose as `poseOf`. `frameShot({ points, fov, aspect, direction })` frames a set of points.
+- **Sound from the simulation:** `daedala/sound` writes Float32Array samples (seeded, loops seamless): `fallingWater({ flow
+  (m^3/s), drop (m), width })`, `babble({ speed, width, depth })`, `rain({ rate (mm/h), surface: 'leaves' | 'roof' | 'water' |
+  'ground', area })`, `windInLeaves({ speed, gust, twig })`, `windBell({ pitch, kind: 'glass' | 'iron', strike })`,
+  `bambooKnock({ length, radius })`, `footstep({ surface: 'gravel' | 'stone' | 'wood' | 'moss' | 'earth', weight })`,
+  `crickets({ temperature })`, `birdSong({ kind })`, plus thunder, crackle, woodBreak, birdCall, noise; for fires
+  `churchBell({ nominal, strikes })`, `handBell`, `engineGong`, `steamWhistle`, `siren({ kind: 'mechanical' | 'wail' |
+  'yelp' | 'hilo' })` and `collapse({ size, material: 'timber' | 'masonry' })`. Clocks: `clockTick({ kind:
+  'tick' | 'tock', strength, case: { size: [w, h, d], wood, thickness, opening }, wheel, plate })` (one beat: release, drop,
+  lock; `events.lock` is when the click lands: play it there), `bellStrike({ diameter, thickness, material: 'bell-metal' |
+  'bronze' | 'brass', hammer: { contact, strength }, seconds })` (partials from `bellModes`), `hourStrike(count, { interval })`. In a page:
+  `createSoundscape(audioContext)`: `loop(name, samples)` once, then each frame `set(name, hear({ at, size, law: 'point' |
+  'line', level }, { position, right }))` (gain by distance, pan by side, cutoff duller far off); `play(samples, { gain, pan })`
+  for one-shots; `setOn(true)` after a user gesture. Make loops a few seconds long (a fall takes ~0.2 s to make at 44.1 kHz:
+  make them when sound is switched on, not at load).
+- **Impacts:** `daedala/sound`'s `impactSound({ a, b, speed, mass, shape, size, shapeB, sizeB, seed })` (materials as the
+  machine's: steel, brass, oak, felt, glass, ...; shapes 'bar' | 'block' | 'plate' | 'disc' | 'shell' | 'sphere', size
+  [l, w, t] m; b 'scenery' is an oak bench top) makes one strike from its physics: Hertz's contact time (`hertzContact`:
+  tens of microseconds steel on steel, milliseconds felt on oak) shapes which of both bodies' modes (`strikeModes`: beam,
+  plate, disc, Rayleigh shell, Lamb sphere) ring. Samples are at an absolute level (0.25 v sqrt(m / 0.02 kg), softened):
+  louder hits are louder. For many hits (a machine's contact events), `createImpactBank()` makes each bucket once
+  (material pair, shapes, size, mass, speed) and `get(hit)` returns `{ samples, gain }` to `play(samples, { gain })`.
+- **Breaking things:** `fracture` cuts a closed mesh into Voronoi pieces (cut faces marked `inside`); `rigid` simulates them.
+  Give fitted pieces a `gap` of a millimetre or two, or rounding makes them overlap and fly apart. `glue` (an attribute) makes
+  pieces start as one body; `glueStrength` (N) lets pieces break off on impact, but it must exceed the static loads (weight).
+- **Particles:** `mpm` particles can be held until a `release` time and blown by `wind`; `floorFriction` sets the ground.
+- **Bodies drawn from a model or a node (drawFrom):** a body's `drawFrom` takes its draw pieces from one of the machine's
+  inputs (2 onward: models from `g.load`, or any cooked node; 0 and 1 too) where they are: a piece a group of its prims, by
+  `by` (`mat`, else `part`, else one piece), `only` the groups it takes, `pivot` a glTF empty (Blender's) that places the
+  body when it gives no `at`, `rotate` or `quat`, and `collide` ('decompose' unless said; 'trimesh' for a fixed body's
+  detailed mesh). With collideAsDrawn the body collides as the model is drawn:
+  `g.machine('run', [none, none, g.load('m', { file: 'models/anvil.glb', weld: true })], { bodies: [{ name: 'anvil', kind:
+  'fixed', drawFrom: { input: 2, by: 'part', only: 'anvil' } }, { name: 'hammer', drawFrom: { input: 2, by: 'part', only:
+  'hammer', pivot: 'head_pivot' } }] })` (`none`: an empty `g.points('none', { positions: [] })`). In a page or a script,
+  `geoToDrawPieces(geo, { by, only, frame })` and `emptiesOf(geo)` (from `daedala` or `daedala/pieces`) do the same.
+- **Looking at a machine's worst contact:** `daedala render <scene> <machine> --audit-hit` aims the camera at the
+  deepest interpenetration the audit found (its own point, at its time), writes `<node>-audit.png` beside the others, and
+  says which pair, how deep and when; draw it with a node that records the parts' frames (`run,parts`) to see them at the
+  hit (`shown: 'at the hit'`), else the machine's own result shows where each part ended.

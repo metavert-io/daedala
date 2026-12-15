@@ -7,10 +7,10 @@
 import { existsSync, statSync } from 'node:fs';
 import { dirname, join, resolve, parse as parsePath } from 'node:path';
 import { DaedalaError } from '../errors.js';
-import { fileIn, readFileIn, readJsonInOrNull } from './confine.js';
+import { fileIn, namedIn, readFileIn, readJsonInOrNull } from './confine.js';
 import { writeFileExclusive } from '../cache/writer.js';
 import { parseRange, satisfies } from './semver.js';
-import { expandGlobs, globProblem } from './glob.js';
+import { SKIP_DIRS, expandGlobs, globProblem } from './glob.js';
 import { thumbnailShapeProblems } from './thumbnail.js';
 
 export const MANIFEST = 'daedala.json';
@@ -41,6 +41,12 @@ export function findProjectRoot(start) {
 const isDir = p => { try { return statSync(p).isDirectory(); } catch { return false; } };
 // a path that leaves the project: absolute (/x, \\x, C:x) or with a .. segment (either slash)
 const outside = p => /^[\\/]/.test(p) || /^[A-Za-z]:/.test(p) || p.split(/[\\/]/).includes('..');
+// a page's dist or entry that names a folder a page is never served from: a dot folder or file (.git, .daedala, .env...),
+// or node_modules, anywhere on its way. A manifest travels between machines, so its text is read the same on every one:
+// node_modules in any case, wherever the volume it is checked on tells cases apart (confine.js namedIn adds the
+// spellings a volume that ignores case matches)
+const SKIP_LOWER = new Set([...SKIP_DIRS].map(s => s.toLowerCase()));
+export const hiddenPageSegment = p => String(p).split(/[\\/]/).find(s => (s.startsWith('.') && s !== '.') || namedIn(SKIP_DIRS, s) || SKIP_LOWER.has(s.toLowerCase())) ?? null;
 
 // Every problem with a manifest object: [{ path, message }]. Empty when it is good.
 export function validateManifest(m) {
@@ -87,6 +93,7 @@ export function validateManifest(m) {
       if (!PAGE.includes(k)) bad(`page.${k}`, `unknown field '${k}' in page (fields: ${PAGE.join(', ')})`);
       else if (typeof v !== 'string') bad(`page.${k}`, `page.${k} must be a string`);
       else if ((k === 'dist' || k === 'entry') && outside(v)) bad(`page.${k}`, `page.${k} '${v}' must stay inside the project (no leading / or ..)`);
+      else if ((k === 'dist' || k === 'entry') && hiddenPageSegment(v)) bad(`page.${k}`, `page.${k} '${v.slice(0, 200)}' names '${hiddenPageSegment(v).slice(0, 64)}': a page is never served from a dot folder or file, node_modules, .git or .daedala`);
     }
   }
   // edition: which edition of Daedala's defaults the scenes are written against (project/edition.js); none is edition 1

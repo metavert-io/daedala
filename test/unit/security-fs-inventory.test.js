@@ -34,7 +34,7 @@ const ALLOWED = {
   'src/plugins/load.js': { why: "a plugin's entry: a project's own only after assertRunnable (and the plan's real-path checks), a pinned one only when its files hash to what is pinned and trusted; plugins/ listed where it really is (confine, inside the project); its own package.json", 'import()': 1, 'require()': 1, readdirSync: 1, readFileSync: 1 },
   'src/project/bake.js': { why: "a bake runs only after assertRunnable on the project", spawn: 1 },
   'src/project/page.js': { why: 'a page build runs only after assertRunnable; its sources are walked where they really are (confine), through real folders only', readdirSync: 1, spawn: 1 },
-  'src/project/pageshot.js': { why: "a page shot runs only after assertRunnable/requireTrusted; the browser is looked for in Playwright's own cache", readdirSync: 2, spawn: 1 },
+  'src/project/pageshot.js': { why: "a page shot runs only after assertRunnable/requireTrusted (the thumbnail's page.shot command or Chrome; daedala shot's Chrome over the DevTools pipe); the browser is looked for in Playwright's own cache; the optional Playwright package imported by its fixed names (playwright-core, playwright), never a path a project gives; the shot's browser profile a private temporary folder mkdtemp made, removed after the shot; the picture written with writeFileExclusive real in the folder shotOut checked, an old one removed with removePlainFile", readdirSync: 2, spawn: 2, 'import()': 1, mkdtempSync: 1, rmSync: 1 },
   'src/console/jobs.js': { why: "a job runs only after the console's trust check (runsProjectCode, trustedOr409); its output goes to a private temporary file (in a folder mkdtemp made, 'wx')", mkdtempSync: 1, openSync: 1, readFileSync: 1, rmSync: 1, spawn: 1 },
   'src/plugins/inspect.js': { why: "the inspection process (Node's permission model): a pinned plugin's review, or a project's own plugin after assertRunnable (report.js)", spawnSync: 1 },
   'src/plugins/inspect-child.js': { why: 'inside the inspection process, which may read only the plugin\'s own files', 'import()': 1 },
@@ -62,10 +62,11 @@ const ALLOWED = {
   'src/console/cli.js': { why: `${HOME} (the config written with writeFileExclusive, 0600); the TLS files the person named; a private temporary page to open the browser with (in a folder mkdtemp made, 'wx')`, mkdtempSync: 1, readFileSync: 3, rmSync: 2, spawn: 1, writeFileSync: 1 },
   'src/console/server.js': { why: `${OWN} (the app, the guide) and ${HOME} (the runtime file, written with writeFileExclusive and removed by this process only while it is its own); a thumbnail opened with openPlainFile; benchmarks of Daedala or a trusted project's copy`, createReadStream: 2, readFileSync: 2, readdirSync: 1, rmSync: 1 },
   'src/console/view.js': { why: "a trusted project's built page: real paths inside dist (or its public folder), no dot files, checked, opened with openPlainFile real and sent from that descriptor (createReadStream(null, { fd }))", createReadStream: 1 },
-  'src/console/views.js': { why: "the cache folder where statePath put it, its plain files only; benchmark budgets of Daedala or a trusted project's copy", readFileSync: 1, readdirSync: 2 },
-  'src/cli/main.js': { why: `${OWN}; init and demo write where the person said, with writeFilesIn (no link at a file's name followed; demo's folder never a link); render's picture goes into its folder as resolved once (the default one checked inside the scene's folder; through MCP strictly inside the server's root) by writeFileExclusive; test resolves each path it is given once (realish, the kernel's way), checks that path (assertRunnable) and lists only it: its plain files, each checked again`, readFileSync: 2, readdirSync: 2 },
+  'src/console/views.js': { why: "the cache folder where statePath put it, its plain files only; benchmark budgets of Daedala or a trusted project's copy (its bench folder and heavy/)", readFileSync: 1, readdirSync: 3 },
+  'src/cli/main.js': { why: `${OWN}; init and demo write where the person said, with writeFilesIn (no link at a file's name followed; demo's folder never a link); render's picture goes into its folder as resolved once (the default one checked inside the scene's folder; through MCP strictly inside the server's root) by writeFileExclusive; test resolves each path it is given once (realish, the kernel's way), checks that path (assertRunnable) and lists only it: its plain files, each checked again; skill lists and reads Daedala's own skill folder and writes it with writeFilesIn where the person said`, readFileSync: 3, readdirSync: 3 },
   'src/cli/mcp.js': { why: OWN, readFileSync: 1 },
   'src/cli/catalog.js': { why: OWN, readFileSync: 3 },
+  'src/cli/signatures.js': { why: `${OWN}: a page module package.json exports, and the files of Daedala's own it re-exports from (relative to it, inside its src)`, readFileSync: 1 },
   'src/graph/graph.js': { why: `the engine hash of Daedala's own src, or for cache --prune --stale a project's copy where confine put it (through MCP inside the root, checked before any read): its real folders and plain .js files only, each opened with openPlainFile and counted against ENGINE_LIMITS before it is read`, readdirSync: 1 },
   'src/ops/index.js': { why: OWN, readFileSync: 1 },
   'src/geo/manifold.js': { why: "Daedala's own dependency's package.json", readFileSync: 1 },
@@ -115,9 +116,9 @@ test('the scan reads code, not words: comments, strings and regular expressions 
     "await import(name); await import('./fixed.js');",
     // (node:fs's promises through the namespace, or imported by name; and node:fs imported at run time)
     "await fs.promises.writeFile(i, 'x'); const fsp = await import('node:fs/promises'); const cp = await import('child_process');",
-  ].join('\n') + "\nimport { promises as P } from 'node:fs';\nawait P.rm(j); await P.readFile(k);";
+  ].join('\n') + "\nimport { promises as P } from 'node:fs';\nawait P.rm(j); await P.readFile(k);\n// (a call after a spread's three dots is a call: no member's dot before it)\nconst all = [...rf(l), ...fs.readdirSync(m)];";
   const got = sitesIn('x.js', src).map(s => `${s.line}:${s.api}`).sort();
-  assert.deepEqual(got, ['11:rm', '11:readFile', '6:readFileSync', '7:readFileSync', '7:readdirSync', '7:spawn', '8:import()', '9:import(fs)', '9:import(fs)', '9:writeFile'].sort());
+  assert.deepEqual(got, ['11:rm', '11:readFile', '13:readFileSync', '13:readdirSync', '6:readFileSync', '7:readFileSync', '7:readdirSync', '7:spawn', '8:import()', '9:import(fs)', '9:import(fs)', '9:writeFile'].sort());
   assert.equal(codeOf("a('x // y'); b()").includes('b()'), true);
   // every kind is one scan knows
   for (const k of Object.values(KINDS).flat()) assert.equal(typeof k, 'string');

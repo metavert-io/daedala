@@ -1,11 +1,11 @@
-// Every module the docs name as daedala/<subpath> (the README, the guide, the reference, the skill, and the CHANGELOG's
+// Every module the docs name as daedala/<subpath> (the README, the guide, the reference, the skill and its references, and the CHANGELOG's
 // unreleased entries) is one package.json exports, and the file it points at is there: a page or a worker that imports
 // what the docs say can. (daedala/character/quadruped was documented, and used through daedala/character/dog, but not
 // exported.) A name is daedala/ followed by a path, not inside a URL or a file path (~/.daedala/...), nor a family
 // (daedala/character/*).
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { readFileSync, existsSync } from 'node:fs';
+import { readFileSync, existsSync, readdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -16,9 +16,10 @@ const unreleased = () => { const t = read('CHANGELOG.md'), a = t.indexOf('## [Un
 
 test('every daedala/<subpath> the docs name is exported, and its file is there', () => {
   const pkg = JSON.parse(read('package.json')), problems = [];
-  for (const [doc, text] of [['README.md', read('README.md')], ['docs/guide.md', read('docs/guide.md')], ['docs/reference.md', read('docs/reference.md')], ['skill/daedala/SKILL.md', read('skill/daedala/SKILL.md')], ['CHANGELOG.md [Unreleased]', unreleased()]]) {
+  const refs = readdirSync(join(ROOT, 'skill', 'daedala', 'references')).filter(f => f.endsWith('.md')).map(f => `skill/daedala/references/${f}`);
+  for (const [doc, text] of [['README.md', read('README.md')], ['docs/guide.md', read('docs/guide.md')], ['docs/reference.md', read('docs/reference.md')], ['skill/daedala/SKILL.md', read('skill/daedala/SKILL.md')], ...refs.map(f => [f, read(f)]), ['CHANGELOG.md [Unreleased]', unreleased()]]) {
     const names = new Set([...text.matchAll(NAMED)].map(m => m[1]));
-    assert.ok(names.size > 0 || doc === 'docs/guide.md', `${doc}: names no module (the pattern is wrong)`);
+    assert.ok(names.size > 0 || doc === 'docs/guide.md' || doc === 'skill/daedala/SKILL.md', `${doc}: names no module (the pattern is wrong)`);
     for (const n of names) {
       const target = pkg.exports[`./${n}`], file = typeof target === 'string' ? target : target?.default;
       if (!file) problems.push(`${doc} names daedala/${n}, which package.json does not export`);
@@ -36,6 +37,6 @@ test('the pattern finds a module, and leaves URLs, file paths and families alone
 
 test('character/quadruped is importable as the docs say', async () => {
   const pkg = JSON.parse(read('package.json'));
-  const Q = await import(join(ROOT, pkg.exports['./character/quadruped']));
+  const target = pkg.exports['./character/quadruped'], Q = await import(join(ROOT, typeof target === 'string' ? target : target.default));
   for (const k of ['createQuadruped', 'dubins', 'poseFromFrames', 'frameXY', 'LEGS']) assert.ok(k in Q, k);
 });

@@ -45,10 +45,15 @@ Daedala runs on your machine with your permissions. Its security model, in plain
     `catalog` or `doctor`, not by a cook, a bake or a page build, not by the console or an agent. `daedala project trust
     <dir>` first shows exactly what will run, then trusts it; the console asks in a dialog that lists the same.
   - Trust is recorded in `~/.daedala/projects.trust.json` by the project's real path, with a fingerprint of what it
-    runs: those commands as they are written, its scene globs and the list of its own plugins. When that changes (a
-    pull adds a bake, a plugin folder appears), the project runs nothing until you trust it again. Editing a scene or a
-    plugin's code does not change the fingerprint: they are the project's code, and the fingerprint is what runs, not
-    what that code does in turn (package.json scripts, a bundler's config).
+    runs: those commands as they are written, the addresses its page is opened at by a page shot or a thumbnail from the
+    page (`page.preview` and `page.url`, as well as `page.dev`), its scene globs and the list of its own plugins. When that
+    changes (a pull adds a bake, points `page.preview` elsewhere, a plugin folder appears), the project runs nothing until
+    you trust it again. Editing a scene or a plugin's code does not change the fingerprint: they are the project's code,
+    and the fingerprint is what runs, not what that code does in turn (package.json scripts, a bundler's config). Nor do
+    `page.dist` and `page.entry`: they only choose which of the project's own files a browser is served, inside its real
+    folder (never a dot file or folder, `node_modules`, `.git` or `.daedala`, on the way to dist or below it, never a link
+    out: a manifest whose dist or entry names one is refused, and so is a dist that leads into one), and those files are
+    its code too.
   - Daedala's own examples (the built-in projects it registers the first time it lists your projects) and its test
     scenes are trusted as part of the install: Daedala's folder, its `examples/` and its `test/`, nothing else put in
     it, and not a package installed under them (`npm install` in an example makes `node_modules/<name>` a project of its
@@ -91,7 +96,9 @@ Daedala runs on your machine with your permissions. Its security model, in plain
   a branch. Every path a call names is checked where it really is, and the command then runs on that checked path, not on
   the text the call gave (so a link or a `..` in it cannot lead the command anywhere the check did not see); a path that
   names a file to write (`--out`) must be inside the root, never the root itself, and must name a file (not end in `/`,
-  `.` or `..`). The call's command line is read once, the way the command will read it, and run exactly as checked: each
+  `.` or `..`). The typed tools (`daedala_catalog`, `daedala_inspect`, `daedala_render`, `daedala_test`) check every argument's
+  type, range and length before anything runs, from the limits the command line holds to (a render's pixels within
+  `RENDER_LIMITS`), and take no argument they do not name. The call's command line is read once, the way the command will read it, and run exactly as checked: each
   checked path goes back at the word it came from. A plugin's command (`plugin run`) gets its own options and words as
   given, read the same one way: its `--out`, `--dir` and `--daedala` are checked as paths (its `--out` may not be a link,
   which the command could write through); what else it takes as a path, and what its code then does with the file system
@@ -171,6 +178,13 @@ same as running commands as you, so it is locked down by default:
   trusted projects share that
   one origin, so a page could read another trusted project's page that the same browser has opened; projects you have
   not trusted never get there.
+- **A page shot.** `daedala shot` runs only a trusted project's page (the console runs it as a job, after its trust
+  check; MCP does not run it). A built page is served for the shot alone on 127.0.0.1, at a port the system picks and under
+  a path no one can guess, by the same page-file code as the page address (real paths inside dist or the page's public
+  folder, no dot files, no links out, each file sent from the descriptor opened where it was checked), GET and HEAD only,
+  and stopped once the picture is taken; the served address and its secret are never shown. A running page's address must
+  be http or https. The browser is driven over a pipe (no debugging port), in a profile made for the shot and removed
+  after; the picture is written inside the project by an exclusive temporary file and a rename, never through a link.
 - **Server mode is opt-in.** `--listen 0.0.0.0` (or one of the machine's addresses) lets other machines reach it. Over
   plain HTTP the console warns that sessions can be read on the network: put an HTTPS reverse proxy in front (Caddy,
   nginx, a tunnel, a private network's own HTTPS) and give its address with `--public-url` (and `--public-view-url` for
@@ -288,6 +302,9 @@ A cache file that is itself a link is never read.
   `daedala console pair` (or `daedala console url`'s one-time link). Links with the token in them (`/login?token=`) no
   longer sign anyone in.
 - **A project whose own commands changed since** (a bake added, say) asks to be trusted again before it runs.
+- **A project with `page.preview` or `page.url`** asks to be trusted again once, after upgrading to the version after
+  0.1.2: the addresses its page is opened at are now part of what is trusted (`daedala init --manifest` writes
+  `page.preview` from a project's preview script).
 - **An MCP root inside a project.** `daedala mcp --root <dir>` with a folder below the project's own (its `daedala.json`
   or `package.json` is above the root) no longer runs that project's scenes: give the project's folder as the root (the
   default when the server starts in the project).

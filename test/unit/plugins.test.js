@@ -360,7 +360,7 @@ test('MCP: plugin commands go through daedala_run', async () => {
   child.kill();
   const by = Object.fromEntries(replies.map(r => [r.id, r]));
   assert.ok(by[2].result.tools.find(t => t.name === 'daedala_run').inputSchema.properties.action.enum.includes('plugin'));
-  assert.equal(by[2].result.tools.length, 3, 'no new tools');
+  assert.equal(by[2].result.tools.length, 7, 'no tools of its own: a plugin is reached through daedala_run');
   const list = JSON.parse(by[3].result.content[0].text);
   assert.deepEqual(list.plugins.map(p => p.name), ['core', 'rows']);
   assert.equal(by[4].result.isError, true);

@@ -21,9 +21,14 @@ import { clothArrays, clothWork } from './cloth.js';
 import { LIQUID_READ, jetFrame, liquidMemory, liquidWork } from './liquid.js';
 import { mpmBuffers, mpmWork } from './sim.js';
 import * as SH from './shapes.js';
+import { geoToDrawPieces } from '../geo/pieces.js';
 
 const list = (name, doc) => ({ type: 'array', default: [], doc, check: (v, key, op, node) => { v.forEach((x, k) => { if (!x || typeof x !== 'object' || Array.isArray(x)) fail('setting_type', `${op.name} ${key}[${k}] (node '${node}') must be an object.`, { node, op: op.name }); }); return structuredClone(v); } });
 const SHAPES = 'shapes: [{ box: [hx, hy, hz] | roundBox: [hx, hy, hz, r] | sphere: r | cylinder: [halfHeight, r] | capsule: [halfHeight, r] | cone: [halfHeight, r] | hull: [x, y, z, ...], at, rotate (degrees) | quat, material, density, name }]';
+// The inputs a machine takes: pieces (0), scenery (1), then models and cooked nodes for its bodies' drawFrom (2 onward)
+const MACHINE_INPUTS = 16;
+// A body's drawFrom: the input it draws from (a number), or { input, by, only, pivot, collide, look }
+const DRAW_FROM = SH.either(SH.int(0, MACHINE_INPUTS - 1), SH.obj({ input: SH.int(0, MACHINE_INPUTS - 1), by: SH.str(256), only: SH.either(SH.str(4096), SH.listOf(SH.str(4096), MACHINE_LIMITS.pieces)), pivot: SH.str(256), collide: SH.either(SH.bool, SH.oneOf('hull', 'decompose', 'trimesh')), look: SH.str(256) }, { required: ['input'] }));
 
 // The cloth, liquid and sand regions: every key the op reads, each held to a range, so a value nested in one (a pin every
 // 0 points, a sheet of a million cells, a settle of years, a fill box far bigger than its region) is refused when the graph
@@ -136,7 +141,7 @@ const boxValues = type => (type === 'liquid' ? 84 : 64) + 64;
 const machineOp = {
   name: 'machine', version: 1, category: 'simulate',
   summary: 'A chain-reaction machine run from start to end on Rapier: bodies of simple shapes and named materials, hinges, sliders and springs, ropes over pulleys and onto drums, gears and racks, fuses a flame or a focused beam burns through, bellows, floating hulls, triggers and rules (when this, do that); cloth, liquid (GPU) and sand (GPU) coupled to its bodies frame by frame, both ways. Records every hit, rule and stage, writes tracks and caches for pages, and reports the stages in order for checks.',
-  inputs: { min: 0, max: 2, doc: "Optional pieces for bodies that take them (a body's piecesFrom: 0: each piece of the input, by its prim attribute 'piece' (fracture's), becomes one of its hull shapes, at the start where it is), then optional scenery (polygons: a fixed triangle-mesh collider)." },
+  inputs: { min: 0, max: MACHINE_INPUTS, doc: "Optional pieces for bodies that take them (a body's piecesFrom: 0: each piece of the input, by its prim attribute 'piece' (fracture's), becomes one of its hull shapes, at the start where it is), then optional scenery (polygons: a fixed triangle-mesh collider, unless a body takes it), then up to 14 more: models (g.load) and cooked nodes a body draws from (its drawFrom names the input)." },
   settings: {
     seconds: { type: 'number', max: 3600, default: 10, min: 0, doc: 'How long to run (s).' },
     rate: { type: 'int', default: 600, min: 60, max: 20000, doc: 'Physics steps per second. Small fast things (a marble on a rail) want 600 or more.' },
@@ -145,7 +150,7 @@ const machineOp = {
     gravity: { type: 'number', default: 9.81 },
     iterations: { type: 'int', default: 8, min: 1, max: 64, doc: "Rapier's solver iterations a step." },
     materials: { type: 'object', check: SH.shaped(SH.record(SH.obj({ friction: SH.num(0, 100), restitution: SH.num(0, 10), rolling: SH.num(0, 100), density: SH.num(0, 1e6) }), 256)), default: {}, doc: 'Materials of your own, added to the built-in ones (steel, iron, brass, copper, oak, pine, birch, felt, cork, rubber, ceramic, terracotta, glass, wax, paper, leather, linen): { name: { friction, restitution, rolling, density } }.' },
-    bodies: list('bodies', `[{ name, kind: 'dynamic' | 'fixed' | 'kinematic', at: [x, y, z], rotate: [x, y, z] (degrees, about the world's x then y then z) | quat, material, density, mass (kg), ccd, damping: [linear, angular], sleep, canSleep, velocity, angular, gravityScale, rolling (rolling resistance coefficient), radius (rolling radius), breakable (N: its shapes are glued pieces that break off past this), float: { water }, piecesFrom (an input: its pieces become hull shapes), ${SHAPES} }]`),
+    bodies: list('bodies', `[{ name, kind: 'dynamic' | 'fixed' | 'kinematic', at: [x, y, z], rotate: [x, y, z] (degrees, about the world's x then y then z) | quat, material, density, mass (kg), ccd, damping: [linear, angular], sleep, canSleep, velocity, angular, gravityScale, rolling (rolling resistance coefficient), radius (rolling radius), breakable (N: its shapes are glued pieces that break off past this), float: { water }, piecesFrom (an input: its pieces become hull shapes), drawFrom (an input, or { input, by, only, pivot, collide, look }: its draw pieces are that input's polygons where they are, a piece a group of its prims by \`by\` (mat, else part, else one): a loaded model or any cooked node (daedala/pieces geoToDrawPieces); only: the groups to take; pivot: a glTF empty of that model (detail.load.empties) that places the body when it gives no at, rotate or quat; with collideAsDrawn it collides as drawn, collide 'decompose' unless said), ${SHAPES} }]`),
     joints: list('joints', "[{ name, kind: 'hinge' | 'slider' | 'ball' | 'weld' | 'spring', a, b (omit: the world), at: [x, y, z] (world, at the start), axis: [x, y, z], limits: [lo, hi] (degrees or m, from the start), motor: { speed (a hinge's in degrees a second, not radians; a slider's in m/s), force } | { target (degrees or m), stiffness, damping }, friction (N m or N in the joint), rest, stiffness, damping, to (a spring's other end) }]"),
     ropes: list('ropes', "[{ name, ends: [end, end], over: [[x, y, z], ...] (fixed pulleys it runs over), length, slack, stiffness (N/m), strength (N) }]; an end: { body, at } | { world: [x, y, z] } | { drum: body, radius, axis, wrap: 1 | -1 }. Taut only (they never push)."),
     gears: list('gears', '[{ name, a, b, ratio }]: b turns ratio times as fast as a about their hinges (negative for two wheels in mesh).'),
@@ -191,6 +196,8 @@ const machineOp = {
   // graph is built (before a GPU is asked for)
   check(s, node) {
     const bad = (what, hint) => fail('setting_range', `machine (node '${node}'): ${what}.`, { node, op: 'machine', hint });
+    // (bodies, whatever they collide as: one drawn only, collide: false, still is a body the run steps and records)
+    if (!(s.bodies.length <= MACHINE_LIMITS.bodies)) bad(`${s.bodies.length} bodies, more than the ${MACHINE_LIMITS.bodies} a machine may have (MACHINE_LIMITS.bodies)`, 'Fewer bodies: things that never move apart can be one body of several pieces.');
     if (!(s.ropes.length <= MACHINE_LIMITS.ropes)) bad(`${s.ropes.length} ropes, more than the ${MACHINE_LIMITS.ropes} a machine may have (MACHINE_LIMITS.ropes)`);
     // (a rope's pulleys: every step's constraint goes over each of them)
     for (const [i, r] of s.ropes.entries()) if (r.over !== undefined && !(Array.isArray(r.over) && r.over.length <= MACHINE_LIMITS.pulleys)) bad(`ropes[${i}].over must be a list of at most ${MACHINE_LIMITS.pulleys} points (MACHINE_LIMITS.pulleys)${Array.isArray(r.over) ? `: it has ${r.over.length}` : ''}`, 'A rope runs over a few pulleys: give their points.');
@@ -198,6 +205,10 @@ const machineOp = {
     for (const [i, b] of s.bodies.entries()) {
       const who = `bodies[${i}]${typeof b.name === 'string' ? ` ('${b.name.slice(0, 64)}')` : ''}`;
       for (const k of ['shapes', 'draw']) if (b[k] !== undefined && !Array.isArray(b[k])) bad(`${who}.${k} must be a list`);
+      if (b.drawFrom !== undefined) {
+        SH.shaped(DRAW_FROM)(b.drawFrom, `bodies[${i}].drawFrom`, { name: 'machine', settings: {} }, node);
+        if (b.piecesFrom !== undefined) bad(`${who} gives both piecesFrom and drawFrom`, 'A body takes its pieces from one input: fracture pieces (piecesFrom) or a model\'s or a node\'s polygons (drawFrom).');
+      }
       for (const [j, sh] of (b.shapes ?? []).entries()) {
         if (!sh || typeof sh !== 'object') continue;
         const n = sh.hull?.length ?? 0, nt = sh.mesh?.indices?.length ?? 0;
@@ -233,7 +244,8 @@ const machineOp = {
     const limit = A.limit ?? s.audit.limit ?? 0.003;
     return [{ ok: !!A.ok, checks: [{ expect: `nothing passes through anything by more than ${limit * 1000} mm (detail.machine.penetration)${A.stopped ? `: the audit stopped (${A.stopped})` : ''}`, ok: !!A.ok }], values: { worst: A.worst, failing: A.failing, ...(A.stopped ? { stopped: A.stopped } : {}) } }];
   },
-  async cook(ctx, [piecesGeo, scenery], s) {
+  async cook(ctx, inputs, s) {
+    const [piecesGeo, scenery] = inputs;
     if (s.rate % s.fps) ctx.fail('setting_range', `fps (${s.fps}) must divide rate (${s.rate}).`);
     // a liquid's or sand's name names its cache folder: one plain name, and no two the same
     const regionNames = new Set();
@@ -305,7 +317,52 @@ const machineOp = {
       const pieceDraw = [...groups.keys()].sort((x, y) => x - y).map(k => ({ mesh: { vertices: meshes.get(k)?.vertices ?? [], indices: meshes.get(k)?.indices ?? [] }, material: b.material, name: `${b.name}.${k}`, collide: 'hull', piece: k }));
       return { ...b, shapes: [...(b.shapes ?? []), ...shapes], ...(pieceDraw.every(d => d.mesh.indices.length) ? { draw: [...(b.draw ?? []), ...pieceDraw], drawFromPieces: true } : {}) };
     });
-    if (scenery?.primCount && !s.bodies.some(b => b.piecesFrom === 1)) {
+    // ---- bodies drawn from an input (drawFrom): a loaded model's or a cooked node's polygons as the body's draw pieces, one
+    // a group of its prims (daedala/pieces), in the body's frame where the input has them; the body placed by a glTF empty
+    // (pivot) when it gives no pose of its own. What making them holds is counted first, and the work on the colliders'
+    // counter; each piece is held to MACHINE_LIMITS as a draw piece written in the scene is (checkPiece).
+    const drawInput = b => (b.drawFrom === undefined ? null : typeof b.drawFrom === 'number' ? b.drawFrom : b.drawFrom.input);
+    // (an input's empties by name, made once for every body that is placed by one: a Map, so a name is only ever its own
+    // entry (never __proto__'s setter, never an inherited toString), each entry its place and turn only (the extras stay
+    // where they are, not copied); the scan and the map counted before they are made)
+    const pivotsOf = new Map(), pivots = k => {
+      if (pivotsOf.has(k)) return pivotsOf.get(k);
+      const list = inputs[k]?.detail?.load?.empties, n = Array.isArray(list) ? list.length : 0;
+      mem.reserve(24 * n + 16, `the empties of input ${k}, by name`);
+      shapesWork.add(n / 16);
+      const map = new Map();
+      for (let e = 0; e < n; e++) { const x = list[e]; if (x && typeof x.name === 'string' && !map.has(x.name)) map.set(x.name, { position: x.position, quat: x.quat }); }
+      pivotsOf.set(k, map);
+      return map;
+    };
+    for (let i = 0; i < bodies.length; i++) {
+      const b = bodies[i], k = drawInput(b);
+      if (k === null) continue;
+      const o = typeof b.drawFrom === 'object' ? b.drawFrom : {}, src = inputs[k];
+      if (!src?.primCount) ctx.fail('missing_input', `Body '${b.name}' draws from input ${k}, which has no polygons.`, { hint: `Give the machine that input: g.machine('${ctx.node}', [pieces, scenery, model, ...], ...), an empty input for one it skips.` });
+      let pose = null;
+      if (o.pivot !== undefined) {
+        const map = pivots(k);
+        pose = map.get(o.pivot) ?? null;
+        const ok = v => Array.isArray(v) && v.every(Number.isFinite);
+        if (!pose || !ok(pose.position) || pose.position.length !== 3 || !ok(pose.quat) || pose.quat.length !== 4) ctx.fail('bad_machine', `Body '${b.name}': input ${k} has no empty named '${String(o.pivot).slice(0, 256)}' (detail.load.empties).`, { hint: `Its empties: ${[...map.keys()].slice(0, 20).map(x => x.slice(0, 64)).join(', ') || '(none)'}.` });
+      }
+      const at = b.at ?? pose?.position ?? [0, 0, 0], q0 = b.quat ? qnorm(b.quat) : b.rotate ? qeuler(b.rotate) : pose?.quat ? qnorm(pose.quat) : [0, 0, 0, 1];
+      // (the triangles, the groups' corners, each piece's points, indices and uvs as plain lists and the map that shares
+      // them, and their text in machine.json: at most three corners a vertex of the input, some 40 values each)
+      mem.reserve(4 * src.vertCount + 120 * src.vertCount, `body '${b.name}': the draw pieces of input ${k}`);
+      shapesWork.add(src.vertCount / 16);
+      let pieces;
+      try { pieces = geoToDrawPieces(src, { by: o.by, only: o.only, frame: { at, quat: q0 }, collide: o.collide ?? 'decompose', ...(o.look !== undefined ? { look: o.look } : {}), ...(b.material !== undefined ? { material: b.material } : {}) }); } catch (e) { ctx.fail('bad_machine', `Body '${b.name}' drawFrom input ${k}: ${e.message}.`); }
+      if (!pieces.length) ctx.fail('bad_machine', `Body '${b.name}' draws nothing from input ${k}${o.only !== undefined ? ` (no group of it is in only: ${JSON.stringify(o.only).slice(0, 200)})` : ''}.`, { hint: '`daedala inspect <scene> <node> --by mat` (or --by part) lists the groups of an input.' });
+      if (pieces.length > MACHINE_LIMITS.pieces) ctx.fail('over_limit', `Body '${b.name}' would draw ${pieces.length} pieces from input ${k}, more than the ${MACHINE_LIMITS.pieces} a body takes from an input (MACHINE_LIMITS.pieces).`, { hint: 'Fewer groups: only, or a coarser by.' });
+      for (const [j, pc] of pieces.entries()) { const m = checkPiece(pc, { collides: !!s.collideAsDrawn }); if (m) ctx.fail('over_limit', `Body '${b.name}' drawFrom input ${k}, piece '${pc.name ?? j}': ${m}.`, { hint: 'A simpler model (decimate it), fewer groups, or collide: false on a piece only drawn.' }); }
+      // (its pose as a quaternion: the one the pieces were put in the frame of)
+      const { drawFrom, rotate, ...rest } = b;
+      bodies[i] = { ...rest, at, quat: q0, draw: [...(b.draw ?? []), ...pieces] };
+    }
+    const takenFrom = new Set(bodies.map(drawInput).filter(k => k !== null));
+    if (scenery?.primCount && !s.bodies.some(b => b.piecesFrom === 1) && !takenFrom.has(1)) {
       // (the scenery's points and triangles as plain lists, two values a number)
       mem.reserve(2 * (3 * scenery.pointCount + 3 * scenery.vertCount), 'the scenery as a mesh');
       const { tri } = trianglesOf(scenery), V = Array.from(scenery.P), I = Array.from(tri, v => scenery.vertPoint[v]);

@@ -92,7 +92,8 @@ for (const op of [...sources, ...modify, ...instance, ...check, ...sim, ...gpu, 
 // The core plugin: the ops above, and the page modules package.json exports (./solvers/<name>, ./nodes/<name>), so a new
 // solver or node needs only its export line. `registry` stays the core's own ops; a project's set adds its plugins' ops.
 const pkg = JSON.parse(readFileSync(new URL('../../package.json', import.meta.url), 'utf8'));
-const pageModules = kind => Object.fromEntries(Object.entries(pkg.exports ?? {}).filter(([k]) => k.startsWith(`./${kind}/`)).map(([k, v]) => [k.slice(kind.length + 3), v]));
+// (an export is its file, or { types, default }: its file is the default)
+const pageModules = kind => Object.fromEntries(Object.entries(pkg.exports ?? {}).filter(([k]) => k.startsWith(`./${kind}/`)).map(([k, v]) => [k.slice(kind.length + 3), typeof v === 'string' ? v : v.default]));
 export const corePlugin = definePlugin({ name: 'core', version: pkg.version, description: "Daedala's own ops and page modules", ops: [...registry.values()], solvers: pageModules('solvers'), nodes: pageModules('nodes') }, { core: true });
 export const coreSet = setCoreSet(new PluginSet().add(corePlugin, { kind: 'core', root: fileURLToPath(new URL('../..', import.meta.url)), source: { type: 'core', label: 'core' }, resolve: p => fileURLToPath(new URL(`../../${p}`, import.meta.url)) }));
 

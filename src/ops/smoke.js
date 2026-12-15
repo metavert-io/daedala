@@ -4,7 +4,76 @@ import { parse, compileElement } from '../expr.js';
 import { fail } from '../errors.js';
 import { solidCells } from './obstacles.js';
 import { trapGpuErrors } from '../host/gpu.js';
+import { nodeMemory, plannedFits, plannedWork, workCounter } from '../geo/limits.js';
 import * as SH from './shapes.js';
+
+// The work a smoke run does (geo/limits.js WORK_LIMITS.smoke), in cell passes: every cell, every substep of every frame,
+// its pressure iterations and the rest of its step (SMOKE_STEP passes' worth); a small grid counts as SMOKE_FLOOR cells.
+// { units, product }
+const SMOKE_FLOOR = 1 << 16, SMOKE_STEP = 32;
+export function smokeWork(cells, frames, { substeps, iterations }) {
+  return { units: Math.max(cells, SMOKE_FLOOR) * frames * substeps * (iterations + SMOKE_STEP), product: `cell passes (${cells} cells${cells < SMOKE_FLOOR ? `, counted as ${SMOKE_FLOOR},` : ''} x ${frames} frames x ${substeps} substeps x (${iterations} iterations + ${SMOKE_STEP}))` };
+}
+// The cells its sources look at (geo/limits.js WORK_LIMITS.sourceCells, whatever the run's length): each source's box of
+// cells in the grid, as the op walks it (at least one a source). sources: [{ at, radius }] and/or points with a radius
+// attribute; { units, count }
+export function sourceWork(sources, points, { dims, min, dx }) {
+  const span = (v, r, c) => { const lo = Math.max(0, Math.floor((v - r - min[c]) / dx)), hi = Math.min(dims[c] - 1, Math.floor((v + r - min[c]) / dx)); return hi >= lo ? hi - lo + 1 : 0; };
+  const box = (x, y, z, r) => Math.max(1, span(x, r, 0) * span(y, r, 1) * span(z, r, 2));
+  let units = 0, count = 0;
+  for (const e of sources) { units += box(e.at[0], e.at[1], e.at[2], e.radius); count++; }
+  const R = points?.pointCount && points.points.has('radius') ? points.points.data('radius') : null;
+  if (R) { const P = points.P; for (let i = 0; i < points.pointCount; i++) { units += box(P[i * 3], P[i * 3 + 1], P[i * 3 + 2], R[i]); count++; } }
+  return { units, count };
+}
+// what a source in the op's list holds (its place, radius and rates, in a plain object): in values
+const SOURCE_WORDS = 24;
+// The starting velocity's work (WORK_LIMITS.smokeInitial, whatever the run's length): each expression's terms (the nodes of
+// its parse) x the faces it is evaluated on. initial: three expressions, or none; { units, terms }
+const termsOf = ast => {
+  let n = 0;
+  for (const stack = [ast]; stack.length;) {
+    const a = stack.pop();
+    if (Array.isArray(a)) { for (const x of a) stack.push(x); continue; }
+    if (!a || typeof a !== 'object') continue;
+    if (a.k) n++;
+    for (const v of Object.values(a)) if (v && typeof v === 'object') stack.push(v);
+  }
+  return n;
+};
+export function initialWork(initial, [NX, NY, NZ]) {
+  if (initial.length !== 3) return { units: 0, terms: [] };
+  const terms = initial.map(e => { try { return termsOf(parse(e)); } catch { return 0; } });
+  return { units: (NX + 1) * NY * NZ * terms[0] + NX * (NY + 1) * NZ * terms[1] + NX * NY * (NZ + 1) * terms[2], terms };
+}
+// The probes' search, as it runs below: over the second half of the frames, frequencies from two cycles per half up to a
+// quarter of the frame rate in steps of a quarter cycle per half: { half, freqs, terms } (terms: what one probe's sums take)
+export function probeSearch(frames, fps) {
+  const h0 = Math.floor(frames / 2), half = frames - h0, dur = half / fps;
+  let freqs = 0;
+  if (half > 0) for (let fq = 2 / dur; fq <= fps / 4; fq += 1 / (4 * dur)) freqs++;
+  return { half, freqs, terms: half * freqs };
+}
+// What the smoke solver allocates for a box of NX x NY x NZ cells, buffer by buffer, in values (src/solvers/smoke.js
+// createSmoke as the op makes it, readback): on each set of faces the velocity twice and, for its MacCormack advection,
+// forward, back and the bounds (a vec2); per cell the scalars (density and temperature: a vec2) twice and four more for their
+// advection (ahead, back and both bounds), the pressure twice, the divergence, the solid cells (copied), with deposit its
+// record, the sources (copied: a vec4), and the probes' places: each on the GPU and in the array three.js keeps of it. Read
+// back: the faces, the scalars, the pressure and the deposit, and the copies sliced from them. (The probes' record is
+// counted with the probes.)
+export function smokeBuffers(NX, NY, NZ, { deposit = false, probes = 0 } = {}) {
+  const NC = NX * NY * NZ, faces = [['x', (NX + 1) * NY * NZ], ['y', NX * (NY + 1) * NZ], ['z', NX * NY * (NZ + 1)]];
+  const both = (v, what) => [[v, `${what} on the GPU`], [v, `${what} (the array three.js keeps of it)`]];
+  const out = [];
+  for (const [a, n] of faces) out.push(...both(n, `${a} velocity`), ...both(n, `${a} velocity's second buffer`), ...both(n, `${a} velocity forward`), ...both(n, `${a} velocity back`), ...both(2 * n, `${a} velocity's bounds`));
+  for (const what of ['scalars', "scalars' second buffer", 'scalars ahead', 'scalars back', "scalars' lower bound", "scalars' upper bound"]) out.push(...both(2 * NC, what));
+  for (const what of ['pressure', "pressure's second buffer", 'divergence', 'solid cells', ...(deposit ? ['deposit'] : [])]) out.push(...both(NC, what));
+  out.push(...both(4 * NC, 'sources'), ...(probes ? both(4 * probes, "probes' places") : []));
+  for (const [a, n] of faces) out.push([n, `${a} velocity read back`], [n, `${a} velocity's copy`]);
+  out.push([2 * NC, 'scalars read back'], [2 * NC, "scalars' copy"]);
+  for (const what of ['pressure', ...(deposit ? ['deposit'] : [])]) out.push([NC, `${what} read back`], [NC, `${what}'s copy`]);
+  return out;
+}
 
 const smoke = {
   name: 'smoke', version: 4, category: 'simulate',
@@ -55,14 +124,46 @@ const smoke = {
     const dims = s.max.map((v, c) => Math.round((v - s.min[c]) / s.dx));
     if (dims.some(d => d < 2)) ctx.fail('setting_range', 'The box must be at least two cells along each axis.');
     const [NX, NY, NZ] = dims, NC = NX * NY * NZ;
-    if (NC > 16e6) ctx.fail('too_big', `The grid would have ${(NC / 1e6).toFixed(1)} million cells.`, { hint: 'Increase dx or shrink the box.' });
+    if (!(NC <= 16e6)) ctx.fail('too_big', `The grid would have ${(NC / 1e6).toFixed(1)} million cells.`, { hint: 'Increase dx or shrink the box.' });
+    // what it makes, held to the node's limits before anything is made or the GPU is asked for: the field's eight layers
+    // (nine with deposit), and the probes' record, every probe's velocity every frame (on the GPU, then in detail.smoke)
+    const layers = 8 + (s.deposit ? 1 : 0), NPR = s.probes.length, frames = Math.round(s.seconds * s.fps);
+    plannedFits(ctx.limits, { values: layers * NC + 4 * NPR * frames }, `smoke (${layers} layers of ${NX} x ${NY} x ${NZ} cells${NPR ? `, and ${NPR} probes recorded over ${frames} frames` : ''})`);
+    // and the work, before anything is made or the GPU is asked for (smokeWork), and the probes' search over the second
+    // half of their series (probeSearch: the terms it sums)
+    const work = smokeWork(NC, frames, s);
+    plannedWork(ctx.limits, 'smoke', work.units, { where: 'smoke', product: work.product, ask: 'Fewer seconds or frames per second, fewer substeps or iterations, or fewer cells (a larger dx or a smaller box)' });
+    if (NPR) { const q = probeSearch(frames, s.fps); plannedWork(ctx.limits, 'smokeProbes', NPR * q.terms, { where: 'smoke\'s probes', product: `terms of their search (${NPR} probes x ${q.half} frames x ${q.freqs} frequencies)`, ask: 'Fewer probes, or fewer seconds or frames per second' }); }
+    // and the cells its sources look at, however short the run (a source with a vast radius looks at every cell of the box,
+    // and every source point is a source): each one's box of cells, summed (sourceWork)
+    const sw = sourceWork(s.sources, srcPts, { dims, min: s.min, dx: s.dx });
+    plannedWork(ctx.limits, 'sourceCells', sw.units, { where: 'smoke', product: `cells looked at for its sources (${sw.count} sources, the cells of each one's box summed)`, ask: 'Fewer sources or source points, or smaller radii' });
+    // and its starting velocity's expressions, each on every face of its axis (initialWork)
+    const ini = initialWork(s.initial, dims);
+    plannedWork(ctx.limits, 'smokeInitial', ini.units, { where: 'smoke', product: `terms of its starting velocity (expressions of ${ini.terms.join(', ')} terms, each on the faces of its axis of ${NX} x ${NY} x ${NZ} cells)`, ask: 'Shorter expressions in initial, or fewer cells' });
+    // and what holds the probes' record while it cooks, counted with the rest of the node's memory before the GPU is asked
+    // for: every probe every frame on the GPU, in the array three.js keeps of it, as it is read back and copied; one probe's
+    // series at a time, in a typed array; every probe's series in detail.smoke (three plain arrays a probe)
+    const mem = ctx.alloc ? ctx : nodeMemory(ctx.limits, 'smoke');
+    let probeSeries = null;
+    if (NPR && frames) {
+      for (const what of ["the probes' record on the GPU", 'the array three.js keeps of it', 'the record read back', 'its copy']) mem.reserve(4 * NPR * frames, what);
+      probeSeries = mem.alloc(Float32Array, 3 * frames, "a probe's series");
+      for (let q = 0; q < 3 * NPR; q++) mem.reserve(2 * frames, "the probes' series in detail.smoke");
+    }
+    // and the solver's own buffers, the arrays three.js keeps of them and what is read back (smokeBuffers)
+    for (const [v, what] of smokeBuffers(NX, NY, NZ, { deposit: s.deposit, probes: NPR })) mem.reserve(v, `the smoke solver's ${what} (a box of ${NX} x ${NY} x ${NZ} cells)`);
+    // and the source points as the op lists them (a plain object each)
+    if (srcPts?.pointCount) mem.reserve(srcPts.pointCount * SOURCE_WORDS, `the ${srcPts.pointCount} source points' list`);
     const o = s.min, dx = s.dx, cell = (i, j, k) => [o[0] + (i + 0.5) * dx, o[1] + (j + 0.5) * dx, o[2] + (k + 0.5) * dx];
     // solids: cells under a height field's ground, and cells inside closed meshes (ray parity)
     const vf = obstacles ? [...obstacles.fields.values()].find(f => f.kind === 'volume' && f.layers.has('sdf')) : null;
     const sd = vf ? (await import('../solvers/sdf.js')).createSdf({ data: vf.layer('sdf'), dims: vf.dims, origin: vf.origin, dx: vf.dx }) : null;
-    const solid = solidCells(obstacles, { dims, min: s.min, dx, sdf: sd });
+    // (the rays it casts through the obstacles' meshes, counted as they are cast, however short the run: obstacles.js)
+    const rays = workCounter(ctx.limits, 'obstacleRays', { where: 'smoke', product: "rays cast through its obstacles (one up from each cell, one more for each crossing, and one for each triangle of their tree)", ask: 'Fewer cells (a larger dx or a smaller box), or obstacles with fewer triangles' });
+    const solid = solidCells(obstacles, { dims, min: s.min, dx, sdf: sd, work: rays, mem });
     // sources: per-second density and temperature, upward speed
-    const source = new Float32Array(NC * 4);
+    const source = mem.alloc(Float32Array, NC * 4, 'the sources, per cell');
     const list = s.sources.slice();
     if (srcPts?.pointCount) {
       const P = srcPts.P, A = n => srcPts.points.has(n) ? srcPts.points.data(n) : null, r = A('radius'), d = A('density'), t = A('temperature'), sp = A('speed');
@@ -84,16 +185,17 @@ const smoke = {
     let u0 = null, v0 = null, w0 = null;
     if (s.initial.length) {
       if (s.initial.length !== 3) ctx.fail('setting_type', 'initial needs three expressions: [vx, vy, vz].');
-      const faces = (A, B, C, off) => { const t = new AttribTable('face', A * B * C), X = t.add('x').data, Y = t.add('y').data, Z = t.add('z').data; let q = 0; for (let k = 0; k < C; k++) for (let j = 0; j < B; j++) for (let i = 0; i < A; i++, q++) { X[q] = o[0] + (i + off[0]) * dx; Y[q] = o[1] + (j + off[1]) * dx; Z[q] = o[2] + (k + off[2]) * dx; } return t; };
-      const evalOn = (expr, t) => { const f = compileElement(parse(expr), t); return Float32Array.from({ length: t.count }, (_, q) => +f(q)); };
+      // (each set of faces' places, three numbers a face, and the velocity on them, counted with the node's memory first)
+      const faces = (A, B, C, off) => { mem.reserve(3 * A * B * C, "the faces' places"); const t = new AttribTable('face', A * B * C), X = t.add('x').data, Y = t.add('y').data, Z = t.add('z').data; let q = 0; for (let k = 0; k < C; k++) for (let j = 0; j < B; j++) for (let i = 0; i < A; i++, q++) { X[q] = o[0] + (i + off[0]) * dx; Y[q] = o[1] + (j + off[1]) * dx; Z[q] = o[2] + (k + off[2]) * dx; } return t; };
+      const evalOn = (expr, t) => { const f = compileElement(parse(expr), t), a = mem.alloc(Float32Array, t.count, 'the starting velocity'); for (let q = 0; q < t.count; q++) a[q] = +f(q); return a; };
       u0 = evalOn(s.initial[0], faces(NX + 1, NY, NZ, [0, 0.5, 0.5])); v0 = evalOn(s.initial[1], faces(NX, NY + 1, NZ, [0.5, 0, 0.5])); w0 = evalOn(s.initial[2], faces(NX, NY, NZ + 1, [0.5, 0.5, 0]));
     }
     const hasCurrent = s.current[0] !== 0 || s.current[1] !== 0;
     if (hasCurrent && s.inflow > 0) ctx.fail('setting_range', 'Give a wind tunnel (inflow) or a current, not both.', { hint: 'A current [u, 0] along +x is a wind tunnel with a sponge at its inlet.' });
-    if (s.inflow > 0 && !u0) u0 = new Float32Array((NX + 1) * NY * NZ).fill(s.inflow);
-    if (hasCurrent && !u0) { u0 = new Float32Array((NX + 1) * NY * NZ).fill(s.current[0]); w0 = new Float32Array(NX * NY * (NZ + 1)).fill(s.current[1]); v0 = new Float32Array(NX * (NY + 1) * NZ); }
+    if (s.inflow > 0 && !u0) u0 = mem.alloc(Float32Array, (NX + 1) * NY * NZ, 'the starting velocity').fill(s.inflow);
+    if (hasCurrent && !u0) { u0 = mem.alloc(Float32Array, (NX + 1) * NY * NZ, 'the starting velocity').fill(s.current[0]); w0 = mem.alloc(Float32Array, NX * NY * (NZ + 1), 'the starting velocity').fill(s.current[1]); v0 = mem.alloc(Float32Array, NX * (NY + 1) * NZ, 'the starting velocity'); }
     for (const p of s.probes) if (!Array.isArray(p) || p.length !== 3 || p.some((v, c) => !(v >= s.min[c] && v <= s.max[c]))) ctx.fail('setting_range', `Probe ${JSON.stringify(p)} is not a point [x, y, z] inside the box.`);
-    const scalars = new Float32Array(NC * 2); for (let c = 0; c < NC; c++) scalars[c * 2 + 1] = s.ambient;
+    const scalars = mem.alloc(Float32Array, NC * 2, 'the starting density and temperature'); for (let c = 0; c < NC; c++) scalars[c * 2 + 1] = s.ambient;
 
     const gpu = await ctx.gpu();
     const { createSmoke } = await import('../solvers/smoke.js');
@@ -108,7 +210,8 @@ const smoke = {
     });
     // the result at cell centres
     const f = new Field({ kind: 'volume', dims: [NX, NY, NZ], origin: s.min, dx });
-    const den = new Float32Array(NC), tem = new Float32Array(NC), vx = new Float32Array(NC), vy = new Float32Array(NC), vz = new Float32Array(NC), sp = new Float32Array(NC);
+    const layer = what => mem.alloc(Float32Array, NC, `the ${what} layer`);
+    const den = layer('density'), tem = layer('temperature'), vx = layer('vx'), vy = layer('vy'), vz = layer('vz'), sp = layer('speed');
     const iu = (i, j, k) => i + (NX + 1) * (j + NY * k), iv = (i, j, k) => i + NX * (j + (NY + 1) * k), iw = (i, j, k) => i + NX * (j + NY * k);
     let mass = 0, energy = 0, maxDiv = 0, maxSpeed = 0; const cen = [0, 0, 0];
     for (let k = 0; k < NZ; k++) for (let j = 0; j < NY; j++) for (let i = 0; i < NX; i++) {
@@ -121,7 +224,7 @@ const smoke = {
       if (!Number.isFinite(den[c]) || !Number.isFinite(sp[c])) ctx.fail('sim_diverged', `The smoke became ${den[c]} / ${sp[c]} at cell (${i}, ${j}, ${k}).`, { hint: 'Use more substeps or smaller sources.' });
     }
     // vorticity: the length of the curl, central differences between cell centres (one-sided at the walls)
-    const vort = new Float32Array(NC), at = (a, i, j, k) => a[Math.min(NX - 1, Math.max(0, i)) + NX * (Math.min(NY - 1, Math.max(0, j)) + NY * Math.min(NZ - 1, Math.max(0, k)))];
+    const vort = layer('vorticity'), at = (a, i, j, k) => a[Math.min(NX - 1, Math.max(0, i)) + NX * (Math.min(NY - 1, Math.max(0, j)) + NY * Math.min(NZ - 1, Math.max(0, k)))];
     const d = (a, i, j, k, ax) => { const [di, dj, dk] = [ax === 0 ? 1 : 0, ax === 1 ? 1 : 0, ax === 2 ? 1 : 0], lo = [i - di, j - dj, k - dk], hi = [i + di, j + dj, k + dk], n = [NX, NY, NZ][ax], c = [i, j, k][ax];
       const span = (Math.min(n - 1, c + 1) - Math.max(0, c - 1)) * dx; return span > 0 ? (at(a, ...hi) - at(a, ...lo)) / span : 0; };
     for (let k = 0; k < NZ; k++) for (let j = 0; j < NY; j++) for (let i = 0; i < NX; i++) {
@@ -144,15 +247,16 @@ const smoke = {
       // 1 / the half's duration, from two cycles per half up to a quarter of the frame rate)
       const NPR = s.probes.length, h0 = Math.floor(steps / 2), dur = (steps - h0) / s.fps;
       g.detail.smoke.probes = s.probes.map((at, q) => {
-        const series = [0, 1, 2].map(c => Array.from({ length: steps }, (_, t) => rec[(t * NPR + q) * 4 + c]));
-        const half = series.map(a => a.slice(h0)), mean = half.map(a => a.reduce((x, y) => x + y, 0) / a.length);
+        for (let c = 0; c < 3; c++) for (let t = 0; t < steps; t++) probeSeries[c * steps + t] = rec[(t * NPR + q) * 4 + c];
+        const series = [0, 1, 2].map(c => probeSeries.subarray(c * steps, (c + 1) * steps));
+        const half = series.map(a => a.subarray(h0)), mean = half.map(a => a.reduce((x, y) => x + y, 0) / a.length);
         const std = half.map((a, c) => Math.sqrt(a.reduce((x, y) => x + (y - mean[c]) ** 2, 0) / a.length)), c = std.indexOf(Math.max(...std));
         let best = 0, peak = 0;
         for (let fq = 2 / dur; fq <= s.fps / 4; fq += 1 / (4 * dur)) {
           let re = 0, im = 0; half[c].forEach((v, t) => { const ph = 2 * Math.PI * fq * t / s.fps; re += (v - mean[c]) * Math.cos(ph); im += (v - mean[c]) * Math.sin(ph); });
           const amp = Math.hypot(re, im); if (amp > peak) { peak = amp; best = fq; }
         }
-        return { at, mean, std, component: 'xyz'[c], frequency: best, series: series.map(a => a.map(v => +v.toFixed(4))) };
+        return { at, mean, std, component: 'xyz'[c], frequency: best, series: series.map(a => Array.from(a, v => +v.toFixed(4))) };
       });
     }
     return g;

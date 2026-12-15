@@ -5,36 +5,215 @@ import { Geometry, Field } from '../geo/geometry.js';
 import { fail } from '../errors.js';
 import { meshQuery } from '../geo/query.js';
 import { trapGpuErrors } from '../host/gpu.js';
-import { GEO_LIMITS, plannedFits } from '../geo/limits.js';
-import { solidCells, sdfFromSolid } from './obstacles.js';
+import { solidCells, sdfFromSolid, meshTriangles, meshTreeWords } from './obstacles.js';
+import { GEO_LIMITS, nodeMemory, overLimit, plannedFits, plannedWork, workCounter } from '../geo/limits.js';
 import * as SH from './shapes.js';
 
 const vec = (v, n) => Array.isArray(v) && v.length === n && v.every(Number.isFinite);
 const SIDE_NAMES = ['x0', 'x1', 'y0', 'y1', 'z0', 'z1'];
+// the most particles a run may have (the particles setting's most, and what the automatic capacity stays within)
+const MAX_PARTICLES = 16e6;
 
-const checkFills = (v, key, op, node) => v.map((e, k) => {
+// What a run holds while it cooks, in values (4-byte words), each with what it is: the solver's buffers (src/solvers/
+// liquid.js, liquid-whitewater.js and particles.js) on the GPU and the arrays three.js keeps of them, what is read back of
+// them, the obstacles' distances on the GPU, and the result. dims: the grid's cells; NP particles; W whitewater's pool (0:
+// none); bodies: with floating bodies; track: frames recorded (0: none); cache: the cache setting, when one is written; sdf:
+// the obstacles' distances (their number: a volume's cells, or the grid's), 0 for none. [[values, what]...]
+// Every buffer the solver makes is counted twice, once on the GPU and once for the typed array three.js keeps of it
+// (instancedArray holds the array it uploads from, or one it makes of the buffer's size, for as long as the buffer lives:
+// real memory, as large as the buffer). A buffer made over an array the op already holds and has counted (the obstacles'
+// distances) is counted once, on the GPU. (liquidValues, the capacity rule, counts one copy of each buffer: the run's state,
+// held to limits.values as a result would be; this account holds both copies and what is read back to MEMORY_FACTOR times
+// that.) The obstacles' cells and distances on the CPU are counted as they are made, before the fill: not here.
+export function liquidMemory([NX, NY, NZ], NP, W, { bodies = false, track = 0, cache = null, sdf = 0 } = {}) {
+  const NC = NX * NY * NZ, NF = (NX + 1) * NY * NZ + NX * (NY + 1) * NZ + NX * NY * (NZ + 1);
+  const both = (v, what) => [[v, `${what} on the GPU`], [v, `${what} (the array three.js keeps of it)`]];
+  // (the multigrid's levels, as the solver makes them: each axis of three cells or more halved, at most twelve levels)
+  let levels = 0;
+  for (let d = [NX, NY, NZ], l = 1; ; l++) {
+    levels += d[0] * d[1] * d[2];
+    const cz = d.map(v => v >= 3);
+    if (!cz.some(Boolean) || d[0] * d[1] * d[2] <= 64 || l >= 12) break;
+    d = d.map((v, a) => (cz[a] ? Math.ceil(v / 2) : v));
+  }
+  return [
+    // the particles: positions, velocities, APIC's affine vectors (vec4s), the free list
+    ...both(4 * NP, "the particles' positions"), ...both(4 * NP, "the particles' velocities"), ...both(12 * NP, "the particles' affine vectors"), ...both(NP, 'the free list'),
+    // the faces: momentum and weight, velocity, the velocity from the particles and a spare (vec4s)
+    ...both(2 * NF, "the faces' momenta"), ...both(4 * NF, "the faces' velocities"), ...both(4 * NF, "the faces' velocities from the particles"), ...both(4 * NF, "the faces' spare velocities"),
+    // the cells: density, info, solids' velocity, solid, pressure, the volume correction, the multigrid's levels, the bodies'
+    ...both(NC, "the cells' densities"), ...both(4 * NC, "the cells' info"), ...both(4 * NC, "the solids' velocities"), ...both(NC, 'the solid cells'),
+    ...both(4 * NC, "the pressure's vectors"), ...both(2 * NC, 'the volume correction'), ...both(4 * levels, "the multigrid's levels"), ...(bodies ? both(2 * NC, "the bodies' pressures") : []),
+    // the obstacles' distances on the GPU (three.js keeps the op's own array of them)
+    ...(sdf ? [[sdf, "the obstacles' distances on the GPU"]] : []),
+    // read back: the particles, and the grid (info, pressure, faces, the multigrid's first level, the correction)
+    [4 * NP, "the particles' positions read back"], [4 * NP, "the particles' velocities read back"],
+    [4 * NC, "the cells' info read back"], [4 * NC, 'the pressure read back'], [4 * NF, 'the faces read back'], [4 * NC, "the multigrid's first level read back"], [2 * NC, 'the correction read back'],
+    // whitewater: its pool's positions, velocities, kinds and sizes, the merging's gas (only the array three.js keeps: no
+    // pass of spray, foam and bubbles uses it), and what is read back of the four
+    ...(W ? [...both(4 * W, "whitewater's positions"), ...both(4 * W, "whitewater's velocities"), ...both(W, "whitewater's kinds"), ...both(W, "whitewater's sizes"), [W, "whitewater's gas (the array three.js keeps of it)"], [10 * W, 'whitewater read back']] : []),
+    // track's record of every frame, and the result: the particles (P and v, and whitewater's three), the grid's six layers
+    ...(track ? [[32 * track, "track's record of every frame"]] : []),
+    // a cache's frame: its particles (and with surface, those kept and the columns they are sorted in), whitewater's
+    ...(cache ? [[6 * NP, "a cache frame's particles"], ...(cache.surface > 0 ? [[12 * NP, "a cache frame's surface"]] : []), ...(cache.whitewater && W ? [[9 * W, "a cache frame's whitewater"]] : [])] : []),
+    [6 * (NP + W), "the result's particles"], ...(W ? [[3 * (NP + W), "the result's whitewater"]] : []), [6 * NC, "the result's grid"],
+  ];
+}
+
+// The work a run does, in cell passes (WORK_LIMITS.liquid). Each substep, every cell once for each pressure iteration (mgpcg) or
+// cycle (multigrid) and LIQUID_STEP times more (the rest of the substep's passes), a small grid counted as LIQUID_FLOOR cells
+// (what a substep's dispatches cost however small the grid), and every particle of the capacity LIQUID_PARTICLE times (to
+// the grid, back and moved); each frame, whitewater's pool and its tries once; each time the particles are read back and
+// gone through (track's frames, a cache's, the sea's start and run-up, the end), each particle LIQUID_READ times, and each
+// time the grid is (track's frames, the sea's measures, the end), each cell twice that; filling a mesh, LIQUID_RAY a ray; at
+// sea, the search for the biggest sets LIQUID_WAVE for each wave at each of its samples; the fills, their dispatches and
+// lattice points; and the jets, what they emit each substep they are on (jetFrame).
+// The substeps are counted as they are taken: before anything is made, the fewest every frame takes (`substeps`), so a run
+// that cannot fit even so fails at once; then, frame by frame, each substep a frame takes past those, before it is run
+// (liquidSubstep, a work counter), so a run that is fast for long fails as soon as its budget is spent. What a frame takes
+// depends only on the settings and the simulation (the fastest particle of the last frame), never on a clock.
+// Measured on an Apple M5 Pro, its GPU shared with other work: a cell pass takes 0.4 to 2.6 ns (the most in long runs at sea,
+// which measure the sea every few frames), a ray cast 150 to 500 ns, a particle read back and measured about 25 ns.
+// WORK_LIMITS.liquid is about eleven times the largest real run as it is taken (liquid-lab's notch at sea: 3,840 frames at
+// 1.05 substeps a frame on average, 2.2e10, about a minute here), so the most it allows takes some 4 to 11 minutes: ten
+// times the notch cannot fit in three, the notch alone taking about one. { units, product }
+export const LIQUID_FLOOR = 1 << 17, LIQUID_STEP = 16, LIQUID_PARTICLE = 4, LIQUID_READ = 24, LIQUID_RAY = 512, LIQUID_WAVE = 16;
+// a substep's cell passes: every cell (a small grid as LIQUID_FLOOR) for each iteration and LIQUID_STEP more, and every
+// particle of the capacity LIQUID_PARTICLE times
+export const liquidSubstep = ({ cells, particles = 0, iterations }) => Math.max(cells, LIQUID_FLOOR) * (iterations + LIQUID_STEP) + particles * LIQUID_PARTICLE;
+// What jets emit, and filling the fills: a dispatch of JET_BATCH threads (the solver's emitBatch) counted JET_DISPATCH, an
+// eighth of a cell pass a thread, and one of FILL_BATCH (its fillBatch) FILL_DISPATCH at the same rate; each particle made,
+// or lattice point tried, LIQUID_PARTICLE
+export const JET_BATCH = 1 << 16, JET_DISPATCH = 8192, FILL_BATCH = 1 << 20, FILL_DISPATCH = 1 << 17;
+// fills: { points, dispatches } (the fills' lattice points and the dispatches they take: fillLattice); jets: the units of
+// what the jets emit (jetFrame's, summed over the frames each is on)
+export function liquidWork({ cells, particles = 0, frames, substeps, iterations, whitewater = 0, readParticles = 0, readGrid = 0, rays = 0, waveSamples = 0, fills = null, jets = 0 }) {
+  const fillUnits = fills ? fills.dispatches * FILL_DISPATCH + fills.points * LIQUID_PARTICLE : 0;
+  const units = frames * substeps * liquidSubstep({ cells, particles, iterations }) + frames * whitewater
+    + LIQUID_READ * (readParticles * particles + 2 * readGrid * cells) + rays * LIQUID_RAY + waveSamples * LIQUID_WAVE + fillUnits + jets;
+  const terms = [`${frames} frames x ${substeps} substeps x (${cells} cells${cells < LIQUID_FLOOR ? `, counted as ${LIQUID_FLOOR},` : ''} x (${iterations} + ${LIQUID_STEP})${particles ? ` + ${particles} particles x ${LIQUID_PARTICLE}` : ''})`];
+  if (whitewater) terms.push(`${frames} frames x ${whitewater} of whitewater's pool and tries`);
+  if (readParticles && particles) terms.push(`${readParticles} reads x ${particles} particles x ${LIQUID_READ}`);
+  if (readGrid) terms.push(`${readGrid} reads x ${cells} cells x ${2 * LIQUID_READ}`);
+  if (rays) terms.push(`${rays} rays filling a mesh x ${LIQUID_RAY}`);
+  if (waveSamples) terms.push(`${waveSamples} wave samples searching for the biggest sets x ${LIQUID_WAVE}`);
+  if (fillUnits) terms.push(`the fills' ${fills.dispatches} dispatches x ${FILL_DISPATCH} and ${fills.points} lattice points x ${LIQUID_PARTICLE}`);
+  if (jets) terms.push(`${jets} for what the jets emit (${JET_DISPATCH} a dispatch and ${LIQUID_PARTICLE} a particle, each substep they are on)`);
+  return { units, product: `cell passes (${terms.join(' + ')})` };
+}
+
+// What jets emit in a frame of dtf at k substeps, as the solver makes them (each substep, a jet that is on emits
+// pi r^2 v h / Vp particles, what is left of a particle carried, at most np at once, in batches of JET_BATCH):
+// { particles, units } (JET_DISPATCH a batch and LIQUID_PARTICLE a particle). jets: [{ radius, v (m/s), on }]
+export function jetFrame(jets, { dtf, k, Vp, np }) {
+  let particles = 0, units = 0;
+  for (const j of jets) {
+    if (!j.on || !(j.v > 0)) continue;
+    const each = Math.PI * j.radius ** 2 * j.v * dtf / k / Vp, n = Math.min(Math.ceil(each) + 1, np);
+    particles += each * k; units += k * (JET_DISPATCH * Math.ceil(n / JET_BATCH) + LIQUID_PARTICLE * n);
+  }
+  return { particles, units };
+}
+
+// The frames a jet is on in: the run turns it on for frame m (its time m / fps; the spin-up's frames before 0) when
+// start <= m / fps < stop, so a jet on for a moment, far less than a frame, is on for the whole frame it falls in. The
+// frames from `first` to `last`: [from, to), each found as the run tests it (a search over the frames, 64 steps at most).
+export function jetOn({ start, stop }, fps, first, last) {
+  const least = test => { let lo = first, hi = last + 1; while (lo < hi) { const m = Math.floor((lo + hi) / 2); if (test(m)) hi = m; else lo = m + 1; } return lo; };
+  const from = least(m => m / fps >= start), to = least(m => !(m / fps < stop));
+  return { from, to, frames: Math.max(0, to - from) };
+}
+// The jets of a run (checked settings: at, velocity, radius, start, stop) over its frames `first` to `last` at fps, a
+// particle Vp m^3: each one's frames and what it emits in a frame (pi r^2 |v| / fps / Vp); what they all need over the run
+// (each its frames' worth); and the most they emit in one frame together (the sum of those on, at the frame each starts).
+export function liquidJets(jets, { fps, first, last, Vp }) {
+  const list = jets.map(j => {
+    const v = Math.hypot(...j.velocity), on = jetOn(j, fps, first, last);
+    return { radius: j.radius, v, ...on, need: Math.PI * j.radius ** 2 * v * (on.frames / fps) / Vp, frame: Math.PI * j.radius ** 2 * v / fps / Vp };
+  });
+  let peak = 0;
+  for (const a of list) if (a.frames) peak = Math.max(peak, list.reduce((t, b) => t + (b.frames && b.from <= a.from && a.from < b.to ? b.frame : 0), 0));
+  return { list, need: list.reduce((t, a) => t + a.need, 0), peak };
+}
+// The work of what the jets emit over the run at k substeps a frame (liquidJets' list): each jet's jetFrame for its frames
+export const jetRunWork = (list, { fps, k, Vp, np }) => list.reduce((t, a) => t + (a.frames ? a.frames * jetFrame([{ radius: a.radius, v: a.v, on: true }], { dtf: 1 / fps, k, Vp, np }).units : 0), 0);
+// What the jets on in a frame (on[q]: jet q of liquidJets' list) emit at k substeps past what they emit at the fewest, as
+// the run counts each substep a frame takes past those (0 at the fewest or with none on)
+export function jetsPast(list, on, { fps, k, fewest, Vp, np }) {
+  const now = list.filter((a, q) => on[q]).map(a => ({ radius: a.radius, v: a.v, on: true }));
+  if (!now.length || !(k > fewest)) return 0;
+  const at = n => jetFrame(now, { dtf: 1 / fps, k: n, Vp, np }).units;
+  return Math.max(0, at(k) - at(fewest));
+}
+
+// The mesh fill's jitter (seed = seed x 16807 mod 2^31 - 1 from 7, three draws a site, the sites in the lattice's order) as
+// it stands before site (i, j, k) of a lattice of n = [n0, n1, n2] sites: 7 x 16807^(3 (i + n0 (j + n1 k))), found by
+// powers, so a fill that visits only some of the sites gives each the jitter it had when every one was visited. Products in
+// halves of 16 bits stay exact in a double. rowSeed(n) -> (i, j, k) => seed
+const PM = 2147483647;
+const mulmod = (a, b) => ((a * Math.floor(b / 65536)) % PM * 65536 + a * (b % 65536)) % PM;
+const powmod = (a, e) => { let r = 1; for (a %= PM; e > 0; e = Math.floor(e / 2)) { if (e % 2) r = mulmod(r, a); a = mulmod(a, a); } return r; };
+export function rowSeed(n) {
+  const site = powmod(16807, 3), row = powmod(site, n[0]), slab = powmod(row, n[1]);
+  return (i, j, k) => mulmod(mulmod(mulmod(7, powmod(slab, k)), powmod(row, j)), powmod(site, i));
+}
+
+// the most fills and jets a liquid may have (each fill is a dispatch or more before the run, each jet one or more every
+// substep it is on; a machine's liquid region takes as many jets)
+export const MAX_FILLS = 256, MAX_JETS = 64;
+const checkFills = (v, key, op, node) => {
+  if (v.length > MAX_FILLS) fail('setting_range', `${op.name} (node '${node}'): ${v.length} fills; at most ${MAX_FILLS}.`, { node, op: op.name, hint: 'Join the fills into fewer boxes or spheres.' });
+  return v.map((e, k) => checkFill(e, k, op, node));
+};
+const checkFill = (e, k, op, node) => {
   const bad = m => fail('setting_type', `${op.name} fill ${k} (node '${node}'): ${m}`, { node, op: op.name });
   if (!e || typeof e !== 'object') bad('each fill is an object.');
   for (const name of Object.keys(e)) if (!['min', 'max', 'centre', 'radius', 'velocity'].includes(name)) bad(`unknown key '${name}'.`);
   const box = e.min !== undefined || e.max !== undefined, ball = e.centre !== undefined || e.radius !== undefined;
   if (box === ball) bad('give a box (min, max) or a sphere (centre, radius).');
   if (box && !(vec(e.min, 3) && vec(e.max, 3) && e.min.every((m, c) => m < e.max[c]))) bad('min and max must be [x, y, z] with min < max.');
-  if (ball && !(vec(e.centre, 3) && e.radius > 0)) bad('centre must be [x, y, z] and radius > 0.');
+  if (ball && !(vec(e.centre, 3) && Number.isFinite(e.radius) && e.radius > 0)) bad('centre must be [x, y, z] and radius a number > 0.');
   if (e.velocity !== undefined && !vec(e.velocity, 3)) bad('velocity must be [x, y, z].');
   return { ...e, velocity: e.velocity ?? [0, 0, 0] };
-});
-const checkJets = (v, key, op, node) => v.map((e, k) => {
+};
+const checkJets = (v, key, op, node) => {
+  if (v.length > MAX_JETS) fail('setting_range', `${op.name} (node '${node}'): ${v.length} jets; at most ${MAX_JETS}.`, { node, op: op.name, hint: 'Fewer jets: one wider nozzle for several side by side.' });
+  return v.map((e, k) => checkJet(e, k, op, node));
+};
+const checkJet = (e, k, op, node) => {
   const bad = m => fail('setting_type', `${op.name} jet ${k} (node '${node}'): ${m}`, { node, op: op.name });
   if (!e || typeof e !== 'object') bad('each jet is an object.');
   for (const name of Object.keys(e)) if (!['at', 'velocity', 'radius', 'start', 'stop'].includes(name)) bad(`unknown key '${name}'.`);
   if (!vec(e.at, 3) || !vec(e.velocity, 3) || !(Math.hypot(...e.velocity) > 0)) bad('at and velocity must be [x, y, z], the velocity not zero.');
-  if (!(e.radius > 0)) bad('radius must be > 0 (m).');
+  if (!(Number.isFinite(e.radius) && e.radius > 0)) bad('radius must be a number > 0 (m).');
+  // (start and stop: seconds, a number; stop may also be Infinity, as it is when not given)
+  if (e.start !== undefined && !Number.isFinite(e.start)) bad('start must be a number (s).');
+  if (e.stop !== undefined && e.stop !== Infinity && !Number.isFinite(e.stop)) bad('stop must be a number (s), or Infinity.');
   return { at: e.at, velocity: e.velocity, radius: e.radius, start: e.start ?? 0, stop: e.stop ?? Infinity };
-});
+};
 
 // the longest spinup (as long as a run may be) and the longest stretch of the sea's clock searched for its biggest sets (a day)
 const SEA_MAX_SPINUP = 3600, SEA_MAX_SEARCH = 86400;
 const SEA_KEYS = ['waves', 'ocean', 'depth', 'anchor', 'breaking', 'level', 'sides', 'band', 'rate', 'tolerance', 'time', 'search', 'settle', 'spinup', 'runup', 'gauges'];
+// sea.ocean: what createOcean (src/solvers/ocean.js) takes, held as the ocean op holds its own (at most 512 wind-sea waves,
+// and 64 of swell): every wave is evaluated at every sample of the search for the biggest sets and at every column of the
+// sea's zone, every frame
+const OCEAN_NUMBERS = ['wind', 'fetch', 'heading', 'choppiness', 'seed', 'gravity', 'depth', 'tile'];
+function checkOcean(o, bad) {
+  if (!o || typeof o !== 'object' || Array.isArray(o)) bad('ocean: an object (wind, fetch, heading, choppiness, seed, swell, components...).');
+  for (const k of Object.keys(o)) {
+    if (OCEAN_NUMBERS.includes(k)) { if (!Number.isFinite(o[k])) bad(`ocean.${k}: a number.`); }
+    else if (k === 'components') { if (!(Number.isInteger(o[k]) && o[k] >= 4 && o[k] <= 512)) bad('ocean.components: a whole number from 4 to 512.'); }
+    else if (k === 'swellComponents') { if (!(Number.isInteger(o[k]) && o[k] >= 0 && o[k] <= 64)) bad('ocean.swellComponents: a whole number from 0 to 64.'); }
+    else if (k === 'swell') {
+      const w = o[k];
+      if (!w || typeof w !== 'object' || Array.isArray(w) || Object.keys(w).some(q => !['height', 'period', 'heading'].includes(q)) || !Object.values(w).every(Number.isFinite)) bad('ocean.swell: { height, period, heading }, numbers.');
+    } else bad(`ocean: unknown key '${k}' (${[...OCEAN_NUMBERS, 'components', 'swellComponents', 'swell'].join(', ')}).`);
+  }
+  if (o.tile !== undefined && !(o.tile > 0)) bad('ocean.tile: metres, more than 0.');
+  if (o.gravity !== undefined && !(o.gravity > 0)) bad('ocean.gravity: more than 0.');
+  if (o.depth !== undefined && !(o.depth > 0)) bad('ocean.depth: metres, more than 0.');
+}
 function checkSea(v, key, op, node) {
   const bad = m => fail('setting_type', `sea (node '${node}'): ${m}`, { node, op: op.name });
   if (!v || typeof v !== 'object') bad('an object.');
@@ -43,7 +222,8 @@ function checkSea(v, key, op, node) {
   if (!!v.waves === !!v.ocean) bad('give waves (one wave) or ocean (a sea).');
   if (v.waves && !(v.waves.height >= 0 && v.waves.period > 0)) bad('waves needs height (m) and period (s).');
   if (v.depth !== undefined && !(v.depth > 0 && v.ocean)) bad('depth (> 0) goes with ocean: the sea brought to that depth.');
-  if (v.sides !== undefined && !(Array.isArray(v.sides) && v.sides.length && v.sides.every(sd => ['x0', 'x1', 'z0', 'z1', 'y0'].includes(sd)))) bad("sides: a list of 'x0', 'x1', 'z0', 'z1', 'y0'.");
+  if (v.sides !== undefined && !(Array.isArray(v.sides) && v.sides.length && v.sides.every(sd => ['x0', 'x1', 'z0', 'z1', 'y0'].includes(sd)) && new Set(v.sides).size === v.sides.length)) bad("sides: a list of 'x0', 'x1', 'z0', 'z1', 'y0', each at most once.");
+  if (v.ocean !== undefined) checkOcean(v.ocean, bad);
   if (v.time !== undefined && v.time !== 'biggest' && !Number.isFinite(v.time)) bad("time: seconds, or 'biggest'.");
   if (v.anchor !== undefined && !vec(v.anchor, 2)) bad('anchor: [x, z].');
   // (spinup is run as frames before the first kept, as seconds are; search is sampled every quarter second, a number each)
@@ -66,8 +246,8 @@ const liquid = {
     substeps: { type: 'int', default: 2, min: 1, max: 200, doc: 'The fewest substeps per frame; more are taken when the liquid is fast, so that no particle moves more than `cfl` cells in one.' },
     maxSubsteps: { type: 'int', default: 40, min: 1, max: 1000, doc: 'The most substeps per frame.' },
     cfl: { type: 'number', default: 1, min: 0.1, max: 5, doc: 'Cells a particle may move per substep.' },
-    fills: { type: 'array', default: [], check: checkFills, doc: 'Liquid at the start: [{ min, max } or { centre, radius }, velocity]. Particles on the rest lattice, jittered.' },
-    jets: { type: 'array', default: [], check: checkJets, doc: 'Jets: [{ at: [x, y, z] (the nozzle\'s centre), velocity: [x, y, z], radius (m), start, stop (s) }]. Each adds the volume that flows through its disc.' },
+    fills: { type: 'array', default: [], check: checkFills, doc: 'Liquid at the start: [{ min, max } or { centre, radius }, velocity]. Particles on the rest lattice, jittered. At most 256.' },
+    jets: { type: 'array', default: [], check: checkJets, doc: 'Jets: [{ at: [x, y, z] (the nozzle\'s centre), velocity: [x, y, z], radius (m), start, stop (s) }]. Each adds the volume that flows through its disc, for the whole of every frame whose time is in [start, stop). At most 64.' },
     transfer: { type: 'enum', values: ['apic', 'flip'], default: 'apic', doc: "apic: smooth, keeps rotation, a little damping; flip: livelier splashes (mixed with `flip` of PIC)." },
     flip: { type: 'number', default: 0.97, min: 0, max: 1, doc: 'With transfer flip: the share of FLIP (the rest PIC).' },
     pressure: { type: 'enum', values: ['mgpcg', 'multigrid'], default: 'mgpcg', doc: 'mgpcg: conjugate gradients with a multigrid V-cycle, to the tolerance; multigrid: `cycles` of those steps from the last substep\'s pressure (faster, looser; for pages).' },
@@ -107,47 +287,117 @@ const liquid = {
     if (dims.some(d => d < 2)) ctx.fail('setting_range', 'The box must be at least two cells along each axis.');
     const [NX, NY, NZ] = dims, NC = NX * NY * NZ, dx = s.dx;
     if (NC > 16e6) ctx.fail('too_big', `The grid would have ${(NC / 1e6).toFixed(1)} million cells.`, { hint: 'Increase dx or shrink the box.' });
+    // Everything the settings say is counted before anything is made: the grid it makes (six layers), what the grid and
+    // whitewater's pool hold (and a capacity given with them), the work, the obstacles' arrays; then the fill, never past what
+    // the run may hold; then the particles at capacity and all the solver holds, before the GPU is asked for
+    const lim = ctx.limits ?? GEO_LIMITS, mem = ctx.alloc ? ctx : nodeMemory(ctx.limits, 'liquid');
+    plannedFits(lim, { values: 6 * NC }, `liquid (a grid of ${NX} x ${NY} x ${NZ} cells, six layers)`);
     const PPC = 8, Vp = dx ** 3 / PPC, spacing = dx / 2;
-    // obstacles: a signed-distance volume if there is one, else solid cells and a rough distance from them
+    const WW = s.whitewater ? s.whitewaterOptions.count ?? 65536 : 0, tries = s.whitewater ? s.whitewaterOptions.tries ?? 8192 : 0;
+    // what the grid and whitewater's pool hold (one copy of each buffer: liquidValues), and with them a capacity given, within
+    // the node's values; an automatic capacity, and a mesh's fill, are held to the particles they leave room for
+    const { liquidValues, fillLattice } = await import('../solvers/liquid.js');
+    const runValues = particles => liquidValues({ particles, nx: NX, ny: NY, nz: NZ, whitewater: WW });
+    const gridValues = runValues(0);
+    if (s.particles || gridValues > lim.values) plannedFits(lim, { values: runValues(s.particles || 0) }, "the liquid's particles and grid");
+    const room = Math.floor((lim.values - gridValues) / (runValues(1) - gridValues));   // (the particles that leaves room for)
+    // the frames: those kept, and at sea the spin-up run before them (the sea's clock then reads `time` at the first kept);
+    // what is read back: the particles in track's every frame, a cache's every one it writes, at sea the first frame kept
+    // (and at each measure, with runup), and at the end; the grid in track's every frame, the sea's measures (twenty a
+    // second), and at the end
+    const steps = Math.round(s.seconds * s.fps), seaOn = !!Object.keys(s.sea).length;
+    const spin = seaOn ? (s.sea.spinup ?? (s.cache.dir ? 3 : 0)) : 0, spinSteps = Math.round(spin * s.fps);
+    const cfps = s.cache.fps ?? s.fps;
+    if (s.cache.dir && !(cfps > 0 && Number.isInteger(s.fps / cfps))) ctx.fail('setting_range', `cache.fps (${cfps}) must divide fps (${s.fps}).`);
+    const seaReads = seaOn ? Math.ceil((steps + spinSteps) / Math.max(1, Math.round(s.fps / 20))) : 0, trackReads = s.track ? steps : 0;
+    const readParticles = trackReads + (s.cache.dir ? Math.floor(steps / (s.fps / cfps)) + 1 : 0) + (seaOn ? 1 + (s.sea.runup ? seaReads : 0) : 0) + 1;
+    const readGrid = trackReads + seaReads + 1;
+    // (the fewest substeps every frame takes, before anything is made: those it takes past them are counted as it goes; at
+    // sea, the search for the biggest sets: its samples, every wave of the sea at each)
+    const iters = s.pressure === 'mgpcg' ? s.iterations : s.cycles;
+    const waves = seaOn && s.sea.ocean ? (s.sea.ocean.components ?? 48) + (s.sea.ocean.swellComponents ?? 8) : 1;
+    const waveSamples = seaOn && s.sea.time === 'biggest' ? Math.ceil(((s.sea.search ?? 600) + s.seconds) / 0.25) * waves : 0;
+    // (and, with the run at its capacity, the fills' lattices and dispatches, and what the jets emit over the frames each is
+    // on at the fewest substeps: those past them are counted as they are taken)
+    const fillSpecs = s.fills.map(f => (f.centre ? { sphere: { centre: f.centre, radius: f.radius }, velocity: f.velocity } : { min: f.min, max: f.max, velocity: f.velocity }));
+    const fillsLaid = fillSpecs.reduce((t, f) => { const l = fillLattice(f, spacing, FILL_BATCH); return { points: t.points + l.total, dispatches: t.dispatches + l.dispatches }; }, { points: 0, dispatches: 0 });
+    const work = (particles, rays = 0, more = {}) => liquidWork({ cells: NC, particles, frames: steps + spinSteps, substeps: s.substeps, iterations: iters, whitewater: WW + tries, readParticles, readGrid, rays, waveSamples, ...more });
+    const ask = 'Fewer seconds or frames per second, fewer substeps (maxSubsteps) or pressure iterations, or fewer cells (a larger dx or a smaller box)';
+    const workBase = work(0);
+    plannedWork(ctx.limits, 'liquid', workBase.units, { where: 'liquid', product: workBase.product, ask });
+    // obstacles: a signed-distance volume if there is one, else solid cells and a rough distance from them (two passes and
+    // the result), each counted before it is made
     const sdfField = obstacles ? [...obstacles.fields.values()].find(f => f.kind === 'volume' && f.layers.has('sdf')) : null;
     const { createSdf } = await import('../solvers/sdf.js');
     let sdf = sdfField ? createSdf({ data: sdfField.layer('sdf'), dims: sdfField.dims, origin: sdfField.origin, dx: sdfField.dx }) : null;
-    const solid = solidCells(obstacles, { dims, min: s.min, dx, sdf });
-    if (!sdf && solid.some(v => v > 0.5)) sdf = createSdf({ data: sdfFromSolid(solid, dims, dx), dims, origin: s.min, dx });
+    // (the obstacles' cells through the node's account, and every ray they cast counted before it is cast)
+    const rays0 = workCounter(ctx.limits, 'obstacleRays', { where: 'liquid', product: "rays cast finding the obstacles' cells (and their triangles placed in a tree)", ask: 'Fewer cells (a larger dx or a smaller box), or simpler obstacles' });
+    const solid = solidCells(obstacles, { dims, min: s.min, dx, sdf, work: rays0, mem });
+    if (!sdf && solid.some(v => v > 0.5)) { mem.reserve(3 * NC, "the obstacles' distances (two passes and the result)"); sdf = createSdf({ data: sdfFromSolid(solid, dims, dx), dims, origin: s.min, dx }); }
     // starting liquid from the first input: loose points as particles; closed meshes filled on the rest lattice
-    let startP = null, startV = null;
+    let startP = null, startV = null, rays = 0, gpu = null, capGpu = null;
+    const { liquidCapacity } = await import('../solvers/liquid.js');
     if (fillIn?.pointCount) {
       if (fillIn.primCount) {
+        // (what the GPU holds, before the fill: it stops there)
+        gpu = await ctx.gpu(); capGpu = liquidCapacity(gpu.device);
+        // (the mesh's ray tree: what it holds, and its triangles placed in it (each counted as a ray), before it is built)
+        const fillWork = workCounter(ctx.limits, 'liquid', { where: 'liquid', product: 'cell passes (the run, and the rays filling the first input)', ask: `${ask}, or a smaller mesh to fill` });
+        fillWork.add(workBase.units);
+        const nt = meshTriangles(fillIn);
+        fillWork.add(nt * LIQUID_RAY);
+        mem.reserve(meshTreeWords(nt), `the first input's ray tree (${nt} triangles)`);
         const q = meshQuery(fillIn), bb = [[Infinity, Infinity, Infinity], [-Infinity, -Infinity, -Infinity]], P = fillIn.P;
         for (let i = 0; i < fillIn.pointCount; i++) for (let c = 0; c < 3; c++) { bb[0][c] = Math.min(bb[0][c], P[i * 3 + c]); bb[1][c] = Math.max(bb[1][c], P[i * 3 + c]); }
-        const inside = (x, y, z) => { let n = 0, oy = y; for (let t = 0; t < 64; t++) { const h = q.intersect(x, oy, z, 0, 1e3, 0); if (!h) break; n++; oy = h.y + 1e-5; } return n % 2 === 1; };
+        // (inside: an odd number of the mesh's surfaces above, each ray reaching past its top from anywhere in its bounds;
+        // every ray counted with the run's work)
+        const up = 2 * (bb[1][1] - bb[0][1]) + 1;
+        const inside = (x, y, z) => { let n = 0, oy = y; for (let t = 0; t < 64; t++) { rays++; fillWork.add(LIQUID_RAY); const h = q.intersect(x, oy, z, 0, up, 0); if (!h) break; n++; oy = h.y + 1e-5; } return n % 2 === 1; };
+        // (the lattice laid from the mesh's corner, as it always was, each site jittered by up to a quarter of the spacing;
+        // only its sites that may fall in the box are visited (a lattice clamped to the box), each with the jitter it always
+        // had: the generator's draws for the sites before a row, skipped, rowSeed)
         const n = bb[0].map((v, c) => Math.max(1, Math.round((bb[1][c] - v) / spacing)));
-        // (the points in a typed array, no more than the most particles a liquid may have; only sites inside the box are
-        // tested, the lattice still laid from the mesh's corner, so a mesh inside the box is filled as it always was)
-        const most = s.particles || 16e6, pts = new Float32Array(Math.min(most, n[0] * n[1] * n[2]) * 3);
-        let np = 0;
-        // (the lattice over the mesh's bounds, every site tested: no more sites than the largest grid's lattice holds)
-        if (!(n[0] * n[1] * n[2] <= 16e6 * PPC)) ctx.fail('too_big', `Filling the first input would test ${n[0] * n[1] * n[2]} lattice sites, more than ${16e6 * PPC}.`, { hint: 'Increase dx, or give a smaller mesh to fill.' });
+        const i0 = bb[0].map((v, c) => Math.max(0, Math.floor((s.min[c] - v) / spacing - 1))), i1 = bb[0].map((v, c) => Math.min(n[c] - 1, Math.ceil((s.max[c] - v) / spacing)));
+        const sites = i0.reduce((t, v, c) => t * Math.max(0, i1[c] - v + 1), 1);
+        // (no more sites than the largest grid's lattice holds)
+        if (!(sites <= 16e6 * PPC)) ctx.fail('too_big', `Filling the first input would test ${sites} lattice sites, more than ${16e6 * PPC}.`, { hint: 'Increase dx, or give a smaller mesh to fill.' });
+        // (the particles found, in a typed array that doubles as it fills, each one counted with what the node holds; never
+        // more than a run may have, than the node's points (each becomes a particle of the result), than its values leave
+        // beside the grid, than this GPU holds, or than a capacity given)
+        const most = Math.min(s.particles || MAX_PARTICLES, MAX_PARTICLES, lim.points, room, capGpu.particles);
+        const past = s.particles && most === s.particles ? 'the capacity given' : most === capGpu.particles ? `the ${most} this GPU holds (${capGpu.bytes} bytes in one buffer, 48 a particle)` : most === room ? `the ${most} the node's values leave beside its grid (GEO_LIMITS.values)` : most < MAX_PARTICLES ? `the ${most} points a node may have (GEO_LIMITS.points)` : `the ${MAX_PARTICLES} a run may have`;
+        let pts = mem.alloc(Float32Array, 3 * Math.min(sites, most, 1 << 16), 'the particles filling the first input'), m = 0, tested = 0;
         let seed = 7; const rnd = () => { seed = (seed * 16807) % 2147483647; return seed / 2147483647 - 0.5; };
-        for (let k = 0; k < n[2]; k++) for (let j = 0; j < n[1]; j++) for (let i = 0; i < n[0]; i++) {
-          const x = bb[0][0] + (i + 0.5 + rnd() * 0.5) * spacing, y = bb[0][1] + (j + 0.5 + rnd() * 0.5) * spacing, z = bb[0][2] + (k + 0.5 + rnd() * 0.5) * spacing;
-          if (x < s.min[0] || x > s.max[0] || y < s.min[1] || y > s.max[1] || z < s.min[2] || z > s.max[2]) continue;
-          if (inside(x, y, z) && !(sdf && sdf.distanceAt(x, y, z) < 0)) {
-            if (np === most) ctx.fail('too_big', `Filling the first input makes more than ${most} particles${s.particles ? ', the capacity given' : ''}.`, { hint: 'Increase dx, or give a smaller mesh to fill.' });
-            pts.set([x, y, z], np * 3); np++;
+        const draws = rowSeed(n);
+        for (let k = i0[2]; k <= i1[2]; k++) for (let j = i0[1]; j <= i1[1]; j++) {
+          seed = draws(i0[0], j, k);
+          for (let i = i0[0]; i <= i1[0]; i++) {
+            const x = bb[0][0] + (i + 0.5 + rnd() * 0.5) * spacing, y = bb[0][1] + (j + 0.5 + rnd() * 0.5) * spacing, z = bb[0][2] + (k + 0.5 + rnd() * 0.5) * spacing;
+            tested++;
+            if (x < s.min[0] || x > s.max[0] || y < s.min[1] || y > s.max[1] || z < s.min[2] || z > s.max[2]) continue;
+            if (!inside(x, y, z) || (sdf && sdf.distanceAt(x, y, z) < 0)) continue;
+            if (m === most) {
+              if (s.particles && most === s.particles) ctx.fail('too_big', `Filling the first input makes more than ${most} particles, the capacity given.`, { hint: 'Increase dx, or give a smaller mesh to fill.' });
+              if (most === capGpu.particles) ctx.fail('too_big', `Filling the first input makes more than ${most} particles, more than this GPU holds (${capGpu.bytes} bytes in one buffer, 48 a particle; ${tested} of its ${sites} lattice sites tested).`, { hint: 'Increase dx, or give a smaller mesh to fill.' });
+              overLimit(`liquid would fill the first input with more than ${most} particles, more than ${past} (${tested} of its ${sites} lattice sites tested)`, 'Increase dx, or give a smaller mesh to fill.');
+            }
+            if (3 * m === pts.length) { const more = mem.alloc(Float32Array, Math.min(2 * pts.length, 3 * Math.min(sites, most)), 'the particles filling the first input'); more.set(pts); pts = more; }
+            pts[3 * m] = x; pts[3 * m + 1] = y; pts[3 * m + 2] = z; m++;
           }
         }
-        startP = pts.slice(0, np * 3);
+        startP = pts.subarray(0, 3 * m);
       } else {
-        startP = Float32Array.from(fillIn.P);
-        if (fillIn.points.has('v')) startV = Float32Array.from(fillIn.points.data('v', { type: 'f32', size: 3 }));
+        // (loose points: each a particle, counted with what the node holds)
+        startP = mem.alloc(Float32Array, 3 * fillIn.pointCount, 'the particles of the first input'); startP.set(fillIn.P);
+        if (fillIn.points.has('v')) { startV = mem.alloc(Float32Array, 3 * fillIn.pointCount, "the first input's velocities"); startV.set(fillIn.points.data('v', { type: 'f32', size: 3 })); }
       }
     }
-    // capacity: what the fills and jets will need, with room to spare
-    const steps = Math.round(s.seconds * s.fps);
+    // capacity: what the fills and jets will need, with room to spare (a jet what it emits over the frames it is on, a whole
+    // frame each: liquidJets)
     let need = (startP?.length ?? 0) / 3;
     for (const f of s.fills) need += f.centre ? (4 / 3) * Math.PI * f.radius ** 3 / Vp : f.max.reduce((t, v, c) => t * (v - f.min[c]), 1) / Vp;
-    for (const j of s.jets) need += Math.PI * j.radius ** 2 * Math.hypot(...j.velocity) * Math.max(0, Math.min(s.seconds, j.stop) - j.start) / Vp;
+    const jetPlan = liquidJets(s.jets, { fps: s.fps, first: -spinSteps, last: steps - 1, Vp });
+    for (const j of jetPlan.list) need += j.need;
     // (at sea: the box full to the sea's level and the highest crests, with room for the water coming and going; its cells
     // clear of the obstacles: a box round a stack is mostly rock. A guess on the generous side: a capacity given is not
     // held to it, and the automatic one stays within what one storage buffer may hold, 128 MB of the particles' affine
@@ -156,14 +406,27 @@ const liquid = {
     // (what the box must hold: the fills and jets and, at sea, the water it is filled with to the sea's level; need adds room
     // to spare for the water coming and going)
     let fillNeed = hard;
-    if (Object.keys(s.sea).length) {
+    if (seaOn) {
       const lv = s.sea.level ?? 0, crest = s.sea.waves ? s.sea.waves.height : 1.5 * (s.sea.ocean?.swell?.height ?? 0) + 0.5, [nx, ny, nz] = dims, top = Math.min(s.max[1], lv + crest);
       let open = 0; for (let k = 0; k < nz; k++) for (let j = 0; j < ny && s.min[1] + (j + 0.5) * s.dx < top; j++) for (let i = 0; i < nx; i++) if (!(solid[i + nx * (j + ny * k)] > 0.5)) open++;
       need += open * PPC * 1.3;
       fillNeed = hard + open * PPC;
     }
     let NP = s.particles || Math.min(16e6, Math.max(4096, Math.ceil(need * 1.25 + 1024)));
+    // (a need that is not a number fits nothing: refused, never let past as NaN > NP would be)
+    if (!(Number.isFinite(need) && Number.isFinite(hard) && Number.isFinite(fillNeed))) ctx.fail('setting_range', `The fills and jets need ${need} particles, not a count.`, { hint: 'Check the fills\' and jets\' sizes, speeds and times.' });
     if ((s.particles ? hard : fillNeed) > NP) ctx.fail('setting_range', `The fills and jets need about ${Math.round(s.particles ? hard : fillNeed)} particles; the capacity is ${NP}.`, { hint: s.particles ? 'Raise particles, or 0 for automatic.' : 'Increase dx, or fill less.' });
+    // (an automatic capacity is kept within what the node's values leave beside its grid and whitewater's pool; one given was
+    // held to them above, before anything was made)
+    if (!s.particles) NP = Math.min(NP, room);
+    if (!s.particles && fillNeed > NP) plannedFits(lim, { values: runValues(Math.ceil(fillNeed)) }, "the liquid's particles and grid");
+    // (and what the jets emit together in one frame, at most, within the particles the run holds, as a machine's liquid region
+    // holds its jets each frame: the capacity above holds what they emit over the whole run, so this one cannot be past it
+    // unless that is wrong; a capacity this GPU cannot hold is refused below, never cut under what the fills and jets need)
+    if (!(jetPlan.peak <= NP)) ctx.fail('setting_range', `The jets would emit ${jetPlan.peak.toPrecision(3)} particles in one frame, more than the ${NP} the run may hold.`, { hint: 'A smaller jet radius or speed, a coarser dx, a higher fps, or more particles.' });
+    // what it makes, at most: every particle and whitewater's whole pool live at the end (P and v, and whitewater's three),
+    // and the grid's six layers, held to the node's limits before the GPU is asked for
+    plannedFits(lim, { points: NP + WW, values: (6 + (WW ? 3 : 0)) * (NP + WW) + 6 * NC }, `liquid (${NP} particles${WW ? ` and ${WW} of whitewater` : ''} at most, and a grid of ${NX} x ${NY} x ${NZ} cells)`);
 
     // bodies: each connected part of the third input, a rounded box in the liquid and a convex body in Rapier
     let world = null, bodyList = [];
@@ -171,6 +434,8 @@ const liquid = {
       const { getRapier } = await import('../host/physics.js');
       const { createRigidWorld } = await import('../solvers/rigid.js');
       const R = await getRapier();
+      // (the third input's parts (two numbers a point, and the root of each) and each body's points about its centre, three)
+      mem.reserve(5 * bodyIn.pointCount, "the bodies' parts and points about their centres");
       const parts = connectedParts(bodyIn), groups = new Map();
       for (let i = 0; i < bodyIn.pointCount; i++) { const k = parts[i]; if (!groups.has(k)) groups.set(k, []); groups.get(k).push(i); }
       const dens = bodyIn.points.has('density') ? bodyIn.points.data('density', { type: 'f32', size: 1 }) : null;
@@ -194,37 +459,46 @@ const liquid = {
         }
       }
       if (obstacles?.primCount) {
-        const { triangulate } = await import('../geo/geometry.js'), { tri } = triangulate(obstacles), I = new Uint32Array(tri.length);
+        const { triangulate } = await import('../geo/geometry.js'), { tri } = triangulate(obstacles);
+        // (Rapier's copy of the obstacles: their triangles' corners and points)
+        mem.reserve(tri.length + 3 * obstacles.pointCount, "the obstacles' triangles and points for the bodies' world");
+        const I = new Uint32Array(tri.length);
         for (let k = 0; k < tri.length; k++) I[k] = obstacles.vertPoint[tri[k]];
         world.addStatic(Float32Array.from(obstacles.P), I);
       }
       world.addPieces(bodyList.map(b => ({ local: b.local, c: b.c, density: b.density })));
     }
 
-    const gpu = await ctx.gpu();
-    const { createLiquid, liquidCapacity, liquidValues } = await import('../solvers/liquid.js');
+    // and what it and its solver hold while it cooks (liquidMemory), and the work at its capacity (with the rays a mesh's fill
+    // cast), counted before the GPU is asked for
+    for (const [v, what] of liquidMemory(dims, NP, WW, { bodies: bodyList.length > 0, track: s.track ? steps : 0, cache: s.cache.dir ? s.cache : null, sdf: sdf ? sdf.data.length : 0 })) mem.reserve(v, what);
+    // (and what the run makes again each time it measures, once: track's densities a cell, the run-up's columns)
+    if (s.track) mem.reserve(NC, "a measure's densities");
+    if (seaOn && s.sea.runup) mem.reserve(Math.ceil(2.25 * NX * NZ), "the run-up's columns");
+    const workAll = work(NP, rays, { fills: fillsLaid, jets: jetRunWork(jetPlan.list, { fps: s.fps, k: s.substeps, Vp, np: NP }) });
+    plannedWork(ctx.limits, 'liquid', workAll.units, { where: 'liquid', product: workAll.product, ask });
+    // (and as it runs: what that counted, then each substep a frame takes past the fewest, with what the jets on emit in it,
+    // before it is run)
+    const runWork = workCounter(ctx.limits, 'liquid', { where: 'liquid', product: `cell passes (the run, its substeps counted as they are taken: ${s.substeps} to ${Math.max(s.substeps, s.maxSubsteps)} a frame over ${steps + spinSteps} frames, ${NX} x ${NY} x ${NZ} cells, ${NP} particles)`, ask });
+    runWork.add(workAll.units);
+    const perSubstep = liquidSubstep({ cells: NC, particles: NP, iterations: iters });
+    gpu ??= await ctx.gpu();
+    const { createLiquid } = await import('../solvers/liquid.js');
     // (within what the GPU may hold, before anything is allocated: a capacity given or needed past it is refused; the
-    // automatic one, its room to spare past it, is held to it)
-    const capGpu = liquidCapacity(gpu.device), NF = (NX + 1) * NY * NZ + NX * (NY + 1) * NZ + NX * NY * (NZ + 1);
+    // automatic one, its room to spare past it, is held to it; whitewater's pool, its positions and velocities a buffer each)
+    capGpu ??= liquidCapacity(gpu.device);
+    const NF = (NX + 1) * NY * NZ + NX * (NY + 1) * NZ + NX * NY * (NZ + 1);
     if (NF > capGpu.faces) ctx.fail('too_big', `The grid's ${NX} x ${NY} x ${NZ} cells have ${NF} faces; this GPU holds at most ${capGpu.faces} in one buffer (${capGpu.bytes} bytes).`, { hint: 'Increase dx or shrink the box.' });
-    // (and what the particles and the grid hold together within the node's values: the automatic capacity is held to what
-    // is left of them after the grid)
-    const lim = ctx.limits ?? GEO_LIMITS, gridValues = liquidValues({ particles: 0, nx: NX, ny: NY, nz: NZ });
-    if (s.particles || gridValues > lim.values) plannedFits(lim, { values: liquidValues({ particles: s.particles || 0, nx: NX, ny: NY, nz: NZ }) }, "the liquid's particles and grid");
-    else NP = Math.min(NP, Math.floor((lim.values - gridValues) / 21));
-    if (!s.particles && fillNeed > NP) plannedFits(lim, { values: liquidValues({ particles: Math.ceil(fillNeed), nx: NX, ny: NY, nz: NZ }) }, "the liquid's particles and grid");
+    if (WW > capGpu.whitewater) ctx.fail('too_big', `A whitewater pool of ${WW} (whitewaterOptions.count) is more than this GPU holds: at most ${capGpu.whitewater} (${capGpu.bytes} bytes in one buffer, 16 a particle of the pool).`, { hint: `Lower whitewaterOptions.count to ${capGpu.whitewater} or less.` });
     if (NP > capGpu.particles) {
       if (s.particles || fillNeed > capGpu.particles) ctx.fail('too_big', `${s.particles ? `A capacity of ${s.particles} particles` : `The fills and jets need about ${Math.round(hard)} particles, which`} is more than this GPU holds: at most ${capGpu.particles} (${capGpu.bytes} bytes in one buffer, 48 a particle).`, { hint: s.particles ? `Lower particles to ${capGpu.particles} or less, or 0 for automatic.` : 'Increase dx, or fill less.' });
       NP = capGpu.particles;
     }
-    const seaOn = !!Object.keys(s.sea).length, seaSides = seaOn ? (s.sea.sides ?? ['x0', 'x1', 'z0', 'z1']) : [];
+    const seaSides = seaOn ? (s.sea.sides ?? ['x0', 'x1', 'z0', 'z1']) : [];
     const sides = Object.fromEntries(SIDE_NAMES.map(k => [k, seaSides.includes(k) ? 'flow' : s.sides[k] ?? (k === 'y1' ? 'open' : 'wall')]));
     const sim = createLiquid(gpu.renderer, { nx: NX, ny: NY, nz: NZ, dx, origin: s.min, particles: NP, maxValues: lim.values, perCell: PPC, gravity: s.gravity, density: s.density, transfer: s.transfer, flip: s.flip, pressure: s.pressure, iterations: s.iterations, tolerance: s.tolerance, cycles: s.cycles, viscosity: s.viscosity, correction: s.correction, solid, sdf, sides, maxBodies: bodyList.length, bodyDrag: s.bodyDrag, cfl: s.cfl, minSubsteps: s.substeps, maxSubsteps: Math.max(s.substeps, s.maxSubsteps) });
     // the sea: a wave source, the coupling, and what is measured against it
     let seaSrc = null, seaCp = null, seaM = null, groundOf = null, seaFlux = null;
-    // (at sea: run this long before the first frame kept, so the box has settled into the waves; the sea's clock then reads
-    // `time` at the first frame kept)
-    const spin = seaOn ? (s.sea.spinup ?? (s.cache.dir ? 3 : 0)) : 0, spinSteps = Math.round(spin * s.fps);
     if (seaOn) {
       const { coupleOcean, regularWaves, openSea, biggestSets, fluxBetween } = await import('../solvers/liquid-ocean.js');
       seaFlux = fluxBetween;
@@ -262,7 +536,7 @@ const liquid = {
     await trapGpuErrors(gpu, 'the liquid solver', async () => {
       if (startP) sim.setParticles(startP, startV);
       if (world) coupler.sync();   // (fills keep out of the bodies)
-      for (const f of s.fills) sim.fill(f.centre ? { sphere: { centre: f.centre, radius: f.radius }, velocity: f.velocity } : { min: f.min, max: f.max, velocity: f.velocity });
+      for (const f of fillSpecs) sim.fill(f);
       if (seaCp && !s.fills.length && !startP) seaCp.fillToSea();
       const jets = s.jets.map(j => sim.addJet({ centre: j.at, velocity: j.velocity, radius: j.radius, on: false }));
       await gpu.device.queue.onSubmittedWorkDone();
@@ -279,8 +553,8 @@ const liquid = {
       if (s.whitewater) { const { createWhitewater } = await import('../solvers/liquid-whitewater.js'); white = createWhitewater(gpu.renderer, sim, s.whitewaterOptions); }
       if (s.cache.dir) {
         const { createCacheWriter } = await import('../cache/writer.js'), { join } = await import('node:path'), { opOutDir } = await import('../project/outdir.js');
-        const { root, dir } = opOutDir(ctx, s.cache.dir, 'The liquid\'s cache folder'), cfps = s.cache.fps ?? s.fps;
-        if (s.fps % cfps) ctx.fail('setting_range', `cache.fps (${cfps}) must divide fps (${s.fps}).`);
+        // (cfps: checked to divide fps before anything was made)
+        const { root, dir } = opOutDir(ctx, s.cache.dir, 'The liquid\'s cache folder');
         // (at sea, the manifest keeps the sea's clock at the cache's start and its level, and the sea itself, so a page plays the
         // run with its own sea drawn in step round it)
         // (and the liquid's cell size, the size a page draws its particles at)
@@ -288,17 +562,25 @@ const liquid = {
         caching = { dir, every: s.fps / cfps, liquid: createCacheWriter(dir, { root, kind: 'points', fps: cfps, box: [s.min, s.max], meta: meta ?? { dx } }) };
         if (s.cache.whitewater && white) caching.white = createCacheWriter(join(dir, 'whitewater'), { root, kind: 'points', fps: cfps, box: [s.min.map(v => v - 1), s.max.map(v => v + 3)], attributes: [{ name: 'kind', min: 0, max: 2 }, { name: 'age', min: 0, max: 10 }, { name: 'life', min: 0, max: 10 }], ...(meta ? { meta } : {}) });
       }
+      // (each frame's live particles in typed arrays of just their number, as the result's are; counted in liquidMemory)
       const writeCache = async t => {
-        const { pos, vel } = await sim.readback(), P = [], v = [];
-        for (let i = 0; i < NP; i++) if (pos[i * 4 + 3] > 0.5) { P.push(pos[i * 4], pos[i * 4 + 1], pos[i * 4 + 2]); v.push(vel[i * 4], vel[i * 4 + 1], vel[i * 4 + 2]); }
+        const { pos, vel } = await sim.readback();
+        let n = 0; for (let i = 0; i < NP; i++) if (pos[i * 4 + 3] > 0.5) n++;
+        const P = new Float32Array(3 * n), v = new Float32Array(3 * n);
+        for (let i = 0, m = 0; i < NP; i++) if (pos[i * 4 + 3] > 0.5) { for (let c = 0; c < 3; c++) { P[m * 3 + c] = pos[i * 4 + c]; v[m * 3 + c] = vel[i * 4 + c]; } m++; }
         // (cache.surface: only the water within that many metres of the top of its column, what a surface drawing needs)
-        if (s.cache.surface > 0) { const { nearTop } = await import('../cache/writer.js'), keep = nearTop(P, { dx: s.dx, depth: s.cache.surface, keep: seaCp && s.cache.above !== undefined ? (x, z, top) => top > seaCp.heightAt(x, z, t) + s.cache.above : null }); caching.liquid.add({ P: Float32Array.from(keep.flatMap(i => [P[i * 3], P[i * 3 + 1], P[i * 3 + 2]])), v: Float32Array.from(keep.flatMap(i => [v[i * 3], v[i * 3 + 1], v[i * 3 + 2]])) }); }
-        else caching.liquid.add({ P: Float32Array.from(P), v: Float32Array.from(v) });
+        if (s.cache.surface > 0) {
+          const { nearTop } = await import('../cache/writer.js'), keep = nearTop(P, { dx: s.dx, depth: s.cache.surface, keep: seaCp && s.cache.above !== undefined ? (x, z, top) => top > seaCp.heightAt(x, z, t) + s.cache.above : null });
+          const KP = new Float32Array(3 * keep.length), Kv = new Float32Array(3 * keep.length);
+          keep.forEach((i, m) => { for (let c = 0; c < 3; c++) { KP[m * 3 + c] = P[i * 3 + c]; Kv[m * 3 + c] = v[i * 3 + c]; } });
+          caching.liquid.add({ P: KP, v: Kv });
+        } else caching.liquid.add({ P, v });
         if (caching.white) {
           let W; try { W = await white.pool.readback(); } catch { W = { kind: [], pos: [], vel: [] }; }   // (before its first step it is not on the GPU)
-          const WP = [], Wv = [], kind = [], age = [], life = [];
-          for (let i = 0; i < W.kind.length; i++) if (W.vel[i * 4 + 3] > 0) { WP.push(W.pos[i * 4], W.pos[i * 4 + 1], W.pos[i * 4 + 2]); Wv.push(W.vel[i * 4], W.vel[i * 4 + 1], W.vel[i * 4 + 2]); kind.push(W.kind[i]); age.push(W.pos[i * 4 + 3]); life.push(W.vel[i * 4 + 3]); }
-          caching.white.add({ P: Float32Array.from(WP), v: Float32Array.from(Wv), extras: { kind: Float32Array.from(kind), age: Float32Array.from(age), life: Float32Array.from(life) } });
+          let nw = 0; for (let i = 0; i < W.kind.length; i++) if (W.vel[i * 4 + 3] > 0) nw++;
+          const WP = new Float32Array(3 * nw), Wv = new Float32Array(3 * nw), kind = new Float32Array(nw), age = new Float32Array(nw), life = new Float32Array(nw);
+          for (let i = 0, m = 0; i < W.kind.length; i++) if (W.vel[i * 4 + 3] > 0) { for (let c = 0; c < 3; c++) { WP[m * 3 + c] = W.pos[i * 4 + c]; Wv[m * 3 + c] = W.vel[i * 4 + c]; } kind[m] = W.kind[i]; age[m] = W.pos[i * 4 + 3]; life[m] = W.vel[i * 4 + 3]; m++; }
+          caching.white.add({ P: WP, v: Wv, extras: { kind, age, life } });
         }
       };
       // the sea: each column's surface (where the density crosses half above its top liquid cell) against the sea's there
@@ -392,6 +674,7 @@ const liquid = {
         jets.forEach((j, q) => { j.on = t >= s.jets[q].start && t < s.jets[q].stop; });
         if (world) coupler.sync();
         const n = sim.substepsFor(1 / s.fps); subsUsed += n; subsMax = Math.max(subsMax, n);
+        if (n > s.substeps) runWork.add((n - s.substeps) * perSubstep + jetsPast(jetPlan.list, jets.map(j => j.on), { fps: s.fps, k: n, fewest: s.substeps, Vp, np: NP }));
         sim.step(1 / s.fps, n);
         if (world) {
           await coupler.apply();
@@ -410,30 +693,28 @@ const liquid = {
       [state, grid, st] = await Promise.all([sim.readback(), sim.readGrid(), sim.stats()]);
       if (white) state.white = await white.pool.readback();
     });
-    // the particles
-    const P = [], v = [];
+    // the particles: the live ones, then whitewater's (in typed arrays of just their number: counted above, with the result)
+    const W = state.white;
+    let nLiquid = 0, nWhite = 0;
+    for (let i = 0; i < NP; i++) if (state.pos[i * 4 + 3] > 0.5) nLiquid++;
+    if (W) for (let i = 0; i < W.kind.length; i++) if (W.vel[i * 4 + 3] > 0) nWhite++;
+    const P = new Float32Array(3 * (nLiquid + nWhite)), v = new Float32Array(3 * (nLiquid + nWhite)), counts = [0, 0, 0];
+    let m = 0;
     for (let i = 0; i < NP; i++) {
       if (!(state.pos[i * 4 + 3] > 0.5)) continue;
       const p = [state.pos[i * 4], state.pos[i * 4 + 1], state.pos[i * 4 + 2]], u = [state.vel[i * 4], state.vel[i * 4 + 1], state.vel[i * 4 + 2]];
       if (![...p, ...u].every(Number.isFinite)) ctx.fail('sim_diverged', `Particle ${i} became ${p} / ${u}.`, { hint: 'Use more substeps.' });
-      P.push(...p); v.push(...u);
+      P.set(p, 3 * m); v.set(u, 3 * m); m++;
     }
-    const nLiquid = P.length / 3, ww = [], ages = [], lifes = [], counts = [0, 0, 0];
-    if (state.white) {
-      const W = state.white;
-      for (let i = 0; i < W.kind.length; i++) {
-        if (!(W.vel[i * 4 + 3] > 0)) continue;
-        P.push(W.pos[i * 4], W.pos[i * 4 + 1], W.pos[i * 4 + 2]); v.push(W.vel[i * 4], W.vel[i * 4 + 1], W.vel[i * 4 + 2]);
-        const k = Math.round(W.kind[i]); ww.push(k + 1); ages.push(W.pos[i * 4 + 3]); lifes.push(W.vel[i * 4 + 3]); counts[k]++;
-      }
+    const n = nLiquid + nWhite, tag = W ? new Float32Array(n) : null, age = W ? new Float32Array(n) : null, life = W ? new Float32Array(n) : null;
+    if (W) for (let i = 0; i < W.kind.length; i++) {
+      if (!(W.vel[i * 4 + 3] > 0)) continue;
+      P[3 * m] = W.pos[i * 4]; P[3 * m + 1] = W.pos[i * 4 + 1]; P[3 * m + 2] = W.pos[i * 4 + 2]; v[3 * m] = W.vel[i * 4]; v[3 * m + 1] = W.vel[i * 4 + 1]; v[3 * m + 2] = W.vel[i * 4 + 2];
+      const k = Math.round(W.kind[i]); tag[m] = k + 1; age[m] = W.pos[i * 4 + 3]; life[m] = W.vel[i * 4 + 3]; counts[k]++; m++;
     }
-    const g = Geometry.fromPositions(Float32Array.from(P));
-    g.points.set('v', 'f32', 3, Float32Array.from(v));
-    if (state.white) {
-      const n = P.length / 3, tag = new Float32Array(n), age = new Float32Array(n), life = new Float32Array(n);
-      tag.set(ww, nLiquid); age.set(ages, nLiquid); life.set(lifes, nLiquid);
-      g.points.set('whitewater', 'f32', 1, tag); g.points.set('age', 'f32', 1, age); g.points.set('life', 'f32', 1, life);
-    }
+    const g = Geometry.fromPositions(P);
+    g.points.set('v', 'f32', 3, v);
+    if (W) { g.points.set('whitewater', 'f32', 1, tag); g.points.set('age', 'f32', 1, age); g.points.set('life', 'f32', 1, life); }
     // the grid: density (share of rest), pressure (Pa), velocity at cell centres, type (0 air, 1 liquid, 2 solid)
     const f = new Field({ kind: 'volume', dims, origin: s.min, dx });
     const L = n => new Float32Array(NC);
@@ -500,7 +781,7 @@ const liquid = {
     const probes = Object.fromEntries(s.probes.map((p, k) => [`probe${k}`, { at: p, density: +tri(den, ...p).toFixed(4), pressure: +tri(pre, ...p).toFixed(2), vx: +tri(vx, ...p).toFixed(4), vy: +tri(vy, ...p).toFixed(4), vz: +tri(vz, ...p).toFixed(4) }]));
     g.detail.liquid = {
       ...(caching ? { cache: (() => { const m = caching.liquid.close(), w = caching.white?.close(); ctx.output?.(`${caching.dir}/cache.json`); return { dir: caching.dir, frames: m.frames, bytes: m.bytes + (w?.bytes ?? 0), whitewater: !!w }; })() } : {}),
-      dims, cells: NC, capacity: NP, particles: st.alive, ...(state.white ? { whitewater: { spray: counts[0], foam: counts[1], bubbles: counts[2] } } : {}), seconds: steps / s.fps, substeps: { mean: +(subsUsed / Math.max(steps, 1)).toFixed(2), max: subsMax },
+      dims, cells: NC, capacity: NP, particles: st.alive, ...(W ? { whitewater: { spray: counts[0], foam: counts[1], bubbles: counts[2] } } : {}), seconds: steps / s.fps, substeps: { mean: +(subsUsed / Math.max(steps, 1)).toFixed(2), max: subsMax },
       volume0: +volume0.toPrecision(6), volume: +(st.alive * Vp).toPrecision(6), occupied: +occupiedVolume(den, dims, dx).toPrecision(6),
       left: st.left, densest: +dmax.toFixed(3), maxPressure: +pmax.toFixed(1), surface, ...probes,
       pressure: { method: s.pressure, ...(s.pressure === 'mgpcg' ? { iterations: st.cg.iterations, reduction: +Math.sqrt(Math.max(st.cg.rz, 0) / Math.max(st.cg.rz0, 1e-30)).toExponential(2) } : { cycles: s.cycles }) },

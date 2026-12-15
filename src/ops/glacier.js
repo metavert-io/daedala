@@ -6,7 +6,7 @@ import { Geometry } from '../geo/geometry.js';
 import { pickField } from './code.js';
 import { createGlacier, strainField, crevasseLines, bergschrund, RHO, GRAV } from '../solvers/glacier.js';
 import { perlin3, hash01 } from '../rand.js';
-import { loopGuard } from '../geo/limits.js';
+import { GEO_LIMITS, loopGuard, overLimit, plannedFits, plannedWork, workCounter } from '../geo/limits.js';
 import * as SH from './shapes.js';
 
 // the most bed updates erode makes in one run (each a solve of the ice): deep time at its default step is a few hundred
@@ -19,6 +19,26 @@ const GLACIER_MAX_STEPS = 1 << 22;
 const SERACS_MAX_RUBBLE = 64;
 
 export const CREVASSE_KINDS = ['transverse', 'marginal', 'splaying', 'icefall', 'bergschrund'];
+// the layers a glacier writes, besides height (with erode) and erosion
+const GLACIER_LAYERS = ['bed', 'ice', 'surface', 'ux', 'uz', 'speed', 'slide', 'balance', 'e1', 'e2', 'eAngle', 'sigma1', 'nye', 'crevasse'];
+
+// What the ice model holds for N cells, array by array, in values (src/solvers/glacier.js createGlacier, velocity,
+// strainField, crevasseLines, bergschrund, surface and massBalance; Float64 throughout: two values a cell): the solver's bed,
+// thickness, shedding and the balance it is given, its surface and four more working layers, and three for its iterations;
+// the velocity (three layers); the strain field's mask (bytes), its two blurred velocities (each with a working copy) and
+// its eight layers; the crevasses' surface, edge distance and their axis's two terms, the bergschrund's surface and mask;
+// the surface and mass balance read out. With erode: the bed at the start and its erosion, each update's erosion and slope
+// relaxation, a fresh solver and its velocity.
+function glacierArrays(N, { balance, crevasses, schrund, erode }) {
+  const out = [], f64 = (count, what) => { for (let k = 0; k < count; k++) out.push([2 * N, what]); };
+  f64(balance ? 4 : 3, "solver's bed, thickness and shedding"); f64(5, "solver's working layers"); f64(3, "solver's iterations");
+  f64(3, 'velocity'); out.push([N / 4, "strain field's mask"]); f64(4, "strain field's blurred velocities"); f64(8, "strain field's layers");
+  if (crevasses) f64(4, "crevasses' layers");
+  if (schrund) { f64(1, "bergschrund's surface"); out.push([N / 4, "bergschrund's mask"]); }
+  f64(3, 'surface and mass balance');
+  if (erode) { f64(4, "erosion's layers"); f64(balance ? 4 : 3, "fresh solver's bed, thickness and shedding"); f64(8, "fresh solver's working layers"); f64(3, "fresh solver's velocity"); }
+  return out;
+}
 
 // glacial erosion by sliding (Humphrey and Raymond 1994: rate Kg |u_b|^l), then the bed's slopes relaxed to the talus angle
 function erodeBed(G, vel, { Kg, l, dt, talus }) {
@@ -85,7 +105,6 @@ const glacier = {
     if (s.start === 'layer' && !f.layers.has('ice')) ctx.fail('missing_layer', "start: 'layer' needs an 'ice' layer.");
     const balance = s.balanceLayer ? (f.layers.has(s.balanceLayer) ? f.layer(s.balanceLayer) : ctx.fail('missing_layer', `balanceLayer names '${s.balanceLayer}', which the field does not have.`)) : null;
     const make = (bed, H) => createGlacier({ nx, nz, dx, bed, H, ela: s.ela, beta: s.beta, maxAcc: s.maxAcc, maxAbl: s.maxAbl, A: s.A, n: s.n, fs: s.slide, balance, courant: s.courant || 1e12, dtMax: s.dtMax, cfl: s.cfl, shed: s.shed, maxSpeed: s.maxSpeed });
-    let G = make(f.layer('height'), s.start === 'layer' ? f.layer('ice') : null);
     let erosion = null;
     const E = s.erode && Object.keys(s.erode).length ? { every: 2000, Kg: 1e-4, l: 1, talus: 45, relax: 40, ...s.erode } : null;
     if (E) {
@@ -100,7 +119,18 @@ const glacier = {
     // against GLACIER_MAX_STEPS
     const dtMost = Math.min(s.dtMax, s.cfl * dx / s.maxSpeed), most = E ? 2 * s.years + Math.ceil(E.years / E.every) * E.relax : s.years;
     if (!(most / dtMost <= GLACIER_MAX_STEPS)) ctx.fail('setting_range', `glacier: ${most} years at steps of at most ${+dtMost.toPrecision(4)} yr is ${Math.ceil(most / dtMost)} time steps, more than ${GLACIER_MAX_STEPS}.`, { hint: 'Fewer years (it stops sooner once steady), a longer dtMax, a larger cfl, a lower maxSpeed or a coarser field.' });
-    const onStep = loopGuard('glacier: time steps', GLACIER_MAX_STEPS);
+    // and the cells every step works (WORK_LIMITS.glacier), counted as they go: at least the steps its first run takes before
+    // it may stop (minYears, or all its years with steady 0) at the longest step, refused before the first
+    const cellsStep = Math.max(N, 1024), ask = 'Fewer years or minYears, a longer dtMax, or a coarser field';
+    plannedWork(ctx.limits, 'glacier', Math.floor((s.steady > 0 ? Math.min(s.years, s.minYears) : s.years) / s.dtMax) * cellsStep, { where: 'glacier', product: `cell steps (at least ${Math.floor((s.steady > 0 ? Math.min(s.years, s.minYears) : s.years) / s.dtMax)} steps of at most ${s.dtMax} yr over ${nx} x ${nz} cells)`, ask });
+    const steps = loopGuard('glacier: time steps', GLACIER_MAX_STEPS), work = workCounter(ctx.limits, 'glacier', { where: 'glacier', product: `cell steps (${nx} x ${nz} cells a step)`, ask });
+    const onStep = () => { steps(); work.add(cellsStep); };
+    // what the field comes out with (the layers it has and the ones the glacier adds) and what the cook holds while it runs
+    // (the model's arrays; the layers here), before the model is made
+    const writes = [...GLACIER_LAYERS, ...(E ? ['height', 'erosion'] : [])], adds = writes.filter(k => !f.layers.has(k)).length;
+    plannedFits(ctx.limits, { values: (f.layers.size + adds) * N }, `glacier (${f.layers.size + adds} layers of ${nx} x ${nz} cells)`);
+    for (const [v, what] of glacierArrays(N, { balance: !!balance, crevasses: !s.crevasses.off, schrund: !s.schrund.off, erode: !!E })) ctx.reserve(v, `the ice model's ${what} (${nx} x ${nz} cells)`);
+    let G = make(f.layer('height'), s.start === 'layer' ? f.layer('ice') : null);
     if (E) {
       const bed0 = Float64Array.from(G.bed);
       G.run(s.years, { tol: s.steady, minYears: s.minYears, onStep });
@@ -118,19 +148,21 @@ const glacier = {
     const vel = G.velocity(); G.vel = vel;
     const F = strainField({ nx, nz, dx, H: G.H, ux: vel.ux, uz: vel.uz, A: s.A, n: s.n, smooth: s.smooth });
     const origin = [f.origin[0], f.origin[2]];
-    const C = s.crevasses.off ? [] : crevasseLines(G, F, { ...s.crevasses, origin });
+    // (the lines held to the node's points as they are traced: solvers/glacier.js)
+    const C = s.crevasses.off ? [] : crevasseLines(G, F, { ...s.crevasses, origin }, ctx.limits ?? GEO_LIMITS);
     const B = s.schrund.off ? [] : bergschrund(G, { ela: s.ela, ...s.schrund, origin });
     // layers
-    const f32 = a => Float32Array.from(a), surface = G.surface(), mb = G.massBalance();
-    if (E) f.setLayer('height', f32(G.bed));
-    f.setLayer('bed', f32(G.bed)); f.setLayer('ice', f32(G.H)); f.setLayer('surface', f32(surface));
-    f.setLayer('ux', f32(vel.ux)); f.setLayer('uz', f32(vel.uz)); f.setLayer('speed', Float32Array.from(vel.ux, (u, c) => Math.hypot(u, vel.uz[c])));
-    f.setLayer('slide', f32(vel.ub)); f.setLayer('balance', f32(mb));
-    f.setLayer('e1', f32(F.e1)); f.setLayer('e2', f32(F.e2)); f.setLayer('eAngle', f32(F.angle));
-    f.setLayer('sigma1', Float32Array.from(F.sigma1, v => v / 1000)); f.setLayer('nye', f32(F.depth));
-    if (erosion) f.setLayer('erosion', f32(erosion));
+    const f32 = (a, what, fn = v => v) => { const o = ctx.alloc(Float32Array, N, `the glacier's ${what} layer`); for (let c = 0; c < N; c++) o[c] = fn(a[c], c); return o; };
+    const surface = G.surface(), mb = G.massBalance();
+    if (E) f.setLayer('height', f32(G.bed, 'height'));
+    f.setLayer('bed', f32(G.bed, 'bed')); f.setLayer('ice', f32(G.H, 'ice')); f.setLayer('surface', f32(surface, 'surface'));
+    f.setLayer('ux', f32(vel.ux, 'ux')); f.setLayer('uz', f32(vel.uz, 'uz')); f.setLayer('speed', f32(vel.ux, 'speed', (u, c) => Math.hypot(u, vel.uz[c])));
+    f.setLayer('slide', f32(vel.ub, 'slide')); f.setLayer('balance', f32(mb, 'balance'));
+    f.setLayer('e1', f32(F.e1, 'e1')); f.setLayer('e2', f32(F.e2, 'e2')); f.setLayer('eAngle', f32(F.angle, 'eAngle'));
+    f.setLayer('sigma1', f32(F.sigma1, 'sigma1', v => v / 1000)); f.setLayer('nye', f32(F.depth, 'nye'));
+    if (erosion) f.setLayer('erosion', f32(erosion, 'erosion'));
     // the crevasse mask: inside a line's gap (half its width either side of it)
-    const mask = new Float32Array(N);
+    const mask = ctx.alloc(Float32Array, N, "the glacier's crevasse layer");
     for (const L of [...C, ...B]) for (let j = 0; j + 1 < L.points.length; j++) {
       const a = L.points[j], b = L.points[j + 1], r = Math.max(a.width, b.width) / 2 + dx;
       const i0 = Math.floor((Math.min(a.x, b.x) - r - origin[0]) / dx), i1 = Math.ceil((Math.max(a.x, b.x) + r - origin[0]) / dx);
@@ -147,6 +179,8 @@ const glacier = {
     // the lines as polylines
     const all = [...C.map(l => ({ ...l, code: CREVASSE_KINDS.indexOf(l.kind) })), ...B.map((l, j) => ({ ...l, code: 4, id: C.length + j }))];
     let np = 0; for (const L of all) np += L.points.length;
+    // (the lines' points, seven numbers each, and the lines, two each, held to the node's limits before they are made)
+    plannedFits(ctx.limits, { points: np, prims: all.length, vertices: np, values: 7 * np + 2 * all.length }, `glacier (${all.length} crevasse lines of ${np} points)`);
     if (np) {
       const P = new Float32Array(np * 3), W = new Float32Array(np), D = new Float32Array(np), Sg = new Float32Array(np), Lu = new Float32Array(np), polys = [];
       let q = 0;
@@ -349,7 +383,10 @@ const seracs = {
     const inRegion = (x, z) => !s.region.length || s.region.some(([[a, b], [c, d]]) => x >= Math.min(a, c) && x <= Math.max(a, c) && z >= Math.min(b, d) && z <= Math.max(b, d));
     const inGrid = (x, z) => x >= ox + dx && z >= oz + dx && x <= ox + (nx - 1) * dx && z <= oz + (nz - 1) * dx;
     const icefallAt = (x, z) => inGrid(x, z) && inRegion(x, z) && bil(ice, x, z) >= s.minIce && slopeAt(x, z) >= s.slope;
-    const corridorDist = (x, z) => { let d = Infinity; for (const { points, width } of s.corridor) for (let j = 0; j + 1 < points.length; j++) { const [ax, az] = points[j], [bx, bz] = points[j + 1], ex = bx - ax, ez = bz - az, L2 = ex * ex + ez * ez || 1e-9, t = Math.max(0, Math.min(1, ((x - ax) * ex + (z - az) * ez) / L2)); d = Math.min(d, Math.hypot(x - ax - ex * t, z - az - ez * t) - width / 2); } return d; };
+    // (every place tested against the lanes goes over every segment of them: counted as they go, WORK_LIMITS.corridor)
+    let laneSegs = 1; for (const { points } of s.corridor) laneSegs += Math.max(1, points.length - 1);
+    const lanes = workCounter(ctx.limits, 'corridor', { where: 'seracs', product: `lane segments tested (${laneSegs - 1} a place)`, ask: 'Fewer corridor points, or fewer and larger blocks' });
+    const corridorDist = (x, z) => { lanes.add(laneSegs); let d = Infinity; for (const { points, width } of s.corridor) for (let j = 0; j + 1 < points.length; j++) { const [ax, az] = points[j], [bx, bz] = points[j + 1], ex = bx - ax, ez = bz - az, L2 = ex * ex + ez * ez || 1e-9, t = Math.max(0, Math.min(1, ((x - ax) * ex + (z - az) * ez) / L2)); d = Math.min(d, Math.hypot(x - ax - ex * t, z - az - ez * t) - width / 2); } return d; };
     // the icefall: its cells and their mean flow
     let mx = 0, mz = 0, cells = 0;
     const icells = [];
@@ -459,14 +496,29 @@ const seracs = {
       const out = { P: [], N: [], up: [], tris: [], block: [], piece: [], fresh: [], snow: [] };
       let pieceN = 0, rubbleN = 0, hmin = Infinity, hmax = 0, minSlope = Infinity;
       const list = [];
+      // (the mesh held to the node's limits as each point and triangle is added, with the field it comes out with: seven
+      // numbers a point, five a triangle and its three corners; its points to GEO_LIMITS.builder too, since they grow in
+      // plain arrays. Blocks and their rubble stop there, long before memory runs out)
+      const lim = { ...GEO_LIMITS, ...ctx.limits }, maxP = Math.min(lim.points, GEO_LIMITS.builder);
+      let fieldValues = f.layers.has('icefallDrop') ? 0 : N;
+      for (const fl of src.fields.values()) { if (!fl.layers.size) fieldValues += fl.count ?? 0; for (const d of fl.layers.values()) fieldValues += d.length; }
+      let np = 0, nt = 0;
+      const room = (p, t) => {
+        np += p; nt += t;
+        if (np > maxP || nt > lim.prims || 3 * nt > lim.vertices || 7 * np + 5 * nt + fieldValues > lim.values) {
+          plannedFits(ctx.limits, { points: np, prims: nt, vertices: 3 * nt, values: 7 * np + 5 * nt + fieldValues }, `seracs (${list.length} blocks so far, and their rubble)`);
+          overLimit(`seracs would make ${np} points (${list.length} blocks so far, and their rubble), more than the ${GEO_LIMITS.builder} it may hold in plain arrays (GEO_LIMITS.builder)`, 'Larger blocks (size), less rubble, or a smaller region.');
+        }
+      };
       const emit = (q, place, blockId, fresh, snow, floorY, topY, normals) => {
         const map = new Map(), pid = pieceN++;
         for (const t of q.T) {
           if (t[3] === -1) continue;
+          room(0, 1);
           const tri = [];
           for (let k = 0; k < 3; k++) {
             let o = map.get(t[k]);
-            if (o === undefined) { o = out.P.length / 3; map.set(t[k], o); const w = place(q.P[t[k]]); out.P.push(w[0], w[1], w[2]); out.up.push(Math.max(0, Math.min(1, (w[1] - floorY) / Math.max(1, topY - floorY)))); const nn = normals ? place.dir(normals[t[k]]) : [0, 0, 0]; out.N.push(nn[0], nn[1], nn[2]); }
+            if (o === undefined) { room(1, 0); o = out.P.length / 3; map.set(t[k], o); const w = place(q.P[t[k]]); out.P.push(w[0], w[1], w[2]); out.up.push(Math.max(0, Math.min(1, (w[1] - floorY) / Math.max(1, topY - floorY)))); const nn = normals ? place.dir(normals[t[k]]) : [0, 0, 0]; out.N.push(nn[0], nn[1], nn[2]); }
             tri.push(o);
           }
           out.tris.push(tri); out.block.push(blockId); out.piece.push(pid); out.fresh.push(snow ? 0 : fresh(t[3])); out.snow.push(snow ? 1 : 0);

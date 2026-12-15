@@ -7,6 +7,7 @@ import { fail } from '../errors.js';
 import { sampler as fieldSampler } from './code.js';
 import { fitShape, settle as settleThings, rotate, fromTo, axisAngle, qmul } from '../solvers/settle.js';
 import * as SH from './shapes.js';
+import { workCounter } from '../geo/limits.js';
 
 const settle = {
   name: 'settle', version: 1, category: 'place',
@@ -49,7 +50,9 @@ const settle = {
       if (tpl < 0 || tpl >= shapes.length) ctx.fail('setting_range', `Point ${i} names template ${tpl}; there are ${shapes.length}.`);
       things.push({ p: [P[i * 3], P[i * 3 + 1], P[i * 3 + 2]], q, s: num('scale', i, 1), shape: tpl, priority: num('priority', i, 0), clearance: num('clearance', i, 0), fixed: num('fixed', i, 0) > 0.5, minScale: num('minScale', i, s.minScale), onGround: ground ? num('onGround', i, 1) > 0.5 : false });
     }
-    const { report } = settleThings(things, shapes, { ground: gfun, tol: s.tol, float: s.float, bury: s.bury, embed: s.embed, maxTilt: s.maxTilt * Math.PI / 180, shrink: s.shrink, jitter: s.jitter, reach: s.reach, seed: s.seed });
+    // (its tries and its looks among what is already settled, counted as they go: WORK_LIMITS.settle)
+    const work = workCounter(ctx.limits, 'settle', { where: 'settle', product: `tries and looks among the settled (${n} candidates)`, ask: 'Fewer candidates, fewer jitter tries, a larger minScale (points\' own too: one of 0 shrinks without end) or a smaller shrink' });
+    const { report } = settleThings(things, shapes, { ground: gfun, tol: s.tol, float: s.float, bury: s.bury, embed: s.embed, maxTilt: s.maxTilt * Math.PI / 180, shrink: s.shrink, jitter: s.jitter, reach: s.reach, seed: s.seed, work });
     const keep = []; things.forEach((t, i) => { if (t.kept) keep.push(i); });
     const out = new Geometry();
     out.setTopology(Uint32Array.from([0]), new Uint32Array(0), new Uint8Array(0));

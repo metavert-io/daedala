@@ -229,9 +229,10 @@ function NewPlugin({ p, onMade }: { p: Project; onMade: () => void }) {
   const [made, setMade] = useState<{ dir: string; files: string[]; next: string[] } | null>(null);
   const [err, setErr] = useState<any>(null);
   const argv = ['plugin', 'new', name.trim() || '<name>', '--project', p.dir];
+  // (making a plugin trusts it, as the person asks here: the console's API wants that said, confirm)
   const go = async (e: FormEvent) => {
     e.preventDefault(); setErr(null);
-    try { setMade(await runOk(argv)); onMade(); } catch (x) { setErr(x); }
+    try { setMade(await runOk(argv, { confirm: true })); onMade(); } catch (x) { setErr(x); }
   };
   return (
     <section className="section panel" aria-labelledby="new-pl-h">

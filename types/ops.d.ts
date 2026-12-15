@@ -105,7 +105,7 @@ export interface BlastSettings {
 
 /** Settings of the `blocks` op (city): The blocks of a network: its bounded faces as closed polygons, dead ends taken out of their outlines. */
 export interface BlocksSettings {
-  /** Joining distance when the input is not yet a network (m). Default: 0.5. */
+  /** Joining distance when the input is not yet a network (m), at most 1,000 m. Default: 0.5. */
   snap?: number;
   /** Faces smaller than this (m²) are dropped. Default: 1. */
   minArea?: number;
@@ -965,7 +965,7 @@ export interface FirespreadSettings {
   ignitions?: readonly unknown[];
   /** Embers from torching and crowning cells start spot fires down the wind (Albini, Schroeder). Default: false. */
   spotting?: boolean;
-  /** Firebrands per torching cell, on average (twice for a crowning one). Default: 0.25. */
+  /** Firebrands per torching cell, on average (twice for a crowning one). The brands sent in all are held to a budget (WORK_LIMITS.firebrands). Default: 0.25. */
   brands?: number;
   /** Neighbours each cell spreads to directly. Default: 16. */
   stencil?: 8 | 16 | 32;
@@ -1281,9 +1281,9 @@ export interface LiquidSettings {
   maxSubsteps?: number;
   /** Cells a particle may move per substep. Default: 1. */
   cfl?: number;
-  /** Liquid at the start: [{ min, max } or { centre, radius }, velocity]. Particles on the rest lattice, jittered. Default: []. */
+  /** Liquid at the start: [{ min, max } or { centre, radius }, velocity]. Particles on the rest lattice, jittered. At most 256. Default: []. */
   fills?: readonly unknown[];
-  /** Jets: [{ at: [x, y, z] (the nozzle's centre), velocity: [x, y, z], radius (m), start, stop (s) }]. Each adds the volume that flows through its disc. Default: []. */
+  /** Jets: [{ at: [x, y, z] (the nozzle's centre), velocity: [x, y, z], radius (m), start, stop (s) }]. Each adds the volume that flows through its disc, for the whole of every frame whose time is in [start, stop). At most 64. Default: []. */
   jets?: readonly unknown[];
   /** apic: smooth, keeps rotation, a little damping; flip: livelier splashes (mixed with `flip` of PIC). Default: "apic". */
   transfer?: "apic" | "flip";
@@ -1559,7 +1559,7 @@ export interface NeedlesSettings {
 
 /** Settings of the `network` op (city): A planar network (roads, rail, rivers, power lines) from curves: ends snap together, crossings become junctions, overlaps merge. Points are the nodes, each edge a two-point curve carrying the curves' number attributes. */
 export interface NetworkSettings {
-  /** Points closer than this (m) are one node; an end this close to an edge joins it (a T-junction). Default: 0.5. */
+  /** Points closer than this (m) are one node; an end this close to an edge joins it (a T-junction). At most 1,000 m (every point looks this far round it). Default: 0.5. */
   snap?: number;
   /** The kind given to edges whose curve has no kind attribute (e.g. 0 path, 1 local street, 2 main street, 3 highway, 4 rail, 5 river, 6 power). Default: 0. */
   kind?: number;

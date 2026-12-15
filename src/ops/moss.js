@@ -166,9 +166,11 @@ function frond(b, P, yaw, L, rise, r, { width = 1, shade = 1 } = {}) {
   }
 }
 
-// a smooth field that repeats every T cm: a few waves with whole numbers of crests across the tile
+// a smooth field that repeats every T cm: a few waves with whole numbers of crests across the tile (n: its callers' six to
+// fourteen)
 function waves(r, T, kmax, n) {
-  const k = Array.from({ length: n }, () => { let a = Math.floor(r() * (2 * kmax + 1)) - kmax, c = Math.floor(r() * (2 * kmax + 1)) - kmax; if (!a && !c) { a = 1; c = 1; } return [a, c]; });
+  const k = [];
+  for (let i = 0; i < n; i++) { let a = Math.floor(r() * (2 * kmax + 1)) - kmax, c = Math.floor(r() * (2 * kmax + 1)) - kmax; if (!a && !c) { a = 1; c = 1; } k.push([a, c]); }
   const ph = k.map(() => r() * 2 * PI), amp = k.map(([a, c]) => lerp(0.5, 1, r()) / Math.max(Math.hypot(a, c), 1)), sum = amp.reduce((s, v) => s + v, 0);
   return (x, y) => { let v = 0; for (let i = 0; i < n; i++) v += amp[i] / sum * Math.cos(2 * PI * (k[i][0] * x + k[i][1] * y) / T + ph[i]); return v; };
 }

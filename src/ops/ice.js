@@ -4,6 +4,7 @@
 // centimetre apart, from the film of water freezing in rings), a flat top where it meets the edge, and a point.
 import { Geometry } from '../geo/geometry.js';
 import { fail } from '../errors.js';
+import { GEO_LIMITS, overLimit, plannedFits } from '../geo/limits.js';
 
 /** The length an icicle reaches for a drip rate (the shape of the rule, for pages and tests): longest (`length` m) at the
  *  `peak` rate, none without water, shorter where the water runs too fast to freeze: L = length * cold * x e^(1 - x), x = rate / peak. */
@@ -51,6 +52,9 @@ const icicles = {
     if (rate && src.points.get(s.rate).size !== 1) fail('setting_type', `the rate attribute '${s.rate}' must have one value per point.`, { op: 'icicles' });
     const pos = [], nrm = [], along = [], which = [], root = [], rr = [], tris = [];
     let count = 0, longest = 0, total = 0;
+    // (every icicle held to the node's limits with those before it, before it is made: 2 + rings x sides points, twelve
+    // numbers each, and 2 x sides x rings triangles; the points to GEO_LIMITS.builder too, since they grow in plain arrays)
+    let np = 0, nt = 0;
     for (let k = 0; k < n; k++) {
       const r = rate ? rate[k] : s.peak, c = s.cold * (cold ? Math.max(0, Math.min(1, cold[k])) : 1), rand = rng(s.seed * 7919 + k * 104729 + 17);
       let L = icicleLength(r, { length: s.length, peak: s.peak, cold: c });
@@ -59,6 +63,9 @@ const icicles = {
       const x0 = P[k * 3], y0 = P[k * 3 + 1], z0 = P[k * 3 + 2], r0 = s.radius + s.thick * L;
       const la = rand() * 2 * Math.PI, lm = s.lean * L * rand(), lx = Math.cos(la) * lm, lz = Math.sin(la) * lm, phase = rand();
       const rings = Math.max(6, Math.min(200, Math.ceil(L / s.step))), S = s.sides, base = pos.length / 3;
+      np += 2 + rings * S; nt += 2 * S * rings;
+      plannedFits(ctx.limits, { points: np, prims: nt, vertices: 3 * nt, values: 12 * np }, `icicles (icicles 0 to ${count}: ${np} points, ${nt} triangles)`);
+      if (np > GEO_LIMITS.builder) overLimit(`icicles would make ${np} points (icicles 0 to ${count}), more than the ${GEO_LIMITS.builder} it may hold in plain arrays (GEO_LIMITS.builder)`, 'Fewer drip points, a larger step, or fewer sides.');
       // the top's middle (a flat cap), the rings, the tip
       pos.push(x0, y0, z0); nrm.push(0, 1, 0); along.push(0);
       const radiusAt = t => { const ripple = s.ripple > 0 ? 1 + s.rippleDepth * (Math.sin(Math.PI * (t * L / s.ripple + phase)) ** 2 - 0.5) : 1; return r0 * Math.pow(1 - t, s.taper) * ripple; };

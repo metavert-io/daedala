@@ -54,7 +54,7 @@ const generate = {
         if (!Array.isArray(poly) && !ArrayBuffer.isView(poly)) ctx.fail('bad_output', `polys[${k}] is not a list of point numbers.`);
         for (const v of poly) if (!Number.isInteger(v) || v < 0 || v >= n) ctx.fail('bad_output', `polys[${k}] refers to point ${v}; there are ${n} points.`);
       }
-      g.setPolys(out.polys.map(p => Array.from(p)), out.closed ?? true);
+      g.setPolys(out.polys, out.closed ?? true);
     }
     if (out.primAttribs && !out.polys?.length) ctx.fail('bad_output', 'primAttribs were returned without polys.');
     fill(g.prims, out.primAttribs, g.primCount, 'polygon');

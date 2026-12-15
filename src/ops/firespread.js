@@ -4,10 +4,23 @@
 import { fail } from '../errors.js';
 import { pickField } from './code.js';
 import { createSpread, fuelModel, FUEL_MODELS } from '../solvers/firespread.js';
-import { loopGuard } from '../geo/limits.js';
+import { loopGuard, plannedFits, workCounter } from '../geo/limits.js';
 
 // the longest fire time a run takes (s): a year, so every step of its clock moves it on
 const FIRE_MAX_SECONDS = 365 * 86400;
+
+// What the fire model holds for n cells, array by array, in values (src/solvers/firespread.js createSpread): the ground
+// (when the field has none), its slope two ways, the canopy's thresholds (four layers), the spread's terms (six), the
+// state, arrival, intensity, flame, crown, residence, severity and rate of spread, the tentative and scheduled arrivals
+// (Float64) and where each came from (Int32); the bytes (fuel, canopy, no fuel, doused, state, crown, schedule, direction);
+// and its two heaps of (time, cell), counted at a cell each and doubled as they grow (past that, the model counts their
+// growth itself, on the node's account).
+function spreadArrays(n, ground) {
+  const out = ground ? [] : [[n, 'ground']];
+  for (const what of ['slope x', 'slope z', 'critical flame', 'critical rate', 'critical intensity', 'wind reduction', 'spread terms (K1)', 'spread terms (E)', 'heading x', 'heading z', 'spread terms (HPA)', 'residence terms', 'arrival', 'intensity', 'flame', 'residence', 'severity', 'rate of spread', 'cells each arrival came from']) out.push([n, what]);
+  out.push([2 * n, 'tentative arrival'], [2 * n, 'scheduled arrival'], [2 * n, 'bytes (fuel, canopy, no fuel, doused, state, crown, schedule, direction)'], [12 * n, 'heaps']);
+  return out;
+}
 
 const MOIST = ['d1', 'd10', 'd100', 'herb', 'woody', 'foliar'];
 const DEFAULT_MOISTURE = { d1: 0.06, d10: 0.07, d100: 0.08, herb: 0.6, woody: 0.9, foliar: 1.0 };
@@ -65,7 +78,7 @@ const firespread = {
       }),
     },
     spotting: { type: 'bool', default: false, doc: 'Embers from torching and crowning cells start spot fires down the wind (Albini, Schroeder).' },
-    brands: { type: 'number', default: 0.25, min: 0, doc: 'Firebrands per torching cell, on average (twice for a crowning one).' },
+    brands: { type: 'number', default: 0.25, min: 0, doc: 'Firebrands per torching cell, on average (twice for a crowning one). The brands sent in all are held to a budget (WORK_LIMITS.firebrands).' },
     stencil: { type: 'enum', values: [8, 16, 32], default: 16, doc: 'Neighbours each cell spreads to directly.' },
     reach: { type: 'int', default: 8, min: 0, max: 32, doc: 'Cells a straight line of spread may run from an earlier cell (any angle); 0: the stencil alone.' },
     crownResidence: { type: 'number', default: 60, min: 0, doc: 'Seconds a torching or crowning cell keeps burning.' },
@@ -88,16 +101,21 @@ const firespread = {
     const [nx, nz] = f.dims, n = nx * nz, dx = f.dx;
     const layer = (what, name) => (f.layers.has(name) ? f.layer(name) : ctx.fail('missing_layer', `${what} names the layer '${name}', which the field does not have.`, { hint: `Layers here: ${[...f.layers.keys()].join(', ')}.` }));
     const models = s.models.map(fuelModel);
+    // what the field comes out with (the layers it has and the seven the fire adds) and what the cook holds while it burns
+    // (the model's arrays; the fuel and the seven layers here), before any is made
+    const adds = ['arrival', 'intensity', 'flame', 'crown', 'severity', 'ros', 'state'].filter(k => !f.layers.has(k)).length;
+    plannedFits(ctx.limits, { values: (f.layers.size + adds) * n }, `firespread (${f.layers.size + adds} layers of ${nx} x ${nz} cells)`);
+    for (const [v, what] of spreadArrays(n, f.layers.has('height'))) ctx.reserve(v, `the fire model's ${what} (${nx} x ${nz} cells)`);
     let fuel;
     if (s.fuelLayer && f.layers.has(s.fuelLayer)) {
       const L = f.layer(s.fuelLayer);
-      fuel = new Uint8Array(n);
+      fuel = ctx.alloc(Uint8Array, n, "the cells' fuel models");
       for (let i = 0; i < n; i++) {
         const k = Math.round(L[i]);
         if (!(k >= 0 && k < models.length) || Math.abs(L[i] - k) > 1e-3) ctx.fail('setting_range', `The fuel layer '${s.fuelLayer}' is ${L[i]} at cell ${i}; it must be a whole index into the ${models.length} models.`, { hint: `models: ${s.models.map(m => (typeof m === 'string' ? m : m.code ?? 'custom')).join(', ')}.` });
         fuel[i] = k;
       }
-    } else if (models.length === 1) fuel = new Uint8Array(n);
+    } else if (models.length === 1) fuel = ctx.alloc(Uint8Array, n, "the cells' fuel models");
     else ctx.fail('missing_layer', `There is no fuel layer '${s.fuelLayer}' to choose among the ${models.length} models.`, { hint: `Layers here: ${[...f.layers.keys()].join(', ')}. Add one (e.g. with fieldwrangle) or give a single model.` });
     const canopy = {};
     for (const [k, name] of [['base', s.canopyBase], ['density', s.canopyDensity], ['cover', s.canopyCover], ['height', s.canopyHeight]]) if (name) canopy[k] = layer(`canopy${k[0].toUpperCase()}${k.slice(1)}`, name);
@@ -107,6 +125,9 @@ const firespread = {
       moisture: s.moisture, wind: { speed: s.wind.speed, toward: s.wind.toward * Math.PI / 180 },
       windReduction: s.windReduction >= 0 ? s.windReduction : undefined, windLimit: s.windLimit === 'none' ? false : s.windLimit,
       stencil: s.stencil, reach: s.reach, brands: s.brands, crownResidence: s.crownResidence, airTemperature: s.airTemperature, seed: s.seed,
+      // (no list of what happened: nothing here reads it; the heaps' growth past spreadArrays' count is counted on the node's
+      // account as it comes)
+      events: false, mem: ctx,
     });
     const lights = s.ignitions.slice();
     if (pts) {
@@ -124,16 +145,20 @@ const firespread = {
     if (s.spotting) {
       const step = Math.min(Math.max(s.seconds / 600, 1), 10);
       const guard = loopGuard('firespread: steps of the fire clock', Math.ceil(s.seconds / step) + 2);
+      // (each torching cell's brands counted before they are made, and each spotted as it is made: none are kept)
+      const sent = workCounter(ctx.limits, 'firebrands', { where: 'firespread', product: 'firebrands', ask: 'Fewer brands per torching cell, or less fire time' });
+      const spot = b => { brandsSent++; sim.spot(b.to[0], b.to[1], b.land); }, count = n => sent.add(n);
       for (let t = 0; t < s.seconds;) {
         guard();
         t = Math.min(t + step, s.seconds);
         sim.advance(t);
-        for (const b of sim.firebrands()) { brandsSent++; sim.spot(b.to[0], b.to[1], b.land); }
+        sim.firebrands(spot, count);
       }
     } else sim.advance(s.seconds);
 
     // layers and a summary
-    const A = new Float32Array(n), I = Float32Array.from(sim.intensity), Fl = Float32Array.from(sim.flame), C = Float32Array.from(sim.crown), S = Float32Array.from(sim.severity), R = Float32Array.from(sim.ros), St = Float32Array.from(sim.state);
+    const out = (what, from) => { const a = ctx.alloc(Float32Array, n, `the fire's ${what} layer`); if (from) a.set(from); return a; };
+    const A = out('arrival'), I = out('intensity', sim.intensity), Fl = out('flame', sim.flame), C = out('crown', sim.crown), S = out('severity', sim.severity), R = out('ros', sim.ros), St = out('state', sim.state);
     let cells = 0, burning = 0, torch = 0, active = 0, maxI = 0, maxF = 0, headRos = 0, edges = 0;
     const w = s.wind.toward * Math.PI / 180, cw = Math.cos(w), sw = Math.sin(w);
     let pmin = Infinity, pmax = -Infinity, qmin = Infinity, qmax = -Infinity;

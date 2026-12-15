@@ -3,7 +3,7 @@
 import { Geometry } from '../geo/geometry.js';
 import { fail } from '../errors.js';
 import { trapGpuErrors } from '../host/gpu.js';
-import { plannedFits } from '../geo/limits.js';
+import { nodeMemory, plannedFits, plannedWork } from '../geo/limits.js';
 import * as SH from './shapes.js';
 
 const vec = (v, n) => Array.isArray(v) && v.length === n && v.every(Number.isFinite);
@@ -29,6 +29,25 @@ const checkEmitter = (e, k, op, node) => {
   if (e.rate !== undefined && !(typeof e.rate === 'number' && e.rate >= 0 && e.rate <= PARTICLES_MAX_RATE)) bad(`rate must be a number from 0 to ${PARTICLES_MAX_RATE} a second.`);
   return { at: e.at, spread: e.spread ?? [0, 0, 0], velocity: e.velocity ?? [0, 0, 0], velocitySpread: e.velocitySpread ?? [0, 0, 0], life: e.life ?? [2, 2], rate: e.rate ?? 0, burst: e.burst ?? 0, time: e.time ?? 0, until: e.until ?? Infinity, kind: e.kind ?? 0, onGround: !!e.onGround, size: e.size ?? [0.001, 0.001] };
 };
+// What the particle solver allocates for a pool of n, buffer by buffer, in values (src/solvers/particles.js createParticles
+// as the op makes it, readback), and what the op holds after it: per particle its place and velocity (vec4s), its kind and
+// size, with an sdf its hardest strike, and its gas for merging (on the GPU only when merging): each on the GPU and in the
+// array three.js keeps of it; a ground's heights (copied, ground cells of them), and a solid's distances on the GPU (sdf
+// cells: three.js keeps the input's own array). Read back: the pool's four (five) buffers and the copies sliced from them.
+// Then the living particles (at most the pool) in eleven (twelve) plain arrays, two values an element, and in the result's
+// typed arrays. (The stats, the pops and the merging's hash are fixed in size.)
+function particlesBuffers(n, { ground = 0, sdf = 0, merge = false } = {}) {
+  const both = (v, what) => [[v, `${what} on the GPU`], [v, `${what} (the array three.js keeps of it)`]];
+  const pool = [[4 * n, 'places'], [4 * n, 'velocities'], [n, 'kinds'], [n, 'sizes'], ...(sdf ? [[n, 'strikes']] : [])];
+  const living = [[3 * n, 'places'], [3 * n, 'velocities'], ...['ages', 'lives', 'kinds', 'sizes', 'radii', ...(sdf ? ['strikes'] : [])].map(k => [n, k])];
+  return [
+    ...pool.flatMap(([v, k]) => both(v, `particles' ${k}`)), ...(merge ? both(n, "bubbles' gas") : [[n, "bubbles' gas (the array three.js keeps of it)"]]),
+    ...(ground ? both(ground, "ground's heights") : []), ...(sdf ? [[sdf, "solid's distances on the GPU"]] : []),
+    ...pool.flatMap(([v, k]) => [[v, `particles' ${k} read back`], [v, `the copy of the particles' ${k} read back`]]),
+    ...living.flatMap(([v, k]) => [[2 * v, `living particles' ${k} (a plain array)`], [v, `living particles' ${k}`]]),
+  ];
+}
+
 // the particles the emitters add over a run, at most (each frame at most a poolful an emitter)
 const plannedEmissions = s => {
   const frames = Math.round(s.seconds * s.fps);
@@ -38,6 +57,33 @@ const plannedEmissions = s => {
     return t + burst + active * Math.min(s.count, Math.ceil(e.rate / s.fps));
   }, 0);
 };
+// The emit dispatches the emitters make over a run, at most: a burst's particles (a poolful at most) in batches of
+// PARTICLES_BATCH (the solver's; the pool's size if smaller), and a rate's each frame it adds any (at most rate / fps of
+// the frames it is on), as many batches as it adds then
+const PARTICLES_BATCH = 4096;
+export const plannedDispatches = s => {
+  const frames = Math.round(s.seconds * s.fps), batch = Math.min(PARTICLES_BATCH, s.count);
+  return s.emitters.reduce((t, e) => {
+    const burst = e.burst > 0 && e.time <= s.seconds ? Math.ceil(Math.min(e.burst, s.count) / batch) : 0;
+    const active = e.rate > 0 ? Math.min(frames, Math.ceil(Math.max(0, Math.min(e.until, s.seconds) - e.time) * s.fps) + 1) : 0;
+    const calls = e.rate > 0 ? Math.min(active, Math.ceil(e.rate * active / s.fps)) : 0;
+    return t + burst + (calls > 0 ? calls * Math.ceil(Math.min(s.count, Math.ceil(e.rate / s.fps)) / batch) : calls);
+  }, 0);
+};
+// The work a particle run does (geo/limits.js WORK_LIMITS.particles), in particle passes: every particle of the pool, every
+// pass of every substep of every frame (one; four more for merging bubbles: their hash cleared, claimed, given, taken up),
+// each emitter looked at every frame (PARTICLES_VISIT passes' worth), each emit dispatch (as a pass over the floor), and
+// PARTICLES_AFTER passes' worth a particle for the read-back and the living particles gathered after it; a small pool
+// counts as PARTICLES_FLOOR particles (each substep's dispatch takes its time however few there are). { units, product }
+const PARTICLES_FLOOR = 1 << 17, PARTICLES_VISIT = 64, PARTICLES_AFTER = 256;
+export function particlesWork(s) {
+  const frames = Math.round(s.seconds * s.fps), passes = s.mode === 'bubble' && s.merge ? 5 : 1, pool = Math.max(s.count, PARTICLES_FLOOR);
+  const emitters = s.emitters.length, dispatches = plannedDispatches(s);
+  return {
+    units: frames * (s.substeps * passes * pool + emitters * PARTICLES_VISIT) + dispatches * PARTICLES_FLOOR + s.count * PARTICLES_AFTER,
+    product: `particle passes (${frames} frames x (${s.substeps} substeps x ${passes} passes x ${s.count} particles${s.count < PARTICLES_FLOOR ? `, counted as ${PARTICLES_FLOOR},` : ''} + ${emitters} emitters x ${PARTICLES_VISIT}), ${dispatches} emit dispatches x ${PARTICLES_FLOOR}, and ${s.count} particles x ${PARTICLES_AFTER} after the run)`,
+  };
+}
 
 const particles = {
   name: 'particles', version: 3, category: 'simulate',
@@ -78,8 +124,15 @@ const particles = {
     const hf = inputs.flatMap(fieldsOf).find(f => f.kind === 'height' && f.layers.has('height')) ?? null;
     const vol = inputs.flatMap(fieldsOf).find(f => f.kind === 'volume' && f.layers.has('sdf')) ?? null;
     if (inputs.length && !hf && !vol) fail('missing_layer', 'The inputs have no height field with a height layer (ground) and no volume with an sdf layer (solid).');
+    // (the work, before anything is made or the GPU is asked for: particlesWork)
+    const work = particlesWork(s);
+    plannedWork(ctx.limits, 'particles', work.units, { where: 'particles', product: work.product, ask: 'Fewer seconds or frames per second, fewer substeps, a smaller pool (count), or fewer emitters or lower rates' });
     // (the pool, read back whole at the end, and the output's points and attributes: held to the node's limits first)
     plannedFits(ctx.limits, { points: s.count, values: s.count * 12 }, `particles (a pool of ${s.count})`);
+    // (and what the pool holds while it cooks, on the GPU, in the arrays three.js keeps and read back, and the living
+    // particles' arrays after it: particlesBuffers, counted with the rest of the node's memory before the GPU is asked for)
+    const mem = ctx.alloc ? ctx : nodeMemory(ctx.limits, 'particles');
+    for (const [v, what] of particlesBuffers(s.count, { ground: hf ? hf.layer('height').length : 0, sdf: vol ? vol.layer('sdf').length : 0, merge: s.merge && s.mode === 'bubble' })) mem.reserve(v, `the particle solver's ${what} (a pool of ${s.count})`);
     const gpu = await ctx.gpu();
     const { createParticles } = await import('../solvers/particles.js');
     const T = await import('three/tsl');

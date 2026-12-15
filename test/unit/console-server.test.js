@@ -55,7 +55,7 @@ async function sse(path, stop, { timeout = 20000 } = {}) {
 before(async () => {
   const root = tempDir();
   proj = join(root, 'alpha');
-  assert.equal(cli(['init', proj, '--json']).code, 0);
+  assert.equal(cli(['init', proj, '--yes', '--json']).code, 0);
   // a bake that waits, to cancel
   const m = JSON.parse(readFileSync(join(proj, 'daedala.json'), 'utf8'));
   m.bakes = [{ name: 'slow', run: `"${process.execPath}" -e "setTimeout(() => {}, 60000)"` }];

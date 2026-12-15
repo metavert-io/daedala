@@ -7,10 +7,17 @@ import { segIntersect, distToSegment, signedArea } from './geom2.js';
 
 const key = (ix, iz) => (ix + 32768) * 65536 + (iz + 32768);
 
+// What a network holds on the heap, in 4-byte words (geo/limits.js nodeMemory), for a caller that counts it as it grows: a
+// node (its x, z, attributes, adjacency list, live flag and place in the hash) about 36, an edge about 30, 6 more a key of
+// either's attributes, and 2 a cell of the hash a segment's box covers (its edges are listed in each)
+const NETWORK_WORDS = Object.freeze({ node: 36, edge: 30, key: 6, cell: 2 });
+
 export class Network {
-  // snap: metres within which points are the same node (or land on an edge); cell: the spatial hash's cell (m)
-  constructor({ snap = 0.5, cell = 40 } = {}) {
-    this.snap = snap; this.cell = cell;
+  // snap: metres within which points are the same node (or land on an edge); cell: the spatial hash's cell (m); mem: an
+  // account ({ reserve(words, what) }, a node's: geo/limits.js nodeMemory) that every node and edge is counted against
+  // before it is made, for a caller that does not trust what it is given (none: nothing is counted)
+  constructor({ snap = 0.5, cell = 40, mem = null } = {}) {
+    this.snap = snap; this.cell = cell; this.mem = mem;
     this.x = []; this.z = []; this.nodeAttr = []; this.adj = []; this.nodeLive = [];
     this.a = []; this.b = []; this.attr = []; this.live = [];
     this.nodeGrid = new Map(); this.edgeGrid = new Map();
@@ -40,6 +47,7 @@ export class Network {
     return out;
   }
   _newNode(x, z, attr) {
+    this.mem?.reserve(NETWORK_WORDS.node + (attr ? NETWORK_WORDS.key * Object.keys(attr).length : 0), "the network's nodes");
     const id = this.x.length;
     this.x.push(x); this.z.push(z); this.nodeAttr.push(attr ? { ...attr } : {}); this.adj.push([]); this.nodeLive.push(1); this.liveNodes++;
     const k = key(this._cellOf(x), this._cellOf(z));
@@ -65,7 +73,10 @@ export class Network {
     for (let i = i0; i <= i1; i++) for (let j = j0; j <= j1; j++) out.push(key(i, j));
     return out;
   }
+  // how many cells of the hash a box covers
+  _boxCells(x0, z0, x1, z1) { return (this._cellOf(Math.max(x0, x1)) - this._cellOf(Math.min(x0, x1)) + 1) * (this._cellOf(Math.max(z0, z1)) - this._cellOf(Math.min(z0, z1)) + 1); }
   _newEdge(u, v, attr) {
+    this.mem?.reserve(NETWORK_WORDS.edge + (attr ? NETWORK_WORDS.key * Object.keys(attr).length : 0), "the network's edges");
     const id = this.a.length;
     this.a.push(u); this.b.push(v); this.attr.push(attr ? { ...attr } : {}); this.live.push(1); this.liveEdges++;
     this.adj[u].push(id); this.adj[v].push(id);
@@ -121,6 +132,12 @@ export class Network {
     const stops = [[0, na], [1, nb]];
     // crossings with edges not touching either end
     const pad = this.snap;
+    // (the cells of the hash round it, scanned for what it crosses and passes over, and where its edges are listed: counted
+    // first, for a caller that gave an account; a long diagonal segment covers a great many)
+    if (this.mem) {
+      const r = L / 2 + this.snap, cx = (A[0] + B[0]) / 2, cz = (A[1] + B[1]) / 2;
+      this.mem.reserve(NETWORK_WORDS.cell * (this._boxCells(Math.min(A[0], B[0]) - pad, Math.min(A[1], B[1]) - pad, Math.max(A[0], B[0]) + pad, Math.max(A[1], B[1]) + pad) + this._boxCells(cx - r, cz - r, cx + r, cz + r)), "the cells of the network's hash its segments cover");
+    }
     for (const e of this.edgesNear(Math.min(A[0], B[0]) - pad, Math.min(A[1], B[1]) - pad, Math.max(A[0], B[0]) + pad, Math.max(A[1], B[1]) + pad)) {
       if (!this.live[e]) continue;
       const u = this.a[e], v = this.b[e];

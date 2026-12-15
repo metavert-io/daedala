@@ -5,6 +5,45 @@ import { sampler as fieldSampler } from './code.js';
 import { trapGpuErrors } from '../host/gpu.js';
 import { COMBUSTION } from '../solvers/combustion.js';
 import { fail } from '../errors.js';
+import { plannedFits, plannedWork } from '../geo/limits.js';
+
+// The work a fire run does (geo/limits.js WORK_LIMITS.combustion), in cell passes: every cell, every substep of every frame,
+// its pressure iterations (rounded up to even, as the solver runs them in pairs) and the rest of its step (COMBUSTION_STEP
+// passes: advection, the reaction, vorticity, forces, divergence, the projection's subtraction and the copies), and
+// COMBUSTION_AFTER passes' worth for the start, the read-back and the layers after it; a small box counts as
+// COMBUSTION_FLOOR cells. Each profile read over the second half (every third frame) sums its layers' cells one column cell
+// after another on the GPU, then waits for its read-back: COMBUSTION_PROFILE cell passes a column cell, a box's floor of at
+// least COMBUSTION_COLUMNS of them. { units, product }
+const COMBUSTION_FLOOR = 1 << 17, COMBUSTION_STEP = 25, COMBUSTION_AFTER = 256, COMBUSTION_PROFILE = 512, COMBUSTION_COLUMNS = 1 << 14;
+export function combustionWork([NX, NY, NZ], frames, { substeps, iterations }) {
+  const cells = NX * NY * NZ, its = Math.max(2, iterations + iterations % 2), h0 = Math.floor(frames / 2), profiles = frames > h0 ? Math.ceil((frames - h0) / 3) : 0;
+  const columns = Math.max(NX * NZ, COMBUSTION_COLUMNS);
+  return {
+    units: Math.max(cells, COMBUSTION_FLOOR) * (frames * substeps * (its + COMBUSTION_STEP) + COMBUSTION_AFTER) + profiles * columns * COMBUSTION_PROFILE,
+    product: `cell passes (${cells} cells${cells < COMBUSTION_FLOOR ? `, counted as ${COMBUSTION_FLOOR},` : ''} x (${frames} frames x ${substeps} substeps x (${its} iterations + ${COMBUSTION_STEP}) + ${COMBUSTION_AFTER}), and ${profiles} profiles x ${NX * NZ} columns${NX * NZ < COMBUSTION_COLUMNS ? `, counted as ${COMBUSTION_COLUMNS},` : ''} x ${COMBUSTION_PROFILE})`,
+    profiles,
+  };
+}
+
+// What the fire solver allocates for a box of NX x NY x NZ cells, buffer by buffer, in values (src/solvers/combustion.js
+// createCombustion with no texture, readback): the velocity on the faces twice over, and three more of each for its
+// MacCormack advection (forward, back, and the bounds: a vec2); per cell the scalars (fuel, temperature, soot, spent air: a
+// vec4) twice and four times more for their advection, the vorticity (a vec4), the pressure twice, the divergence, the
+// expansion, the vents' speed and the burning rate; per column the ground (copied), its source and the lights' sums (vec4s);
+// per layer the profile (a vec2): each on the GPU and in the array three.js keeps of it. Read back: each face set, the
+// scalars and the burning rate, and the copies sliced from them.
+function combustionBuffers(NX, NY, NZ) {
+  const NC = NX * NY * NZ, NG = NX * NZ, faces = [['x', (NX + 1) * NY * NZ], ['y', NX * (NY + 1) * NZ], ['z', NX * NY * (NZ + 1)]];
+  const both = (v, what) => [[v, `${what} on the GPU`], [v, `${what} (the array three.js keeps of it)`]];
+  const out = [];
+  for (const [a, n] of faces) out.push(...both(n, `${a} velocity`), ...both(n, `${a} velocity's second buffer`), ...both(n, `${a} velocity forward`), ...both(n, `${a} velocity back`), ...both(2 * n, `${a} velocity's bounds`), [n, `${a} velocity read back`], [n, `${a} velocity's copy`]);
+  for (const what of ['scalars', "scalars' second buffer", 'scalars ahead', 'scalars back', "scalars' lower bound", "scalars' upper bound", 'vorticity']) out.push(...both(4 * NC, what));
+  out.push([4 * NC, 'scalars read back'], [4 * NC, "scalars' copy"]);
+  for (const what of ['pressure', "pressure's second buffer", 'divergence', 'expansion', "vents' speed", 'burning rate']) out.push(...both(NC, what));
+  out.push([NC, 'burning rate read back'], [NC, "burning rate's copy"]);
+  out.push(...both(NG, 'ground'), ...both(4 * NG, 'ground source'), ...both(4 * NG, "columns' sums"), ...both(2 * NY, 'profile'));
+  return out;
+}
 
 const num = (doc, def, min) => ({ type: 'number', default: def, ...(min !== undefined ? { min } : {}), doc });
 const combustion = {
@@ -59,13 +98,24 @@ const combustion = {
     const [NX, NY, NZ] = dims, NC = NX * NY * NZ;
     if (NC > 8e6) ctx.fail('too_big', `The grid would have ${(NC / 1e6).toFixed(1)} million cells.`, { hint: 'Increase dx or shrink the box.' });
     if (s.emitters.length > 64) ctx.fail('setting_range', `At most 64 emitters, got ${s.emitters.length}.`);
+    // the work, before anything is made or the GPU is asked for (combustionWork: the run's passes and its profiles)
+    const steps = Math.round(s.seconds * s.fps), work = combustionWork(dims, steps, s);
+    plannedWork(ctx.limits, 'combustion', work.units, { where: 'combustion', product: work.product, ask: 'Fewer seconds or frames per second, fewer substeps or iterations, or fewer cells (a larger dx or a smaller box)' });
+    // what the node comes out with (the volume's five layers) and what it holds while it cooks (the solver's buffers on the
+    // GPU and read back, the ground; and the profiles: each layer's burning summed, the flames' top of each profile and
+    // those sorted, in plain arrays, and the profile read back, three plain arrays of its layers at a time), before any is
+    // made or the GPU is asked for
+    plannedFits(ctx.limits, { values: 5 * NC }, `combustion (five layers of ${NX} x ${NY} x ${NZ} cells)`);
+    for (const [v, what] of combustionBuffers(NX, NY, NZ)) ctx.reserve(v, `the fire solver's ${what} (a box of ${NX} x ${NY} x ${NZ} cells)`);
+    ctx.reserve(4 * work.profiles, `the flames' tops of ${work.profiles} profiles and their sorted copy (plain arrays)`);
+    ctx.reserve(6 * NY, `a profile read back (three plain arrays of ${NY} layers)`);
     let ground = null;
     const terrain = inputs[0];
     if (terrain) {
       const hf = [...terrain.fields.values()].find(f => f.kind === 'height' && f.layers.has('height'));
       if (!hf) ctx.fail('missing_field', 'The terrain input needs a height field with a height layer.');
       const at = fieldSampler(hf, ctx), H = hf.layer('height'), [ox, , oz] = hf.origin;
-      ground = new Float32Array(NX * NZ);
+      ground = ctx.alloc(Float32Array, NX * NZ, "the fire's ground");
       for (let k = 0; k < NZ; k++) for (let i = 0; i < NX; i++) {
         const x = Math.min(Math.max(s.min[0] + (i + 0.5) * s.dx, ox), ox + hf.dims[0] * hf.dx), z = Math.min(Math.max(s.min[2] + (k + 0.5) * s.dx, oz), oz + hf.dims[1] * hf.dx);
         ground[k * NX + i] = at(x, z)(H);
@@ -76,8 +126,8 @@ const combustion = {
     const P = Object.fromEntries(['buoyancy', 'ignition', 'burnRate', 'heat', 'sootYield', 'sootBurn', 'expansion', 'cooling', 'coolingRef', 'mixing', 'airReturn', 'stoich', 'entrain', 'vorticity', 'turbulence', 'turbulenceScale', 'disturbance', 'maxSpeed'].map(k => [k, s[k]]));
     const sim = createCombustion(gpu.renderer, { nx: NX, ny: NY, nz: NZ, dx: s.dx, origin: s.min, ground, wind: s.wind, iterations: s.iterations, texture: false, ...P });
     s.emitters.forEach((e, k) => sim.setEmitter(k, e));
-    const steps = Math.round(s.seconds * s.fps), h0 = Math.floor(steps / 2);
-    const tops = [], burnSum = new Float64Array(NY);
+    const h0 = Math.floor(steps / 2);
+    const tops = [], burnSum = ctx.alloc(Float64Array, NY, "the fire's burning summed a layer");
     let heatRel = 0, frames = 0, state;
     await trapGpuErrors(gpu, 'the combustion solver', async () => {
       for (let k = 0; k < steps; k++) {
@@ -93,7 +143,7 @@ const combustion = {
       state = await sim.readback();
     });
     const f = new Field({ kind: 'volume', dims, origin: s.min, dx: s.dx });
-    const L = n => new Float32Array(NC), fuel = L(), tem = L(), soot = L(), burn = L(), sp = L();
+    const L = what => ctx.alloc(Float32Array, NC, `the fire's ${what} layer`), fuel = L('fuel'), tem = L('temperature'), soot = L('soot'), burn = L('burn'), sp = L('speed');
     const iu = (i, j, k) => i + (NX + 1) * (j + NY * k), iv = (i, j, k) => i + NX * (j + (NY + 1) * k), iw = (i, j, k) => i + NX * (j + NY * k);
     let maxT = 0, fuelLeft = 0, sootT = 0, maxSpeed = 0;
     for (let k = 0; k < NZ; k++) for (let j = 0; j < NY; j++) for (let i = 0; i < NX; i++) {

@@ -15,10 +15,13 @@
 //             few on sand, hardly any on silt), none inside a stone, a few showing from under the thin rims of pebbles; each
 //             with a size, and lying as water leaves them: flat faces dipping upstream, long axes across the flow.
 import { Geometry } from '../geo/geometry.js';
+import { nodeMemory, plannedFits, workCounter } from '../geo/limits.js';
 import { pickField, codeHelpers } from './code.js';
 import { meshQuery, curveQuery } from '../geo/query.js';
 
 const range2 = (lo, hi, doc, min = 0) => ({ type: 'vec2', default: [lo, hi], min, doc });
+// the layers the bed adds to the ground's field (a value a cell each)
+const STREAMBED_LAYERS = ['depth', 'speed', 'ux', 'uz', 'level', 'margin', 'top', 'covered', 'near', 'girth', 'crown', 'tx', 'tz', 'grain', 'moves', 'dz', 'density'];
 
 /** The largest grain (metres) that water of depth h (m) running at u (m/s) can move: Manning's bed shear against Shields. */
 export function movableGrain(u, h, { manning = 0.035, shields = 0.047, density = 2650 } = {}) {
@@ -74,8 +77,15 @@ const streambed = {
     const [, W] = pickField(ctx, flowGeo);
     for (const l of ['height', 'water', 'u', 'v']) if (!W.layers.has(l)) ctx.fail('missing_layer', `The flow needs the layer '${l}' (the shallow op's result).`, { hint: `Layers here: ${[...W.layers.keys()].join(', ')}.` });
     const [wx, wz] = W.dims, wn = wx * wz, wdx = W.dx, wox = W.origin[0], woz = W.origin[2], wh = W.layer('water'), wb = W.layer('height'), wu = W.layer('u'), wv = W.layer('v');
-    const wet = new Uint8Array(wn); for (let k = 0; k < wn; k++) wet[k] = wh[k] > 0.003 || wb[k] + wh[k] < s.level - 0.003 ? 1 : 0;
-    let level = new Float32Array(wn).fill(NaN); for (let k = 0; k < wn; k++) if (wet[k]) level[k] = wb[k] + wh[k];
+    // (what the ground's field comes out with, the layers it has and the ones the bed adds, held to the node's limits before
+    // any is made)
+    const adds = STREAMBED_LAYERS.filter(k => !F.layers.has(k)).length;
+    plannedFits(ctx.limits, { values: (F.layers.size + adds) * n }, `streambed (${F.layers.size + adds} layers of ${nx} x ${nz} cells)`);
+    // (its working arrays, the flow's cells' and the ground's, on the node's account: the level's next pass one more)
+    const mem = ctx.alloc ? ctx : nodeMemory(ctx.limits, 'streambed');
+    const wet = mem.alloc(Uint8Array, wn, 'the wet cells'); for (let k = 0; k < wn; k++) wet[k] = wh[k] > 0.003 || wb[k] + wh[k] < s.level - 0.003 ? 1 : 0;
+    mem.reserve(wn, "the water level's next pass");
+    let level = mem.alloc(Float32Array, wn, 'the water level').fill(NaN); for (let k = 0; k < wn; k++) if (wet[k]) level[k] = wb[k] + wh[k];
     for (let pass = 0; pass < 5; pass++) {
       const next = level.slice();
       for (let k = 0; k < wn; k++) {
@@ -87,9 +97,9 @@ const streambed = {
       level = next;
     }
     for (let k = 0; k < wn; k++) if (Number.isNaN(level[k])) level[k] = wb[k];
-    let margin = Float32Array.from(wet);
+    let margin = mem.alloc(Float32Array, wn, "the water's margin"); margin.set(wet);
     for (let pass = 0; pass < 4; pass++) {
-      const t = new Float32Array(wn);
+      const t = mem.alloc(Float32Array, wn, "the water's margin");
       for (let j = 0; j < wz; j++) for (let i = 0; i < wx; i++) {
         let sum = 0, w = 0;
         for (let b = -1; b <= 1; b++) for (let a = -1; a <= 1; a++) { const ii = Math.min(wx - 1, Math.max(0, i + a)), jj = Math.min(wz - 1, Math.max(0, j + b)), q = (a ? 1 : 2) * (b ? 1 : 2); sum += margin[jj * wx + ii] * q; w += q; }
@@ -103,7 +113,8 @@ const streambed = {
       const i = Math.min(Math.floor(fx), wx - 2), j = Math.min(Math.floor(fz), wz - 2), tx = fx - i, tz = fz - j, k = j * wx + i;
       return (arr[k] * (1 - tx) + arr[k + 1] * tx) * (1 - tz) + (arr[k + wx] * (1 - tx) + arr[k + wx + 1] * tx) * tz;
     };
-    const depthW = Float32Array.from(wh, (h, k) => (wet[k] ? Math.max(h, wb[k] + h < s.level ? s.level - wb[k] : 0) : 0));
+    const depthW = mem.alloc(Float32Array, wn, "the water's depth");
+    for (let k = 0; k < wn; k++) { const h = wh[k]; depthW[k] = wet[k] ? Math.max(h, wb[k] + h < s.level ? s.level - wb[k] : 0) : 0; }
 
     // ---- what lies on the ground: the solids' tops (a ray down at every cell), which piece, and each piece's girth
     const depth = F.addLayer('depth'), speed = F.addLayer('speed'), ux = F.addLayer('ux'), uz = F.addLayer('uz'), lev = F.addLayer('level'), marg = F.addLayer('margin');
@@ -114,16 +125,18 @@ const streambed = {
       lev[i] = wsample(level, x, z, H[i]); marg[i] = clamp(wsample(margin, x, z, 0), 0, 1);
       if (depth[i] < 0.003) { ux[i] = uz[i] = speed[i] = 0; depth[i] = 0; }
     }
-    const piece = new Int32Array(n).fill(-1);
+    const piece = mem.alloc(Int32Array, n, "the cells' pieces").fill(-1);
     let pieceGirth = [];
     if (solids && solids.primCount) {
       // connected pieces (prims sharing points), and each one's girth: its widest extent seen from above
-      const np = solids.pointCount, parent = Int32Array.from({ length: np }, (_, i) => i), find = i => { while (parent[i] !== i) { parent[i] = parent[parent[i]]; i = parent[i]; } return i; };
+      const np = solids.pointCount, parent = mem.alloc(Int32Array, np, "the solids' points' parents"), find = i => { while (parent[i] !== i) { parent[i] = parent[parent[i]]; i = parent[i]; } return i; };
+      for (let i = 0; i < np; i++) parent[i] = i;
       for (let p = 0; p < solids.primCount; p++) { const a = find(solids.vertPoint[solids.primStart[p]]); for (let v = solids.primStart[p] + 1; v < solids.primStart[p + 1]; v++) { const b = find(solids.vertPoint[v]); if (a !== b) parent[b] = a; } }
       const ids = new Map(), SP = solids.P, lo = [], hi = [];
-      const pid = new Int32Array(np); for (let i = 0; i < np; i++) { const r = find(i); let k = ids.get(r); if (k === undefined) { k = ids.size; ids.set(r, k); lo.push([Infinity, Infinity]); hi.push([-Infinity, -Infinity]); } pid[i] = k; lo[k][0] = Math.min(lo[k][0], SP[i * 3]); lo[k][1] = Math.min(lo[k][1], SP[i * 3 + 2]); hi[k][0] = Math.max(hi[k][0], SP[i * 3]); hi[k][1] = Math.max(hi[k][1], SP[i * 3 + 2]); }
+      const pid = mem.alloc(Int32Array, np, "the solids' points' pieces"); for (let i = 0; i < np; i++) { const r = find(i); let k = ids.get(r); if (k === undefined) { k = ids.size; ids.set(r, k); lo.push([Infinity, Infinity]); hi.push([-Infinity, -Infinity]); } pid[i] = k; lo[k][0] = Math.min(lo[k][0], SP[i * 3]); lo[k][1] = Math.min(lo[k][1], SP[i * 3 + 2]); hi[k][0] = Math.max(hi[k][0], SP[i * 3]); hi[k][1] = Math.max(hi[k][1], SP[i * 3 + 2]); }
       pieceGirth = lo.map((l, k) => Math.max(hi[k][0] - l[0], hi[k][1] - l[1]));
-      const q = meshQuery(solids), primPiece = Int32Array.from({ length: solids.primCount }, (_, p) => pid[solids.vertPoint[solids.primStart[p]]]);
+      const q = meshQuery(solids), primPiece = mem.alloc(Int32Array, solids.primCount, "the solids' prims' pieces");
+      for (let p = 0; p < solids.primCount; p++) primPiece[p] = pid[solids.vertPoint[solids.primStart[p]]];
       for (let i = 0; i < n; i++) {
         const hit = q.intersect(X(i), H[i] + 4, Z(i), 0, -4.05, 0);
         top[i] = hit ? Math.max(H[i], hit.y) : H[i];
@@ -132,7 +145,7 @@ const streambed = {
     } else for (let i = 0; i < n; i++) top[i] = H[i];
     // the nearest covered cell, its piece and how high it stands just inside its edge: a distance transform over the cells
     // (8-neighbour propagation of each cell's nearest covered cell, two passes and a correction pass)
-    const best = new Int32Array(n).fill(-1); for (let i = 0; i < n; i++) if (covered[i]) best[i] = i;
+    const best = mem.alloc(Int32Array, n, 'the nearest covered cells').fill(-1); for (let i = 0; i < n; i++) if (covered[i]) best[i] = i;
     const d2 = i => { const b = best[i]; if (b < 0) return Infinity; const ax = (b % nx) - (i % nx), az = Math.floor(b / nx) - Math.floor(i / nx); return ax * ax + az * az; };
     const relaxFrom = (i, j) => { const b = best[j]; if (b < 0) return; const ax = (b % nx) - (i % nx), az = Math.floor(b / nx) - Math.floor(i / nx), d = ax * ax + az * az; if (d < d2(i)) best[i] = b; };
     for (let rep = 0; rep < 2; rep++) {
@@ -230,7 +243,7 @@ const streambed = {
     }
     const out = { P: [], size: [], yaw: [], up: [], grain: [] };
     if (s.gravel > 0) {
-      let total = 0; const cum = new Float64Array(n); for (let i = 0; i < n; i++) { total += density[i]; cum[i] = total; }
+      let total = 0; const cum = mem.alloc(Float64Array, n, "the gravel's running density"); for (let i = 0; i < n; i++) { total += density[i]; cum[i] = total; }
       if (total > 0) {
         const [s0, sSand, s1] = s.gravelSizes, place = [];
         for (let k = 0; k < s.gravel; k++) {
@@ -239,10 +252,16 @@ const streambed = {
         }
         // a little relaxation so they lie apart, not in clumps
         let dmax = 0; for (let i = 0; i < n; i++) dmax = Math.max(dmax, density[i]);
+        const gravelWork = workCounter(ctx.limits, 'gravel', { where: 'streambed', product: `stones looked at round each of ${place.length} as it is moved apart`, ask: 'Less gravel, or a cover that spreads it' });
         const spacing = Math.sqrt((total / dmax * dx * dx) / Math.max(place.length, 1)) * 0.6, cell = Math.max(spacing, dx), grid = new Map();
         const keyOf = (x, z) => Math.floor(x / cell) * 73856093 ^ Math.floor(z / cell) * 19349663;
         for (let rep = 0; rep < 2; rep++) {
           grid.clear(); place.forEach((p, k) => { const kk = keyOf(p[0], p[1]); (grid.get(kk) ?? grid.set(kk, []).get(kk)).push(k); });
+          // (the stones each one looks at round it, counted before it looks: WORK_LIMITS.gravel; stones heaped where the
+          // density gathers in one cell would each look at all the others)
+          let looks = 0;
+          for (const p of place) { const cx = Math.floor(p[0] / cell), cz = Math.floor(p[1] / cell); looks += 9; for (let a = -1; a <= 1; a++) for (let b = -1; b <= 1; b++) looks += grid.get((cx + a) * 73856093 ^ (cz + b) * 19349663)?.length ?? 0; }
+          gravelWork.add(looks);
           const moved = place.map(p => p.slice());
           place.forEach((p, k) => {
             let fx = 0, fz = 0; const cx = Math.floor(p[0] / cell), cz = Math.floor(p[1] / cell);

@@ -38,7 +38,7 @@ export function opWriteFile(ctx, path, what = 'The file') {
   const { root } = opFile(ctx, path, what), { base } = opBase(ctx), p = String(path), abs = isAbsolute(p) ? p : `${resolve(base)}${sep}${p}`;
   const at = inRealFolder(abs);
   confine(root, dirname(at), { what });
-  return { root, file: fileIn(dirname(at), basename(at), { what }) };
+  return { root, file: fileIn(dirname(at), basename(at), { what, real: true }) };
 }
 // (a file written: inside an MCP call checked as opWriteFile checks it, against the server's root)
 export function scriptFile(file, what = 'The file') {
@@ -47,7 +47,7 @@ export function scriptFile(file, what = 'The file') {
   const abs = isAbsolute(p) ? p : `${process.cwd()}${sep}${p}`;
   confine(box, abs, { what, box, strict: true });
   const at = inRealFolder(abs);
-  return fileIn(dirname(at), basename(at), { what, box });
+  return fileIn(dirname(at), basename(at), { what, box, real: true });
 }
 // Did scriptFile confine the paths it returns (through MCP)? They are real paths then, which the writers check again as
 // they write (cache/writer.js writeFileExclusive real); a program's own paths are used as it gave them.

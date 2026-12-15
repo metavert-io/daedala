@@ -41,6 +41,12 @@ export function ringRoad(n, L, p = IDM, { perturb = 0 } = {}) {
   };
 }
 
+// What traffic holds on the heap, in 4-byte words: a car (its record, its driver's parameters, its path planned up to 64
+// edges ahead, its last edges, its place in its lane), and a junction's table: a byte for every pair of movements (arms^4)
+// and every turn (arms^2), and its arms
+export const TRAFFIC_WORDS = Object.freeze({ car: 1024, arm: 32 });
+export const tableWords = arms => arms ** 4 / 4 + arms * arms / 4 + TRAFFIC_WORDS.arm * arms;
+
 // Traffic on a Network. Each car follows the one ahead by the IDM and obeys the junctions:
 //   - a junction (a node of three or more streets, or one given a control) has a box of `radius` round the node; a car
 //     stops at the line before it unless it holds a reservation for its movement (the arm it comes in by -> the arm it
@@ -74,7 +80,9 @@ export function ringRoad(n, L, p = IDM, { perturb = 0 } = {}) {
 // Options: cars (count of random cars), seed, limit (attr) => m/s, weight (attr), idm, lane (m from the centreline, or
 // (attr) => m), where ((x, z) => bool), control, junctionRadius (node) => m, crossings, criticalGap (s, default 6.5:
 // crossing a major road from a stop, as the HCM has it), followUp (s, 3), look (m: how far ahead a car looks), onArrive,
-// onStop, time (s: the clock to start at).
+// onStop, time (s: the clock to start at), mem (an account, { reserve(words, what) }: a node's, geo/limits.js nodeMemory)
+// each car is counted against before it is kept and each junction's table before it is made, TRAFFIC_WORDS (none: nothing
+// is counted).
 // Returns { cars, step(dt), counts, params, add(spec), remove(car), setControl(node, spec), signalOf(node, edge),
 //   junction(node), crossings, pointAt(car, back), now() }; each car: { e, from, s (front, m along), v, x, z, yaw (its
 //   middle), len, kind, priority, route, next (the edge after this one), ahead ([edge, from] planned), ... }.
@@ -117,6 +125,7 @@ export function createTraffic(net, o = {}) {
     if (deg < 3 && !spec) { J.set(n, null); return null; }
     let rad = radiusOf(n); for (const e of net.adj[n]) rad = Math.min(rad, armLength(n, e) * 0.45);
     rad = Math.max(1, rad);
+    o.mem?.reserve(tableWords(net.adj[n].length), "the junctions' tables (a byte for every pair of movements, arms^4)");
     j = { n, radius: rad, table: junctionTable(net, n, { radius: rad, lane: typeof laneW === 'function' ? 1.8 : laneW }), kind: spec?.control ?? 'none', major: new Set(spec?.major ?? []),
       plan: spec?.phases ? { phases: spec.phases, cycle: spec.cycle, offset: spec.offset ?? 0 } : null, res: new Map(), lastIn: new Map(), waiting: new Map(), stopped: new Map(), preempt: null };
     if (j.kind === 'roundabout') j.kind = 'giveway';
@@ -327,6 +336,7 @@ export function createTraffic(net, o = {}) {
     plan(c);
     // (a car ahead whose rear still reaches back to here)
     if (!spec.force) { let hit = false; walk(c, (e2, f2, off) => { if (off <= 0) return false; const l2 = peekLane(e2, f2); if (l2) for (const q of l2) if (off + q.s - q.len < 1.5) hit = true; return hit || off > 30; }); if (hit) return null; }
+    o.mem?.reserve(TRAFFIC_WORDS.car, 'the cars');
     l.push(c); l.sort((a, b) => a.s - b.s); cars.push(c);
     place(c);
     return c;

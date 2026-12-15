@@ -115,8 +115,9 @@ export async function buildPage(root, { bake = 'auto', onOutput = s => process.s
   for (const s of steps) {
     const t = Date.now();
     const code = await new Promise(res => {
-      // (through MCP, the server's root goes with it: context.js boxEnv)
-      const child = spawn(s.cmd, s.args, { cwd: real, env: { ...env, ...boxEnv() }, shell: s.shell, stdio: ['ignore', 'pipe', 'pipe'] });
+      // (through MCP, the server's root goes with it, and Daedala's run context as a preload, so the build's own code takes
+      // the root before it runs: context.js boxEnv)
+      const child = spawn(s.cmd, s.args, { cwd: real, env: { ...env, ...boxEnv(env) }, shell: s.shell, stdio: ['ignore', 'pipe', 'pipe'] });
       child.stdout.on('data', d => onOutput(String(d)));
       child.stderr.on('data', d => onOutput(String(d)));
       child.on('error', e => { onOutput(`${e.message}\n`); res(127); });

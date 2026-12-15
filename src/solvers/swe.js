@@ -44,12 +44,14 @@ const G = 9.81;
 
 /** Where water leaves over an edge (see the header): nx, nz, dx, origin [x, z] (the grid's corner), bed, h, u, v (per cell),
  *  drop (m, default 0.05), depth (m, a cell must be wetter than this, default 1e-3). Returns { points: [{ cell, x, y, z,
- *  dir: [x, z], out: [x, z], speed, depth, q, drop }], flow (m^3/s) }. */
+ *  dir: [x, z], out: [x, z], speed, depth, q, drop }], flow (m^3/s) }. mem (optional: the node's account, as the shallow op
+ *  gives it) is given the points as the list grows, SPILL_WORDS values each (a plain object), in steps of 1,024. */
+export const SPILL_WORDS = 40;
 /** The free overfall's brink for a flow q per metre (Rouse 1936): { depth: 0.715 yc, speed: q / depth }. */
 export function overfallBrink(q) { const yc = Math.cbrt(q * q / G), d = 0.715 * yc; return { depth: d, speed: d > 0 ? q / d : 0, critical: yc }; }
 
-export function spillPoints({ nx, nz, dx, origin = [0, 0], bed, h, u, v, drop = 0.05, depth = 1e-3, brink = 'solver' }) {
-  const points = []; let flow = 0;
+export function spillPoints({ nx, nz, dx, origin = [0, 0], bed, h, u, v, drop = 0.05, depth = 1e-3, brink = 'solver', mem = null }) {
+  const points = []; let flow = 0, held = 0;
   for (let k = 0; k < nz; k++) for (let i = 0; i < nx; i++) {
     const c = k * nx + i, hh = h[c]; if (!(hh > depth)) continue;
     const qx = hh * u[c], qz = hh * v[c], qa = Math.hypot(qx, qz); if (qa < 1e-9) continue;
@@ -63,6 +65,7 @@ export function spillPoints({ nx, nz, dx, origin = [0, 0], bed, h, u, v, drop = 
     let ox = oE - oW, oz = oS - oN; const ol = Math.hypot(ox, oz) || 1; ox /= ol; oz /= ol;
     let fall = 0; if (oE) fall = Math.max(fall, zb - bed[c + 1]); if (oW) fall = Math.max(fall, zb - bed[c - 1]); if (oS) fall = Math.max(fall, zb - bed[c + nx]); if (oN) fall = Math.max(fall, zb - bed[c - nx]);
     const bk = brink === 'critical' ? overfallBrink(q) : { speed: qa / hh, depth: hh };
+    if (mem && points.length >= held) { mem.reserve(1024 * SPILL_WORDS, 'the spill points (a list)'); held += 1024; }
     points.push({ cell: c, x: origin[0] + (i + 0.5 + ox * 0.5) * dx, y: zb + hh, z: origin[1] + (k + 0.5 + oz * 0.5) * dx, dir: [qx / qa, qz / qa], out: [ox, oz], speed: bk.speed, depth: bk.depth, q, drop: fall });
     flow += q * dx;
   }

@@ -11,16 +11,17 @@
 // checkout's project instead, when it has one) or a temporary folder (unless Daedala's home is itself temporary, as in
 // tests). `daedala project tidy` brings an older registry into line. Daedala's built-in examples are registered on their
 // own, the first time the registry is listed (examples.js).
-import { existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, realpathSync, renameSync, statSync, writeFileSync } from 'node:fs';
+import { existsSync, lstatSync, readFileSync, readdirSync, realpathSync, statSync } from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
 import { basename, dirname, join, relative, resolve, sep } from 'node:path';
 import { DaedalaError } from '../errors.js';
 import { daedalaHome, ensureHome } from './home.js';
 import { MANIFEST, findProjectRoot, readManifest } from './manifest.js';
-import { confine, inRealFolder, isInside, readJsonInOrNull, readPlainFile, readPlainRange, realish } from './confine.js';
-import { runBox } from './context.js';
+import { confine, fileIn, inRealFolder, isInside, readJsonInOrNull, readPlainFile, readPlainRange, realish } from './confine.js';
+import { rootReal, runBox } from './context.js';
 import { ensureTrustMigrated } from './trust.js';
 import { seedExamples } from './examples.js';
+import { writeFileExclusive } from '../cache/writer.js';
 
 export const registryFile = () => join(daedalaHome(), 'registry.json');
 export const realDir = p => { const abs = resolve(p); try { return realpathSync.native(abs); } catch { return abs; } };
@@ -42,9 +43,9 @@ function saveRegistry(reg) {
   const file = registryFile();
   ensureHome();
   ensureTrustMigrated();
-  const tmp = `${file}.${process.pid}.tmp`;
-  writeFileSync(tmp, JSON.stringify({ version: 1, trust: 1, projects: reg.projects }, null, 1) + '\n', { mode: 0o600 });
-  renameSync(tmp, file);
+  // (by an exclusive temporary file at a name no one can guess, renamed over it: never through a link, never a temporary
+  // file another writer shares; the home named from its setting and resolved here, the first time)
+  writeFileExclusive(fileIn(dirname(file), basename(file), { what: 'The registry', box: null, real: false }), JSON.stringify({ version: 1, trust: 1, projects: reg.projects }, null, 1) + '\n', { real: true, mode: 0o600 });
 }
 
 // a project's name: its manifest's, else package.json's, else the folder's
@@ -67,7 +68,7 @@ const branchOf = gitDir => { const h = readText(join(gitDir, 'HEAD')); if (!h) r
 // box: an MCP server's root, for what is shown to an agent (a project's branch, its worktrees): a .git file that points
 // outside it is not followed (no file there is read), and the folder is shown as in no repository. Trust (a worktree of a
 // trusted project) asks without one: it shows nothing, and must not depend on who asks.
-const inBox = (box, p) => { try { return isInside(realish(box), realish(p)); } catch { return false; } };
+const inBox = (box, p) => { try { return isInside(rootReal(box), realish(p)); } catch { return false; } };
 export function gitInfo(dir, { box = null } = {}) {
   const start = realDir(dir);
   let d = start;
@@ -192,9 +193,10 @@ function describeEntry(p) {
 // repository that hold the same project ({ dir, name, title?, branch, manifest, registered }). A registered worktree whose
 // main checkout holds the project is listed under it, not on its own (`daedala project tidy` removes such entries).
 // Daedala's built-in examples (kind 'example') are registered here the first time (examples.js).
-// Through MCP (a box), only the projects inside the server's root are looked at: nothing of the others is read.
+// Through MCP (a box), only the projects inside the server's root are looked at: nothing of the others is read (nor are
+// Daedala's examples registered then: the next listing outside a root does it).
 export function listProjects({ box = runBox() } = {}) {
-  seedExamples(addProject);
+  if (!box) seedExamples(addProject);
   const reg = loadRegistry().projects, seen = new Set(), entries = [];
   for (const p of reg) { const r = realDir(p.dir); if (seen.has(r) || (box && !inBox(box, r))) continue; seen.add(r); entries.push(describeEntry({ ...p, dir: r })); }
   const registered = new Set(entries.map(e => e.dir));
@@ -300,10 +302,16 @@ export const defaultRoots = () => [join(homedir(), 'Projects'), join(homedir(), 
 // a package.json that depends on daedala, or a scenes/ folder whose files export graph(...). A project's own subfolders
 // are not searched, nor dot folders and the folders in SKIP; copies of Daedala itself (package name 'daedala') are
 // skipped. Symbolic links are followed only when they stay inside a root. Stops at maxDirs folders or timeMs.
+// Inside an MCP root (a call's, or a process one started: context.js runBox), the root is searched by default, never
+// ~/Projects and ~/github; a folder outside it (links followed) is refused ('outside_root') before anything is looked at,
+// and no folder the search reaches leaves it.
 export function discoverProjects(roots = [], { depth = 5, maxDirs = 50000, timeMs = 15000 } = {}) {
-  const list = (roots.length ? roots : defaultRoots()).map(r => resolve(r)).filter(r => existsSync(r));
+  const box = runBox();
+  const asked = (roots.length ? roots : box ? [box] : defaultRoots()).map(r => resolve(r));
+  if (box) for (const r of asked) if (!inBox(box, r)) throw new DaedalaError('outside_root', `The folder to search ${r} is outside this MCP server's root (${box}).`, { hint: `Search inside ${box}; to search elsewhere, the user runs \`daedala project discover\` in their terminal.` });
+  const list = asked.filter(r => existsSync(r));
   const real = list.map(r => { try { return realpathSync.native(r); } catch { return r; } });
-  const inside = p => real.some(r => p === r || p.startsWith(r + sep));
+  const inside = p => real.some(r => p === r || p.startsWith(r + sep)) && (!box || isInside(box, p));
   const reg = loadRegistry(), registered = new Set(reg.projects.map(p => realDir(p.dir)));
   const found = [], visited = new Set(), t0 = performance.now();
   let dirs = 0, truncated = null, engines = 0;
@@ -312,7 +320,7 @@ export function discoverProjects(roots = [], { depth = 5, maxDirs = 50000, timeM
     if (++dirs > maxDirs) { truncated = 'maxDirs'; return; }
     if (performance.now() - t0 > timeMs) { truncated = 'time'; return; }
     let rp; try { rp = realpathSync.native(dir); } catch { return; }
-    if (visited.has(rp)) return;
+    if (visited.has(rp) || !inside(rp)) return;
     visited.add(rp);
     let entries; try { entries = readdirSync(dir, { withFileTypes: true }); } catch { return; }
     const names = new Set(entries.map(e => e.name)), reasons = [];
@@ -333,8 +341,8 @@ export function discoverProjects(roots = [], { depth = 5, maxDirs = 50000, timeM
       let name = basename(dir);
       try { name = reasons[0].why === 'manifest' ? readManifest(dir).manifest.name : pkg?.name ?? name; } catch { /* broken manifest: the folder's name */ }
       // a git worktree whose main checkout holds the project is that project, on another branch
-      const g = gitInfo(rp, { box: runBox() }), main = g?.worktree && g.main ? join(g.main, g.rel) : null;
-      found.push({ dir: rp, name, reasons, manifest: names.has(MANIFEST), registered: registered.has(rp), ...(g ? { branch: g.branch } : {}), ...(main && existsSync(join(main, MANIFEST)) ? { worktreeOf: main } : {}) });
+      const g = gitInfo(rp, { box }), main = g?.worktree && g.main ? join(g.main, g.rel) : null;
+      found.push({ dir: rp, name, reasons, manifest: names.has(MANIFEST), registered: registered.has(rp), ...(g ? { branch: g.branch } : {}), ...(main && (!box || inBox(box, main)) && existsSync(join(main, MANIFEST)) ? { worktreeOf: main } : {}) });
       return;
     }
     if (d >= depth) return;

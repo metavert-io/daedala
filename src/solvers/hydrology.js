@@ -37,7 +37,9 @@ export function priorityFlood({ nx, nz, height, outlet, eps = 1e-5 }) {
   const N = nx * nz, W = new Float64Array(N), W0 = new Float32Array(N), order = new Int32Array(N), parent = new Int32Array(N).fill(-1), seen = new Uint8Array(N);
   const heap = new Heap(N); let n = 0;
   for (let i = 0; i < N; i++) if (outlet(i)) { W[i] = height[i]; W0[i] = height[i]; seen[i] = 1; heap.push(W[i], i); }
-  if (!heap.n) { const lo = height.indexOf(Math.min(...height)); W[lo] = height[lo]; W0[lo] = height[lo]; seen[lo] = 1; heap.push(W[lo], lo); }
+  // (no outlet: the lowest cell drains. Its height found in a loop: spread into Math.min, a field of more than about 120,000
+  // cells overflows the stack)
+  if (!heap.n) { let m = Infinity; for (let i = 0; i < height.length; i++) m = Math.min(m, height[i]); const lo = height.indexOf(m); W[lo] = height[lo]; W0[lo] = height[lo]; seen[lo] = 1; heap.push(W[lo], lo); }
   while (heap.n) {
     const c = heap.pop(); order[n++] = c;
     const x = c % nx, z = (c - x) / nx;

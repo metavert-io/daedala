@@ -107,8 +107,14 @@ test("the liquid's sea and whitewater are bounded: spinup, search, the whitewate
 test("the liquid's fill from a mesh tests no more lattice sites than the largest grid holds", { timeout: 60000 }, () => {
   // (a grid of 200^3 cells, within the liquid's own limit; the mesh to fill, two small boxes 100 m apart, spans a lattice
   // of 40,000^3 sites)
+  // (now refused before anything is made: that grid's particles and layers are past what a node may hold)
   const r = cookChild("g => { g.liquid('l', [g.merge('two', [g.box('a', { size: [0.1, 0.1, 0.1] }), g.box('b', { size: [0.1, 0.1, 0.1], center: [100, 100, 100] })])], { min: [0, 0, 0], max: [1, 1, 1], dx: 0.005 }); }");
-  assert.equal(r.code, 'too_big', JSON.stringify(r));
+  assert.equal(r.code, 'over_limit', JSON.stringify(r));
+  // and with a grid that fits, the lattice is laid only inside the box: the 40,000^3 sites of the mesh's bounds are never
+  // visited (it finishes in moments; this child has no GPU, so it stops there)
+  const t0 = Date.now(), ok = cookChild("g => { g.liquid('l', [g.merge('two', [g.box('a', { size: [0.1, 0.1, 0.1], center: [0.5, 0.5, 0.5] }), g.box('b', { size: [0.1, 0.1, 0.1], center: [100, 100, 100] })])], { min: [0, 0, 0], max: [1, 1, 1], dx: 0.05 }); }");
+  assert.ok(['cooked', 'gpu_unavailable'].includes(ok.code), JSON.stringify(ok));
+  assert.ok(Date.now() - t0 < 30000, 'the fill visits only the box');
 });
 
 // ------------------------------------------------------------------ glacier and seracs

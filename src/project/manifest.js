@@ -149,7 +149,7 @@ export function writeManifest(dir, m) {
   if (problems.length) throw new DaedalaError('bad_manifest', `The manifest is not valid: ${problems.map(p => p.message).join('; ')}`, { details: { problems } });
   // in the folder where it really is, the name never followed (confine.js fileIn), written by an exclusive temporary file
   // checked once made and renamed over the manifest (a link there is replaced, never written through)
-  const file = fileIn(resolve(dir), MANIFEST, { what: "The project's daedala.json", code: 'bad_manifest' });
+  const file = fileIn(resolve(dir), MANIFEST, { what: "The project's daedala.json", code: 'bad_manifest', real: false });   // (real: false: the project's folder as named, resolved here for the first time)
   writeFileExclusive(file, JSON.stringify(m, null, 2) + '\n', { real: true });
   return file;
 }

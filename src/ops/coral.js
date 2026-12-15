@@ -5,7 +5,7 @@
 import { Geometry } from '../geo/geometry.js';
 import { fail } from '../errors.js';
 import { codeHelpers } from './code.js';
-import { GEO_LIMITS, overLimit, plannedFits } from '../geo/limits.js';
+import { GEO_LIMITS, nodeMemory, overLimit, plannedFits, workCounter } from '../geo/limits.js';
 import trees from './trees.js';
 
 const [colonize, treeskeleton] = trees;
@@ -73,12 +73,16 @@ export function turtle(str, { angle = 25, step = 0.1, stepScale = 1, angleJitter
   return { P, parent, order };
 }
 
+// the most choices one rule may have: each symbol it rewrites looks through them, every iteration (64 at 2 million symbols
+// and 40 iterations is some seconds; a list of a million made every symbol a million looks)
+const MAX_CHOICES = 64;
 const checkRules = (v, key, op, node) => {
   const out = {};
   for (const [k, r] of Object.entries(v)) {
     if (k.length !== 1) fail('setting_type', `L-system rules are keyed by single symbols, got '${k}'.`, { node, op: op.name });
     if (typeof r === 'string') { out[k] = r; continue; }
     if (!Array.isArray(r) || !r.every(e => Array.isArray(e) && e.length === 2 && typeof e[0] === 'number' && typeof e[1] === 'string')) fail('setting_type', `Rule '${k}' must be a string or [[chance, string], ...].`, { node, op: op.name });
+    if (r.length > MAX_CHOICES) fail('setting_range', `Rule '${k}' has ${r.length} choices, more than the ${MAX_CHOICES} a rule may have.`, { node, op: op.name, hint: 'Fewer choices: join the rare ones.' });
     out[k] = r.map(e => e.slice());
   }
   return out;
@@ -122,7 +126,8 @@ const FORMS = ['branching', 'bushy', 'tabular', 'fan', 'whip', 'encrusting'];
 function formOf(form, S, seed, dens, current, patchy = 0) {
   const { randf } = codeHelpers(seed), r = i => randf(i * 0.7548777 + seed * 0.13);
   const pts = [], add = p => pts.push(p);
-  const trunk = (h, n = 3) => ({ P: Array.from({ length: n }, (_, i) => [0, h * i / (n - 1), 0]), parent: Array.from({ length: n }, (_, i) => i - 1) });
+  // (a trunk of three points, or the six a table's stalk has)
+  const trunk = (h, n = 3) => { const P = [], parent = []; for (let i = 0; i < n; i++) { P.push([0, h * i / (n - 1), 0]); parent.push(i - 1); } return { P, parent }; };
   let start = trunk(S * 0.04), grow = {}, skel = {};
   if (form === 'branching') {
     // staghorn: long round branches radiating up and out from a short base, forking rarely
@@ -181,9 +186,15 @@ const coral = {
   pitfalls: ["Sweep the curves with few sides (4 to 6): a fan has thousands of fine branches.", "'encrusting' needs the rock as an sdf (second input) and roots on its surface."],
   cook(ctx, [roots, solid], s) {
     if (s.form === 'encrusting' && !solid) ctx.fail('missing_input', "An encrusting coral needs the rock it grows over: give an sdf volume as the second input.");
-    const R = roots?.pointCount ? Array.from({ length: roots.pointCount }, (_, i) => [roots.P[i * 3], roots.P[i * 3 + 1], roots.P[i * 3 + 2]]) : [[0, 0, 0]];
+    // (the roots' places, a list of three numbers a root, on the node's account)
+    const mem = ctx.alloc ? ctx : nodeMemory(ctx.limits, 'coral');
+    let R = [[0, 0, 0]];
+    if (roots?.pointCount) { const m = roots.pointCount; mem.reserve(6 * m, "the roots' places (three numbers each)"); R = mem.alloc(Array, m, "the roots' places"); for (let i = 0; i < m; i++) R[i] = [roots.P[i * 3], roots.P[i * 3 + 1], roots.P[i * 3 + 2]]; }
     const seeds = roots?.points.has('seed') ? roots.points.data('seed') : null;
-    const parts = [];
+    const parts = [], held = { points: 0, prims: 0, vertices: 0, values: 0 };
+    // (the colonies grown by colonize, counted as each starts against the budget one colonize run has: its attraction points
+    // over its iterations, the most its live attraction points can sum to, so that many roots cannot make a cook run for hours)
+    const grown = workCounter(ctx.limits, 'colonize', { where: 'coral', product: 'attraction points over the iterations of its colonies', ask: 'Fewer roots, or a lower density' });
     R.forEach((at, q) => {
       const seed = s.seed * 1000 + (seeds ? Math.round(seeds[q]) : q);
       let g, skel = { baseRadius: 0.012 * s.size, tipRadius: 0.004 * s.size, minExponent: 2, maxExponent: 3 };
@@ -199,6 +210,7 @@ const coral = {
         g = graphGeo(t);
       } else {
         const f = formOf(s.form, s.size, seed, s.density, s.current, s.patchy);
+        grown.add(f.attract.length * f.grow.iterations);
         const start = graphGeo({ P: f.start.P.map(p => p.map((v, c) => v + at[c])), parent: f.start.parent, order: f.start.P.map(() => 0) });
         start.points.set('age', 'i32', 1, new Int32Array(f.start.P.length));
         const attract = Geometry.fromPositions(Float32Array.from(f.attract.flatMap(p => p.map((v, c) => v + at[c]))));
@@ -207,9 +219,14 @@ const coral = {
       }
       if (s.output === 'curves') {
         g = treeskeleton.cook(ctx, [g], { ...defaults(treeskeleton), minBranchRadius: 0, segmentPerRadius: 3, minSegment: 0.005 * s.size, maxSegment: 0.04 * s.size, smoothIterations: 2, collarMinRadius: 1, ...skel });
-        if (s.lattice > 0 && s.form === 'fan') g = latticed(g, s.lattice, s.size, seed);
+        if (s.lattice > 0 && s.form === 'fan') g = latticed(g, s.lattice, s.size, seed, mem);
       }
       g.prims.set('colony', 'f32', 1, new Float32Array(g.primCount).fill(q));
+      // (each colony is held to the node's limits as it is made; the colonies so far with this one, merged into one output, are
+      // held to them before it is kept)
+      held.points += g.pointCount; held.prims += g.primCount; held.vertices += g.vertCount;
+      for (const t of [g.points, g.prims]) for (const a of t.map.values()) held.values += a.data.length;
+      plannedFits(ctx.limits, held, `coral (${q + 1} of ${R.length} colonies, merged)`);
       parts.push(g);
     });
     const out = parts.length === 1 ? parts[0] : merge(parts);
@@ -222,9 +239,9 @@ const coral = {
 // a fan's net: where two branches come within reach of each other (and do not already meet), a short bridge fuses them, as
 // a sea fan's branches anastomose; share: how many of the chances are taken. The bridges are curves like the branches (prim
 // attribute bridge 1), their points copying the nearer branch point's attributes, thinner than either branch.
-export function latticed(g, share, S, seed) {
+export function latticed(g, share, S, seed, mem = nodeMemory(undefined, 'latticed')) {
   const { randf } = codeHelpers(seed + 101), n = g.pointCount, P = g.P, reach = 0.045 * S, minGap = 0.008 * S;
-  const primOf = new Int32Array(n).fill(-1), ends = [];
+  const primOf = mem.alloc(Int32Array, n, "the points' branches").fill(-1), ends = [];
   for (let p = 0; p < g.primCount; p++) { const a = g.primStart[p], b = g.primStart[p + 1]; for (let v = a; v < b; v++) primOf[g.vertPoint[v]] = p; ends.push([g.vertPoint[a], g.vertPoint[b - 1]]); }
   // (branches that meet at a fork are already joined: no bridge between them)
   const touching = (p, q) => { const [a0, a1] = ends[p], [b0, b1] = ends[q]; const same = (i, j) => Math.hypot(P[i * 3] - P[j * 3], P[i * 3 + 1] - P[j * 3 + 1], P[i * 3 + 2] - P[j * 3 + 2]) < minGap; return same(a0, b0) || same(a0, b1) || same(a1, b0) || same(a1, b1); };
@@ -266,11 +283,13 @@ export function latticed(g, share, S, seed) {
 function defaults(op) { const d = {}; for (const [k, v] of Object.entries(op.settings)) if (v.default !== undefined && typeof v.default !== 'function') d[k] = structuredClone(v.default); return d; }
 function merge(parts) {
   let np = 0; const P = [], polys = [], attrs = new Map(), prims = new Map();
+  // (element by element: a part of more than some 65,000 points is more than one call's arguments)
+  const add = (to, from) => { for (let k = 0; k < from.length; k++) to.push(from[k]); };
   for (const g of parts) {
-    P.push(...g.P);
+    add(P, g.P);
     for (let p = 0; p < g.primCount; p++) { const a = g.primStart[p], b = g.primStart[p + 1], poly = []; for (let v = a; v < b; v++) poly.push(g.vertPoint[v] + np); polys.push(poly); }
-    for (const n of g.points.names()) if (n !== 'P') { const a = g.points.get(n); if (!attrs.has(n)) attrs.set(n, { type: a.type, size: a.size, data: [] }); attrs.get(n).data.push(...a.data); }
-    for (const n of g.prims.names()) { const a = g.prims.get(n); if (!prims.has(n)) prims.set(n, { type: a.type, size: a.size, data: [] }); prims.get(n).data.push(...a.data); }
+    for (const n of g.points.names()) if (n !== 'P') { const a = g.points.get(n); if (!attrs.has(n)) attrs.set(n, { type: a.type, size: a.size, data: [] }); add(attrs.get(n).data, a.data); }
+    for (const n of g.prims.names()) { const a = g.prims.get(n); if (!prims.has(n)) prims.set(n, { type: a.type, size: a.size, data: [] }); add(prims.get(n).data, a.data); }
     np += g.pointCount;
   }
   const out = Geometry.fromPositions(Float32Array.from(P));
@@ -316,6 +335,8 @@ const polyps = {
     }
     // (the branches walked twice: counting the polyps first, the places along them and then the polyps held to the node's
     // limits, then making them; the same steps and draws each time)
+    // (every curve's points and lengths along it, kept in plain arrays while the polyps are placed: two numbers a corner)
+    (ctx.alloc ? ctx : nodeMemory(ctx.limits, 'polyps')).reserve(4 * src.vertCount, `the curves' points and lengths along them (plain arrays, ${src.vertCount} corners)`);
     const curves = [];
     for (let p = 0; p < src.primCount; p++) {
       const ids = Array.from(src.vertPoint.subarray(src.primStart[p], src.primStart[p + 1]));
@@ -359,7 +380,8 @@ const polyps = {
     };
     walk(false);
     walk(true);
-    let n = out.size.length, order = Array.from({ length: n }, (_, i) => i);
+    let n = out.size.length;
+    const order = (ctx.alloc ? ctx : nodeMemory(ctx.limits, 'polyps')).alloc(Array, n, "the polyps' order"); for (let i = 0; i < n; i++) order[i] = i;
     if (s.shuffle) for (let i = n - 1; i > 0; i--) { const j = Math.floor(randf(i * 1.618 + 0.3) * (i + 1)); [order[i], order[j]] = [order[j], order[i]]; }
     const g = Geometry.fromPositions(Float32Array.from(order.flatMap(i => [out.P[i * 3], out.P[i * 3 + 1], out.P[i * 3 + 2]])));
     g.points.set('N', 'f32', 3, Float32Array.from(order.flatMap(i => [out.N[i * 3], out.N[i * 3 + 1], out.N[i * 3 + 2]])));

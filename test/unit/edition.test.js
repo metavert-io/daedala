@@ -70,7 +70,7 @@ test('describe shows each setting\'s default by edition', () => {
 
 test('init writes the newest edition; project edition shows it, lists what --set would change, and writes only when asked', async () => {
   const made = join(tempDir(), 'fresh');
-  assert.equal((await capture(['init', made])).code, 0);
+  assert.equal((await capture(['init', made, '--yes'])).code, 0);   // (init trusts what it makes: --yes answers its question)
   assert.equal(JSON.parse(readFileSync(join(made, 'daedala.json'), 'utf8')).edition, LATEST_EDITION);
   const dir = project(undefined);
   const show = await capture(['project', 'edition', dir]);

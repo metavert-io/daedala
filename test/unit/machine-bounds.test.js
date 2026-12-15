@@ -159,7 +159,7 @@ test('a rope\'s recorded beads are counted before they are made (ropeContacts: u
   assert.match(e.message, /rope points/);
   const fine = await run({ ...rope, seconds: 0.2 }, { limits: { values: 1e6 } });
   assert.ok(fine.seconds > 0);
-  // (and the chains' own work, bead passes over the run, against MACHINE_WORK.ropes: a cook's work multiplier lowers it)
+  // (and the chains' own work, bead passes over the run, against WORK_LIMITS.machineRopes: a cook's work multiplier lowers it)
   await rejectsWith('over_limit', () => run({ ...rope, seconds: 0.2 }, { limits: { work: 1e-6 }, force: true }));
   assert.throws(() => graph('t', g => g.machine('run', [], { seconds: 0.1, bodies: [bench], ropes: Array.from({ length: MACHINE_LIMITS.ropes + 1 }, (_, i) => ({ name: `r${i}`, ends: [{ world: [0, 1, 0] }, { world: [0, 2, 0] }] })) })), e2 => e2.code === 'setting_range');
 });
@@ -209,11 +209,14 @@ test('the audit stops at its budget: not ok, saying so, with what it had found',
 });
 
 test('through the machine op, the audit, the contacts and the pieces are held to their budgets (a cook\'s work multiplier)', async () => {
-  const two = { audit: { limit: 0.003 }, seconds: 0.2, bodies: [bench, { name: 'a', at: [0, 0.05, 0], shapes: [{ box: [0.02, 0.02, 0.02] }] }, { name: 'b', at: [0.1, 0.05, 0], shapes: [{ box: [0.02, 0.02, 0.02] }] }] };
+  // (a multiplier that leaves the run's steps room but not the audit's: a ball of a hull, its 1,000 planes measured at every
+  // point of a block beside it. A multiplier so small that the run itself is refused (its steps) shows nothing of the audit)
+  const ball = []; for (let i = 0; i < 2000; i++) { const y = 1 - 2 * (i + 0.5) / 2000, q = Math.sqrt(1 - y * y), a = i * 2.39996; ball.push(0.03 * q * Math.cos(a), 0.03 * y, 0.03 * q * Math.sin(a)); }
+  const two = { audit: { limit: 0.003 }, seconds: 0.2, bodies: [bench, { name: 'a', kind: 'fixed', at: [0, 0.05, 0], shapes: [{ hull: ball }] }, { name: 'b', kind: 'fixed', at: [0.035, 0.05, 0], shapes: [{ box: [0.02, 0.02, 0.02] }] }] };
   const g = graph('t', gg => gg.machine('run', [], two));
-  const r = await cook(g, { cacheDir: tempDir(), keepGoing: true, limits: { work: 1e-9 }, force: true });
+  const r = await cook(g, { cacheDir: tempDir(), keepGoing: true, limits: { work: 1e-5 }, force: true });
   const P = r.values.get('run').detail.machine.penetration;
-  assert.equal(P.ok, 0); assert.match(P.stopped, /MACHINE_WORK\.audit/);
+  assert.equal(P.ok, 0); assert.match(P.stopped, /WORK_LIMITS\.machineAudit/);
   assert.ok(r.asserts.some(a => a.node === 'run' && a.ok === false), 'the stopped audit fails the scene\'s check');
   // cloth contacts: a sheet over a block, its colliders tried point by point
   const sheet = { clothContacts: true, seconds: 0.1, bodies: [bench, { name: 'post', kind: 'fixed', at: [0, 0.1, 0], shapes: [{ box: [0.01, 0.1, 0.01] }] }, { name: 'rail', kind: 'fixed', at: [0, 0.3, 0], shapes: [{ box: [0.2, 0.005, 0.005] }] }],

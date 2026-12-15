@@ -91,15 +91,15 @@ test('inferManifest reads package.json: name, description, bake scripts, the dev
 
 test('daedala init writes daedala.json in a new project, and --manifest writes only it for an existing one', async () => {
   const dir = join(tempDir(), 'fresh');
-  assert.equal((await capture(['init', dir])).code, 0);
+  assert.equal((await capture(['init', dir, '--yes'])).code, 0);   // (init asks first; no terminal here: --yes)
   assert.deepEqual(validateManifest(JSON.parse(readFileSync(join(dir, 'daedala.json'), 'utf8'))), []);
   const old = tempDir();
   writeFileSync(join(old, 'package.json'), JSON.stringify({ name: 'old', scripts: { bake: 'node bake.mjs' } }));
-  const r = await capture(['init', '--manifest', old]);
+  const r = await capture(['init', '--manifest', old, '--yes']);
   assert.equal(r.code, 0); assert.equal(r.result.manifest.name, 'old');
   assert.equal(readManifest(old).manifest.bakes[0].run, 'npm run bake');
   assert.equal((await capture(['init', '--manifest', old])).result.error.code, 'manifest_exists');
-  assert.equal((await capture(['init', '--manifest', old, '--force'])).code, 0);
+  assert.equal((await capture(['init', '--manifest', old, '--force', '--yes'])).code, 0);
   assert.equal((await capture(['init', '--manifest', join(old, 'nope')])).result.error.code, 'not_found');
 });
 

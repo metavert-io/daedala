@@ -69,11 +69,17 @@ class PointGrid {
   }
 }
 
+// What a kept streamline holds a point, in 4-byte words: its [x, z], its entry in the nearness grid and its share of the
+// seeds it sets off (one every so many points)
+const STREAMLINE_WORDS = 28;
+
 // Evenly spaced streamlines of both families. Options:
 //   seeds: [[x, z]] to start from; dsep (m between lines of a family, or [major, minor]); dtest (stop when a line comes this
 //   close to another of its family, default dsep / 2); step (m, default dsep / 12); domain ((x, z) => true where streets
 //   may run); maxLength (m); minLength (lines shorter are dropped); maxLines; existing: [{ points, family }] lines already
-//   there (main roads, older streets) that new lines keep away from; degenerate (tensor size below which lines stop).
+//   there (main roads, older streets) that new lines keep away from; degenerate (tensor size below which lines stop); mem
+//   (an account, { reserve(words, what) }: a node's, geo/limits.js nodeMemory) each line's points are counted against before
+//   they are kept, STREAMLINE_WORDS a point (none: nothing is counted).
 // Returns { lines: [{ points: [[x, z]], family }] }.
 export function traceStreamlines(field, o = {}) {
   const dsepA = Array.isArray(o.dsep) ? o.dsep : [o.dsep ?? 100, o.dsep ?? 100];
@@ -110,6 +116,7 @@ export function traceStreamlines(field, o = {}) {
     const pts = [...back.reverse(), [sx, sz], ...fwd];
     let L = 0; for (let i = 1; i < pts.length; i++) L += Math.hypot(pts[i][0] - pts[i - 1][0], pts[i][1] - pts[i - 1][1]);
     if (L < minLength) return null;
+    o.mem?.reserve(pts.length * STREAMLINE_WORDS, "the streamlines' points");
     for (const p of pts) grids[fam].add(p[0], p[1], id);
     lines.push({ points: pts, family: fam, length: L });
     // new seeds: either side at dsep for its own family; points on it for the other family

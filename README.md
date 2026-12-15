@@ -18,7 +18,7 @@ Daedala needs Node 22.18 or later, installed so that you own its global folder (
 ```sh
 npm install -g github:metavert-io/daedala
 daedala doctor                                   # Node, the GPU and WebGPU, and what to do if something is missing
-daedala init my-scene && cd my-scene && npm install
+daedala init my-scene && cd my-scene && npm install   # shows what the project will run, then asks
 daedala test scenes                              # run the scene's checks
 daedala render scenes/start.ts hills --view persp   # a picture: scenes/out/hills-persp.png
 daedala console                                  # the web console, with the built-in examples

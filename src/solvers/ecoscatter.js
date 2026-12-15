@@ -4,7 +4,9 @@
 // a size and a turn. Any tiling of the plane gives the same plants (a page can scatter only the tiles round the camera);
 // sites are never closer than spacing x (1 - jitter).
 //   scatterArea({ x0, z0, x1, z1, spacing, jitter, seed, density(x, z) -> stems/m^2, pick(x, z, r) -> species index (or -1),
-//                 clump: { size (m), amount (0..1) } }) -> { x, z: Float32Array, species: Uint8Array, scale, turn: Float32Array, count }
+//                 clump: { size (m), amount (0..1) }, most }) -> { x, z: Float32Array, species: Uint8Array, scale, turn: Float32Array, count }
+//   most: the most plants it may keep (an op's node limits); past it, over_limit before another is kept. Default: no limit
+//   but the lattice's (SCATTER_MAX_SITES).
 // ECOSYSTEMS: per biome code (daedala/solvers/climate BIOMES), the species and their shares, for a temperate coast.
 import { hash01 } from '../rand.js';
 import { overLimit } from '../geo/limits.js';
@@ -36,7 +38,7 @@ export function scatterArea(o) {
   // (every lattice site is visited: an area and spacing that ask for more of them than a field could hold are refused first)
   const sites = Math.max(0, i1 - i0 + 1) * Math.max(0, k1 - k0 + 1);
   if (sites > SCATTER_MAX_SITES) overLimit(`ecoscatter: ${sites} lattice sites (an area ${(o.x1 - o.x0).toFixed(0)} x ${(o.z1 - o.z0).toFixed(0)} m at ${s} m spacing), more than ${SCATTER_MAX_SITES}`, 'A larger spacing, or a smaller area.');
-  const X = [], Z = [], SP = [], SC = [], TU = [];
+  const X = [], Z = [], SP = [], SC = [], TU = [], most = o.most ?? Infinity;
   const clumpAt = o.clump ? (x, z) => { const g = o.clump.size, cx = Math.floor(x / g), cz = Math.floor(z / g); return 1 + o.clump.amount * (2 * hash01(seed, cx, cz, 7) - 1); } : () => 1;
   for (let k = k0; k <= k1; k++) for (let i = i0; i <= i1; i++) {
     // the site's own position: its cell's centre plus jitter, so it is the same whatever area asks for it
@@ -45,6 +47,7 @@ export function scatterArea(o) {
     const d = o.density(x, z) * clumpAt(x, z);
     if (!(d > 0) || hash01(seed, i, k, 3) >= d * s * s) continue;
     const sp = o.pick ? o.pick(x, z, hash01(seed, i, k, 4)) : 0; if (sp < 0) continue;
+    if (X.length >= most) overLimit(`ecoscatter would keep more than ${most} plants over [${o.x0}, ${o.z0}, ${o.x1}, ${o.z1}] at ${s} m spacing, more than a node may have (GEO_LIMITS.points, seven values a plant within GEO_LIMITS.values)`, 'A larger spacing, a lower maxDensity, or a smaller area.');
     X.push(x); Z.push(z); SP.push(sp); SC.push(0.75 + 0.5 * hash01(seed, i, k, 5)); TU.push(hash01(seed, i, k, 6) * Math.PI * 2);
   }
   return { x: Float32Array.from(X), z: Float32Array.from(Z), species: Uint8Array.from(SP), scale: Float32Array.from(SC), turn: Float32Array.from(TU), count: X.length };

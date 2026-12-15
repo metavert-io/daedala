@@ -1,21 +1,30 @@
 // Remeshing: an even mesh of triangles about `L` metres on a side over the same surface (isotropic, after Botsch and
 // Kobbelt 2004), keeping its sharp features; and a surface from a signed-distance volume by marching tetrahedra.
 //
-// isotropic(P, T, { L, iterations, featureAngle, project }) -> { P, T, flags, features }: each pass splits edges longer
-//   than 4/3 L, collapses edges shorter than 4/5 L (never into an edge longer than 4/3 L, never turning a face over, never
-//   joining two parts of the surface), flips edges toward valence 6, and moves every point toward the middle of its ring
-//   along the surface, then back onto the original surface (the nearest point). Feature edges (those turning more than
-//   featureAngle, and borders) are never flipped; their points slide only along them and are put back on the original
-//   feature lines; corners (where the number of feature edges is not two, or a feature line turns sharply) never move.
-//   Nothing folds: a point moves only where no face round it turns over, folds flat or tips by 60 degrees (else half way,
-//   else not at all), one point at a time; a flip's new faces stay within the feature angle of the pair they replace; a
-//   collapse along a feature line keeps the line within a tenth of L of the original's (a hole smaller than L stays round
-//   enough that its wall does not cross itself).
-// marchingTets(field, iso) -> { P, T }: the iso-surface of a volume's samples, each cube between eight samples cut into six
-//   tetrahedra round one diagonal (the same in every cube, so neighbours agree): closed and manifold where the surface
-//   stays inside the volume, wound so that faces look out of the inside (values below iso).
+// isotropic(P, T, { L, iterations, featureAngle, project, limits, work, mem, held }) -> { P, T, flags, features }: each
+//   pass splits edges longer than 4/3 L, collapses edges shorter than 4/5 L (never into an edge longer than 4/3 L,
+//   never turning a face over, never joining two parts of the surface), flips edges toward valence 6, and moves every
+//   point toward the middle of its ring along the surface, then back onto the original surface (the nearest point).
+//   Feature edges (those turning more than featureAngle, and borders) are never flipped; their points slide only along
+//   them and are put back on the original feature lines; corners (where the number of feature edges is not two, or a
+//   feature line turns sharply) never move. Nothing folds: a point moves only where no face round it turns over, folds
+//   flat or tips by 60 degrees (else half way, else not at all), one point at a time; a flip's new faces stay within
+//   the feature angle of the pair they replace; a collapse along a feature line keeps the line within a tenth of L of
+//   the original's (a hole smaller than L stays round enough that its wall does not cross itself). The mesh never grows
+//   past `limits` (a node's: GEO_LIMITS when not given): a split that would make more points or triangles than they
+//   allow (those a collapse has since removed counted too) throws over_limit, so no pass can run on until memory is
+//   gone. With `work` (a node's workCounter for WORK_LIMITS.remesh) and `mem` (its account), what the passes do and
+//   hold is counted as they go, as ops/remesh.js counts it before they start: a unit for each triangle at the start of
+//   each pass, eight for each triangle a split makes; and once the mesh outgrows the `held` triangles its caller
+//   reserved for (isotropicHolds), what more it holds, before it is made. A caller that gives neither (a page) runs as
+//   before.
+// marchingTets(field, layer, iso, limits) -> { P, T }: the iso-surface of a volume's samples, each cube between eight
+//   samples cut into six tetrahedra round one diagonal (the same in every cube, so neighbours agree): closed and manifold
+//   where the surface stays inside the volume, wound so that faces look out of the inside (values below iso). With limits
+//   (a node's), held to them as it goes, its points (in plain arrays) to GEO_LIMITS.builder too.
 import { PairMap } from './edges.js';
 import { nearestTo } from './nearest.js';
+import { GEO_LIMITS, overLimit } from './limits.js';
 
 const KEY = 67108864;
 const ek = (a, b) => (a < b ? a * KEY + b : b * KEY + a);
@@ -25,6 +34,14 @@ class Grow {
   constructor(C, n) { this.C = C; this.a = new C(Math.max(16, n)); this.n = 0; }
   ensure(n) { if (n > this.a.length) { let m = this.a.length; while (m < n) m *= 2; const b = new this.C(m); b.set(this.a.subarray(0, this.n)); this.a = b; } }
 }
+
+// What the passes hold, in 4-byte values ([values, what] pairs, for a node's account), for a mesh of `tris` triangles at its
+// largest (half a point each) made from `n` input triangles: its points and triangles as they grow (by doubling) with the
+// points' flags, each point's list of triangles (plain arrays), a pass's hash and list of edges, the relaxation's arrays;
+// and, for each of the input's triangles, its copy and the nearest-point tree that puts points back on it (kept; the
+// tree's building and the feature lines' smaller tree are made and dropped inside the passes, not counted)
+export const isotropicHolds = (tris, n) => [[13 * tris, 'the points and triangles as they grow'], [14 * tris, "each point's triangles (plain arrays)"], [24 * tris, "a pass's hash of edges"], [6 * tris, "a pass's edges (plain arrays)"], [13 * tris, "the relaxation's arrays"], [12 * n, "the input's copy for its nearest-point tree"], [11 * n, "the input's nearest-point tree"]];
+const HELD = isotropicHolds(1, 0).reduce((t, [v]) => t + v, 0);   // values a triangle of the mesh holds
 
 export function isotropic(Pin, Tin, o) {
   const L = o.L, hi = 4 / 3 * L, lo = 4 / 5 * L, cosF = Math.cos(o.featureAngle * Math.PI / 180);
@@ -80,12 +97,28 @@ export function isotropic(Pin, Tin, o) {
   const onFeature = fT.length ? nearestTo(Float64Array.from(Pin), Int32Array.from(fT)) : null;
   const tmp = new Float64Array(3);
 
+  // (the most points and triangles the mesh may grow to: the node's limits)
+  const maxP = o.limits?.points ?? GEO_LIMITS.points, maxT = o.limits?.prims ?? GEO_LIMITS.prims;
+  const tooMany = (n, max, what) => overLimit(`remesh would make more than the ${max} ${what} a node may have (GEO_LIMITS.${what === 'triangles' ? 'prims' : what}), splitting toward edges of ${+L.toPrecision(4)} (it has made ${n})`, 'A longer edgeLength (or fewer iterations).');
+  // (with the node's account: a mesh of nt triangles and np points holds what the larger of nt and 2 np triangles hold
+  // (isotropicHolds, half a point a triangle); past what was held, a sixteenth more at a time, reserved before it is made)
+  const mem = o.mem, work = o.work;
+  let held = o.held ?? 0;
+  const holding = (nt, np) => {
+    const size = Math.max(nt, 2 * np);
+    if (!mem || size <= held) return;
+    const more = Math.max(size - held, Math.ceil(held / 16));
+    mem.reserve(HELD * more, `remesh's passes, splitting toward edges of ${+L.toPrecision(4)} m: what ${more} more triangles hold, past the ${held} counted so far`);
+    held += more;
+  };
   const newVertex = (x, y, z, f) => {
+    if (nv >= maxP) tooMany(nv, maxP, 'points');
+    holding(T.n / 3, nv + 1);
     V.ensure(V.n + 3); V.a[V.n++] = x; V.a[V.n++] = y; V.a[V.n++] = z;
     flag.ensure(nv + 1); flag.a[nv] = f; flag.n = nv + 1; vt.push([]);
     return nv++;
   };
-  const newTri = (a, b, c) => { T.ensure(T.n + 3); T.a[T.n++] = a; T.a[T.n++] = b; T.a[T.n++] = c; return T.n / 3 - 1; };
+  const newTri = (a, b, c) => { if (T.n / 3 >= maxT) tooMany(T.n / 3, maxT, 'triangles'); holding(T.n / 3 + 1, nv); work?.add(8); T.ensure(T.n + 3); T.a[T.n++] = a; T.a[T.n++] = b; T.a[T.n++] = c; return T.n / 3 - 1; };
 
   // ---------------------------------------------------------------- split
   const split = (a, b) => {
@@ -244,6 +277,7 @@ export function isotropic(Pin, Tin, o) {
 
   const stats = { splits: 0, collapses: 0, flips: 0 };
   for (let it = 0; it < o.iterations; it++) {
+    work?.add(T.n / 3);
     for (let pass = 0; pass < 8; pass++) {
       const E = edges(); let n = 0;
       for (let i = 0; i < E.length; i += 2) if (dist(E[i], E[i + 1]) > hi && split(E[i], E[i + 1])) n++;
@@ -267,16 +301,19 @@ export function isotropic(Pin, Tin, o) {
 const CORNER = [[0, 0, 0], [1, 0, 0], [1, 1, 0], [0, 1, 0], [0, 0, 1], [1, 0, 1], [1, 1, 1], [0, 1, 1]];
 const TETS = [[0, 5, 1, 6], [0, 1, 2, 6], [0, 2, 3, 6], [0, 3, 7, 6], [0, 7, 4, 6], [0, 4, 5, 6]];
 
-export function marchingTets(field, layer, iso = 0) {
+export function marchingTets(field, layer, iso = 0, limits = null) {
   const [NX, NY, NZ] = field.dims, d = field.layer(layer), dx = field.dx, o = field.origin;
   const map = new PairMap(1 << 16), P = [], T = [];
+  const maxP = limits ? Math.min(limits.points ?? GEO_LIMITS.points, GEO_LIMITS.builder) : Infinity, maxT = limits ? limits.prims ?? GEO_LIMITS.prims : Infinity;
   const id = (i, j, k) => i + NX * (j + NY * k);
   const vert = (ga, gb) => {
     const key = map.get(ga, gb); if (key >= 0) return key;
     const fa = d[ga], fb = d[gb], t = Math.min(1, Math.max(0, (iso - fa) / (fb - fa)));
     const ia = ga % NX, ja = Math.floor(ga / NX) % NY, ka = Math.floor(ga / (NX * NY)), ib = gb % NX, jb = Math.floor(gb / NX) % NY, kb = Math.floor(gb / (NX * NY));
     const x = o[0] + (ia + 0.5 + (ib - ia) * t) * dx, y = o[1] + (ja + 0.5 + (jb - ja) * t) * dx, z = o[2] + (ka + 0.5 + (kb - ka) * t) * dx;
-    const v = P.length / 3; P.push(x, y, z); map.set(ga, gb, v);
+    const v = P.length / 3;
+    if (v >= maxP) overLimit(`Marching tetrahedra would make more than the ${maxP} points a node may have (GEO_LIMITS.points, and GEO_LIMITS.builder: they are built in plain arrays)`, 'A larger voxel size, or a closed input (a noisy volume has surface everywhere).');
+    P.push(x, y, z); map.set(ga, gb, v);
     return v;
   };
   const g = new Int32Array(8), f = new Float64Array(8);
@@ -287,6 +324,7 @@ export function marchingTets(field, layer, iso = 0) {
     const dir = [0, 0, 0];
     for (const q of outC) for (let k = 0; k < 3; k++) dir[k] += CORNER[q][k] / outC.length;
     for (const q of inC) for (let k = 0; k < 3; k++) dir[k] -= CORNER[q][k] / inC.length;
+    if (T.length / 3 >= maxT) overLimit(`Marching tetrahedra would make more than the ${maxT} triangles a node may have (GEO_LIMITS.prims)`, 'A larger voxel size, or a closed input (a noisy volume has surface everywhere).');
     if (nx * dir[0] + ny * dir[1] + nz * dir[2] >= 0) T.push(a, b, c); else T.push(a, c, b);
   };
   for (let k = 0; k < NZ - 1; k++) for (let j = 0; j < NY - 1; j++) for (let i = 0; i < NX - 1; i++) {

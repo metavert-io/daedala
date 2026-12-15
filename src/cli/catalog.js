@@ -8,6 +8,7 @@ import { loadPluginSet } from '../plugins/load.js';
 import { listPlugins } from '../plugins/report.js';
 import { describeOp } from '../ops/index.js';
 import { OWN_ROOT } from '../project/copy.js';
+import { MCP_ACTIONS } from './argv.js';
 
 // page modules whose header is a note on where the code came from rather than what it does
 const NOTES = {
@@ -17,7 +18,6 @@ const NOTES = {
   './cache/format': 'The format of Daedala\'s streamed caches: a run\'s frames in chunks a page fetches as it plays (shared by the writer and the player).',
 };
 // the commands MCP's daedala_run takes as its action
-const MCP_ACTIONS = ['graph', 'cook', 'inspect', 'render', 'test', 'project', 'bake', 'log', 'cache', 'history', 'outputs', 'params', 'profile', 'plugin', 'catalog'];
 
 const sentence = (text, max = 260) => { const t = text.replace(/\s+/g, ' ').trim(); if (t.length <= max) return t; const cut = t.slice(0, max); const k = Math.max(cut.lastIndexOf('. '), cut.lastIndexOf('; ')); return (k > 80 ? cut.slice(0, k + 1) : `${cut.slice(0, cut.lastIndexOf(' '))}…`); };
 

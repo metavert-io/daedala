@@ -18,6 +18,7 @@ npx daedala render scenes/start.ts hills --view persp     # look at a node: a PN
 npx daedala inspect scenes/start.ts rocks                 # its numbers: counts, bounds, attributes
 ```
 
+`init` shows what the new project will run and asks before it makes and trusts it; in a script, `--yes` answers.
 From a clone of Daedala, `node bin/daedala.js init ../my-scene` does the same (the new project depends on the clone). To
 give it a page like this one, copy this folder's `bake.mjs` and `web/`, list the bake and the page in `daedala.json` as
 this one does, then `npx daedala bake` and `npx vite web`. Write scenes the way these are: one stage per exported

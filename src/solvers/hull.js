@@ -13,8 +13,10 @@ export const HULL_LIMITS = Object.freeze({ points: 1 << 16 });
 
 // the faces of the convex hull of points, each a triangle wound outward, or null when they are flat: three.js's quickhull,
 // which keeps points within a tolerance of a face on it (a fine mesh's nearly coplanar points made an incremental hull of
-// our own grow tens of thousands of sliver faces)
-export function convexHullFaces(points) {
+// our own grow tens of thousands of sliver faces). work: a counter ({ add(n) }) its points are counted on first, when given
+// (a caller's budget for every hull it makes)
+export function convexHullFaces(points, work = null) {
+  work?.add(points.length);
   const P = []; { const seen = new Set(); for (const v of points) { const k = v.map(x => Math.round(x * 1e7)).join(','); if (!seen.has(k)) { seen.add(k); P.push(v); if (P.length > HULL_LIMITS.points) overLimit(`a convex hull of more than ${HULL_LIMITS.points} points (HULL_LIMITS.points)`, 'A hull is one convex piece: give it its corners, or a mesh collider (collide: \'decompose\' or \'trimesh\').'); } } }
   if (P.length < 4) return null;
   let hull;
@@ -33,8 +35,8 @@ export function convexHullFaces(points) {
 // m. Such a plane's normal differs in each component by under 4.5e-5 and its offset by under 1e-9, so on a 1e-4 grid over
 // (normal, offset) it lies in the same cell, or in the next one on the side the value is nearer: only those (at most 16)
 // cells are searched, not every plane kept, and the planes kept are the same)
-export function hullPlanes(points) {
-  const faces = convexHullFaces(points); if (!faces) return null;
+export function hullPlanes(points, work = null) {
+  const faces = convexHullFaces(points, work); if (!faces) return null;
   const out = [], cells = new Map(), G = 1e4, cell = v => Math.floor(v * G), side = v => (v * G - Math.floor(v * G) < 0.5 ? -1 : 1);
   for (const [a, b, c] of faces) {
     const u = [b[0] - a[0], b[1] - a[1], b[2] - a[2]], v = [c[0] - a[0], c[1] - a[1], c[2] - a[2]], n = [u[1] * v[2] - u[2] * v[1], u[2] * v[0] - u[0] * v[2], u[0] * v[1] - u[1] * v[0]], l = Math.hypot(...n);

@@ -20,6 +20,7 @@ import { withRunContext } from '../../src/project/context.js';
 import { paramsFileIn, readParamsFile, writeParams } from '../../src/project/params.js';
 import { LOG, flushLog, logEvent } from '../../src/project/log.js';
 import { rejectsWith, tempDir, trusted } from './helpers.js';
+import { KINDS, codeOf, scan, sourceFiles } from './fs-sites.js';
 
 const INDEX = fileURLToPath(new URL('../../src/index.js', import.meta.url));
 const OUTDIR = fileURLToPath(new URL('../../src/project/outdir.js', import.meta.url));
@@ -106,11 +107,13 @@ test('the run log adds nothing outside its project when its folder is swapped fo
 });
 
 test('every reader and writer of a file a project or a caller chose goes through the checked helpers (a scan of src/)', () => {
-  const SRC = fileURLToPath(new URL('../../src', import.meta.url)), files = [];
-  const walk = d => { for (const e of readdirSync(d, { withFileTypes: true })) { const f = join(d, e.name); if (e.isDirectory()) walk(f); else if (e.name.endsWith('.js')) files.push(f); } };
-  walk(SRC);
-  const rel = f => f.slice(SRC.length + 1), code = f => readFileSync(f, 'utf8').split('\n').filter(l => !/^\s*\/\//.test(l)).join('\n');
-  // the readers: every call says whether its path is a real one to hold it to (real: true) or why not (real: false)
+  const SRC = fileURLToPath(new URL('../../src', import.meta.url)), ROOT = fileURLToPath(new URL('../..', import.meta.url)), files = sourceFiles(ROOT);
+  // (.js and .mjs; comments, strings and regular expressions are not code: fs-sites.js codeOf)
+  const rel = f => f.slice(SRC.length + 1).split('\\').join('/'), code = f => codeOf(readFileSync(f, 'utf8'));
+  // the readers: every call holds its path to the one a check returned (real: true), so a folder on it swapped for a link
+  // once it is open is refused; a reader that cannot would be listed here with why (none: the last, the engine hash
+  // cache --prune --stale reads from a project's copy of Daedala, resolves its folder first, round 13)
+  const REAL_FALSE = {};
   const unsaid = [];
   for (const f of files) {
     if (rel(f) === 'project/confine.js') continue;
@@ -118,25 +121,43 @@ test('every reader and writer of a file a project or a caller chose goes through
     for (const m of t.matchAll(/\b(openPlainFile|readPlainFile|readPlainRange|appendPlainFile)\(/g)) {
       let depth = 0, i = m.index + m[0].length - 1;
       for (; i < t.length; i++) { if (t[i] === '(') depth++; else if (t[i] === ')' && --depth === 0) break; }
-      if (!/\breal:/.test(t.slice(m.index, i))) unsaid.push(`${rel(f)}: ${t.slice(m.index, m.index + 60)}`);
+      const said = /\breal:\s*(true|false)\b/.exec(t.slice(m.index, i))?.[1];
+      if (said !== 'true' && !(said === 'false' && REAL_FALSE[rel(f)])) unsaid.push(`${rel(f)}: ${t.slice(m.index, m.index + 60)}`);
     }
   }
-  assert.deepEqual(unsaid, [], 'pass real: true (the path is the one a check returned) or real: false with the reason');
-  // the writers: raw writes only where no project or caller chose the path (Daedala's home, its plugin store, a private
-  // temporary file, the command line's own output where the person said) and in the helpers themselves
-  const RAW = /(^|[^.\w])(writeFileSync|renameSync|appendFileSync|createWriteStream|copyFileSync|cpSync|writeSync)\s*\(/;
+  assert.deepEqual(unsaid, [], 'pass real: true (the path is the one a check returned), or list the file in REAL_FALSE with why it cannot');
+  // the writers, as the code makes them (fs-sites.js: a name imported from node:fs or node:fs/promises, or bound from it in
+  // the code, fs.x, fs['x'] and fs.promises.x on a namespace, a dynamic import or getBuiltinModule of node:fs; every call
+  // that writes, renames, removes, copies, links, truncates, makes a folder or changes a mode): raw only where no project,
+  // caller or person chose the path (Daedala's home, its plugin store, a private temporary file Daedala made) and in the
+  // helpers themselves, which name every file with fileIn, make every folder with mkdirIn and check them as they go. A file
+  // a person asked for (init, plugin new, demo) goes through writeFilesIn like the rest.
   const ALLOWED = {
-    'cache/writer.js': 'writeFileExclusive: the one writer of a project\'s files',
-    'project/confine.js': 'appendPlainFile: the one appender (the run log)',
-    'project/log.js': 'rotation renames the log\'s own files in its checked folder, checked again before each',
+    'cache/writer.js': 'writeFileExclusive and writeFilesIn: the one writer of a project\'s or a person\'s files (an exclusive temporary file, checked, renamed over its name; removed again only while it is still the file made)',
+    'project/confine.js': 'removePlainFile and renamePlainFile: the one remover and renamer of a file Daedala keeps for a project (a plain file at its own name in a folder still the one checked)',
     'project/trust.js': 'Daedala\'s home: the project trust store', 'project/registry.js': 'Daedala\'s home: the registry',
     'project/examples.js': 'Daedala\'s home: the examples\' registration', 'plugins/lock.js': 'Daedala\'s home: the plugin trust store (writeJSON)',
     'plugins/sources.js': 'Daedala\'s plugin store and a private temporary folder', 'console/auth.js': 'Daedala\'s home: the console\'s token and sessions',
     'console/cli.js': 'Daedala\'s home (the console config) and a private temporary page', 'console/server.js': 'Daedala\'s home: the console\'s runtime file',
-    'cli/main.js': 'init and demo, from the command line only, where the person said', 'plugins/cli.js': 'plugin new, from the command line only, in the folder the person named',
+    'console/jobs.js': 'a job\'s output in a private temporary folder Daedala made (mkdtemp)',
+    'project/home.js': 'Daedala\'s home itself (made 0700)',
+    'host/image.js': 'scriptFolder: outside an MCP call, the folder of a file the program named itself, as it gave it (within one, makeFolder)',
   };
-  const raw = files.filter(f => !ALLOWED[rel(f)] && RAW.test(code(f))).map(rel);
-  assert.deepEqual(raw, [], 'write a project\'s files with writeFileExclusive (real: true), or add the file to ALLOWED with why no project chose its paths');
+  // (the folders a check returned for a project's state, the cook's cache, export's .glb, machine's out folder and the
+  // tracks are made with confine.js makeFolder, each missing folder in its real parent, never through a link come onto the
+  // path since: no raw mkdirSync is excused any more)
+  const WRITES = new Set(KINDS.write), sites = scan(ROOT);
+  const raw = [...new Set(sites.filter(x => (WRITES.has(x.api) || x.api === 'import(fs)' || x.api === 'fs[]') && !ALLOWED[x.file.slice('src/'.length)]).map(x => `${x.file}:${x.line} ${x.api}`))];
+  assert.deepEqual(raw, [], 'write a project\'s or a person\'s files with writeFileExclusive(fileIn(..., { real: true }), ..., { real: true }) or writeFilesIn, make their folders with makeFolder or mkdirIn, remove them with removePlainFile; or add the file to ALLOWED with why no project, caller or person chose its paths');
+  // a file read by a stream: from the descriptor openPlainFile opened (createReadStream(null, { fd })), never by its path
+  // again, except Daedala's own files (the console's app)
+  const STREAM_BY_PATH = { 'src/console/server.js': 1 };
+  const byPath = {};
+  for (const x of sites.filter(y => y.api === 'createReadStream')) {
+    const line = codeOf(readFileSync(join(ROOT, x.file), 'utf8')).split('\n')[x.line - 1];
+    for (const m of line.matchAll(/\bcreateReadStream\(\s*([^,)\s]*)/g)) if (m[1] !== 'null') byPath[x.file] = (byPath[x.file] ?? 0) + 1;
+  }
+  assert.deepEqual(byPath, STREAM_BY_PATH, 'open the file with openPlainFile (real: true) and stream from its descriptor: createReadStream(null, { fd })');
   const lockWrites = [...code(join(SRC, 'plugins', 'lock.js')).matchAll(/\bwriteJSON\(([^,]+),/g)].map(m => m[1].trim()).filter(a => a !== 'file');
   assert.deepEqual(lockWrites, ['trustFile()'], 'writeJSON writes Daedala\'s home only');
 });

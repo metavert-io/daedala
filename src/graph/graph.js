@@ -19,10 +19,10 @@ import { autoActivate } from '../plugins/load.js';
 import { closeSync, readdirSync, readSync } from 'node:fs';
 import { createHash } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
-import { dirname, join } from 'node:path';
+import { dirname, join, sep } from 'node:path';
 import { paramsFileFor, readParamsFile, paramOverrides, loadingFileNow } from '../project/params.js';
 import { editionAt, editionDefault, editionOverride, isEdition, LATEST_EDITION } from '../project/edition.js';
-import { openPlainFile } from '../project/confine.js';
+import { openPlainFile, realPath } from '../project/confine.js';
 import { BUILT_IN, inGraphLoad, loadingNow } from '../project/loading.js';
 
 export const ENGINE_VERSION = 1;   // bump when cooking semantics change in a way that invalidates every cache entry
@@ -43,7 +43,10 @@ export function engineCodeHash() {
 // size and all of them together, counted before a byte of a file is read).
 export const ENGINE_LIMITS = Object.freeze({ files: 20000, file: 16 * 1024 * 1024, bytes: 256 * 1024 * 1024 });
 export function engineOf(root) {
-  if (!root.endsWith('/')) root += '/';
+  // (the folder where it really is, resolved once: every file listed in it is then a real path, and each is opened as one,
+  // so a folder of it swapped for a link while it is read is refused, never read through; a project's copy included)
+  root = realPath(root);
+  if (!root.endsWith(sep)) root += sep;
   const h = createHash('sha256'), files = [], buf = Buffer.allocUnsafe(1 << 20);
   let birth = 0, bytes = 0;
   const tooBig = why => new DaedalaError('engine_too_large', `${root} ${why}: that is not a Daedala src folder.`, { hint: '--daedala <dir> names the Daedala checkout that cooks in this project.' });
@@ -56,7 +59,7 @@ export function engineOf(root) {
   };
   walk(root);
   for (const f of files.sort()) {
-    const { fd, size, mtimeMs } = openPlainFile(f, { code: 'bad_engine_file', what: 'A Daedala source file', real: false })   // (Daedala's own files, where it is installed: no project chose them);
+    const { fd, size, mtimeMs } = openPlainFile(f, { code: 'bad_engine_file', what: 'A Daedala source file', real: true });
     try {
       if (size > ENGINE_LIMITS.file) throw tooBig(`has a ${size}-byte file (${f.slice(root.length)})`);
       if ((bytes += size) > ENGINE_LIMITS.bytes) throw tooBig(`holds more than ${ENGINE_LIMITS.bytes >> 20} MB of .js files`);

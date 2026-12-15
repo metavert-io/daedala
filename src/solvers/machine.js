@@ -6,9 +6,11 @@
 // order, so a scene can prove its machine works. Plain JavaScript with no three.js: the machine op runs it in Node (with
 // the GPU couplings: liquid, sand and cloth) and a page can run one live (pass it the loaded Rapier module).
 //
-// createMachine(R, spec, { rate, work: { contacts, pieces } }) -> machine (work: counters, { add(n) }, that the contacts'
-// colliders tried and the broken pieces' pairs and corners are counted on as the run goes: machine-limits.js). spec (all
-// optional but bodies):
+// createMachine(R, spec, { rate, work: { contacts, pieces, steps }, mem }) -> machine (work: counters, { add(n) }, that the
+// contacts' colliders tried and the broken pieces' pairs and corners, and the planes of the shapes they are measured
+// against, are counted on as the run goes, and each step the colliders of the bodies awake and not fixed:
+// geo/limits.js workCounter; mem: an account, { reserve(n, what) }, that what the run keeps as it
+// goes is counted on: its hits, events and loads). spec (all optional but bodies):
 //   gravity (9.81), rate (steps per second, 600), materials: { name: { friction, restitution, rolling, density } } (added to
 //   MACHINE_MATERIALS), bodies: [{ name, kind: 'dynamic' | 'fixed' | 'kinematic', at: [x, y, z], rotate: [x, y, z] degrees
 //   (applied x, then y, then z, about the world's axes) or quat: [x, y, z, w], material, density, mass (kg: overrides
@@ -171,8 +173,9 @@ export function createMachine(R, spec, opts = {}) {
   // a collider's owner: its body, its shape, its reaches, and its shape's own distance function (shape-sdf.js), made the
   // first time a contact or the audit asks for it (a run that never asks makes none: a hull's planes are a quickhull)
   const ownerOf = (body, shape, sh, extra) => { let f; return { body, shape, r: shapeRadius(sh), rs: shapeRadius({ ...sh, at: undefined }), ...extra, get sdf() { return f === undefined ? (f = shapeSdf(sh)) : f; } }; };
-  // (the work contacts and broken pieces do as the run goes, each counted: opts.work = { contacts, pieces }, each { add(n) })
-  const workContacts = opts.work?.contacts ?? null, workPieces = opts.work?.pieces ?? null;
+  // (the work contacts and broken pieces do as the run goes, each counted: opts.work = { contacts, pieces }, each { add(n) };
+  // and what the run keeps as it goes, its hits, events and loads, about 64 values each, on opts.mem)
+  const workContacts = opts.work?.contacts ?? null, workPieces = opts.work?.pieces ?? null, workSteps = opts.work?.steps ?? null, keep = opts.mem ? (what => opts.mem.reserve(64, what)) : null;
   // a shape's reach from its body's origin (a bound, for culling)
   const shapeRadius = s => {
     const at = vlen(s.at ?? [0, 0, 0]);
@@ -265,7 +268,8 @@ export function createMachine(R, spec, opts = {}) {
       const col = world.getCollider(handle); if (!col || col.isSensor()) continue;
       const c = V(col.translation()), r = own.rs ?? own.r;
       if (c[0] + r < lo[0] || c[0] - r > hi[0] || c[1] + r < lo[1] || c[1] - r > hi[1] || c[2] + r < lo[2] || c[2] - r > hi[2]) continue;
-      out.push({ col, body: own.body.name, c, qi: qinv(Q(col.rotation())), q: Q(col.rotation()), r, sdf: own.sdf ?? null });
+      const sdf = own.sdf ?? null;
+      out.push({ col, body: own.body.name, c, qi: qinv(Q(col.rotation())), q: Q(col.rotation()), r, sdf, cost: sdf?.cost ?? 1 });
     }
     return out;
   };
@@ -275,10 +279,13 @@ export function createMachine(R, spec, opts = {}) {
     for (const k of cands) {
       if (Math.hypot(p[0] - k.c[0], p[1] - k.c[1], p[2] - k.c[2]) > k.r + radius) continue;
       // (measured by the shape's own distance function, in its frame (shape-sdf.js): Rapier's point projection goes wrong for
-      // some small shapes)
+      // some small shapes. Counted before it is: the function once, a hull's over each of its planes, six times more for the
+      // normal)
+      workContacts?.add(k.cost);
       if (k.sdf) {
         const lp = qrot(k.qi, vsub(p, k.c)), d = k.sdf.d(lp);
         if (d >= radius) continue;
+        workContacts?.add(6 * k.cost);
         const n = qrot(k.q, k.sdf.normal(lp));
         out.push({ body: k.body, n, depth: radius - d, at: vsub(p, vscale(n, d)), collider: k.col });
         continue;
@@ -449,7 +456,7 @@ export function createMachine(R, spec, opts = {}) {
   let step = 0, time = 0;
   const events = [], hits = [], touching = new Set(), pairLast = new Map(), open = new Map(), normalForce = new Float64Array(bodies.length + 1024), loads = new Map(), timedLoads = [];
   const couplings = new Map(), firedRules = new Map(), kinematicMoves = [];
-  const log = (kind, data) => { const ev = { t: +time.toFixed(5), kind, ...data }; events.push(ev); return ev; };
+  const log = (kind, data) => { keep?.('the run\'s events'); const ev = { t: +time.toFixed(5), kind, ...data }; events.push(ev); return ev; };
   const pairKey = (a, b) => (a < b ? `${a}|${b}` : `${b}|${a}`);
 
   // ---------------------------------------------------------------- conditions and actions
@@ -516,14 +523,14 @@ export function createMachine(R, spec, opts = {}) {
     else if (a.fix) for (const n of list(a.fix)) { setKind(getBody(n), 'fixed'); log('fix', { body: n, rule }); }
     else if (a.wake) for (const n of list(a.wake)) getBody(n).rb.wakeUp();
     else if (a.cut) for (const n of list(a.cut)) cut(n, rule);
-    else if (a.move) { const m = a.move, e = getBody(m.body); if (e.kind !== 'kinematic') setKind(e, 'kinematic'); kinematicMoves.push({ e, from: pose(e), by: m.by ?? [0, 0, 0], rot: m.rotate ? qeuler(m.rotate) : [0, 0, 0, 1], pivot: m.pivot ?? null, t0: time, T: m.seconds ?? 0.5, ease: m.ease ?? 'smooth', then: m.then }); log('move', { body: m.body, rule }); }
+    else if (a.move) { const m = a.move, e = getBody(m.body); if (e.kind !== 'kinematic') setKind(e, 'kinematic'); keep?.('the moves its rules make'); kinematicMoves.push({ e, from: pose(e), by: m.by ?? [0, 0, 0], rot: m.rotate ? qeuler(m.rotate) : [0, 0, 0, 1], pivot: m.pivot ?? null, t0: time, T: m.seconds ?? 0.5, ease: m.ease ?? 'smooth', then: m.then }); log('move', { body: m.body, rule }); }
     else if (a.motor) { const j = getJoint(a.motor.joint); j.setMotor(a.motor); j.A.rb.wakeUp(); log('motor', { joint: a.motor.joint, rule }); }
     else if (a.unlock) { const j = getJoint(a.unlock); j.joint.setLimits(-1e6, 1e6); log('unlock', { joint: a.unlock, rule }); }
     else if (a.heat) { const h = heats.find(x => x.name === a.heat); if (!h) fail(`A rule names a heat source '${a.heat}' the machine does not have.`); h.on = a.on ?? true; log('heat', { heat: a.heat, on: h.on, rule }); }
     else if (a.impulse) { const e = getBody(a.impulse.body); e.rb.wakeUp(); if (a.impulse.at) e.rb.applyImpulseAtPoint(RV(a.impulse.J), RV(a.impulse.at), true); else e.rb.applyImpulse(RV(a.impulse.J), true); log('impulse', { body: a.impulse.body, rule }); }
     else if (a.start) { if (!couplings.has(a.start)) { couplings.set(a.start, { t: time, stopped: null }); log('start', { coupling: a.start, rule }); } }
     else if (a.stop) { const c = couplings.get(a.stop); if (c && c.stopped === null) { c.stopped = time; log('stop', { coupling: a.stop, rule }); } }
-    else if (a.load) { const e = getBody(a.load.body); timedLoads.push({ e, mass: a.load.mass, t0: time, T: a.load.over ?? 1, local: a.load.at ? toLocal(e, a.load.at) : null }); e.rb.wakeUp(); log('load', { body: a.load.body, rule }); }
+    else if (a.load) { const e = getBody(a.load.body); keep?.('the loads its rules put on'); timedLoads.push({ e, mass: a.load.mass, t0: time, T: a.load.over ?? 1, local: a.load.at ? toLocal(e, a.load.at) : null }); e.rb.wakeUp(); log('load', { body: a.load.body, rule }); }
     else fail(`A rule's action has nothing this machine knows: ${JSON.stringify(a)}.`, 'Actions: release, fix, wake, cut, move, motor, unlock, heat, impulse, start, stop, load.');
   }
   function cut(name, rule) {
@@ -711,7 +718,7 @@ export function createMachine(R, spec, opts = {}) {
       const h = { t: +o.t.toFixed(5), a: o.an, b: o.bn, J: +o.J.toPrecision(4), speed: +(Number.isFinite(meff) && meff > 0 ? o.J / meff : 0).toPrecision(4), at: at.map(x => +x.toFixed(4)),
         ma: sa ? (sa.body.spec.shapes[sa.shape].material ?? sa.body.mat) : 'oak', mb: sb ? (sb.body.spec.shapes[sb.shape].material ?? sb.body.mat) : (spec.sceneryMaterial ?? 'oak'),
         mass: +(Number.isFinite(meff) ? meff : (Number.isFinite(ma) ? ma : mb)).toPrecision(4) };
-      hits.push(h);
+      keep?.('the run\'s hits'); hits.push(h);
     }
   }
   function breakPieces() {
@@ -760,6 +767,8 @@ export function createMachine(R, spec, opts = {}) {
   const hullLocal = sh => { let v = pieceLocal.get(sh); if (!v) { v = []; for (let i = 0; i < sh.hull.length; i += 3) v.push([sh.hull[i], sh.hull[i + 1], sh.hull[i + 2]]); pieceLocal.set(sh, v); } return v; };
   const partOf = col => {
     const own = colOwner.get(col.handle), sh = own.body.spec.shapes[own.shape], t = V(col.translation()), q = Q(col.rotation()), lo = [Infinity, Infinity, Infinity], hi = [-Infinity, -Infinity, -Infinity];
+    // (its hull's corners placed where it is now: counted)
+    workPieces?.add(1 + (sh.hull ? sh.hull.length / 3 : 0));
     const pts = (sh.hull ? hullLocal(sh) : []).map(v => { const w = vadd(qrot(q, v), t); for (let k = 0; k < 3; k++) { if (w[k] < lo[k]) lo[k] = w[k]; if (w[k] > hi[k]) hi[k] = w[k]; } return w; });
     return { t, q, qi: qinv(q), sdf: own.sdf, pts, lo, hi };
   };
@@ -767,12 +776,15 @@ export function createMachine(R, spec, opts = {}) {
   // the deepest point of `pts` (world) inside a part: { depth, n (the part's outward normal there, world) }
   const deepest = (pts, part, best) => {
     if (!part.sdf) return best;
-    workPieces?.add(pts.length);
-    const lo = part.lo, hi = part.hi;
+    const lo = part.lo, hi = part.hi, cost = part.sdf.cost;
+    // (only points within the part's bounds can be inside it: those are measured, each over the part's planes, counted
+    // before they are; and six times more for each deeper point's normal)
+    const inside = p => !lo || !(p[0] < lo[0] || p[0] > hi[0] || p[1] < lo[1] || p[1] > hi[1] || p[2] < lo[2] || p[2] > hi[2]);
+    let m = 0; for (const p of pts) if (inside(p)) m++;
+    workPieces?.add(pts.length + m * cost);
     for (const p of pts) {
-      // (only points within the part's bounds can be inside it)
-      if (lo && (p[0] < lo[0] || p[0] > hi[0] || p[1] < lo[1] || p[1] > hi[1] || p[2] < lo[2] || p[2] > hi[2])) continue;
-      const lp = qrot(part.qi, vsub(p, part.t)), d = part.sdf.d(lp); if (-d > best.depth) { best.depth = -d; best.n = qrot(part.q, part.sdf.normal(lp)); best.p = p; }
+      if (!inside(p)) continue;
+      const lp = qrot(part.qi, vsub(p, part.t)), d = part.sdf.d(lp); if (-d > best.depth) { workPieces?.add(6 * cost); best.depth = -d; best.n = qrot(part.q, part.sdf.normal(lp)); best.p = p; }
     }
     return best;
   };
@@ -810,6 +822,8 @@ export function createMachine(R, spec, opts = {}) {
         const B = units[j]; if (!meets(A, B, tol) || (A.rb.isSleeping() && B.rb.isSleeping())) continue;
         if (A.e !== B.e && joinedPairs.has(pairKey(A.e.name, B.e.name))) continue;
         let best = { depth: tol, n: null };
+        // (every part of one against every part of the other, both ways: counted before)
+        workPieces?.add(2 * A.parts.length * B.parts.length);
         for (const a of A.parts) for (const b of B.parts) if (meets(a, b)) deepest(a.pts, b, best);
         const fromB = { depth: best.depth, n: null };
         for (const a of A.parts) for (const b of B.parts) if (meets(a, b)) deepest(b.pts, a, fromB);
@@ -826,10 +840,13 @@ export function createMachine(R, spec, opts = {}) {
         const other = own.body, sh = other.spec.shapes?.[own.shape], t = V(col.translation()), q = Q(col.rotation()), qi = qinv(q), r = own.rs ?? own.r;
         const part = { t, q, qi, sdf: own.sdf, lo: vsub(t, [r, r, r]), hi: vadd(t, [r, r, r]) };
         const best = { depth: tol, n: null };
+        workPieces?.add(A.parts.length);
         for (const a of A.parts) if (meets(a, part)) deepest(a.pts, part, best);
         if (sh) {
-          // (its surface's points inside the pieces' parts: those within the unit's box, found in the other's own frame)
-          let loc = otherLocal.get(sh); if (!loc) otherLocal.set(sh, loc = surfacePoints(sh, 0.002, 400));
+          // (its surface's points inside the pieces' parts: those within the unit's box, found in the other's own frame; its
+          // points spread once, counted as they are)
+          let loc = otherLocal.get(sh); if (!loc) otherLocal.set(sh, loc = surfacePoints(sh, 0.002, 400, workPieces));
+          workPieces?.add(loc.length);
           const llo = [Infinity, Infinity, Infinity], lhi = [-Infinity, -Infinity, -Infinity];
           for (const sx of [0, 1]) for (const sy of [0, 1]) for (const sz of [0, 1]) { const w = qrot(qi, vsub([sx ? A.hi[0] : A.lo[0], sy ? A.hi[1] : A.lo[1], sz ? A.hi[2] : A.lo[2]], t)); for (let k = 0; k < 3; k++) { if (w[k] < llo[k]) llo[k] = w[k]; if (w[k] > lhi[k]) lhi[k] = w[k]; } }
           const wpts = []; for (const v of loc) if (v[0] >= llo[0] && v[0] <= lhi[0] && v[1] >= llo[1] && v[1] <= lhi[1] && v[2] >= llo[2] && v[2] <= lhi[2]) wpts.push(vadd(qrot(q, v), t));
@@ -842,6 +859,7 @@ export function createMachine(R, spec, opts = {}) {
       // fingers, and keeps no speed along the squeeze. A piece lying on the bench under another is not this: the bench is
       // fixed)
       let squeezed = null;
+      workPieces?.add(hits.length * hits.length);
       for (let x = 0; x < hits.length && !squeezed; x++) for (let y = x + 1; y < hits.length; y++) if (vdot(hits[x].n, hits[y].n) < -0.3 && hits[x].rb.isDynamic() && hits[y].rb.isDynamic()) { squeezed = [hits[x], hits[y]]; break; }
       if (squeezed) {
         const [h1, h2] = squeezed, n = vnorm(vsub(h1.n, h2.n)), off = vsub(c0, vscale(vadd(h1.p, h2.p), 0.5));
@@ -917,6 +935,15 @@ export function createMachine(R, spec, opts = {}) {
     applyLoads();
     rollingResistance();
     solveConstraints();
+    // (the colliders the step moves and solves contacts for: those of the bodies and broken pieces awake and not fixed)
+    if (workSteps) {
+      let n = 0;
+      for (const e of bodies) {
+        if (!e.pieces) { if (!e.rb.isFixed() && !e.rb.isSleeping()) n += e.cols.length; continue; }
+        for (const pc of e.pieces) { const rb = pc.free ? pc.rb : e.rb; if (!rb.isFixed() && !rb.isSleeping()) n += pc.cols?.length ?? 1; }
+      }
+      workSteps.add(n);
+    }
     if (hooks) world.step(queue, hooks); else world.step(queue);
     queue.drainCollisionEvents(() => {});
     step++; time = step * dt;

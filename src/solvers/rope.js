@@ -26,7 +26,7 @@
 //   lwc (g/m^3 supercooled liquid water: rime) or rimeFlux(x, y, z, t) (kg/m^2/s on a surface facing the wind), temperature
 //   (C), snowSurface(x, z) (m), timeScale (weather seconds per second: a time-lapse grows snow and rime faster; 1 by default),
 //   windRef (m/s: the weather's steady wind; a sleeping line wakes when it changes by a fifth, not at every gust), time (s) }
-import { createCables } from './cables.js';
+import { createCables, cablesBuffers } from './cables.js';
 
 // Rope models: invented, generic, no brands. mass kg/m, diameter m, ea N (stiffness: tension at 100 % strain), strength N
 // (minimum breaking strength, new and dry); sheath: carriers in the braid, the braid's angle to the rope's axis (deg), the
@@ -134,6 +134,23 @@ export function ropeNodes(o) {
     }
   }
   return nodes;
+}
+
+/**
+ * What createRope holds for this many nodes, array by array, in values (4-byte words; a plain array's element two):
+ * [[values, what], ...], for an op to reserve before it makes the rope (a page passes nothing). The nodes as they are laid
+ * out (plain arrays: position, place along the rope, pin, rest length), their positions, state and rime's direction, the
+ * rime and snow (Float64), each line's masses, sizes and links and the copies handed to its cables, the cables' own
+ * (cablesBuffers, with a compliance and a tension a link), the air at each node (wind) and the ground's plane cache (ground:
+ * a plane a node, nine Float64s). links: at most one a node.
+ */
+export function ropeMemory(nodes, { links = nodes, ground = false, wind = false } = {}) {
+  return [
+    [12 * nodes, 'nodes as they are laid out (plain arrays)'], [3 * nodes, 'positions'], [4 * nodes, 'rime, snow, burial and place along the rope'], [3 * nodes, "rime's directions"],
+    [12 * nodes, 'rime and snow (mass, direction, density, sleeve)'], [5 * nodes + 10 * links, "lines' masses, sizes and links, and the copies handed to their cables"],
+    ...cablesBuffers(nodes, links, { complianceLink: true, tension: true }).map(([v, what]) => [v, `cables' ${what}`]),
+    ...(wind ? [[6 * nodes, 'air at each node']] : []), ...(ground ? [[18 * nodes, "ground's plane cache"]] : []),
+  ];
 }
 
 export function createRope(o) {

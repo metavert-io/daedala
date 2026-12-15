@@ -4,18 +4,60 @@ import { Geometry } from '../geo/geometry.js';
 import { fail } from '../errors.js';
 import { trapGpuErrors } from '../host/gpu.js';
 import { SPECIES } from '../solvers/boids-species.js';
-import { plannedFits } from '../geo/limits.js';
+import { nodeMemory, plannedFits, plannedWork, workCounter } from '../geo/limits.js';
 
 /** A column's empty levels: the agents' places along its axis (al, sorted) between lo and hi (its 5th and 95th
  *  percentiles) counted in 1 m slices, and the slices holding under a fifth of the mean. The slices are as many as the
- *  column is metres tall, so they are held to the node's limits (a flock spread over a great height) before they are made. */
-export function columnGaps(al, lo, hi, limits) {
+ *  column is metres tall, so they are held to the node's limits (a flock spread over a great height) before they are made,
+ *  and counted with the op's work (checks: a workCounter, eight slices a check) before they are walked. */
+export function columnGaps(al, lo, hi, limits, checks = null) {
   const nb = Math.max(1, Math.round(hi - lo));
   plannedFits(limits, { values: nb }, `boids (a column ${nb} m tall, in 1 m slices)`);
-  const bins = new Uint32Array(nb);
+  checks?.add(nb / 8);
+  // (one column's at a time: each held to the node's limits as it is made, on an account of its own)
+  const bins = nodeMemory(limits, 'boids').alloc(Uint32Array, nb, `a column's slices (${nb} m)`);
   for (const a of al) if (a >= lo && a <= hi) bins[Math.min(nb - 1, Math.floor((a - lo) / (hi - lo || 1) * nb))]++;
   const meanBin = bins.reduce((t, b) => t + b, 0) / nb;
   return bins.filter(b => b < meanBin * 0.2).length;
+}
+
+// What the boids solver allocates for n agents of S species with NP predators' slots, buffer by buffer, in values
+// (src/solvers/boids.js createBoids with the buckets it picks, readback): its species, made on the CPU; the positions and
+// velocities (vec4s, from the starting ones it makes), the next velocities and the extra state (vec4s), the buckets' counts
+// and starts (a power of two, at least twice the agents and 16,384), the blocks' sums, and per agent its bucket, its rank and
+// the sorted order: each on the GPU and in the array three.js keeps of it. The species' parameters (12 vec4s each) and the
+// predators' places and velocities (a vec4 each), in uniform arrays: each vec4 a three.js Vector4 in a plain array (some
+// 128 bytes in all: 32 values), the uniforms' array and its buffer on the GPU (4 each). Read back: positions, velocities and
+// extra state, and the copies sliced from them.
+function boidsBuffers(n, S = 1, NP = 1) {
+  const H = Math.max(16384, 2 ** Math.ceil(Math.log2(n * 2)));
+  const both = (v, what) => [[v, `${what} on the GPU`], [v, `${what} (the array three.js keeps of it)`]];
+  const vec4s = (k, what) => [[32 * k, `${what} (three.js Vector4s)`], [4 * k, `${what} (the uniforms' array)`], [4 * k, `${what} (the uniforms on the GPU)`]];
+  return [
+    [n, "agents' species"], ...both(4 * n, 'positions'), ...both(4 * n, 'velocities'), ...both(4 * n, 'next velocities'), ...both(4 * n, 'extra state'),
+    ...both(H, "buckets' counts"), ...both(H, "buckets' starts"), ...both(Math.ceil(H / 256), "blocks' sums"), ...both(n, "agents' buckets"), ...both(n, "agents' ranks"), ...both(n, 'sorted agents'),
+    ...vec4s(12 * S, `${S} species' parameters`), ...vec4s(2 * NP, `${NP} predators' places and velocities`),
+    [4 * n, 'positions read back'], [4 * n, "positions' copy"], [4 * n, 'velocities read back'], [4 * n, "velocities' copy"], [4 * n, 'extra state read back'], [4 * n, "extra state's copy"],
+  ];
+}
+
+// The work a boids run does on the GPU (geo/limits.js WORK_LIMITS.boids), in agent steps: every agent, every substep of every
+// frame, each a step's sort and steer as costly as when agents crowd into one cell (they read up to 1,024 neighbours a cell
+// and queue on one count), a few agents counted as BOIDS_FLOOR (what a substep's eight passes cost however few there are);
+// and each substep, every species' and predator's uniforms set, and every agent's look at every predator (16,384 of those an
+// agent step). { units, product }
+const BOIDS_FLOOR = 256;
+export function boidsWork(agents, species, predators, steps, substeps) {
+  const slots = Math.max(1, predators), per = Math.max(agents, BOIDS_FLOOR) + species + slots * (1 + agents / 16384);
+  return { units: steps * substeps * per, product: `agent steps (${steps} frames x ${substeps} substeps x (${agents} agents${agents < BOIDS_FLOOR ? `, counted as ${BOIDS_FLOOR},` : ''} + ${species} species + ${slots} predator slots x (1 + ${agents} agents / 16384)))` };
+}
+// The work after the run, on the CPU (WORK_LIMITS.boidsStats), in checks: for each agent its nearest neighbour, one check
+// for every agent in the 27 cells round it, and a milling species' column in 1 m slices (eight a check) (both counted as
+// they come: they depend on where the agents ended), and 512 for looking up those cells and its species' stats; every
+// species' look through the agents (32 agents a check), and every agent's distance to every predator (four checks each).
+// { units, product }: what is known before the run
+export function boidsStatsWork(agents, species, predators) {
+  return { units: agents * 512 + Math.ceil(species * agents / 32) + 4 * agents * predators, product: `checks (${agents} agents x 512 + ${species} species x ${agents} agents / 32 + 4 x ${agents} agents x ${predators} predators, and a check for every neighbour each agent is measured against)` };
 }
 
 const VEC3 = ['goal', 'vortex', 'vortexAxis', 'vortexLean'];
@@ -65,19 +107,36 @@ const boids = {
     const n = src.pointCount; if (!n) ctx.fail('nothing_to_simulate', 'No starting points.');
     const sp = src.points.has('species') ? src.points.data('species') : null, vA = src.points.has('v') ? src.points.data('v') : null;
     const S = s.species.length;
-    const kind = new Float32Array(n); for (let i = 0; i < n; i++) { kind[i] = sp ? Math.round(sp[i]) : 0; if (kind[i] < 0 || kind[i] >= S) ctx.fail('setting_range', `Point ${i} has species ${kind[i]}; there ${S === 1 ? 'is one species' : `are ${S} species`}.`); }
+    // the work: the run on the GPU, and what is known of the stats after it (boidsWork, boidsStatsWork), before anything is
+    // made or the GPU is asked for; the stats' checks are counted on as the neighbours are measured
+    const steps = Math.round(s.seconds * s.fps), work = boidsWork(n, S, s.predators.length, steps, s.substeps), after = boidsStatsWork(n, S, s.predators.length);
+    plannedWork(ctx.limits, 'boids', work.units, { where: 'boids', product: work.product, ask: 'Fewer seconds or frames per second, fewer substeps, or fewer agents' });
+    plannedWork(ctx.limits, 'boidsStats', after.units, { where: 'boids (its stats after the run)', product: after.product, ask: 'Fewer agents, species or predators' });
+    const checks = workCounter(ctx.limits, 'boidsStats', { where: 'boids (its stats after the run)', product: "checks (the nearest neighbours, every agent against those in the cells round it, and the columns' slices)", ask: 'Fewer agents, or agents spread wider than one neighbour cell' });
+    checks.add(after.units);
+    // what the node comes out with (the agents, eleven numbers each) and what it holds while it cooks (the solver's buffers on
+    // the GPU and read back, the agents' arrays here, the neighbour grid), before any is made or the GPU is asked for
+    plannedFits(ctx.limits, { points: n, values: 11 * n }, `boids (${n} agents)`);
+    for (const [v, what] of boidsBuffers(n, S, Math.max(1, s.predators.length))) ctx.reserve(v, `the boids solver's ${what} (${n} agents)`);
+    // (the neighbour grid: a key and a list for each occupied cell, at most one cell an agent: four plain elements an agent)
+    ctx.reserve(8 * n, `the boids' neighbour grid (${n} agents)`);
+    // (and each species' stats: its agents and their places along its axis, plain arrays of at most every agent)
+    ctx.reserve(4 * n, `a species' agents for its stats (${n} agents)`);
+    const kind = ctx.alloc(Float32Array, n, "the agents' species"); for (let i = 0; i < n; i++) { kind[i] = sp ? Math.round(sp[i]) : 0; if (kind[i] < 0 || kind[i] >= S) ctx.fail('setting_range', `Point ${i} has species ${kind[i]}; there ${S === 1 ? 'is one species' : `are ${S} species`}.`); }
     let field = null, cpuSdf = null;
     if (solid) {
       field = [...solid.fields.values()].find(f => f.kind === 'volume' && f.layers.has('sdf'));
       if (!field) fail('missing_layer', 'The solid input has no volume field with an sdf layer.', { hint: 'Make one with g.sdf(...).' });
       const { createSdf } = await import('../solvers/sdf.js');
       cpuSdf = createSdf({ data: field.layer('sdf'), dims: field.dims, origin: field.origin, dx: field.dx });
+      ctx.reserve(field.layer('sdf').length, "the solid's distances on the GPU");
     }
     const gpu = await ctx.gpu();
     const { createBoids } = await import('../solvers/boids.js'), T = await import('three/tsl');
-    const sim = createBoids(gpu.renderer, { count: n, species: s.species, speciesOf: kind, positions: Float32Array.from(src.P), velocities: vA ? Float32Array.from(vA) : null, sdf: cpuSdf ? cpuSdf.tsl : null,
+    const copy = (a, what) => { const c = ctx.alloc(Float32Array, a.length, what); c.set(a); return c; };
+    const sim = createBoids(gpu.renderer, { count: n, species: s.species, speciesOf: kind, positions: copy(src.P, "the agents' starting positions"), velocities: vA ? copy(vA, "the agents' starting velocities") : null, sdf: cpuSdf ? cpuSdf.tsl : null,
       flow: () => T.vec3(...s.flow), predators: Math.max(1, s.predators.length), cell: s.cell || undefined, seed: s.seed });
-    const steps = Math.round(s.seconds * s.fps), dt = 1 / (s.fps * s.substeps);
+    const dt = 1 / (s.fps * s.substeps);
     let out;
     await trapGpuErrors(gpu, 'the boids solver', async () => {
       for (let k = 0; k < steps; k++) {
@@ -90,7 +149,8 @@ const boids = {
       }
       out = await sim.readback();
     });
-    const P = new Float32Array(n * 3), V = new Float32Array(n * 3), phase = new Float32Array(n), turn = new Float32Array(n), speed = new Float32Array(n), panic = new Float32Array(n), spec = new Int32Array(n);
+    const A = (Type, k, what) => ctx.alloc(Type, k, `the agents' ${what}`);
+    const P = A(Float32Array, n * 3, 'positions'), V = A(Float32Array, n * 3, 'velocities'), phase = A(Float32Array, n, 'phases'), turn = A(Float32Array, n, 'turns'), speed = A(Float32Array, n, 'speeds'), panic = A(Float32Array, n, 'panic'), spec = A(Int32Array, n, 'species');
     for (let i = 0; i < n; i++) {
       for (let c = 0; c < 3; c++) { P[i * 3 + c] = out.pos[i * 4 + c]; V[i * 3 + c] = out.vel[i * 4 + c]; }
       spec[i] = Math.round(out.pos[i * 4 + 3]); phase[i] = out.vel[i * 4 + 3]; turn[i] = out.aux[i * 4]; speed[i] = out.aux[i * 4 + 1]; panic[i] = out.aux[i * 4 + 2];
@@ -99,12 +159,14 @@ const boids = {
     const g = Geometry.fromPositions(P);
     g.points.set('v', 'f32', 3, V); g.points.set('species', 'i32', 1, spec); g.points.set('phase', 'f32', 1, phase); g.points.set('turn', 'f32', 1, turn); g.points.set('speed', 'f32', 1, speed); g.points.set('panic', 'f32', 1, panic);
     // nearest neighbours (any kind), by a grid
-    const nn = new Float32Array(n).fill(Infinity), h = Math.max(...s.species.map(q => q.radius ?? SPECIES.radius)), grid = new Map(), key = (a, b, c) => `${a},${b},${c}`;
+    const nn = ctx.alloc(Float32Array, n, "the agents' nearest neighbours").fill(Infinity), h = Math.max(...s.species.map(q => q.radius ?? SPECIES.radius)), grid = new Map(), key = (a, b, c) => `${a},${b},${c}`;
     for (let i = 0; i < n; i++) { const k = key(Math.floor(P[i * 3] / h), Math.floor(P[i * 3 + 1] / h), Math.floor(P[i * 3 + 2] / h)); if (!grid.has(k)) grid.set(k, []); grid.get(k).push(i); }
     for (let i = 0; i < n; i++) {
       const a = Math.floor(P[i * 3] / h), b = Math.floor(P[i * 3 + 1] / h), c = Math.floor(P[i * 3 + 2] / h);
-      for (let x = -1; x <= 1; x++) for (let y = -1; y <= 1; y++) for (let z = -1; z <= 1; z++) for (const j of grid.get(key(a + x, b + y, c + z)) ?? []) {
-        if (j !== i) nn[i] = Math.min(nn[i], Math.hypot(P[i * 3] - P[j * 3], P[i * 3 + 1] - P[j * 3 + 1], P[i * 3 + 2] - P[j * 3 + 2]));
+      for (let x = -1; x <= 1; x++) for (let y = -1; y <= 1; y++) for (let z = -1; z <= 1; z++) {
+        const near = grid.get(key(a + x, b + y, c + z)) ?? [];
+        checks.add(near.length);
+        for (const j of near) if (j !== i) nn[i] = Math.min(nn[i], Math.hypot(P[i * 3] - P[j * 3], P[i * 3 + 1] - P[j * 3 + 1], P[i * 3 + 2] - P[j * 3 + 2]));
       }
     }
     const tEnd = steps * s.substeps * dt;
@@ -131,7 +193,7 @@ const boids = {
         // the axis at each level), the empty levels in it (1 m slices holding under a fifth of the mean: a column broken
         // into balls has them), and how far its top quarter is carried off its bottom quarter (the lean)
         const al = ids.map(i => [0, 1, 2].reduce((t, c) => t + (P[i * 3 + c] - Q.vortex[c]) * ax[c], 0)).sort((a, b) => a - b);
-        const lo = al[Math.floor(al.length * 0.05)] ?? 0, hi = al[Math.floor(al.length * 0.95)] ?? 0, gaps = columnGaps(al, lo, hi, ctx.limits);
+        const lo = al[Math.floor(al.length * 0.05)] ?? 0, hi = al[Math.floor(al.length * 0.95)] ?? 0, gaps = columnGaps(al, lo, hi, ctx.limits, checks);
         const quarter = (from, to) => { const c = [0, 0, 0]; let n = 0; for (const i of ids) { const a = [0, 1, 2].reduce((t, k) => t + (P[i * 3 + k] - Q.vortex[k]) * ax[k], 0); if (a >= from && a <= to) { for (let k = 0; k < 3; k++) c[k] += P[i * 3 + k]; n++; } } return c.map(v => v / (n || 1)); };
         const span = hi - lo, bot = quarter(lo, lo + span / 4), top = quarter(hi - span / 4, hi), d = top.map((v, c) => v - bot[c]), dl = d[0] * ax[0] + d[1] * ax[1] + d[2] * ax[2];
         let wsum = 0; const cAt = a => { const t = Math.min(1, Math.max(0, (a - lo) / (span || 1))); return bot.map((v, c) => v + (top[c] - v) * t - ax[c] * 0); };

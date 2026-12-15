@@ -12,11 +12,13 @@
 // (its origin: this port only) and goes in a header only the app's code adds; the cookie alone opens nothing but the
 // project thumbnails.
 import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
-import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, statSync, writeFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { chmodSync, existsSync, readFileSync, statSync } from 'node:fs';
+import { basename, dirname, join } from 'node:path';
 import { hostname, networkInterfaces } from 'node:os';
 import { daedalaHome, ensureHome } from '../project/home.js';
 import { DaedalaError } from '../errors.js';
+import { fileIn } from '../project/confine.js';
+import { writeFileExclusive } from '../cache/writer.js';
 
 export const CONFIG = 'console.json';
 export const configFile = () => join(daedalaHome(), CONFIG);
@@ -28,13 +30,14 @@ export const mask = t => (t ? `${t.slice(0, 4)}…(${t.length} chars)` : '(none)
 // a URL with its token masked, for logs and --json
 export const maskUrl = u => String(u).replace(/([?&]token=)([^&#]+)/, (_, k, t) => k + mask(decodeURIComponent(t)));
 
-function writeConfig(file, cfg) {
+// A private file in Daedala's home (0600, the home 0700): by an exclusive temporary file at a name no one can guess, 0600
+// from the start, renamed over it; never through a link, and never a temporary file another writer shares (two requests to
+// the console). The home is named from its setting and resolved here, the first time.
+function writePrivate(file, text, what) {
   ensureHome();
-  const tmp = `${file}.${process.pid}.tmp`;
-  writeFileSync(tmp, JSON.stringify(cfg, null, 1) + '\n', { mode: 0o600 });
-  chmodSync(tmp, 0o600);
-  renameSync(tmp, file);
+  writeFileExclusive(fileIn(dirname(file), basename(file), { what, box: null, real: false }), text, { real: true, mode: 0o600 });
 }
+const writeConfig = (file, cfg) => writePrivate(file, JSON.stringify(cfg, null, 1) + '\n', "The console's config");
 
 // Read console.json, making it (with a new token) when it is missing or has no token. Its mode is put back to 0600 when
 // something widened it.
@@ -192,13 +195,7 @@ export const devicesFile = () => join(daedalaHome(), 'console-devices.json');
 const sha = s => createHash('sha256').update(String(s)).digest('hex');
 
 function readJsonFile(file, fallback) { try { return JSON.parse(readFileSync(file, 'utf8')); } catch { return fallback; } }
-function writeSecret(file, obj) {
-  ensureHome();
-  const tmp = `${file}.${process.pid}.tmp`;
-  writeFileSync(tmp, JSON.stringify(obj, null, 1) + '\n', { mode: 0o600 });
-  chmodSync(tmp, 0o600);
-  renameSync(tmp, file);
-}
+const writeSecret = (file, obj) => writePrivate(file, JSON.stringify(obj, null, 1) + '\n', "The console's sign-ins");
 
 export class Devices {
   constructor() { this.dirty = false; this.load(); }

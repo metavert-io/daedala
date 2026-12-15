@@ -4,6 +4,7 @@ import { pickField, sampler } from './fields.js';
 import { Geometry } from '../geo/geometry.js';
 import { scatterArea, pickSpecies, SPECIES, ECOSYSTEMS } from '../solvers/ecoscatter.js';
 import * as SH from './shapes.js';
+import { GEO_LIMITS, plannedFits } from '../geo/limits.js';
 
 const ecoscatter = {
   name: 'ecoscatter', version: 1, category: 'place',
@@ -28,8 +29,11 @@ const ecoscatter = {
     const at = sampler(f, ctx), dens = f.layer(s.densityLayer), bio = f.layer(s.biomeLayer), hgt = f.layers.has('height') ? f.layer('height') : null;
     const [nx, nz] = f.dims, cellOf = (x, z) => Math.min(nz - 1, Math.max(0, Math.floor((z - f.origin[2]) / f.dx))) * nx + Math.min(nx - 1, Math.max(0, Math.floor((x - f.origin[0]) / f.dx)));
     const [x0, z0, x1, z1] = s.area.length === 4 ? s.area : [f.origin[0], f.origin[2], f.origin[0] + nx * f.dx, f.origin[2] + nz * f.dx];
+    // (the plants, seven numbers each, kept only while the node may have them: the scatter stops before one more than that)
+    const L = ctx.limits ?? GEO_LIMITS, most = Math.min(L.points, Math.floor(L.values / 7));
     const r = scatterArea({ x0, z0, x1, z1, spacing: s.spacing, jitter: s.jitter, seed: s.seed, clump: Object.keys(s.clump).length ? s.clump : null,
-      density: (x, z) => at(x, z)(dens) * s.maxDensity, pick: (x, z, u) => pickSpecies(Math.round(bio[cellOf(x, z)]), u) });
+      density: (x, z) => at(x, z)(dens) * s.maxDensity, pick: (x, z, u) => pickSpecies(Math.round(bio[cellOf(x, z)]), u), most });
+    plannedFits(ctx.limits, { points: r.count, values: 7 * r.count }, `ecoscatter (${r.count} plants)`);
     const P = new Float32Array(r.count * 3), B = new Float32Array(r.count);
     for (let i = 0; i < r.count; i++) { P[i * 3] = r.x[i]; P[i * 3 + 1] = hgt ? at(r.x[i], r.z[i])(hgt) : 0; P[i * 3 + 2] = r.z[i]; B[i] = Math.round(bio[cellOf(r.x[i], r.z[i])]); }
     const g = Geometry.fromPositions(P);

@@ -10,6 +10,7 @@ import { dirname } from 'node:path';
 import { encodePNG } from './png.js';
 import { writeFileExclusive } from '../cache/writer.js';
 import { scriptFile, scriptFileReal } from '../project/outdir.js';
+import { makeFolder } from '../project/confine.js';
 import { Geometry, Field } from '../geo/geometry.js';
 import { fail, suggest } from '../errors.js';
 
@@ -70,7 +71,15 @@ export function writeImage(source, channels, file, options = {}) {
     }
   }
   const png = encodePNG(px, w, h), at = scriptFile(file, 'The image file');
-  mkdirSync(dirname(at), { recursive: true });
+  scriptFolder(at, 'The image file');
   writeFileExclusive(at, png, { real: scriptFileReal() });
   return { file, bytes: png.length, width: w, height: h };
+}
+
+// The folder of a file scriptFile returned, made when it is not there. Within an MCP call (a real path, checked inside the
+// root): each folder made in its real parent, never through a link that came onto the path since (confine.js makeFolder);
+// else the program's own path, as it gave it.
+export function scriptFolder(at, what) {
+  if (scriptFileReal()) makeFolder(dirname(at), { what: `${what}'s folder` });
+  else mkdirSync(dirname(at), { recursive: true });
 }

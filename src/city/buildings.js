@@ -305,7 +305,8 @@ export const TYPOLOGIES = {
 // Build buildings into a MeshBuilder: list of { type, lot, front, born, died, style, seed, ...typology options }.
 // ground (x, z) -> height. Returns { mb, footprints: [{ poly, base, height, born, died, id }], marks: [{ kind, x, y, z,
 // id, ... }] } (marks: where a page puts things that move or smoke: 'stack' tops, water 'wheel's, 'hoist's, a 'slip''s ship).
-export function buildBuildings(list, { ground, mb = new MeshBuilder() } = {}) {
+// each(mb, footprints): called after each building (an op holds what the builder has grown to to a node's limits).
+export function buildBuildings(list, { ground, mb = new MeshBuilder(), each = null } = {}) {
   const footprints = [], marks = [];
   list.forEach((b, id) => {
     const T = TYPOLOGIES[b.type]; if (!T) throw new Error(`unknown typology ${b.type}`);
@@ -313,6 +314,7 @@ export function buildBuildings(list, { ground, mb = new MeshBuilder() } = {}) {
     const res = T(mb, b.lot, b.front ?? null, { ground, seed: b.seed ?? id, ...b });
     for (const f of res.footprints) footprints.push({ ...f, born: b.born ?? -1e9, died: b.died ?? 1e9, id: b.id ?? id });
     for (const m of res.marks ?? []) marks.push({ ...m, id: b.id ?? id, born: b.born ?? -1e9, died: b.died ?? 1e9 });
+    each?.(mb, footprints);
   });
   return { mb, footprints, marks };
 }

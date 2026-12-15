@@ -23,7 +23,7 @@ import { satisfies } from '../project/semver.js';
 import { definePlugin, PLUGIN, PLUGIN_NAME } from './define.js';
 import { activeSet, getCoreSet, setActiveSet, isDefaultActive } from './set.js';
 import { assertRunnable, projectTrust, changesText, runnableProblem } from '../project/trust.js';
-import { runBox } from '../project/context.js';
+import { rootReal, runBox } from '../project/context.js';
 import { loadingNow, inSealedLoad } from '../project/loading.js';
 import { LATEST_EDITION } from '../project/edition.js';
 import { confine, namedIn, nameKey, readJsonInOrNull, realish, realPath } from '../project/confine.js';
@@ -84,7 +84,7 @@ function addRoot(dir, kind) {
 const safeReal = p => { try { return realPath(p); } catch { return null; } };
 // is this path (links followed as far as it exists) outside the MCP server's root?
 // (a path whose links do not resolve, a loop, is outside: refused)
-const outsideBox = (box, p) => { try { return !isInside(realish(box), realish(p)); } catch { return true; } };
+const outsideBox = (box, p) => { try { return !isInside(rootReal(box), realish(p)); } catch { return true; } };
 const isInside = (root, p) => { const r = relative(root, p); return r === '' || (!!r && r !== '..' && !r.startsWith(`..${sep}`) && !isAbsolute(r)); };
 // A module a pinned plugin's code imports must be one its hash covers, Daedala's own, or an npm dependency.
 let daedalaReal = null;

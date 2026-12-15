@@ -19,7 +19,16 @@
 //     { at(x, y, z) -> m, sample(x, y, z) -> { d, rock, ice, wet, crack, recess, block, weight }, weight(x, y, z),
 //       pathAt(x, y, z) -> { s, d }, flows, settings }
 //   traceFlows(field-like { base, path, weight }, settings) -> flows
+//
+// The work and memory, for a caller that holds them to a budget (the crag op; a page passes neither): cragField({ ...,
+// work, mem }) with work anything with add(n) (a workCounter of geo/limits.js), in samples of the field (about a microsecond
+// each): the path's search adds a 32nd of a sample for each cell of its grid it looks at, and the path's and the flows'
+// bucket grids a quarter for each cell a segment is put in, counted before it is looked at or put in; mem (ctx, or a
+// nodeMemory) is given what the bucket grids and the caches hold, as they grow (in values: GRID_WORDS a cell a segment is
+// put in, LAT_WORDS a point of the distance's lattice and BLOCK_WORDS a block, each cache to the most it held at once).
 import { perlin3 } from '../rand.js';
+
+export const GRID_WORDS = 24, LAT_WORDS = 12, BLOCK_WORDS = 128;
 
 const RAD = Math.PI / 180;
 const unit = v => { const l = Math.hypot(v[0], v[1], v[2]) || 1; return [v[0] / l, v[1] / l, v[2] / l]; };
@@ -50,9 +59,16 @@ export const CRAG_DEFAULTS = {
 // the nearest point of a polyline (3D), by a bucket grid of its segments: { s (arc length), d (distance), i (segment), t };
 // the search grows ring by ring until no nearer segment can be left
 const K3 = (a, b, c) => ((a + 40000) * 80021 + (b + 40000)) * 80039 + (c + 40000);
-export function polylineIndex(points, cell = 12) {
+export function polylineIndex(points, cell = 12, { work = null, mem = null } = {}) {
   const n = points.length, cum = new Float64Array(n), grid = new Map();
   for (let i = 1; i < n; i++) cum[i] = cum[i - 1] + Math.hypot(points[i][0] - points[i - 1][0], points[i][1] - points[i - 1][1], points[i][2] - points[i - 1][2]);
+  // (the cells the segments are put in, counted before any is: a long segment is put in every cell of its box)
+  if (work || mem) {
+    const span = (lo, hi) => { const a = Math.floor(lo / cell), b = Math.floor(hi / cell); return b >= a ? b - a + 1 : 0; };
+    let cells = 0;
+    for (let i = 0; i + 1 < n; i++) { const A = points[i], B = points[i + 1]; cells += span(Math.min(A[0], B[0]) - 0.01, Math.max(A[0], B[0]) + 0.01) * span(Math.min(A[1], B[1]) - 0.01, Math.max(A[1], B[1]) + 0.01) * span(Math.min(A[2], B[2]) - 0.01, Math.max(A[2], B[2]) + 0.01); }
+    work?.add(cells / 4); mem?.reserve(cells * GRID_WORDS, `the path's bucket grid (${cells} cells for its ${Math.max(0, n - 1)} segments)`);
+  }
   for (let i = 0; i + 1 < n; i++) {
     const A = points[i], B = points[i + 1];
     for (let a = Math.floor((Math.min(A[0], B[0]) - 0.01) / cell); a <= Math.floor((Math.max(A[0], B[0]) + 0.01) / cell); a++)
@@ -64,6 +80,7 @@ export function polylineIndex(points, cell = 12) {
     const a0 = Math.floor(x / cell), b0 = Math.floor(y / cell), c0 = Math.floor(z / cell), rMax = Math.min(64, Math.ceil(reach / cell) + 1);
     for (let r = 0; r <= rMax; r++) {
       if (best < (r - 1) * cell) break;
+      work?.add((2 * r + 1) ** 3 / 32);   // (the cube of cells it looks through for this ring)
       for (let a = a0 - r; a <= a0 + r; a++) for (let b = b0 - r; b <= b0 + r; b++) for (let c = c0 - r; c <= c0 + r; c++) {
         if (Math.max(Math.abs(a - a0), Math.abs(b - b0), Math.abs(c - c0)) !== r) continue;
         const l = grid.get(K3(a, b, c)); if (!l) continue;
@@ -78,7 +95,8 @@ export function polylineIndex(points, cell = 12) {
   };
   // the distance alone, smooth enough for weights: trilinear over a lazily filled 2 m lattice
   const LC = 2, lat = new Map();
-  const latAt = (a, b, c) => { const k = K3(a, b, c); let v = lat.get(k); if (v === undefined) { v = nearest(a * LC, b * LC, c * LC, 400).d; if (!Number.isFinite(v)) v = 1e4; if (lat.size > 4e6) lat.clear(); lat.set(k, v); } return v; };
+  let latHeld = 0;
+  const latAt = (a, b, c) => { const k = K3(a, b, c); let v = lat.get(k); if (v === undefined) { v = nearest(a * LC, b * LC, c * LC, 400).d; if (!Number.isFinite(v)) v = 1e4; if (lat.size > 4e6) lat.clear(); if (mem && lat.size >= latHeld) { mem.reserve(LAT_WORDS, "the path distance's lattice"); latHeld = lat.size + 1; } lat.set(k, v); } return v; };
   const distance = (x, y, z) => {
     const fx = x / LC, fy = y / LC, fz = z / LC, a = Math.floor(fx), b = Math.floor(fy), c = Math.floor(fz), u = fx - a, v = fy - b, w = fz - c;
     const l = (bb, cc) => latAt(a, bb, cc) * (1 - u) + latAt(a + 1, bb, cc) * u;
@@ -89,8 +107,13 @@ export function polylineIndex(points, cell = 12) {
 
 // water running down the base surface from sources in the band: each traced along the fall line on the base (gravity less its
 // part along the base's normal), kept on the surface, to gentle ground, the band's edge or `maxLength`; frozen in stretches
+// (the settings a trace uses: these, under what it is given)
+export const flowSettings = (o = {}) => ({ count: 40, step: 0.6, maxLength: 140, minLength: 12, width: [0.35, 2.6], thick: [0.05, 0.42], icy: 0.62, stretch: 22, seed: 1, ...o });
+// The steps a trace may take: each source's flow at most maxLength / step steps down the face (the work crag holds to
+// WORK_LIMITS.crag before it traces)
+export const flowWork = (o = {}) => { const S = flowSettings(o); return S.count * Math.ceil(S.maxLength / S.step); };
 export function traceFlows(F, o = {}) {
-  const S = { count: 40, step: 0.6, maxLength: 140, minLength: 12, width: [0.35, 2.6], thick: [0.05, 0.42], icy: 0.62, stretch: 22, seed: 1, ...o };
+  const S = flowSettings(o);
   const flows = [], g = [0, 0, 0];
   const path = F.path, idx = F.pathIndex, L = idx.length;
   for (let k = 0; k < S.count; k++) {
@@ -130,8 +153,8 @@ export function traceFlows(F, o = {}) {
 
 export function cragField(o) {
   const S = { ...CRAG_DEFAULTS, ...o, beds: { ...CRAG_DEFAULTS.beds, ...(o.beds ?? {}) }, ice: { ...CRAG_DEFAULTS.ice, ...(o.ice ?? {}) }, joints: o.joints ?? CRAG_DEFAULTS.joints };
-  const base = o.base, mask = o.mask ?? null, seed = S.seed | 0;
-  const pathIndex = polylineIndex(o.path);
+  const base = o.base, mask = o.mask ?? null, seed = S.seed | 0, work = o.work ?? null, mem = o.mem ?? null;
+  const pathIndex = polylineIndex(o.path, 12, { work, mem });
   const sets = [{ n: planeNormal((S.beds.dipDir ?? 0) - 90, S.beds.dip ?? 20), ...S.beds, stagger: 0 }, ...S.joints.map(j => ({ n: planeNormal(j.strike, j.dip ?? 85), ...j }))];
   // the families' frame and its inverse (u = M p: a point from its three plane coordinates)
   const M = sets.map(st => st.n), det = (m) => m[0][0] * (m[1][1] * m[2][2] - m[1][2] * m[2][1]) - m[0][1] * (m[1][0] * m[2][2] - m[1][2] * m[2][0]) + m[0][2] * (m[1][0] * m[2][1] - m[1][1] * m[2][0]);
@@ -146,6 +169,7 @@ export function cragField(o) {
   const indexOf = (f, u) => { const sp = sets[f].spacing; let k = Math.floor(u / sp); if (u < plane(f, k)) k--; else if (u >= plane(f, k + 1)) k++; return k; };
   // per block: its middle, the outer face's plane, its corner cut, how far down its cracks go
   const cache = new Map(), g = [0, 0, 0];
+  let blocksHeld = 0;
   const block = (b, j1, j2) => {
     const key = K3(b, j1, j2); let c = cache.get(key);
     if (c && c.b === b && c.j1 === j1 && c.j2 === j2) return c;
@@ -169,6 +193,7 @@ export function cragField(o) {
     const gp = [gapOf(0, b), gapOf(0, b + 1), gapOf(1, j1), gapOf(1, j1 + 1), gapOf(2, j2), gapOf(2, j2 + 1)].map(v => v * 0.5);
     c = { b, j1, j2, c0, b0, nf, out, ch, pl, gp, o1: offset(1, b), o2: offset(2, b), depth: S.crackDepth[0] + (S.crackDepth[1] - S.crackDepth[0]) * h(10), id: h(11), gone };
     if (cache.size > 200000) cache.clear();
+    if (mem && cache.size >= blocksHeld) { mem.reserve(BLOCK_WORDS, "the blocks' cache"); blocksHeld = cache.size + 1; }
     cache.set(key, c); return c;
   };
   // one block's distance at (x, y, z) (negative inside); blockWall: whether a wall (1) or its face (0) is the nearest bound
@@ -196,8 +221,18 @@ export function cragField(o) {
   // (the field reads the flows at about 2 m a segment)
   const coarse = fl => { const keep = [0]; let acc = 0; for (let i = 1; i < fl.points.length; i++) { const a = fl.points[i - 1], b = fl.points[i]; acc += Math.hypot(b[0] - a[0], b[1] - a[1], b[2] - a[2]); if (acc >= 2 || i === fl.points.length - 1) { keep.push(i); acc = 0; } } return { points: keep.map(i => fl.points[i]), width: keep.map(i => fl.width[i]), thick: keep.map(i => fl.thick[i]) }; };
   // (a bucket grid of the flows' segments)
-  const FC = 6, fgrid = new Map(), fkey = K3, fsegs = [];
-  for (const fl0 of flows) { const fl = coarse(fl0); for (let i = 0; i + 1 < fl.points.length; i++) {
+  const FC = 6, fgrid = new Map(), fkey = K3, fsegs = [], coarsened = flows.map(coarse);
+  // (the cells the segments are put in, counted before any is: a wide flow's segment is put in every cell round it)
+  if (work || mem) {
+    let cells = 0, segs = 0;
+    for (const fl of coarsened) for (let i = 0; i + 1 < fl.points.length; i++) {
+      const A = fl.points[i], B = fl.points[i + 1], r = Math.max(fl.width[i], fl.width[i + 1]) * 2.6 + 0.6;
+      const span = c => { const a0 = Math.floor((Math.min(A[c], B[c]) - r) / FC), a1 = Math.floor((Math.max(A[c], B[c]) + r) / FC); return a1 >= a0 ? a1 - a0 + 1 : 0; };
+      cells += span(0) * span(1) * span(2); segs++;
+    }
+    work?.add(cells / 4); mem?.reserve(cells * GRID_WORDS, `the flows' bucket grid (${cells} cells for their ${segs} segments)`);
+  }
+  for (const fl of coarsened) { for (let i = 0; i + 1 < fl.points.length; i++) {
     const A = fl.points[i], B = fl.points[i + 1], r = Math.max(fl.width[i], fl.width[i + 1]) * 2.6 + 0.6, q = fsegs.length;
     fsegs.push([A, B, fl.width[i], fl.width[i + 1], fl.thick[i], fl.thick[i + 1]]);
     for (let a = Math.floor((Math.min(A[0], B[0]) - r) / FC); a <= Math.floor((Math.max(A[0], B[0]) + r) / FC); a++)

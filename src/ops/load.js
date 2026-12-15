@@ -14,6 +14,7 @@ import { Geometry } from '../geo/geometry.js';
 import { DaedalaError } from '../errors.js';
 import { confine, openPlainFile } from '../project/confine.js';
 import { opFile } from '../project/outdir.js';
+import { nodeMemory } from '../geo/limits.js';
 
 const COMPONENTS = { 5120: Int8Array, 5121: Uint8Array, 5122: Int16Array, 5123: Uint16Array, 5125: Uint32Array, 5126: Float32Array };
 const WIDTH = { SCALAR: 1, VEC2: 2, VEC3: 3, VEC4: 4, MAT4: 16 };
@@ -38,8 +39,9 @@ const spend = (budget, n, what, fail) => {
 // A model file or one of its buffer files, at the real path its check returned (opFile, bufferFile: a scene may name a link
 // to it, followed there once): that path opened as it is, never resolved again (no link at its last step), a plain file,
 // still that file once open (real: no link swapped onto its path since the check), its size counted against the model's
-// budget before a byte of it is read. Streamed into a hash (h) and/or kept (keep). Not there: 'file_not_found'.
-function readModelFile(p, what, budget, fail, { h = null, keep = true } = {}) {
+// budget before a byte of it is read. Streamed into a hash (h) and/or kept (keep). Not there: 'file_not_found'. What it
+// holds (the file kept, or a megabyte at a time) is counted on mem, the node's account, before it is made.
+function readModelFile(p, what, budget, fail, { h = null, keep = true, mem = nodeMemory(undefined, 'load') } = {}) {
   let opened;
   try { opened = openPlainFile(p, { code: 'bad_file', what, real: true }); } catch (e) {
     if (e?.code === 'ENOENT' || e?.code === 'ENOTDIR') fail('file_not_found', `No such file: ${p}`, { hint: 'Paths are relative to the scene file\'s folder.' });
@@ -48,6 +50,7 @@ function readModelFile(p, what, budget, fail, { h = null, keep = true } = {}) {
   const { fd, size } = opened;
   try {
     spend(budget, size, `${what} (${size} bytes)`, fail);
+    mem.reserve(Math.ceil((keep ? size : Math.min(size, 1 << 20) || 1) / 4), `${what} (${size} bytes)`);
     const kept = keep ? Buffer.allocUnsafe(size) : null, buf = kept ?? Buffer.allocUnsafe(Math.min(size, 1 << 20) || 1);
     for (let at = 0, n; at < size; at += n) {
       n = readSync(fd, kept ?? buf, kept ? at : 0, kept ? size - at : Math.min(buf.length, size - at), at);
@@ -67,7 +70,7 @@ function bufferList(json, path, fail) {
   return list;
 }
 // a data: URI's bytes, its decoded size counted first
-const dataUri = (uri, i, budget, fail) => { const b64 = uri.slice(uri.indexOf(',') + 1); spend(budget, Math.ceil(b64.length * 3 / 4), `Buffer ${i} (a data: URI)`, fail); return Buffer.from(b64, 'base64'); };
+const dataUri = (uri, i, budget, fail, mem) => { const b64 = uri.slice(uri.indexOf(',') + 1); spend(budget, Math.ceil(b64.length * 3 / 4), `Buffer ${i} (a data: URI)`, fail); mem.reserve(Math.ceil(b64.length * 3 / 16), `Buffer ${i} (a data: URI)`); return Buffer.from(b64, 'base64'); };
 const INDEX_TYPES = new Set([5121, 5123, 5125]);
 
 // the model's real path, checked: inside the scene's project and, through MCP, the server's root
@@ -91,8 +94,8 @@ function bufferFile(path, uri, i, fail) {
 }
 
 // the file's JSON and binary buffers
-function readGltf(path, fail) {
-  const budget = modelBudget(), bytes = readModelFile(path, 'The model file', budget, fail);
+function readGltf(path, fail, mem) {
+  const budget = modelBudget(), bytes = readModelFile(path, 'The model file', budget, fail, { mem });
   let json, bin = null;
   if (bytes.length >= 12 && bytes.readUInt32LE(0) === 0x46546c67) {   // 'glTF': binary
     let off = 12;
@@ -110,17 +113,18 @@ function readGltf(path, fail) {
   const files = new Map();
   const buffers = bufferList(json, path, fail).map((b, i) => {
     if (b.uri === undefined) { if (!bin) fail('bad_file', `Buffer ${i} has no data.`); return bin; }
-    if (b.uri.startsWith('data:')) return dataUri(b.uri, i, budget, fail);
+    if (b.uri.startsWith('data:')) return dataUri(b.uri, i, budget, fail, mem);
     const real = bufferFile(path, b.uri, i, fail);
-    if (!files.has(real)) files.set(real, readModelFile(real, `Buffer ${i} of the model`, budget, fail));
+    if (!files.has(real)) files.set(real, readModelFile(real, `Buffer ${i} of the model`, budget, fail, { mem }));
     return files.get(real);
   });
   return { json, buffers };
 }
 
 // One accessor's numbers, checked against the bytes behind it before anything is allocated: { data, w }. index: the
-// accessor is a primitive's indices (unsigned integers, read as a Uint32Array); otherwise numbers (a Float64Array).
-function accessor(gl, buffers, k, fail, { index = false } = {}) {
+// accessor is a primitive's indices (unsigned integers, read as a Uint32Array); otherwise numbers (a Float64Array). mem:
+// the node's account the numbers are counted on.
+function accessor(gl, buffers, k, fail, { index = false, mem = nodeMemory(undefined, 'load') } = {}) {
   const a = gl.json.accessors?.[k];
   if (!a || typeof a !== 'object') fail('bad_file', `Accessor ${k} is missing.`);
   if (a.sparse) fail('unsupported_file', 'Sparse accessors are not read.');
@@ -132,7 +136,7 @@ function accessor(gl, buffers, k, fail, { index = false } = {}) {
   // no buffer view: all zeros, as the spec says, which nothing in the file backs: a small, explicit cap
   if (a.bufferView === undefined) {
     if (a.count * w > GLTF_LIMITS.zeros) fail('bad_file', `Accessor ${k} has no buffer view (all zeros) and ${a.count} elements: at most ${Math.floor(GLTF_LIMITS.zeros / w)} are read that way.`, { hint: 'Export the model with its data (a buffer view for every accessor).' });
-    return { data: new Out(a.count * w), w };
+    return { data: mem.alloc(Out, a.count * w, `accessor ${k}'s numbers`), w };
   }
   const v = gl.json.bufferViews?.[a.bufferView], buf = v ? buffers[v.buffer] : undefined;
   if (!v || !buf) fail('bad_file', `Accessor ${k} names buffer view ${a.bufferView}, which is missing.`);
@@ -143,7 +147,7 @@ function accessor(gl, buffers, k, fail, { index = false } = {}) {
   if (stride < elem || stride > 252 + elem) fail('bad_file', `Accessor ${k} has a stride of ${stride} bytes for elements of ${elem}.`);
   const end = Math.min(buf.byteLength, v.byteLength !== undefined ? (v.byteOffset ?? 0) + v.byteLength : Infinity);
   if (a.count && base + (a.count - 1) * stride + elem > end) fail('bad_file', `Accessor ${k} (${a.count} x ${a.type}) runs past the end of its buffer.`);
-  const out = new Out(a.count * w), dv = new DataView(buf.buffer, buf.byteOffset, buf.byteLength);
+  const out = mem.alloc(Out, a.count * w, `accessor ${k}'s numbers`), dv = new DataView(buf.buffer, buf.byteOffset, buf.byteLength);
   const get = { 5120: 'getInt8', 5121: 'getUint8', 5122: 'getInt16', 5123: 'getUint16', 5125: 'getUint32', 5126: 'getFloat32' }[a.componentType];
   const scale = a.normalized && !index ? NORM[a.componentType] : 0;
   for (let i = 0; i < a.count; i++) for (let c = 0; c < w; c++) {
@@ -154,9 +158,9 @@ function accessor(gl, buffers, k, fail, { index = false } = {}) {
   return { data: out, w };
 }
 
-// typed chunks joined into one array of `length`
-function join1(Ctor, chunks, length) {
-  const out = new Ctor(length);
+// typed chunks joined into one array of `length` (on mem, the node's account)
+function join1(Ctor, chunks, length, mem) {
+  const out = mem.alloc(Ctor, length, 'the chunks joined');
   let at = 0;
   for (const c of chunks) { out.set(c, at); at += c.length; }
   return out;
@@ -217,7 +221,10 @@ const load = {
     return h.digest('hex');
   },
   cook(ctx, _inputs, s) {
-    const path = opFile(ctx, s.file, 'The model file').file, gl = readGltf(path, ctx.fail), J = gl.json;
+    // (what it reads and works in on the node's account: the file and its buffers, the accessors' numbers, the placed
+    // copies and the weld's)
+    const mem = ctx.alloc ? ctx : nodeMemory(ctx.limits, 'load');
+    const path = opFile(ctx, s.file, 'The model file').file, gl = readGltf(path, ctx.fail, mem), J = gl.json;
     // what the file makes, in typed chunks (one per mesh primitive placed), joined at the end: positions, normals and uvs
     // (as doubles, as they are computed), triangles (point indices), each triangle's part, and custom attributes (_NAME
     // in the file: name -> { size, chunks: [{ at (first point), data }] })
@@ -230,7 +237,7 @@ const load = {
     const read = (k, opts) => {
       const a0 = J.accessors?.[k], need = countOf(k) * (WIDTH[a0?.type] ?? 1);
       if ((values += need) > GLTF_LIMITS.values) ctx.fail('bad_file', `${path} makes more than ${GLTF_LIMITS.values} numbers from its accessors.`, { hint: 'A file whose nodes repeat a mesh this many times is not one to load whole: export the part you need.' });
-      return accessor(gl, gl.buffers, k, ctx.fail, opts);
+      return accessor(gl, gl.buffers, k, ctx.fail, { ...opts, mem });
     };
     const onPath = new Set();
     const visit = (k, parent, depth = 0) => {
@@ -276,7 +283,7 @@ const load = {
             if (c.size !== acc.w) ctx.fail('bad_file', `Custom attribute ${an} has ${acc.w} components in one mesh and ${c.size} in another.`);
             c.chunks.push({ at: base, data: acc.data });
           }
-          const P = new Float64Array(n * 3), N = new Float64Array(n * 3), UV = new Float64Array(n * 2);
+          const P = mem.alloc(Float64Array, n * 3, "a primitive's places"), N = mem.alloc(Float64Array, n * 3, "a primitive's normals"), UV = mem.alloc(Float64Array, n * 2, "a primitive's uvs");
           for (let i = 0; i < n; i++) {
             const x = pos.data[i * 3], y = pos.data[i * 3 + 1], z = pos.data[i * 3 + 2];
             P[i * 3] = (M[0] * x + M[4] * y + M[8] * z + M[12]) * s.scale; P[i * 3 + 1] = (M[1] * x + M[5] * y + M[9] * z + M[13]) * s.scale; P[i * 3 + 2] = (M[2] * x + M[6] * y + M[10] * z + M[14]) * s.scale;
@@ -287,7 +294,7 @@ const load = {
           const idx = pr.indices !== undefined ? read(pr.indices, { index: true }).data : null, ni = idx ? idx.length : n, m = Math.floor(ni / 3);
           if (idx) for (let q = 0; q < m * 3; q++) if (idx[q] >= n) ctx.fail('bad_file', `Mesh '${mesh.name ?? node.mesh}': index ${q} is ${idx[q]}, but the primitive has ${n} points.`);
           const flip = (M[0] * (M[5] * M[10] - M[6] * M[9]) - M[4] * (M[1] * M[10] - M[2] * M[9]) + M[8] * (M[1] * M[6] - M[2] * M[5])) < 0;   // a mirrored node turns its triangles inside out
-          const T = new Uint32Array(m * 3);
+          const T = mem.alloc(Uint32Array, m * 3, "a primitive's triangles");
           for (let t = 0; t < m; t++) {
             const a = idx ? idx[t * 3] : t * 3, b = idx ? idx[t * 3 + 1] : t * 3 + 1, c = idx ? idx[t * 3 + 2] : t * 3 + 2;
             T[t * 3] = base + a; T[t * 3 + 1] = base + (flip ? c : b); T[t * 3 + 2] = base + (flip ? b : c);
@@ -305,23 +312,23 @@ const load = {
     for (const r of roots ?? []) visit(r, I);
     if (!triangles) ctx.fail('empty_file', `${path} has no triangles${want ? ` in mesh nodes named like '${s.parts}'` : ''}.`, { hint: want ? `Parts in the file: ${(J.nodes ?? []).filter(n => n.mesh !== undefined).map(n => n.name).join(', ')}` : undefined });
 
-    const P = join1(Float64Array, Pc, points * 3), N = join1(Float64Array, Nc, points * 3), UV = join1(Float64Array, UVc, points * 2);
-    const tris = join1(Uint32Array, Tc, triangles * 3), part = new Int32Array(triangles);
+    const P = join1(Float64Array, Pc, points * 3, mem), N = join1(Float64Array, Nc, points * 3, mem), UV = join1(Float64Array, UVc, points * 2, mem);
+    const tris = join1(Uint32Array, Tc, triangles * 3, mem), part = mem.alloc(Int32Array, triangles, "the triangles' parts");
     { let at = 0; for (const [id, m] of runs) { part.fill(id, at, at + m); at += m; } }
     // weld: one point per position within a part
     let Pf = new Float32Array(P), Nf = new Float32Array(N), UVf = new Float32Array(UV), T = tris, Tpart = part, keep = null;
     if (s.weld) {
-      const ptPart = new Int32Array(points).fill(-1);
+      const ptPart = mem.alloc(Int32Array, points, "the points' parts").fill(-1);
       for (let k = 0; k < triangles; k++) for (let j = 0; j < 3; j++) ptPart[tris[k * 3 + j]] = part[k];
-      const map = new Map(), remap = new Int32Array(points), kept = [];
+      const map = new Map(), remap = mem.alloc(Int32Array, points, "the points' welded numbers"), kept = [];
       for (let i = 0; i < points; i++) {
         const key = `${ptPart[i]}|${Math.round(P[i * 3] * 1e5)}|${Math.round(P[i * 3 + 1] * 1e5)}|${Math.round(P[i * 3 + 2] * 1e5)}`;
         let j = map.get(key); if (j === undefined) { j = kept.length; map.set(key, j); kept.push(i); } remap[i] = j;
       }
       keep = kept;
-      const pick = (src, w) => { const o = new Float32Array(keep.length * w); keep.forEach((i, j) => { for (let c = 0; c < w; c++) o[j * w + c] = src[i * w + c]; }); return o; };
+      const pick = (src, w) => { const o = mem.alloc(Float32Array, keep.length * w, 'the welded points'); keep.forEach((i, j) => { for (let c = 0; c < w; c++) o[j * w + c] = src[i * w + c]; }); return o; };
       Pf = pick(P, 3); Nf = pick(N, 3); UVf = pick(UV, 2);
-      const T2 = new Uint32Array(triangles * 3), part2 = new Int32Array(triangles);
+      const T2 = mem.alloc(Uint32Array, triangles * 3, 'the welded triangles'), part2 = mem.alloc(Int32Array, triangles, "the welded triangles' parts");
       let kt = 0;
       for (let k = 0; k < triangles; k++) {
         const u0 = remap[tris[k * 3]], u1 = remap[tris[k * 3 + 1]], u2 = remap[tris[k * 3 + 2]];
@@ -334,7 +341,7 @@ const load = {
     for (const [name, c] of custom) {
       let d = new Float32Array(points * c.size);
       for (const ch of c.chunks) d.set(ch.data, ch.at * c.size);
-      if (s.weld) { const w = new Float32Array(keep.length * c.size); keep.forEach((i, j) => { for (let q = 0; q < c.size; q++) w[j * c.size + q] = d[i * c.size + q]; }); d = w; }
+      if (s.weld) { const w = mem.alloc(Float32Array, keep.length * c.size, `the welded ${name}`); keep.forEach((i, j) => { for (let q = 0; q < c.size; q++) w[j * c.size + q] = d[i * c.size + q]; }); d = w; }
       g.points.set(name, 'f32', c.size, d);
     }
     if (hasN) g.points.set('N', 'f32', 3, Nf);

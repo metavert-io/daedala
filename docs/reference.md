@@ -49,7 +49,9 @@ benchmarks (`node test/bench/heavy/hardsurface.bench.js`) run on their own, outs
 ## Projects
 
 A project is a folder with a `daedala.json` manifest (`daedala init` writes one; `daedala init --manifest <dir>` writes one
-for an existing folder from its package.json). The schema is `schema/daedala.schema.json`:
+for an existing folder from its package.json). Both show what the project will run (for `--manifest`, the commands taken
+from package.json's scripts and those scripts) and ask before they write and trust it; `--yes` answers, and with no
+terminal and no `--yes` nothing is written. The schema is `schema/daedala.schema.json`:
 
 ```json
 {
@@ -88,8 +90,9 @@ Everything a project's cooks leave behind is in its `.daedala/` folder, which th
 
 - **Registry:** `daedala project add|remove|list|show` keeps the projects you work on in `~/.daedala/registry.json`
   (`$DAEDALA_HOME`, or `$XDG_DATA_HOME/daedala`). A cook or bake in a project registers it (`DAEDALA_NO_REGISTER=1` turns
-  that off). `daedala project discover [roots...] [--add]` finds projects under `~/Projects` and `~/github` (or the roots
-  given): a `daedala.json`, a package.json that depends on daedala, or a scenes folder whose files export `graph(...)`.
+  that off). Registering trusts nothing: `daedala project trust <dir>` shows what a project runs and asks (`--yes`).
+  `daedala project discover [roots...] [--add]` finds projects under `~/Projects` and `~/github` (or the roots given): a
+  `daedala.json`, a package.json that depends on daedala, or a scenes folder whose files export `graph(...)`.
 - **Bakes:** `daedala bake [name]` runs one of the manifest's bakes in the project folder; its cooks join the bake's run in
   the log. A bake script records what it writes with `recordOutput(file, from)` (a node, nodes, a graph's outputs or keys);
   the export, cache and liquid ops record their own files.
@@ -200,8 +203,9 @@ left out). The audit is one of the scene's checks however the run was got (cooke
 `reports(value, settings)`). What a machine may ask for is bounded (`daedala/solvers/machine-limits`): `MACHINE_LIMITS`
 (colliders in all, a hull's points, a mesh's triangles, a body's pieces, a draw piece's segments, rings, profile, tube
 points and outline, ropes, a region's boxes and a sand region's substeps a frame), checked when the graph is built or
-before anything is made, and `MACHINE_WORK`, the work counted as it is done (ropes' beads, cloth and rope contacts,
-broken pieces, the regions' boxes, a sand region's substeps, the audit and its particles). Past a budget the cook fails
+before anything is made, and its work budgets, the `machine...` keys of `WORK_LIMITS` (its shapes, steps, cloth, ropes'
+beads, cloth and rope contacts, broken pieces, the sand and liquid regions and their boxes, the audit and its particles),
+counted before or as the work is done; what it holds is in its node's account. Past a budget the cook fails
 with `over_limit`, but the audit stops where it is instead (`penetration.stopped`, not ok) and the run is kept; a script
 raises every budget with `cook(graph, { limits: { work: N } })` (at most 64). The audit tries only parts side by side
 along one axis (a sweep), and makes a shape's surface points without making all of them first.
@@ -228,6 +232,98 @@ their type (object and array settings to their shapes, `src/ops/shapes.js`). Fil
 settings from elsewhere have limits of their own: `PNG_LIMITS`, `MAKEHUMAN_LIMITS`, `CLIP_LIMITS`, `CAMPFIRE_LIMITS`,
 `DESERT_LIMITS` and `DESERT_SCATTER_LIMITS`.
 
+While it cooks, an op holds its typed arrays and what its solver and the GPU allocate through one account per node
+(`ctx.alloc(Type, n, what)` and `ctx.reserve(n, what)`, `nodeMemory`): no one array larger than the node's output may be
+(`limits.values`), and all of them together at most four times that, refused before anything is made. A GPU buffer is
+counted twice, on the GPU and in the array three.js keeps of it (a storage texture once). Every op and solver counts this
+way, the machine and its regions included; a test reads every allocation in `src/ops` and `src/solvers` and holds each to a
+list (`test/unit/security-r14-alloc-inventory.test.js`): in an op, an array is made raw only at a fixed size or as part of
+the output after `plannedFits`; working arrays sized by the input go through the account. Plugin ops can use the same two
+calls.
+
+The work a node's loops do is counted the same way, from its settings and input before the loop starts, and held to its
+budget in `WORK_LIMITS` (`src/geo/limits.js`), each in its op's own units:
+
+| Budget | What is counted | Most |
+|---|---|---|
+| `snowSteps` | snowcover, drift: steps x max(cells, 65,536) | 2^36 |
+| `snowMesh` | snowcover on a mesh: points x hours x 6 (its settling steps of ten minutes) | 2^32 |
+| `walkers` | streets' walk: walkers x steps | 2^28 |
+| `walkGrid` | streets' walk: cells x steps (the ground's blur and decay) | 2^36 |
+| `routes` | streets' worn paths: routes x cells (each a least-cost route over the ground) | 2^28 |
+| `colonize` | colonize: live attraction points + nodes, summed over its iterations (counted as it grows) | 2^25 |
+| `rope` | rope: node passes, nodes x frames x (32 + substeps x (iterations + 3)) (its weather, steps, passes) | 2^31 |
+| `crag` | crag's flows: count x maxLength / step | 2^20 |
+| `shallow` | shallow: cell substeps, max(cells, 16,384) x frames x substeps | 10^11 |
+| `cables` | cables: node passes, nodes x steps x substeps x (iterations + 3) (each substep's step, its passes) | 2^32 |
+| `strands` | strands: node steps, max(roots x nodes, 65,536) x (frames x substeps + 2) | 2^37 |
+| `strandsRecord` | strands' record: its search's terms (half the frames x frequencies) + frames read x 32,768 | 2^32 |
+| `smokeProbes` | smoke's probes: their search's terms, probes x half the frames x frequencies | 2^32 |
+| `smoke` | smoke: cell passes, max(cells, 65,536) x frames x substeps x (iterations + 32) | 7 x 10^11 |
+| `liquid` | liquid: cell passes, each substep counted as it is taken, (max(cells, 131,072) x (iterations + 16) + particles x 4) a substep, what the jets emit each substep they are on (8,192 a dispatch, 4 a particle), and read-backs, whitewater, the fills' lattices and dispatches, a mesh fill's rays, the sea's search (liquidWork) | 2.5 x 10^11 |
+| `firebrands` | firespread's embers: the firebrands its torching and crowning cells send, each spotted (counted as they come) | 2^31 |
+| `crevasses` | glacier's crevasse lines: cells looked at for their spacing, round each seed and traced point (counted as they go) | 2^33 |
+| `routeLegs` | route's searches: the cells of every leg's box, summed (each an A* over 16 headings) | 2^26 |
+| `occlusion` | occlusion: ray casts, points or cells x rays x occluders, and two a triangle placed in a ray tree | 2^29 |
+| `traffic` | traffic: car-steps, cars x (steps + 1 + streets / 256) + junction tables' arms^4 / 512 | 2^24 |
+| `centrality` | centrality: source searches, sources x (nodes + edges) | 2^28 |
+| `economy` | economy: its steps, decades, sites, candidates and pairs costed, searches (city/economy.js ECONOMY_UNITS, counted as they come) | 2^30 |
+| `parcels` | parcels: pairs of corners, lots against their blocks and each other, cuts against pieces (counted as they go) | 2^30 |
+| `grow` | streets' grow: proposals taken (1,024 each) and waiting in the queue each time one is taken (counted as they go) | 2^33 |
+| `skeleton` | the city ops' polygons: pairs of vertices of their straight skeletons (16 a pair in its events), ear clipping and boxes (counted as they go) | 2^31 |
+| `weather` | weather: rivulet steps, the most its drops can run (drip points x drops x rows below them) + texels of openings | 2^33 |
+| `snowRays` | snowcover on a mesh: ray casts, points x rays x occluders, and four a triangle put in a ray tree | 2^29 |
+| `obstacleRays` | smoke's, liquid's and wind's obstacles: rays up from the cells through closed meshes, one more a crossing, and one a triangle of their tree (counted as they go) | 2^28 |
+| `sourceCells` | smoke's and shallow's sources: the cells each looks at, summed (smoke: its box's; shallow: every cell) | 2^32 |
+| `cragField` | crag's field: samples, each meshed chunk's (chunk + 3)^3 and each point made, + chunks looked for / 8, its path's search's cells / 32, its bucket grids' cells / 4 (counted as they go) | 2^31 |
+| `windLee` | wind's lee on the GPU: columns x the steps each scans upwind (reach / half a cell) | 2^42 |
+| `windShelter` | wind's shelter (Sx): the field's cells x the cells each scans upwind (shelterReach / its cell) | 2^35 |
+| `boids` | boids on the GPU: agent steps, frames x substeps x (max(agents, 256) + species + predators x (1 + agents / 16,384)) | 2^25 |
+| `boidsStats` | boids' stats after the run: agents x 512 + species x agents / 32 + 4 x agents x predators, and each neighbour measured (counted as they go) | 2^32 |
+| `kernel` | kernel: point runs, max(points, 8,192) x iterations | 2^33 |
+| `cloth` | cloth: point passes, frames x (substeps x (points x (1 + boxes) + 3 x triangles + ties + tethers) + 8 x (points + triangles)), ties x points | 3 x 10^9 |
+| `rigid` | rigid: body steps, frames x substeps x (max(bodies, 4) + points / 32 + static triangles / 128 + floating x 4 or 64 + moorings), points + static triangles | 8 x 10^7 |
+| `sdf` | sdf: distance tests, inputs x cells x (56 x sweeps + 8) + the triangles' bands + rows + 128 a triangle, and each cell no triangle reached x triangles | 5 x 10^10 |
+| `fill` | fill: lattice steps, walks x layers x (1 + rows x (1 + sites)) | 2^31 |
+| `lightning` | lightning: site visits, its lattices set up and relaxed, and every candidate and site each leader step looks at (counted as they go) | 2^34 |
+| `streampower` | streampower: cell passes, max(cells, 65,536) x steps x passes a step (14 to 26) + 512 a cell after | 2^39 |
+| `erode` | erode: cell steps, max(cells, 65,536) x (iterations + 32) | 2^36 |
+| `pattern` | pattern: cell steps, max(texels or points + neighbours, 65,536, 2,048 x the busiest point's neighbours) x (steps + 64) | 2^39 |
+| `combustion` | combustion: cell passes, max(cells, 131,072) x (frames x substeps x (iterations + 25) + 256) + profiles x max(columns, 16,384) x 512 | 2^39 |
+| `particles` | particles: particle passes, frames x (substeps x passes x max(pool, 131,072) + emitters x 64) + emit dispatches x 131,072 + pool x 256 | 2^38 |
+| `stone` | stone: point passes, each stone's points placed, weathered, broken, dressed and thinned (stone.js STONE_WORK, counted as each is made) | 5 x 10^9 |
+| `smokeInitial` | smoke's starting velocity: each expression's terms x the faces it is evaluated on | 2^32 |
+| `cornice` | cornice: cell steps, its growths (storms x cells x (10 + cells looked up and back), creep, profile), sections' distances, voxels (cornice.js CORNICE_WORK) | 10^12 |
+| `remesh` | remesh: triangle passes, (iterations + 4, + 1 measured) x the larger of the mesh and what it becomes + 8 a triangle the splits add + voxel smoothing / 16 | 4 x 10^7 |
+| `machineShapes` | machine: making its colliders, points made into hulls + triangles cut / 16 + outline corners tried / 512 (machine-drawn.js SHAPE_WORK, counted as they go) | 2^24 |
+| `machineCloth` | machine's cloths: point passes as cloth's (cloth.js clothWork), every sheet's settling and run, its tethers to its pins with them | 6 x 10^9 |
+| `machineRopes` | machine's ropes: bead passes, steps x 6 rounds x rope points x 2 + (chains) beads x 12 iterations x (frames x 8 substeps + 120 to settle) | 2^31 |
+| `machineContacts` | machine's cloth and rope contacts: colliders tried point by point, and their planes measured (counted as they go) | 5 x 10^10 |
+| `machinePieces` | machine's broken pieces: pieces placed, pairs and corners tried, and planes measured (counted as they go) | 2^32 |
+| `machineSand` | machine's sand regions: cell and particle substeps (sim.js mpmWork) + 24 a particle read back and gone through (counted as they start and go) | 2^38 |
+| `machineLiquid` | machine's liquid regions: cell passes as liquid's (liquidWork), frame by frame as they take their substeps, + 24 a particle read back (counted as they go) | 2 x 10^11 |
+| `machineRegionBodies` | machine's liquid and sand regions' boxes: (cells + particles) x boxes, each frame (a sand region's each substep: counted as they go) | 2^46 |
+| `machineAudit` | machine's interpenetration audit: shapes' points spread, poses, pairs tried and points measured over their planes (counted as they go) | 2^34 |
+| `machineAuditParticles` | machine's audit of its particles: particles, the colliders round them and their planes (counted as they go) | 2^28 |
+| `machineSteps` | machine: body steps, steps x (max(colliders, 64) + conditions, measures, joints, 6 a gear or rack, fuses x heat, 27 a float...) + 64 a step for each collider awake and moving (counted as it goes) | 4 x 10^10 |
+| `mpm` | mpm: cell and particle substeps, frames x substeps x (max(cells, 65,536) + 4 x particles) + 24 a particle read back (sim.js mpmWork) | 8 x 10^11 |
+| `expressions` | heightfield's layers, blast's select, shortestpath's from and to: each expression's terms past its first 16 x the elements it is evaluated on | 2^33 |
+| `smooth` | smooth: point reads, passes x (points + two neighbours an edge) | 2^36 |
+| `treeskeleton` | treeskeleton: node moves, smoothIterations x nodes | 2^29 |
+| `ocean` | ocean: wave terms, the grid's points x its waves (components and swell) | 2^29 |
+| `uplift` | uplift: cell tests, cells x (16 + plates + every spine's segments) | 2^33 |
+| `glacier` | glacier: cell steps, its time steps x max(cells, 1,024), every run's (counted as they go) | 1.2 x 10^10 |
+| `settle` | settle: its tries (eight, and one a sphere placed) and looks in its hash (one a cell, one a sphere in it) (counted as they go) | 2^35 |
+| `bake` | bake: samples, the triangles' boxes + cells x (16,384 + 2 x triangles in an atlas) + texels x (channels + 8 + 6 an occlusion look) | 2^36 |
+| `campfire` | campfire: segment pairs, steps x (segments^2 + 64 x segments + 1,024 + wind and blow rows) for the most its fuel makes, + 40 a pair each time its view factors are made (counted as they are) | 2^35 |
+| `gravel` | streambed's gravel: stones looked at round each stone as the stones are moved apart, and nine cells each (counted a round at a time) | 2^33 |
+| `roofs` | facade's roofs: corners looked at in their ear clipping, a pass over the corners and each corner tested inside an ear (counted as they go) | 2^34 |
+| `succession` | succession: patch steps, years x (patches x (species + 16 + species^2 / 8) + 8 a plant + each flying species' seed rain transforms) | 2^34 |
+| `corridor` | seracs' corridors: lane segments, every segment of every lane for each place tested against them (sites, blocks' corners) (counted as they go) | 2^33 |
+| `rimeRays` | rime: ray casts, points x occluders, and four a triangle put in a ray tree | 2^29 |
+
+Each is sized so the most it allows takes about one to three minutes on an Apple M-series machine and at least ten times what the largest real scene asks (the built-in examples, the tests, and large scenes made with Daedala). Where both cannot hold, because ten times the largest real use takes longer than three minutes by itself, the budget keeps the ten times: `liquid` (some 4 to 11 minutes at most), `cragField`, `cornice`, `sdf`, `glacier`, `settle`, `bake`, `rigid`, `mpm` and the machine's `machineCloth`, `machineContacts`, `machineSand`, `machineRegionBodies` and `machineSteps` (minutes to tens of minutes at most). Work known only as it goes (the substeps a liquid takes, contacts found, stones placed) is counted as it is done and stops the cook as soon as the budget is spent. A setting that asks for more fails with `over_limit`, naming the product and its numbers. The counts are the op's own, never a clock, so whether a node fits never depends on the machine or its load, and its cache key is what it was. The one raise is a script's: `cook(graph, { limits: { work: N } })` multiplies every budget by N, at most `WORK_CEILING` (64); no setting, param or MCP `set` reaches it. The limit helpers refuse a count below zero or not a number, so a bound given the wrong way round fits nothing.
+
 ## Plugins
 
 Everything Daedala can do comes in through a plugin. Its own ops, solvers and nodes are the core plugin; a project adds more
@@ -237,8 +333,10 @@ from its `plugins/` folder, from npm or from GitHub, and they work exactly like 
 ### Writing a plugin
 
 `daedala plugin new <name>` makes one (inside a project, in `plugins/<name>`): an op, a TSL node, a check scene, a unit test
-and a README. [examples/plugins/contours](../examples/plugins/contours) is one: an op that steps heights into terraces, and a
-node that draws contour lines.
+and a README. In a trusted project it shows the project as it will be with the new plugin and asks before it makes it
+(`--yes` answers); so does a plugin folder of its own, which is trusted as it is made.
+[examples/plugins/contours](../examples/plugins/contours) is one: an op that steps heights into terraces, and a node that
+draws contour lines.
 
 ```js
 // index.js: the plugin is the module's default export (a sketch: the example has the op, the node, a preset and checks)
@@ -280,14 +378,15 @@ export default definePlugin({
   `https://github.com/owner/repo` (or a `/tree/<ref>/<folder>` link), any git URL (`git+https://...`, `file:///...`), an npm
   package name, or a path. It pins the plugin (a commit SHA, an exact version, a path), hashes every file, and shows what the
   plugin contributes, looked at in a separate Node process that may not read your files, write, start programs or see your
-  environment (Node's permission model: a seatbelt, not a sandbox, and the network stays open). `--trust` (or answering yes) writes it to `daedala.plugins.json`, which goes into version control with the
+  environment (Node's permission model: a seatbelt, not a sandbox, and the network stays open). `--trust` (or `--yes`, or answering yes) writes it to `daedala.plugins.json`, which goes into version control with the
   project, and trusts its files on this machine. `--namespaced` takes in a plugin whose op names collide: its ops are then
   only `<plugin>:<op>`.
 - **Trust:** a plugin runs with full access to your files, so adding one is always explicit and nothing installs from a
   scene. A plugin loads only if its files hash to what `daedala.plugins.json` pins and that hash is trusted on this machine
   (`~/.daedala/plugins.trust.json`); one whose files changed since, by an update, a pull or a hand, is refused until
-  `daedala plugin trust <name>`, which first says which files changed. On another machine, `daedala plugin install` fetches
-  the pinned files and checks them, and `--trust` trusts them. `daedala doctor` checks every plugin.
+  `daedala plugin trust <name>`, which first shows its files and which changed, then asks (`--yes` answers; without a yes
+  neither the lockfile nor the trust store changes). On another machine, `daedala plugin install` fetches the pinned files
+  and checks them, and `--trust` shows each one's review and trusts them. `daedala doctor` checks every plugin.
 - **npm packages** that are plugins (named `daedala-plugin-*`, or with `"daedala": { "plugin": true }`) are found but not
   loaded until added: `daedala plugin add daedala-plugin-<name>` reviews one.
 - `daedala plugin list` shows the project's plugins and their state, `plugin show <name>` everything about one,

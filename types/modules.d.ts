@@ -227,6 +227,8 @@ declare module "daedala/character/ik" {
   export function refreshFrom(rig: any, pose: any, world: any, i: any): any;
   /** spread a bend over a chain of bones, each within its limits (what one cannot take, the next does) */
   export function setChain(rig: any, pose: any, bones: any, options: { flex?: any; abd?: any; twist?: any; [key: string]: any }, weights?: any): any;
+  /** set a limb's forearm (shin) twist bone to `twist` (rad, within its limits) and turn the hand (foot) as near `rot` as its own limits let it from there -> world */
+  export function setTwist(rig: any, pose: any, side: any, kind: any, twist: any, rot: any, world?: any): any;
   /** set bone i's world rotation (by changing its d), and update the world rotations and positions of it and below */
   export function setWorldRot(rig: any, pose: any, world: any, i: any, R: any): any;
   /** damped least squares on a few parameters: minimise |r(x)|^2 within [lo, hi] */
@@ -315,6 +317,8 @@ declare module "daedala/character/motion" {
   export const ROAST_OBLIQUE: any;
   /** roasting with a fork longer than ROAST_LONG (m), held out to the fire at length, the hand turns its handle diagonally across the palm, ROAST_OBLIQUE (radians) off the knuckles' line, the end at the index finger's side toward the fingers (the line from the index finger's knuckle to the heel of the hand: on MakeHuman's hands 40 degrees off the knuckles', the heel taken at the palm's edge 0.4 of the way from the wrist to the little finger's knuckle), as a stick is held, over ROAST_REGRIP (s from the roasting's start), and back to the grip it was carried by as it ends (the same s before its end): held along the knuckles, a fork pointing on from the forearm at the fire bends the wrist hard toward the little finger (60 degrees and more; a wrist takes about 30-35). (Turned back as the hand slid up the shaft to eat, the butt end swung into the forearm.) */
   export const ROAST_REGRIP: any;
+  /** the least turn about a held thing's own axis (rad, in 24ths of a turn) that keeps the forearm's twist `asked(turn)` (rad) asks within `limit`; where none does, the one that asks the least past it */
+  export function rollWithin(asked: any, limit: any): any;
   /** squatting to reach low (Kingma, Faber, Bakker and van Dieen 2006, Phys Ther 86:1091, fig. 4: a 20 kg box lifted in a squat with the back as upright as one can, between the feet: the trunk 42 degrees from vertical with the hands starting 29 cm up, 61 with them 5 cm up): the trunk's limit by the hands' height over the ground (rad), what each radian past it costs against 5 a metre the hand misses by, setting a thing down (SQUAT_KINDS) under SQUAT_LOW (m); how much lower (m) the hips may go than the squat's own, and how far below the level (rad) the head bows over what it looks at */
   export function squatTrunk(h: any): any;
   /** a seated (or standing) stretch: both hands up over the head and out to the sides, STRETCH_UP and STRETCH_OUT of the arm's length over and out from the shoulder (the elbows bent out to the sides), fisted, the palms in toward the head and back; on their way up and down bowed out STRETCH_BOW (m) further to the side at the middle, by the shoulders, never across the face. (At 0.68 over, the elbows at the shoulders' height and the forearms upright, the arms read as held up, not stretched) */
@@ -331,6 +335,10 @@ declare module "daedala/character/motion" {
   export const SWIVEL_UNWIND: any;
   /** the turns tried for a limb this frame, from the turn it has from this frame's own solve where the elbow was (`prev`, rad) and the turn chosen last frame (`last`, from that frame's solve): easing back toward none, a little either side, at most SWIVEL_STEP from `prev`, and never past its limit; a turn past the limit comes back to it at SWIVEL_UNWIND a frame from the last chosen (counted from `prev` alone, a solve turning away faster than that wound it on regardless) */
   export function swivelTurns(prev: any, kind?: any, last?: any): any;
+  /** a forearm's twist kept on its side (twistOnSide): a target asking the twist past the limit stays on this side until it asks `hold` (rad) past half a turn, so that the other side is the nearer by twice that; then it goes over, in `T` s at least, its speed bell-shaped (`perRad` s more for each radian it goes) */
+  export const TWIST_SIDE: any;
+  /** a forearm's (shin's) twist kept on its side from frame to frame: `mem` ({} to start, kept by the caller per limb), `asked` the twist (rad) a target asks this frame (daedala/character/ik solveLimb's twistAsked), `t` the time (s); the twist asked is followed round past half a turn (never wrapped), held to the limit (`limit`, rad) on the side it is on until it asks `hold` past half a turn, then taken over to the other side in `T` + `perRad` per radian s, its speed bell-shaped, following the asked twist there as it goes. -> { twist (rad) } */
+  export function twistOnSide(mem: any, asked: any, t: any, options?: { hold?: any; T?: any; perRad?: any; limit?: any; [key: string]: any }): any;
 }
 
 declare module "daedala/character/quadruped" {

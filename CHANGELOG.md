@@ -680,6 +680,31 @@ shot never serve from those, through a link either).
   (fine stripes and checks a pixel or two wide, at a shirt's hips and the top of the trousers): the folds and whiskers
   now fade where their phase runs over 1.5 to 3 times faster across the surface than one wave a wavelength (from the
   pixel's derivatives in the rest space; a limb's own triangles never do).
+- `character/gait`: a walk's hips come down into each landing. Each swinging leg's reach from where the hips will be at its
+  landing now limits their height over the last `CAP_EASE` of the swing, from `CAP_SLACK` above it to none (`landing`):
+  counted only once the landing foot stood, it took the hips down 4-5 cm in that frame.
+- `character/motion`: loading a roasting fork, it is swung out to where it is held and back about the hand that holds it
+  (the hand's own way blended), not about its middle, 40 cm off the hand: the hand was asked to swing round the middle,
+  and the fork's ends swept up to a metre in a frame.
+- `character/motion`: a forearm no longer rolls over to the other side of its twist in a frame. A hand's target turned past
+  the forearm's 85 degrees asked a twist that wrapped round at half a turn, and the forearm went from one limit to the
+  other between two frames (the hand turning over: taking sticks from a bundle, a hand at rest, a hand-over). The twist
+  asked is now followed round from frame to frame (`twistOnSide`, `TWIST_SIDE`): held at the limit on its side until it
+  asks `hold` past half a turn, then taken over to the other side over `T` s and more, its speed bell-shaped; the
+  re-solves that keep the arm clear of the body keep that side. Where keeping it so would turn the hand further into the
+  body, where the hand works by the other (gathering an armful) and where it holds a long prop or loads a fork (beside
+  someone whose hands it cannot see), it goes over at once as before: turned over slowly there, it swept through the
+  other hand and the cap's bill, and a fork's tines through a quarter of a metre. Warming the hands at a fire, the palms are turned
+  `WARM_TURN` of the way out to their sides: square to the fire, the forearm was asked for half a turn, and as the hand
+  turned now and then it rolled over and back. `character/ik`: `solveLimb` returns `twistAsked` (the twist the
+  turn asked of the forearm or shin, before its limit); `setTwist(rig, pose, side, kind, twist, rot)` sets that twist and
+  turns the hand as near `rot` as its limits let it.
+- `character/motion`: getting up out of a chair (or sitting down), a hand turns from as it was when the action began onto
+  the chair's way over `SEAT_TURN_FROM` s. It took the armrest's turn at once: a hand that had just held something out,
+  or was still up from a stretch, turned over in a frame (some 170 degrees).
+- `character/motion`: a roasting fork being loaded is held out turned about its shaft, once, by the least turn that keeps
+  the twist the forearm holding it needs within `FORK_TWIST` (`rollWithin(asked, limit)`); held out as it came, the
+  forearm was asked past its twist and its hand missed its place by more than 5 cm for over a second and a half.
 - `character/tailor`: on a coarse garment mesh, seams no longer show as straight-edged patches of ridge, groove and
   stitching across its panels. A per-vertex seam field interpolated over triangles centimetres across changed sign inside
   them wherever two neighbouring vertices had different nearest seams (and at the edge of a seam's reach), drawing seams

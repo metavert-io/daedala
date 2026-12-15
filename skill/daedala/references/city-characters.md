@@ -32,7 +32,9 @@ settings and functions in full.
   `fitSkeleton`, `parseWeights`, `parseProxy` + `fitProxy` + `proxyWeights` for clothes, hair, eyes, brows, teeth;
   `renderMesh` for the GPU; check each asset's licence line) or `humanoidSkeleton({ height })`; then
   `createRig(skeleton, { roles: ROLES_MAKEHUMAN })` (`fk`, `localQuats` for three.js bones, `limitJoint`). Pose it with
-  `character/ik` (`solveLimb(rig, pose, 'L', 'arm', { pos, rot, pole })` is exact within the limits; `lookAt`) and
+  `character/ik` (`solveLimb(rig, pose, 'L', 'arm', { pos, rot, pole })` is exact within the limits and reports the
+  forearm's `twistAsked`; keep a twist on its side from frame to frame with `character/motion`'s `twistOnSide` and
+  `setTwist`, or the forearm turns over in a frame where a target asks past half a turn; `lookAt`) and
   `character/hand` (`gripOffset` is where a thing sits in the hand: hand target = thing's pose x offset^-1;
   `gripPose` closes the fingers until they touch). For a whole performance, `character/motion`'s
   `createPerformer(rig, { actions: [{ t0, t1, kind, target }], objects, ground, start })` and `run({ t0, t1, fps,
@@ -98,8 +100,9 @@ settings and functions in full.
   the walk ratio (a short first step after the weight shifts onto the standing foot, a closing step), `gaitAt(plan, t)`
   rolls each planted foot heel-flat-ball-toes without sliding, swings the other along the published hip/knee curves
   (`GAIT_NORMS`, `norm(name, phase)`: Perry, Winter, Kadaba), sets the pelvis's height from the standing knee's curve
-  and its tilt, drop and turn, the thorax against it, the arms with the opposite leg. Measure a walk as a gait lab
-  does: `gaitAngles(rig, world, rootRot)` per frame, `compareGait(strides)` -> r, RMS, peaks per joint (expect r > 0.9).
+  (coming down into each landing within the landing leg's reach, not dropping as the foot lands) and its tilt, drop and
+  turn, the thorax against it, the arms with the opposite leg. Measure a walk as a gait lab does: `gaitAngles(rig,
+  world, rootRot)` per frame, `compareGait(strides)` -> r, RMS, peaks per joint (expect r > 0.9).
   Chairs (`character/seat`): a `sit` with `{ at, facing, armrest: { out, up, fwd } }` and a `stand` out of it run
   Schenkman's phases (feet drawn back and bottom forward in the last second seated, nose over toes, seat-off at 34%,
   hips and knees extending together; sitting: two steps back, a reach for the armrests, the seat taken at 72%); seated
@@ -150,8 +153,8 @@ settings and functions in full.
   clear of it, a straight way in preferred, and `peak` (the brief heat a hand may take) for drops let go straight over
   their place. Several sticks taken in one grab are drawn together in the hand (`target.regrips`: a stage each); a piece
   taken in both hands is taken from above, each wrist out on its own side. `skewer { prop, food }` loads a roasting fork:
-  its hand slides up the shaft, the other takes the food from where it lies and pushes it onto the tines (give the food
-  an object with a pose). A thing to be put away rather than set down (a matchbox after the match) goes in
+  its hand slides up the shaft as the fork swings out about it, the other takes the food from where it lies and pushes it
+  onto the tines (give the food an object with a pose). A thing to be put away rather than set down (a matchbox after the match) goes in
   `stow: [{ item, t }]`: the hand takes it to the front trouser pocket (on the thigh's front) and the hold ends at t (otherwise it stays in the hand
   for good and is carried as that hand's bundle). Sticks taken one by one from a bundle in the other hand are held out
   to the taking hand and pushed out of the bundle first; tosses also try release points beside the line to the thrower

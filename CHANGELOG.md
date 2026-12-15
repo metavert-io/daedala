@@ -272,9 +272,10 @@ shot never serve from those, through a link either).
 - `daedala shot [project]`: a picture of a trusted project's page in a headless browser, once the page says it is ready
   (`window.__daedalaReady`, or `--ready <selector>`), with its console errors and warnings; its built page served on
   127.0.0.1 for the shot alone through the console's page-file code, or a running one (`--url`, page.preview, page.dev,
-  page.url). `--size`, `--wait`, `--timeout`, `--query`, `--out`, `--fail-on-error`. Playwright when it is installed, else
-  Chrome or Chromium over the DevTools protocol; never a browser download. The built-in examples' pages say when they are
-  ready, or that they could not start.
+  page.url); what it reports (results, errors, hints, details) never names the served address or its secret. `--size`,
+  `--wait`, `--timeout`, `--query`, `--out`, `--fail-on-error`. Playwright when it is installed, else Chrome or Chromium
+  over the DevTools protocol; never a browser download. The built-in examples' pages say when they are ready, or that
+  they could not start.
 - MCP: typed tools `daedala_catalog`, `daedala_inspect` (`by`), `daedala_render` (every render option; the picture comes
   back) and `daedala_test`, each argument checked for its type, range and length before anything runs, from the limits
   the command line holds to; `daedala_run` takes the render options and `by` too, checked the same way. A tool and an

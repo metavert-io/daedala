@@ -212,3 +212,103 @@ test('load: a parts filter that matches nothing passes over a long name placed m
   dagGltf(f2, { levels: 1, name: `${'A'.repeat(GLTF_LIMITS.name)}arm`, meshName: 'm' });
   await rejectsWith('empty_file', () => cook(graph('lp2', g => { g.load('y', { file: f2, parts: 'arm' }); }), { cacheDir: tempDir() }));
 });
+
+// ------------------------------------------------------------------ a shot's errors never name the served address
+// The ports the shot's servers listen on (it serves the built page on one of the system's choosing)
+const ports = [];
+{ const listen = http.Server.prototype.listen; http.Server.prototype.listen = function (...a) { this.once('listening', () => { const ad = this.address(); if (ad && typeof ad === 'object') ports.push(ad.port); }); return listen.apply(this, a); }; }
+// nothing in an error, its hint or its details names the served address: 127.0.0.1 or localhost with a port, the port,
+// the secret in its path (when known), in plain or URL-encoded form
+function assertMasked(e, { port, token } = {}) {
+  const text = JSON.stringify({ message: e.message, hint: e.hint, details: e.details });
+  for (const bad of ['127.0.0.1:', 'localhost:', '127.0.0.1%3A', 'localhost%3A', ...(port ? [`:${port}`, `%3A${port}`, String(port)] : []), ...(token ? [token] : [])]) assert.ok(!text.includes(bad), `the error names ${bad}: ${text.slice(0, 400)}`);
+}
+const site = html => { const d = tempDir(); mkdirSync(join(d, 'web', 'dist'), { recursive: true }); manifest(d, { name: 'site', page: { dist: 'web/dist' } }); writeFileSync(join(d, 'web', 'dist', 'index.html'), html); return trusted(d); };
+
+test('shot with Playwright: a navigation error that names the served address is told without it', async () => {
+  // (a Playwright whose navigation fails as Playwright's does, naming the address in its first line and its call log)
+  let seen = null;
+  const page = { on() {}, async goto(url) { seen = new URL(url); throw new Error(`page.goto: net::ERR_ABORTED at ${url}\nCall log:\n  - navigating to "${url}", waiting until "load"`); }, async evaluate() { return { state: 'none' }; }, async screenshot() { return Buffer.alloc(0); } };
+  const fake = { chromium: { async launch() { return { async newContext() { return { async newPage() { return page; } }; }, async close() {} }; } } };
+  const e = await rejectsWith('page_failed', () => pageShot(site('<p>x</p>'), { playwright: fake, size: '64x64' }));
+  assert.ok(seen, 'the page was opened at the served address');
+  assert.match(e.message, /ERR_ABORTED/);
+  assertMasked(e, { port: seen.port, token: seen.pathname.split('/')[1] });
+});
+
+// a stand-in for Chrome on the DevTools pipe (fd 3 in, fd 4 out): it answers until asked to open a page, then either says
+// on stderr where it was (every form of the address) and exits, or refuses the navigation naming it
+function fakeChrome(mode) {
+  const dir = tempDir(), file = join(dir, 'fake-chrome');
+  writeFileSync(file, `#!${process.execPath}
+const net = require('node:net');
+const inp = new net.Socket({ fd: 3, readable: true, writable: false }), out = new net.Socket({ fd: 4, readable: false, writable: true });
+const say = m => out.write(JSON.stringify(m) + '\\0');
+let buf = '';
+inp.on('data', d => {
+  buf += d;
+  let at;
+  while ((at = buf.indexOf('\\0')) >= 0) {
+    const m = JSON.parse(buf.slice(0, at)); buf = buf.slice(at + 1);
+    if (m.method === 'Page.navigate') {
+      const u = m.params.url, local = u.replace('127.0.0.1', 'localhost');
+      if (${JSON.stringify(mode)} === 'exit') { process.stderr.write('[ERROR] could not load ' + u + ' (' + encodeURIComponent(u) + ', ' + local + ')\\n'); process.exit(3); }
+      say({ id: m.id, error: { code: -32000, message: 'Cannot navigate to ' + u + ' or ' + encodeURIComponent(local) } });
+      continue;
+    }
+    say({ id: m.id, result: m.method === 'Target.createTarget' ? { targetId: 't' } : m.method === 'Target.attachToTarget' ? { sessionId: 's' } : {} });
+  }
+});
+`);
+  chmodSync(file, 0o755);
+  return file;
+}
+
+test('shot with Chrome: what the browser says on its way out, or in refusing, is told without the served address', async () => {
+  const prev = process.env.CHROME_PATH;
+  try {
+    for (const mode of ['exit', 'refuse']) {
+      process.env.CHROME_PATH = fakeChrome(mode);
+      const before = ports.length;
+      const e = await rejectsWith('shot_failed', () => pageShot(site('<p>x</p>'), { playwright: false, size: '64x64', timeout: 10000 }));
+      const port = ports[ports.length - 1];
+      assert.ok(ports.length > before && port, 'the page was served');
+      assert.match(`${e.message} ${e.hint ?? ''}`, mode === 'exit' ? /could not load/ : /Cannot navigate/);
+      assertMasked(e, { port });
+    }
+  } finally { if (prev === undefined) delete process.env.CHROME_PATH; else process.env.CHROME_PATH = prev; }
+});
+
+// the real browsers, on pages that stop or leave their own navigation: whatever they say, never the served address
+const ROOT = fileURLToPath(new URL('../..', import.meta.url));
+const playwright = await (async () => { for (const from of [join(ROOT, 'package.json'), join(ROOT, 'console', 'package.json')]) { try { return await import(createRequire(from).resolve('playwright-core')); } catch { /* not here */ } } return null; })();
+const engines = [...(findChrome() ? [['chrome', false]] : []), ...(playwright ? [['playwright', playwright]] : [])];
+for (const [name, pw] of engines) {
+  test(`shot with ${name}: pages that stop, leave or download their own navigation are told without the served address`, async () => {
+    const pages = [
+      ['<!doctype html><script>window.stop()</script><p>x</p>', null],
+      ['<!doctype html><script>location.replace("about:blank")</script>', null],
+      ['<!doctype html><script>fetch("data/missing.json"); location.href = "nowhere.bin"</script>', null],
+    ];
+    for (const [html] of pages) {
+      const before = ports.length;
+      let out;
+      try { out = await pageShot(site(html), { playwright: pw, size: '64x64', timeout: 3000 }); } catch (e) { out = e; }
+      const port = ports.length > before ? ports[ports.length - 1] : null;
+      assertMasked(out instanceof Error ? out : { message: '', hint: '', details: out }, { port });
+    }
+    // an entry the browser downloads rather than opens
+    const d = tempDir();
+    mkdirSync(join(d, 'web', 'dist'), { recursive: true });
+    manifest(d, { name: 'download', page: { dist: 'web/dist', entry: 'page.bin' } });
+    writeFileSync(join(d, 'web', 'dist', 'page.bin'), 'bytes');
+    trusted(d);
+    const before = ports.length;
+    // (it fails at once as a download, page_failed; on a machine slow enough, not_ready first: either is told without the
+    // served address)
+    let e = null;
+    try { await pageShot(d, { playwright: pw, size: '64x64', timeout: 20000 }); } catch (err) { e = err; }
+    assert.ok(e && ['page_failed', 'not_ready'].includes(e.code), `the download fails: ${e?.code}`);
+    assertMasked(e, { port: ports.length > before ? ports[ports.length - 1] : null });
+  });
+}

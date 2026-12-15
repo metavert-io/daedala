@@ -187,7 +187,7 @@ const race = (p, ms, what) => Promise.race([p, until(ms, what)]);
 const pause = ms => new Promise(r => setTimeout(r, ms));
 
 // Playwright's Chromium: { with, open(url) -> { status }, evaluate(expr), screenshot(), close() }
-async function playwrightBrowser(mod, { width, height, log, env }) {
+async function playwrightBrowser(mod, { width, height, log, env, mask = t => t }) {
   const chromium = mod.chromium ?? mod.default.chromium, args = browserArgs().filter(a => !a.startsWith('--headless'));
   let browser;
   try { browser = await chromium.launch({ headless: true, args, env }); } catch (e) {
@@ -206,7 +206,7 @@ async function playwrightBrowser(mod, { width, height, log, env }) {
       let resp;
       try { resp = await page.goto(url, { waitUntil: 'load', timeout: ms }); } catch (e) {
         if (/timeout/i.test(e?.name ?? '') || /Timeout/.test(e?.message ?? '')) throw new DaedalaError('not_ready', `The page did not finish loading in ${ms} ms.`);
-        throw new DaedalaError('page_failed', `The page could not be opened: ${String(e?.message ?? e).split('\n')[0]}`);
+        throw new DaedalaError('page_failed', `The page could not be opened: ${mask(String(e?.message ?? e).split('\n')[0])}`);
       }
       return { status: resp?.status() ?? null };
     },
@@ -224,7 +224,7 @@ async function chromeBrowser(exe, { width, height, log, env, mask }) {
   let stderr = '', dead = null, held = 0, id = 0;
   const chunks = [], pending = new Map(), listeners = new Set();
   const gone = new Promise(res => { child.on('exit', code => { dead = `the browser exited (${code})`; res(); }); child.on('error', e => { dead = `the browser did not start (${e.message})`; res(); }); });
-  gone.then(() => { for (const p of pending.values()) p.bad(new DaedalaError('shot_failed', `The browser stopped: ${dead}.`, { hint: stderr.split('\n').filter(Boolean).slice(-3).join(' ') || undefined })); pending.clear(); });
+  gone.then(() => { for (const p of pending.values()) p.bad(new DaedalaError('shot_failed', `The browser stopped: ${mask(dead)}.`, { hint: mask(stderr.split('\n').filter(Boolean).slice(-3).join(' ')) || undefined })); pending.clear(); });
   child.stderr.on('data', d => { stderr = (stderr + d).slice(-4000); });
   child.stdio[4].on('data', d => {
     held += d.length;
@@ -234,7 +234,7 @@ async function chromeBrowser(exe, { width, height, log, env, mask }) {
       chunks.push(d.subarray(0, at)); d = d.subarray(at + 1);
       const text = Buffer.concat(chunks).toString('utf8'); chunks.length = 0; held = d.length;
       let msg; try { msg = JSON.parse(text); } catch { continue; }
-      if (msg.id !== undefined && pending.has(msg.id)) { const p = pending.get(msg.id); pending.delete(msg.id); if (msg.error) p.bad(new DaedalaError('shot_failed', `The browser refused ${p.method}: ${msg.error.message}`)); else p.ok(msg.result ?? {}); }
+      if (msg.id !== undefined && pending.has(msg.id)) { const p = pending.get(msg.id); pending.delete(msg.id); if (msg.error) p.bad(new DaedalaError('shot_failed', `The browser refused ${p.method}: ${mask(String(msg.error.message ?? '')).slice(0, SHOT_LIMITS.message)}`)); else p.ok(msg.result ?? {}); }
       else for (const f of listeners) f(msg);
     }
     if (d.length) chunks.push(d);
@@ -310,12 +310,20 @@ async function serveBuiltPage(root, entry) {
     }
   });
   await new Promise((ok, bad) => { server.once('error', bad); server.listen(0, '127.0.0.1', ok); });
-  const host = `127.0.0.1:${server.address().port}`, origin = `http://${host}`, base = `${origin}${prefix}`;
+  const port = server.address().port, host = `127.0.0.1:${port}`, origin = `http://${host}`, base = `${origin}${prefix}`;
+  // every form the served address may take in what a browser says: the page's own address (as written and URL-encoded) is
+  // its path; the origin, the host and port, by 127.0.0.1 or localhost (a browser may write either), are nothing
+  const named = [`http://localhost:${port}`, `localhost:${port}`, origin, host].flatMap(x => [x, encodeURIComponent(x)]);
   return {
     url: `${base}${entry.split('/').map(encodeURIComponent).join('/')}`,
-    // (the path's secret and the served address are never shown: messages and the result name the page's own paths. A
-    // load outside the secret path, such as the browser's own /favicon.ico, is named by its path alone)
-    mask: t => t.split(base).join('/').split(origin).join('').split(host).join('').split(token).join('…'),
+    // (the path's secret and the served address are never shown: messages, hints, details and the result name the page's
+    // own paths. A load outside the secret path, such as the browser's own /favicon.ico, is named by its path alone)
+    mask: t => {
+      let out = String(t ?? '');
+      for (const b of [base, encodeURIComponent(base), `http://localhost:${port}${prefix}`, encodeURIComponent(`http://localhost:${port}${prefix}`)]) out = out.split(b).join('/');
+      for (const x of named) out = out.split(x).join('');
+      return out.split(token).join('…');
+    },
     close: () => new Promise(r => { server.closeAllConnections?.(); server.close(() => r()); }),
   };
 }
@@ -403,7 +411,7 @@ export async function pageShot(root, { url, out, size, wait, timeout, ready, que
     for (const [k, v] of new URLSearchParams(String(query ?? '').replace(/^\?/, ''))) full.searchParams.append(k, v);
     const log = messages(mask), env = { ...process.env, ...boxEnv(process.env) };
     const pw = await playwrightModule(playwright);
-    if (pw) { try { browser = await playwrightBrowser(pw, { ...num, log, env }); } catch { browser = null; } }
+    if (pw) { try { browser = await playwrightBrowser(pw, { ...num, log, env, mask }); } catch { browser = null; } }
     if (!browser) {
       const exe = findChrome();
       if (!exe) throw new DaedalaError('no_browser', 'No browser was found to take the shot with.', { hint: 'Install Playwright (npm i -D playwright, then npx playwright install chromium), or Chrome or Chromium, or set CHROME_PATH.' });
@@ -437,6 +445,15 @@ export async function pageShot(root, { url, out, size, wait, timeout, ready, que
     if (failed) throw new DaedalaError('page_failed', `The page said it failed: ${failed.slice(0, 300)}`, { hint: 'The picture shows it; its errors are listed in details.', details: result });
     if (failOnError && result.errors.length) throw new DaedalaError('page_errors', `The page reported ${result.errors.length} error${result.errors.length > 1 ? 's' : ''}: ${result.errors[0].slice(0, 200)}`, { hint: 'The picture shows it; every error is listed in details.', details: result });
     return result;
+  } catch (e) {
+    // (whatever went wrong while the page was served: its message, hint and details never name the served address or its
+    // secret, whichever engine or path said it; an error from elsewhere (a browser library's own) becomes shot_failed)
+    if (!srv) throw e;
+    const err = e instanceof DaedalaError ? e : new DaedalaError('shot_failed', `The browser failed: ${srv.mask(String(e?.message ?? e).split('\n')[0]).slice(0, SHOT_LIMITS.message)}`);
+    err.message = srv.mask(err.message);
+    if (typeof err.hint === 'string') err.hint = srv.mask(err.hint);
+    if (err.details !== undefined) { try { err.details = JSON.parse(srv.mask(JSON.stringify(err.details))); } catch { err.details = undefined; } }
+    throw err;
   } finally {
     if (browser) await browser.close();
     if (srv) await srv.close();

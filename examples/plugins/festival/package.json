@@ -1,0 +1,30 @@
+{
+  "name": "daedala-plugin-festival",
+  "version": "1.2.0",
+  "type": "module",
+  "license": "MIT",
+  "daedala": {
+    "plugin": true
+  },
+  "peerDependencies": {
+    "daedala": ">=0.1.1"
+  },
+  "exports": {
+    ".": "./index.js",
+    "./music": "./music.js",
+    "./director": "./director.js",
+    "./rig": "./rig.js",
+    "./lighting": "./lighting.js",
+    "./screens": "./screens.js",
+    "./encore": "./encore.js",
+    "./memory": "./memory.js",
+    "./resample": "./resample.js",
+    "./finale": "./finale.js",
+    "./typography": "./typography.js",
+    "./hooks": "./hooks.js",
+    "./spatial": "./spatial.js"
+  },
+  "scripts": {
+    "test": "daedala plugin test && node --test \"test/*.test.js\""
+  }
+}

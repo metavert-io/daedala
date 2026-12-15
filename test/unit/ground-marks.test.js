@@ -138,3 +138,58 @@ test('marks with time: first-marked time per cell, timed walks later along the p
   assert.ok(c > 0, 'later along the path');
   refused(() => timed.when(NaN), /when\(t\)/);
 });
+
+// A fire pit looked at every cell within its reach with no bound of its own (stamp holds a mark to stampTexels; fire did
+// not), so a few hundred fires of a long reach over a large map hung a worker. Now it is held to stampTexels as any mark,
+// and every mark's cells are counted against MARKS_LIMITS.work (or the caller's count) before they are looked at.
+test('marks: a fire pit is held to stampTexels; every mark counted before it is drawn', () => {
+  const big = createMarks({ origin: [0, 0], size: [30, 30], cell: 0.01 });
+  refused(() => big.fire([15, 15], { reach: 1000 }), /stampTexels/);
+  refused(() => bakeMarks({ origin: [0, 0], size: [30, 30], cell: 0.01, marks: [{ kind: 'fire', at: [15, 15], reach: 1000 }] }), /stampTexels/);
+  big.fire([15, 15], { reach: 2.6 });
+  assert.equal(MARKS_LIMITS.work, 2 ** 31);
+  const counter = budget => { let t = 0; return { add(n) { t += n; if (t > budget) throw new Error(`past ${budget}`); }, get total() { return t; } }; };
+  const c = counter(1e6), m = createMarks({ origin: [-5, -5], size: [10, 10], cell: 0.01, work: c });
+  m.fire([0, 0], { reach: 2.6 }); m.fire([1, 0], { reach: 2.6 }); m.fire([0, 1], { reach: 2.6 });
+  assert.ok(c.total > 6e5 && c.total < 1e6, `${c.total} cells`);
+  assert.throws(() => m.fire([1, 1], { reach: 2.6 }), /past 1000000/, 'the fourth fire is refused before it is drawn');
+  const d = counter(Infinity); createMarks({ origin: [-1, -1], size: [2, 2], cell: 0.01, work: d }).boot(0, 0, 0, 1); assert.ok(d.total > 1000, 'a boot print counted');
+  refused(() => createMarks({ origin: [0, 0], size: [1, 1], work: 3 }), /work must be a count/);
+});
+
+// Edges that meet (smooth(a, a, v)) were 0 / 0 at v = a, so a fire's floor [r, r] put NaN in the ash ring at exactly r, and
+// NaN wiped what another mark had put there (a byte NaN is 0). They are a step now: 0 below, 1 from the edge on.
+test('marks: edges that meet are a step, never NaN; a streak that would divide by zero or grow is refused', async () => {
+  const { smooth } = await import('../../src/ground/common.js');
+  assert.equal(smooth(0.5, 0.5, 0.5), 1); assert.equal(smooth(0.5, 0.5, 0.4), 0); assert.equal(smooth(0.5, 0.5, 0.6), 1);
+  assert.equal(smooth(0, 1, 0.5), 0.5); assert.equal(smooth(1, 0, 0.25), smooth(0, 1, 0.75));
+  // (a cell whose middle is exactly 0.5 m from the second pit, inside the first's floor)
+  const two = floor => { const m = createMarks({ origin: [0, 0], size: [4, 4], cell: 0.25 }); m.fire([2.125, 2.125], { reach: 2, floor: [1.4, 1.5], spill: [0.9, 1, 0], streak: [0.35, 0.25, 1.1, 0] }); m.fire([2.625, 2.125], { reach: 1, floor, spill: [0.9, 1, 0], streak: [0.35, 0.25, 1.1, 0] }); return m.bake(); };
+  // (cell (8, 8), its middle at the first pit's (2.125, 2.125): 0.5 m from the second pit, on its floor's edge)
+  const b = two([0.5, 0.5]);
+  for (let j = 0; j < 16; j++) for (let i = 0; i < 16; i++) if (Math.hypot((i + 0.5) * 0.25 - 2.125, (j + 0.5) * 0.25 - 2.125) < 1.4) assert.equal(b.data[(j * 16 + i) * 4 + 2], 255, `the first pit's ash kept at (${i}, ${j})`);
+  refused(() => fresh().fire([0, 0], { streak: [0, 0, -0.01, 1] }), /streak\[0\]/);
+  refused(() => fresh().fire([0, 0], { streak: [0.3, 0.2, 0, 1] }), /streak\[2\]/);
+  refused(() => fresh().fire([0, 0], { streak: [0.3, -0.2, 1, 1] }), /streak\[1\]/);
+});
+
+// A mark's sizes are above zero: a scrape of no length divided 0 / 0 along its middle (NaN heights), a boot of no length
+// u / 0; a drag whose wobble is its width or more had a width through zero (and a raised bump metres high past it).
+test('marks: every size above zero, a drag\'s wobble under its width', () => {
+  const m = fresh();
+  refused(() => m.boot(0, 0, 0, 1, { length: 0 }), /boot: length/);
+  refused(() => m.boot(0, 0, 0, 1, { width: 0 }), /boot: width/);
+  refused(() => m.scrape(0, 0, 0, { length: 0 }), /scrape: length/);
+  refused(() => m.scrape(0, 0, 0, { width: 0 }), /scrape: width/);
+  refused(() => m.dent(0, 0, { radius: 0 }), /dent: radius/);
+  refused(() => m.lie(0, 0, 0, { length: 0 }), /lie: length/);
+  refused(() => m.scuff(0, 0, { width: 0 }), /scuff: width/);
+  refused(() => m.footprint(0, 0, 0, { half: [0, 0.2] }), /footprint: half\[0\]/);
+  refused(() => m.press(0, 0, 0, { half: [0.5] }), /press: half/);
+  refused(() => m.drag([0, 0], [1, 0], { width: 0.01, wobble: 0.02 }), /wobble/);
+  refused(() => m.lie(0, 0, 0, { depth: 'deep' }), /lie: depth/);
+  // (the scrape with no length, before: NaN along its middle wherever a cell's centre lay on it)
+  const n = createMarks({ origin: [0, 0], size: [1, 1], cell: 0.01 });
+  n.scrape(0.505, 0.505, 0, { length: 1e-4, width: 0.05 }); n.drag([0.2, 0.2], [0.8, 0.2], { width: 0.02, wobble: 0.019 });
+  for (const v of n.heights) assert.ok(Number.isFinite(v) && Math.abs(v) < 0.05);
+});

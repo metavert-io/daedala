@@ -142,7 +142,10 @@ may change the stable interface described in the README, and a patch version (0.
   dents and scrapes, a box's footprint, a floor pressed flat, stakes in their heaps of sand, drag furrows, scuffs, a fire
   pit's ash blown downwind and the scorch round it. A print's depth is given, or comes from a weight on its area by
   Bekker's pressure-sinkage relation (`sinkage`, with Wong's soils in `SOILS`); `bakeMarks` makes one from data. Checked
-  against a value worked by hand (dry sand, a 10 cm plate at 10 kPa: 10.27 mm).
+  against a value worked by hand (dry sand, a 10 cm plate at 10 kPa: 10.27 mm). Every mark, a fire pit's too, is held to
+  `MARKS_LIMITS.stampTexels` cells, and the cells all of a map's marks look at to `MARKS_LIMITS.work` (2^31, or a
+  caller's `work` count), counted before each is drawn; a mark's sizes are above zero (a drag's `wobble` under its
+  `width`, a fire's `streak` width and fade too).
 - `daedala/ground/relief` (plain JavaScript) and the `microrelief` op: the small relief of ground people use: swells calm
   at a centre and growing outward, coppice mounds trailing downwind, hollows, rills down the ground's fall, placed clear
   of the sites and routes; on the sites the ground is the settled ground exactly. `reliefMaps` makes the windblown sand,

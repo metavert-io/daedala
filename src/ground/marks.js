@@ -26,12 +26,14 @@
 //     relation (kc / b + kphi) z^n = p; a print's depth from a weight on its area when `weight` (kg) is given
 //
 // Where a mark is pressed into one already there it takes the deeper; sand pushed up raises the ground unless it lands in a
-// hollow, which it fills a little. Every stamp, print and map is bounded by MARKS_LIMITS.
+// hollow, which it fills a little. Every stamp, print and map is bounded by MARKS_LIMITS: each mark (a fire pit's too) to
+// stampTexels cells, and the cells all of a map's marks look at to MARKS_LIMITS.work, counted before each is drawn (on
+// `work` when given: anything with add(n), such as geo/limits.js workCounter). A mark's sizes are above zero.
 import { fail } from '../errors.js';
 import { overLimit, loopGuard } from '../geo/limits.js';
 import { seeded, smooth, finite, point, list } from './common.js';
 
-export const MARKS_LIMITS = Object.freeze({ texels: 1 << 25, stampTexels: 1 << 22, marks: 1 << 20, prints: 1 << 16, pathPoints: 1 << 16, extent: 1e5 });
+export const MARKS_LIMITS = Object.freeze({ texels: 1 << 25, stampTexels: 1 << 22, marks: 1 << 20, prints: 1 << 16, pathPoints: 1 << 16, extent: 1e5, work: 2 ** 31 });
 
 // Soils as Bekker's pressure-sinkage parameters (n; kc in kN/m^(n+1); kphi in kN/m^(n+2)), as Wong tabulates them
 // (Theory of Ground Vehicles): dry sand, a sandy loam, a clayey soil and fresh snow. Desert pavement's silt with its crust is
@@ -77,6 +79,18 @@ export function createMarks(o = {}) {
   const when = t => { if (t !== null && t !== undefined && !Number.isFinite(t) && t !== -Infinity) fail('setting_type', `marks: when(t) needs a finite time (s) or -Infinity, got ${t}`); now = t ?? -Infinity; return now; };
   const R = seeded(seed), marksGuard = loopGuard(`${W}: marks`, MARKS_LIMITS.marks);
   const num = (who, k, v, lim = {}) => finite(who, k, v, { min: -X, max: X, ...lim });
+  // (a size: above zero, as what divides by it must be)
+  const size = (who, k, v) => finite(who, k, v, { min: 1e-4, max: X });
+  // the cells every mark looks at, counted before it looks: the caller's count, or one of its own held to MARKS_LIMITS.work
+  if (o.work != null && typeof o.work.add !== 'function') fail('setting_type', `${W}: work must be a count with add(n) (geo/limits.js workCounter), or left out`);
+  let looked = 0;
+  const work = o.work ?? { add(n) { looked += n; if (!(looked <= MARKS_LIMITS.work)) overLimit(`${W}: its marks look at more than MARKS_LIMITS.work (${MARKS_LIMITS.work}) cells`, 'Use fewer or smaller marks, or a larger cell.'); } };
+  // a mark's cells: at most stampTexels, and counted
+  const cellsOf = (i0, i1, j0, j1) => {
+    const n = (i1 - i0 + 1) * (j1 - j0 + 1);
+    if (n > MARKS_LIMITS.stampTexels) overLimit(`marks: one mark over ${n} cells, more than MARKS_LIMITS.stampTexels (${MARKS_LIMITS.stampTexels})`, 'A mark this big is not a mark: draw it as relief, or use a larger cell.');
+    work.add(n);
+  };
 
   // stamp f(u, v) over a patch: u along `dir` (m from the centre), v across; f returns [dh (m), loose 0..1] or null
   const stamp = (cx, cz, dir, half, f) => {
@@ -86,7 +100,7 @@ export function createMarks(o = {}) {
     const c = Math.cos(dir), s = Math.sin(dir), r = Math.hypot(half[0], half[1]);
     const i0 = Math.max(0, Math.floor((cx - r - co[0]) / cdx)), i1 = Math.min(nx - 1, Math.ceil((cx + r - co[0]) / cdx)), j0 = Math.max(0, Math.floor((cz - r - co[1]) / cdx)), j1 = Math.min(nz - 1, Math.ceil((cz + r - co[1]) / cdx));
     if (i1 < i0 || j1 < j0) return;
-    if ((i1 - i0 + 1) * (j1 - j0 + 1) > MARKS_LIMITS.stampTexels) overLimit(`marks: one mark over ${(i1 - i0 + 1) * (j1 - j0 + 1)} cells, more than MARKS_LIMITS.stampTexels (${MARKS_LIMITS.stampTexels})`, 'A mark this big is not a mark: draw it as relief, or use a larger cell.');
+    cellsOf(i0, i1, j0, j1);
     for (let j = j0; j <= j1; j++) for (let i = i0; i <= i1; i++) {
       const x = co[0] + (i + 0.5) * cdx - cx, z = co[1] + (j + 0.5) * cdx - cz, u = x * c + z * s, v = -x * s + z * c;
       if (Math.abs(u) > half[0] || Math.abs(v) > half[1]) continue;
@@ -108,8 +122,8 @@ export function createMarks(o = {}) {
   // kicked back from the toe. side +1 a right foot, -1 a left; yaw the way it points (radians from +x toward +z)
   const boot = (x, z, yaw, side, opts = {}) => {
     const L = opts.length ?? BOOT.length, Wd = opts.width ?? BOOT.width, lugs = opts.lugs ?? BOOT.lugs, rim = opts.rim ?? BOOT.rim, lift = opts.lift ?? BOOT.lift;
+    for (const [k, v] of [['length', L], ['width', Wd], ['lugs', lugs], ['rim', rim], ['lift', lift]]) num('boot', k, v, { min: k === 'length' || k === 'width' ? 1e-3 : 0, max: 10 });
     const depth = depthFrom('boot', opts, L * Wd * BOOT_AREA, Wd, 0.008), fresh = num('boot', 'fresh', opts.fresh ?? 1, { min: 0, max: 10 });
-    for (const [k, v] of [['length', L], ['width', Wd], ['lugs', lugs], ['rim', rim], ['lift', lift]]) num('boot', k, v, { min: 0, max: 10 });
     stamp(x, z, yaw, [L * 0.62, Wd * 0.95], (u, v) => {
       const a = u / (L / 2);   // -1 heel .. 1 toe
       const w = Wd / 2 * BOOT_SHAPE(a);
@@ -158,14 +172,14 @@ export function createMarks(o = {}) {
   // a crouch: both feet's toes dug in, `stance` apart, a little behind the point; facing [x, z] the way the body faces
   const crouch = (at, facing = [0, 1], opts = {}) => {
     point('crouch', 'at', at, X); point('crouch', 'facing', facing, 2);
-    const [x, z] = at, f = facing, yaw = Math.atan2(f[1], f[0]), back = opts.back ?? 0.05, stance = opts.stance ?? 0.13, turn = opts.turn ?? 0.25;
+    const [x, z] = at, f = facing, yaw = Math.atan2(f[1], f[0]), back = num('crouch', 'back', opts.back ?? 0.05), stance = num('crouch', 'stance', opts.stance ?? 0.13), turn = num('crouch', 'turn', opts.turn ?? 0.25);
     const depth = opts.depth ?? (opts.weight === undefined ? 0.011 : undefined);
     for (const sd of [1, -1]) boot(x - f[0] * back - f[1] * sd * stance, z - f[1] * back + f[0] * sd * stance, yaw + sd * turn, sd, { ...opts.boot, depth, weight: opts.weight, soil: opts.soil, fresh: opts.fresh ?? 1 });
   };
   // a kneel: the crouch's feet and a knee's oval ahead and to the side of the kneeling leg
   const kneel = (at, facing = [0, 1], opts = {}) => {
     crouch(at, facing, opts);
-    const [x, z] = at, f = facing, yaw = Math.atan2(f[1], f[0]), sd = opts.knee === 'L' ? -1 : 1, ahead = opts.ahead ?? 0.12, aside = opts.aside ?? 0.12, kd = opts.kneeDepth ?? 0.009;
+    const [x, z] = at, f = facing, yaw = Math.atan2(f[1], f[0]), sd = opts.knee === 'L' ? -1 : 1, ahead = num('kneel', 'ahead', opts.ahead ?? 0.12), aside = num('kneel', 'aside', opts.aside ?? 0.12), kd = num('kneel', 'kneeDepth', opts.kneeDepth ?? 0.009, { min: -10, max: 10 });
     stamp(x + f[0] * ahead - f[1] * sd * aside, z + f[1] * ahead + f[0] * sd * aside, yaw, [0.07, 0.06], (u, v) => { const e = Math.hypot(u / 0.055, v / 0.045); return e < 1 ? [-kd * (1 - e * e), 0.9] : e < 1.35 ? [0.0015, 0.5] : null; });
   };
   // a paw print: a pad and four toes ahead of it (a medium dog's at size 1), yaw the way it points
@@ -180,47 +194,53 @@ export function createMarks(o = {}) {
   };
   // where an animal lay: a shallow, smoothed oval hollow
   const lie = (x, z, yaw, opts = {}) => {
-    const L = opts.length ?? 0.42, Wd = opts.width ?? 0.24, depth = opts.depth ?? 0.006, [hu, hv] = reachOf(opts.reach, L, Wd);
-    stamp(x, z, yaw, [hu, hv], (u, v) => { const e = Math.hypot(u / L, v / Wd); return e < 1 ? [-depth * (1 - e * e) ** 1.5, opts.loose ?? 0.6] : null; });
+    const L = size('lie', 'length', opts.length ?? 0.42), Wd = size('lie', 'width', opts.width ?? 0.24), depth = num('lie', 'depth', opts.depth ?? 0.006, { min: -10, max: 10 }), loose = num('lie', 'loose', opts.loose ?? 0.6), [hu, hv] = reachOf(opts.reach, L, Wd);
+    stamp(x, z, yaw, [hu, hv], (u, v) => { const e = Math.hypot(u / L, v / Wd); return e < 1 ? [-depth * (1 - e * e) ** 1.5, loose] : null; });
   };
   // a foot's dent (a chair's, a table's): pressed in, the sand pushed up round it out to rim x its radius
   const dent = (x, z, opts = {}) => {
-    const r = opts.radius ?? 0.022, rim = opts.rim ?? 1.4, lift = opts.lift ?? 0.002, depth = depthFrom('dent', opts, Math.PI * r * r, 2 * r, 0.008), [hu, hv] = reachOf(opts.reach, r * rim, r * rim);
+    const r = size('dent', 'radius', opts.radius ?? 0.022), rim = num('dent', 'rim', opts.rim ?? 1.4, { min: 0, max: 1e3 }), lift = num('dent', 'lift', opts.lift ?? 0.002, { min: -10, max: 10 }), depth = depthFrom('dent', opts, Math.PI * r * r, 2 * r, 0.008), [hu, hv] = reachOf(opts.reach, r * rim, r * rim);
     stamp(x, z, opts.yaw ?? 0, [hu, hv], (u, v) => { const e = Math.hypot(u, v) / r; return e < 1 ? [-depth * (1 - e * e), 0.8] : e < rim ? [lift, 0.6] : null; });
   };
   // a scrape (a foot dragged as the thing was shifted): length and width are half-sizes, deepest in its middle
   const scrape = (x, z, yaw, opts = {}) => {
-    const L = opts.length ?? 0.14, Wd = opts.width ?? 0.008, depth = opts.depth ?? 0.003;
-    stamp(x, z, yaw, [L, Wd], (u, v) => { const e = Math.abs(v) / Wd; return e < 1 ? [-depth * (1 - e * e) * (1 - Math.abs(u) / L), opts.loose ?? 0.7] : null; });
+    const L = size('scrape', 'length', opts.length ?? 0.14), Wd = size('scrape', 'width', opts.width ?? 0.008), depth = num('scrape', 'depth', opts.depth ?? 0.003, { min: -10, max: 10 }), loose = num('scrape', 'loose', opts.loose ?? 0.7);
+    stamp(x, z, yaw, [L, Wd], (u, v) => { const e = Math.abs(v) / Wd; return e < 1 ? [-depth * (1 - e * e) * (1 - Math.abs(u) / L), loose] : null; });
   };
   // a flat-bottomed box set down (a cooler): pressed `depth` over half, the sand pushed up a rim's share beyond
   const footprint = (x, z, yaw, opts = {}) => {
-    const [a, b] = opts.half ?? [0.3, 0.2], depth = depthFrom('footprint', opts, 4 * a * b, 2 * Math.min(a, b), 0.004), rim = opts.rim ?? 0.12, lift = opts.lift ?? 0.003;
+    const half = opts.half ?? [0.3, 0.2];
+    if (!Array.isArray(half) || half.length !== 2) fail('setting_type', 'footprint: half must be [a, b] (m)');
+    const [a, b] = [size('footprint', 'half[0]', half[0]), size('footprint', 'half[1]', half[1])], depth = depthFrom('footprint', opts, 4 * a * b, 2 * Math.min(a, b), 0.004), rim = num('footprint', 'rim', opts.rim ?? 0.12, { min: 0, max: 1e3 }), lift = num('footprint', 'lift', opts.lift ?? 0.003, { min: -10, max: 10 });
     const [hu, hv] = reachOf(opts.reach, a * (1 + rim), b * (1 + rim)), edge = 1 + rim;
     stamp(x, z, yaw, [hu, hv], (u, v) => { const e = Math.max(Math.abs(u) / a, Math.abs(v) / b); return e < 1 ? [-depth, 0.5] : e < edge ? [lift * (edge - e) / rim, 0.7] : null; });
   };
   // a floor pressed flat (a tent's): a little lower, the sand a little loosened
   const press = (x, z, yaw, opts = {}) => {
-    const [a, b] = opts.half ?? [1, 1], depth = opts.depth ?? 0.001, l = opts.loose ?? 0.3, [hu, hv] = reachOf(opts.reach, a, b);
+    const half = opts.half ?? [1, 1];
+    if (!Array.isArray(half) || half.length !== 2) fail('setting_type', 'press: half must be [a, b] (m)');
+    const [a, b] = [size('press', 'half[0]', half[0]), size('press', 'half[1]', half[1])], depth = num('press', 'depth', opts.depth ?? 0.001, { min: -10, max: 10 }), l = num('press', 'loose', opts.loose ?? 0.3), [hu, hv] = reachOf(opts.reach, a, b);
     stamp(x, z, yaw, [hu, hv], (u, v) => (Math.abs(u) < a && Math.abs(v) < b ? [-depth, l] : null));
   };
   // a stake driven in: a dimple where it went in, a heap of loosened sand round it (five lobes, turned by yaw)
   const stake = (x, z, opts = {}) => {
-    const yaw = opts.yaw ?? R() * Math.PI * 2, hole = opts.hole ?? 0.012, heap = opts.heap ?? 0.07, depth = opts.depth ?? 0.006, lift = opts.lift ?? 0.0035;
+    const yaw = opts.yaw ?? R() * Math.PI * 2, hole = num('stake', 'hole', opts.hole ?? 0.012, { min: 0 }), heap = num('stake', 'heap', opts.heap ?? 0.07, { min: 0 }), depth = num('stake', 'depth', opts.depth ?? 0.006, { min: -10, max: 10 }), lift = num('stake', 'lift', opts.lift ?? 0.0035, { min: -10, max: 10 });
     stamp(x, z, yaw, [heap, heap], (u, v) => { const d = Math.hypot(u, v); return d < hole ? [-depth, 1] : d < heap ? [lift * (1 - (d - hole) / (heap - hole)) * (0.7 + 0.3 * Math.sin(Math.atan2(v, u) * 5)), 1] : null; });
   };
   // a log dragged from a to b: a furrow `width` either side of its wavering line, its edges raised
   const drag = (a, b, opts = {}) => {
     point('drag', 'a', a, X); point('drag', 'b', b, X);
     const L = Math.hypot(b[0] - a[0], b[1] - a[1]), yaw = Math.atan2(b[1] - a[1], b[0] - a[0]);
-    const w0 = opts.width ?? 0.04, wob = opts.wobble ?? 0.01, wander = opts.wander ?? 0.012, depth = opts.depth ?? 0.007, rim = opts.rim ?? 0.6, lift = opts.lift ?? 0.0025, edge = 1 + rim;
+    const w0 = size('drag', 'width', opts.width ?? 0.04), wob = num('drag', 'wobble', opts.wobble ?? 0.01, { min: 0 }), wander = num('drag', 'wander', opts.wander ?? 0.012), depth = num('drag', 'depth', opts.depth ?? 0.007, { min: -10, max: 10 }), rim = num('drag', 'rim', opts.rim ?? 0.6, { min: 0, max: 1e3 }), lift = num('drag', 'lift', opts.lift ?? 0.0025, { min: -10, max: 10 }), edge = 1 + rim;
+    // (its width wavers by wobble either way, and stays above zero)
+    if (!(wob < w0)) fail('setting_range', `drag: wobble (${wob}) must be less than width (${w0}), or the furrow's width goes through zero`);
     const [hu, hv] = reachOf(opts.reach, L / 2 + w0, (w0 + wob) * edge + wander);
     stamp((a[0] + b[0]) / 2, (a[1] + b[1]) / 2, yaw, [hu, hv], (u, v) => { const w = w0 + wob * Math.sin(u * 7), e = Math.abs(v + wander * Math.sin(u * 2.3)) / w; return e < 1 ? [-depth * (1 - e * e), 0.9] : e < edge ? [lift * (edge - e) / rim, 0.8] : null; });
   };
   // a scuff: an oval of kicked sand, a little lower (length and width are half-sizes)
   const scuff = (x, z, opts = {}) => {
-    const yaw = opts.yaw ?? R() * Math.PI * 2, L = opts.length ?? 0.08, Wd = opts.width ?? 0.04, depth = opts.depth ?? 0.003, [hu, hv] = reachOf(opts.reach, L, Wd);
-    stamp(x, z, yaw, [hu, hv], (u, v) => { const e = Math.hypot(u / L, v / Wd); return e < 1 ? [-depth * (1 - e), opts.loose ?? 0.9] : null; });
+    const yaw = opts.yaw ?? R() * Math.PI * 2, L = size('scuff', 'length', opts.length ?? 0.08), Wd = size('scuff', 'width', opts.width ?? 0.04), depth = num('scuff', 'depth', opts.depth ?? 0.003, { min: -10, max: 10 }), loose = num('scuff', 'loose', opts.loose ?? 0.9), [hu, hv] = reachOf(opts.reach, L, Wd);
+    stamp(x, z, yaw, [hu, hv], (u, v) => { const e = Math.hypot(u / L, v / Wd); return e < 1 ? [-depth * (1 - e), loose] : null; });
   };
   // a fire pit at `at`: ash on its floor (to floor[0] fading by floor[1] from its middle), spilling between the stones in
   // patches (spill), blown downwind in a fading streak; the sand round it scorched and sooted, most just outside the
@@ -231,7 +251,10 @@ export function createMarks(o = {}) {
     const floor = opts.floor ?? [0.42, 0.6], spill = opts.spill ?? [0.55, 0.95, 0.55], streak = opts.streak ?? [0.35, 0.25, 1.1, 0.55], scorch = opts.scorch ?? [0.5, 1.0, 0.85, 0.9, 0.25], raked = opts.raked ?? [0.6, 1.3];
     num('fire', 'reach', reach, { min: 0, max: 1e3 });
     for (const [k, v, n] of [['floor', floor, 2], ['spill', spill, 3], ['streak', streak, 4], ['scorch', scorch, 5], ['raked', raked, 2]]) { if (!Array.isArray(v) || v.length !== n) fail('setting_type', `fire: ${k} must be ${n} numbers`); v.forEach((x, i) => num('fire', `${k}[${i}]`, x, { min: -1e3, max: 1e3 })); }
+    // (the streak: its width at the pit and its fade downwind divide, so above zero; it widens downwind, never narrows)
+    num('fire', 'streak[0]', streak[0], { min: 1e-6, max: 1e3 }); num('fire', 'streak[1]', streak[1], { min: 0, max: 1e3 }); num('fire', 'streak[2]', streak[2], { min: 1e-6, max: 1e3 });
     const i0 = Math.max(0, Math.floor((at[0] - reach - co[0]) / cdx)), i1 = Math.min(nx - 1, Math.ceil((at[0] + reach - co[0]) / cdx)), j0 = Math.max(0, Math.floor((at[1] - reach - co[1]) / cdx)), j1 = Math.min(nz - 1, Math.ceil((at[1] + reach - co[1]) / cdx));
+    if (i1 >= i0 && j1 >= j0) cellsOf(i0, i1, j0, j1);
     for (let j = j0; j <= j1; j++) for (let i = i0; i <= i1; i++) {
       const x = co[0] + (i + 0.5) * cdx - at[0], z = co[1] + (j + 0.5) * cdx - at[1], r = Math.hypot(x, z); if (r > reach) continue;
       const k = j * nx + i, al = x * dw[0] + z * dw[1], ac = -x * dw[1] + z * dw[0];

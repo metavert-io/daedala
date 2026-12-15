@@ -45,10 +45,13 @@ Daedala runs on your machine with your permissions. Its security model, in plain
     `catalog` or `doctor`, not by a cook, a bake or a page build, not by the console or an agent. `daedala project trust
     <dir>` first shows exactly what will run, then trusts it; the console asks in a dialog that lists the same.
   - Trust is recorded in `~/.daedala/projects.trust.json` by the project's real path, with a fingerprint of what it
-    runs: those commands as they are written, its scene globs and the list of its own plugins. When that changes (a
-    pull adds a bake, a plugin folder appears), the project runs nothing until you trust it again. Editing a scene or a
-    plugin's code does not change the fingerprint: they are the project's code, and the fingerprint is what runs, not
-    what that code does in turn (package.json scripts, a bundler's config).
+    runs: those commands as they are written, the addresses its page is opened at by a page shot or a thumbnail from the
+    page (`page.preview` and `page.url`, as well as `page.dev`), its scene globs and the list of its own plugins. When that
+    changes (a pull adds a bake, points `page.preview` elsewhere, a plugin folder appears), the project runs nothing until
+    you trust it again. Editing a scene or a plugin's code does not change the fingerprint: they are the project's code,
+    and the fingerprint is what runs, not what that code does in turn (package.json scripts, a bundler's config). Nor do
+    `page.dist` and `page.entry`: they only choose which of the project's own files a browser is served, inside its real
+    folder (never dot files, `node_modules`, `.git` or `.daedala`, never a link out), and those files are its code too.
   - Daedala's own examples (the built-in projects it registers the first time it lists your projects) and its test
     scenes are trusted as part of the install: Daedala's folder, its `examples/` and its `test/`, nothing else put in
     it, and not a package installed under them (`npm install` in an example makes `node_modules/<name>` a project of its
@@ -297,6 +300,9 @@ A cache file that is itself a link is never read.
   `daedala console pair` (or `daedala console url`'s one-time link). Links with the token in them (`/login?token=`) no
   longer sign anyone in.
 - **A project whose own commands changed since** (a bake added, say) asks to be trusted again before it runs.
+- **A project with `page.preview` or `page.url`** asks to be trusted again once, after upgrading to the version after
+  0.1.2: the addresses its page is opened at are now part of what is trusted (`daedala init --manifest` writes
+  `page.preview` from a project's preview script).
 - **An MCP root inside a project.** `daedala mcp --root <dir>` with a folder below the project's own (its `daedala.json`
   or `package.json` is above the root) no longer runs that project's scenes: give the project's folder as the root (the
   default when the server starts in the project).

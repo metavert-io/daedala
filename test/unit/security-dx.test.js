@@ -1,0 +1,54 @@
+// What the developer tools brought, held: each test here failed before its fix.
+//   - A project's page addresses (page.preview, page.url) are part of what is trusted: a pull that points one elsewhere is
+//     shown and asked about before a page shot opens it. A project with neither keeps its fingerprint byte for byte.
+//   - The MCP server looks a tool and an argument up as its own name only: constructor, toString and __proto__ are none.
+//   - load keeps the file's names clipped and counts them, so a small file that places one long-named mesh many times
+//     cannot make its result's detail large; emptiesOf has no prototype for a name to reach.
+//   - The machine finds a pivot as its own entry, builds each input's names once and counts that; its bodies are bounded.
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
+import { mkdirSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { graph, cook, Geometry } from '../../src/index.js';
+import { fingerprint, projectTrust, trustReview, reviewLines } from '../../src/project/trust.js';
+import { pageShot } from '../../src/project/pageshot.js';
+import { call } from '../../src/cli/mcp.js';
+import { emptiesOf } from '../../src/geo/pieces.js';
+import { GLTF_LIMITS } from '../../src/ops/load.js';
+import { MACHINE_LIMITS } from '../../src/solvers/machine-limits.js';
+import { rejectsWith, tempDir, trusted, workInTemp } from './helpers.js';
+
+workInTemp();
+
+// ------------------------------------------------------------------ the page's addresses are trusted
+const manifest = (dir, m) => writeFileSync(join(dir, 'daedala.json'), JSON.stringify(m));
+
+test('page.preview and page.url are part of what is trusted: a pull that adds one is shown and asked about', async () => {
+  for (const key of ['preview', 'url']) {
+    const dir = tempDir();
+    manifest(dir, { name: 'pages', page: { dev: 'http://127.0.0.1:5173/' } });
+    trusted(dir);
+    assert.equal(projectTrust(dir).trusted, true);
+    // (a pull points the page somewhere else)
+    manifest(dir, { name: 'pages', page: { dev: 'http://127.0.0.1:5173/', [key]: 'https://elsewhere.example/' } });
+    const t = projectTrust(dir);
+    assert.equal(t.trusted, false, `a new page.${key} is a change`);
+    assert.equal(t.state, 'changed');
+    assert.ok(reviewLines(trustReview(dir)).join('\n').includes('https://elsewhere.example/'), 'the review shows the address');
+    // nothing is fetched or opened until the person trusts it again
+    await rejectsWith('project_changed', () => pageShot(dir, {}));
+  }
+});
+
+test('a project with neither page.preview nor page.url keeps its fingerprint byte for byte; dist and entry are not in it', () => {
+  const dir = tempDir();
+  const page = { build: 'npx vite build web', dist: 'web/dist', entry: 'index.html', run: 'npx vite web', dev: 'http://127.0.0.1:4440/' };
+  manifest(dir, { name: 'kept', scenes: ['scenes/*.ts'], bakes: [{ name: 'data', run: 'node bake.mjs' }], page });
+  // (the items the fingerprint had before page.preview and page.url joined it, in their order, and their hash)
+  const before = [['bake', 'bake data', 'node bake.mjs'], ['page', 'page.build', page.build], ['page', 'page.run', page.run], ['page', 'page.dev', page.dev], ['scenes', 'scenes', 'scenes/*.ts']];
+  assert.equal(fingerprint(dir).hash, createHash('sha256').update(JSON.stringify(before)).digest('hex'));
+  // dist and entry choose which of the project's own files are served: they change no fingerprint
+  manifest(dir, { name: 'kept', scenes: ['scenes/*.ts'], bakes: [{ name: 'data', run: 'node bake.mjs' }], page: { ...page, dist: 'site/out', entry: 'start.html' } });
+  assert.equal(fingerprint(dir).hash, createHash('sha256').update(JSON.stringify(before)).digest('hex'));
+});

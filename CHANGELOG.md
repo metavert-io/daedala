@@ -6,6 +6,12 @@ may change the stable interface described in the README, and a patch version (0.
 
 ## [Unreleased]
 
+**Upgrading from 0.1.2:** a project trusted here whose `daedala.json` gives `page.preview` or `page.url` shows as
+changed once and runs nothing until it is trusted again (`daedala project trust <dir>` shows the addresses): a page shot
+and a thumbnail from the page open those addresses, so they are now part of what is trusted. `daedala init --manifest`
+writes `page.preview` from a project's preview script, so projects made that way are among them. A project with neither
+keeps its trust as it is.
+
 ### Added
 
 - `character/skinmap`: coordinates on a hand's skin from a fitted skeleton (`handCoords`: along each finger from its
@@ -545,6 +551,8 @@ may change the stable interface described in the README, and a patch version (0.
   1 to 1024 squares, `--frame` a negative number from the end, `--color` an attribute's name.
 - package.json's subpath exports are `{ types, default }` (the file as before, and `types/modules.d.ts`).
 - `daedala project thumbnail --from-page` takes the first of page.preview, page.dev and page.url that is not empty.
+- Project trust: `page.preview` and `page.url` are part of a project's fingerprint and its trust review, beside
+  `page.dev` (the addresses a page shot and a thumbnail from the page open).
 
 ### Fixed
 

@@ -1,7 +1,12 @@
 // load: bring a mesh in from a glTF file (.glb, or .gltf with its buffers beside it or embedded). Triangles of every mesh in
 // the default scene, placed by their nodes' transforms; normals and the first uv set when the file has them; each mesh node
-// a part (prim attribute part, its name in detail.load.parts). The cache key includes a hash of the file's bytes (and of the
-// .gltf's external buffers), so an edited file is read again.
+// a part (prim attribute part, its name in detail.load.parts); each triangle's material by name (prim attribute mat, the
+// names in detail.load.materials) when the file gives materials; and the empty nodes (Blender's empties: named nodes with no
+// mesh or camera, a pivot or a socket placed in the model) in detail.load.empties, each { name, position, quat, scale,
+// extras } where the file puts it (daedala/pieces emptiesOf indexes them by name). With weld, a corner whose uv or normal
+// differs from the welded point's keeps its own as a vertex attribute, so a seam welded shut still shades and maps as it
+// was drawn. The cache key includes a hash of the file's bytes (and of the .gltf's external buffers), so an edited file is
+// read again.
 //
 // The model is read only from inside the scene's project (and, through MCP, inside the server's root), links followed at
 // every step of its path, its last included (project/outdir.js opFile): a link inside the project to a file inside it is
@@ -14,7 +19,7 @@ import { Geometry } from '../geo/geometry.js';
 import { DaedalaError } from '../errors.js';
 import { confine, openPlainFile } from '../project/confine.js';
 import { opFile } from '../project/outdir.js';
-import { nodeMemory } from '../geo/limits.js';
+import { nodeMemory, plannedFits } from '../geo/limits.js';
 
 const COMPONENTS = { 5120: Int8Array, 5121: Uint8Array, 5122: Int16Array, 5123: Uint16Array, 5125: Uint32Array, 5126: Float32Array };
 const WIDTH = { SCALAR: 1, VEC2: 2, VEC3: 3, VEC4: 4, MAT4: 16 };
@@ -29,7 +34,9 @@ const MAX_VALUES = 1 << 26;
 // fails with a message rather than taking the machine's memory. Every other accessor is bounded by the bytes behind it.
 // The bytes are one budget for the whole model: the file, each buffer file it names (read once however many buffers
 // name it) and its data: URIs, decoded, together; and a model names at most GLTF_LIMITS.buffers buffers.
-export const GLTF_LIMITS = Object.freeze({ values: 1 << 26, nodes: 1 << 16, depth: 256, customAttributes: 32, triangles: 1 << 24, zeros: 1 << 16, primitives: 1 << 18, bytes: 1 << 30, buffers: 256 });
+// The empties' extras (Blender's custom properties) are kept as the file gives them, at most GLTF_LIMITS.extras characters of
+// JSON for all of them together, and names (a node's, a material's) at most GLTF_LIMITS.name characters.
+export const GLTF_LIMITS = Object.freeze({ values: 1 << 26, nodes: 1 << 16, depth: 256, customAttributes: 32, triangles: 1 << 24, zeros: 1 << 16, primitives: 1 << 18, bytes: 1 << 30, buffers: 256, extras: 1 << 20, name: 256 });
 // What a model may still read, in bytes: one per model, shared by its file, its buffer files and its data: URIs.
 const modelBudget = () => ({ left: GLTF_LIMITS.bytes });
 const spend = (budget, n, what, fail) => {
@@ -175,6 +182,24 @@ const trs = n => {
     2 * (x * y - z * w) * sy, (1 - 2 * (x * x + z * z)) * sy, 2 * (y * z + x * w) * sy, 0,
     2 * (x * z + y * w) * sz, 2 * (y * z - x * w) * sz, (1 - 2 * (x * x + y * y)) * sz, 0, tx, ty, tz, 1];
 };
+// a column-major 4x4 transform as { position, quat, scale } (a mirrored one: its x scale negative), uniformly scaled by s
+function decompose(m, s) {
+  const sx0 = Math.hypot(m[0], m[1], m[2]), sy = Math.hypot(m[4], m[5], m[6]), sz = Math.hypot(m[8], m[9], m[10]);
+  const det = m[0] * (m[5] * m[10] - m[6] * m[9]) - m[4] * (m[1] * m[10] - m[2] * m[9]) + m[8] * (m[1] * m[6] - m[2] * m[5]);
+  const sx = det < 0 ? -sx0 : sx0;
+  const r00 = sx ? m[0] / sx : 1, r10 = sx ? m[1] / sx : 0, r20 = sx ? m[2] / sx : 0;
+  const r01 = sy ? m[4] / sy : 0, r11 = sy ? m[5] / sy : 1, r21 = sy ? m[6] / sy : 0;
+  const r02 = sz ? m[8] / sz : 0, r12 = sz ? m[9] / sz : 0, r22 = sz ? m[10] / sz : 1;
+  const tr = r00 + r11 + r22;
+  let x, y, z, w;
+  if (tr > 0) { const k = 2 * Math.sqrt(tr + 1); w = 0.25 * k; x = (r21 - r12) / k; y = (r02 - r20) / k; z = (r10 - r01) / k; }
+  else if (r00 > r11 && r00 > r22) { const k = 2 * Math.sqrt(1 + r00 - r11 - r22); w = (r21 - r12) / k; x = 0.25 * k; y = (r01 + r10) / k; z = (r02 + r20) / k; }
+  else if (r11 > r22) { const k = 2 * Math.sqrt(1 + r11 - r00 - r22); w = (r02 - r20) / k; x = (r01 + r10) / k; y = 0.25 * k; z = (r12 + r21) / k; }
+  else { const k = 2 * Math.sqrt(1 + r22 - r00 - r11); w = (r10 - r01) / k; x = (r02 + r20) / k; y = (r12 + r21) / k; z = 0.25 * k; }
+  const l = Math.hypot(x, y, z, w) || 1, r6 = v => Math.round(v * 1e6) / 1e6;
+  return { position: [m[12] * s, m[13] * s, m[14] * s].map(r6), quat: [x / l, y / l, z / l, w / l].map(r6), scale: [sx * s, sy * s, sz * s].map(r6) };
+}
+
 // the inverse transpose of the upper 3x3, for normals
 const normalMatrix = m => {
   const a = [m[0], m[1], m[2]], b = [m[4], m[5], m[6]], c = [m[8], m[9], m[10]];
@@ -185,15 +210,15 @@ const normalMatrix = m => {
 
 const load = {
   name: 'load', version: 1, category: 'make',
-  summary: 'A mesh from a glTF file (.glb or .gltf): every mesh in its scene, placed by the node transforms, with normals and uvs if it has them, and custom attributes (_FOAM in the file: foam). Each mesh node is a part (prim attribute part; names in detail.load.parts).',
+  summary: 'A mesh from a glTF file (.glb or .gltf): every mesh in its scene, placed by the node transforms, with normals and uvs if it has them, material names (prim attribute mat), empty nodes (detail.load.empties: a pivot or a socket by name) and custom attributes (_FOAM in the file: foam). Each mesh node is a part (prim attribute part; names in detail.load.parts).',
   inputs: { min: 0, max: 0 },
   settings: {
     file: { type: 'string', required: true, doc: "Path to the .glb or .gltf, relative to the scene file's folder, inside its project (links followed; through MCP, inside the server's root)." },
     scale: { type: 'number', default: 1, doc: 'Uniform scale applied after the file\'s own transforms (glTF is in metres).' },
     parts: { type: 'string', default: '', doc: 'Only mesh nodes whose name contains this text (case ignored); empty: all.' },
-    weld: { type: 'bool', default: false, doc: 'Merge points at the same position within each part (closes meshes the file splits at uv or normal seams; uvs and normals then come from one of the merged corners).' },
+    weld: { type: 'bool', default: false, doc: "Merge points at the same position within each part (closes meshes the file splits at uv or normal seams). The point's uv and N come from one of the merged corners; where the corners' differ, each corner keeps its own as a vertex attribute (vert uv, vert N)." },
   },
-  reads: [], writes: ['P', 'N?', 'uv? (f32x2)', 'prim part (i32)', 'detail.load'],
+  reads: [], writes: ['P', 'N?', 'uv? (f32x2)', 'vert uv? and N? (weld, where corners differ)', 'prim part (i32)', 'prim mat? (str)', 'detail.load (parts, skipped, materials?, empties?)'],
   example: "g.load('statue', { file: 'models/statue.glb', weld: true })",
   pitfalls: ['Compressed meshes (Draco, meshopt) are not read: export without compression.', 'Only triangles are read (points and lines in the file are skipped and counted in detail.load.skipped).'],
   // the bytes of the file (and its external buffers) are part of the cache key
@@ -228,8 +253,15 @@ const load = {
     // what the file makes, in typed chunks (one per mesh primitive placed), joined at the end: positions, normals and uvs
     // (as doubles, as they are computed), triangles (point indices), each triangle's part, and custom attributes (_NAME
     // in the file: name -> { size, chunks: [{ at (first point), data }] })
-    const Pc = [], Nc = [], UVc = [], Tc = [], runs = [], parts = [], custom = new Map();
-    let points = 0, triangles = 0, hasN = true, hasUV = true, skipped = 0;
+    const Pc = [], Nc = [], UVc = [], Tc = [], runs = [], parts = [], empties = [], materials = new Map(), custom = new Map();
+    let points = 0, triangles = 0, hasN = true, hasUV = true, skipped = 0, extrasLeft = GLTF_LIMITS.extras;
+    const clipName = v => String(v).slice(0, GLTF_LIMITS.name);
+    // a material by its index: its name (or mat_<index> when it has none), once each
+    const materialName = k => {
+      if (!Number.isInteger(k) || !J.materials?.[k] || typeof J.materials[k] !== 'object') return '';
+      if (!materials.has(k)) materials.set(k, typeof J.materials[k].name === 'string' && J.materials[k].name ? clipName(J.materials[k].name) : `mat_${k}`);
+      return materials.get(k);
+    };
     const want = s.parts.toLowerCase();
     // every accessor read counts against the file's budget (a node graph can read the same one many times over)
     let values = 0, visits = 0, prims = 0;
@@ -247,6 +279,16 @@ const load = {
       if (depth > GLTF_LIMITS.depth || ++visits > GLTF_LIMITS.nodes) ctx.fail('bad_file', `${path}: its node tree is deeper than ${GLTF_LIMITS.depth} or places more than ${GLTF_LIMITS.nodes} nodes.`);
       onPath.add(k);
       const M = mul(parent, trs(node));
+      // an empty: a named node with no mesh, camera or light (a pivot, a socket), where the file places it
+      if (node.mesh === undefined && node.camera === undefined && !node.extensions?.KHR_lights_punctual && typeof node.name === 'string' && node.name) {
+        let extras;
+        if (node.extras !== undefined && node.extras !== null) {
+          const text = JSON.stringify(node.extras) ?? '';
+          if ((extrasLeft -= text.length) < 0) ctx.fail('bad_file', `${path}: its empties' extras (custom properties) come to more than ${GLTF_LIMITS.extras} characters of JSON (GLTF_LIMITS.extras).`, { hint: 'Export without the large custom properties on the empties.' });
+          extras = JSON.parse(text);
+        }
+        empties.push({ name: clipName(node.name), ...decompose(M, s.scale), ...(extras !== undefined ? { extras } : {}) });
+      }
       if (node.mesh !== undefined && (!want || (node.name ?? '').toLowerCase().includes(want))) {
         const mesh = J.meshes?.[node.mesh];
         if (!mesh || !Array.isArray(mesh.primitives)) ctx.fail('bad_file', `${path}: node ${k} names mesh ${node.mesh}, which is missing.`);
@@ -299,7 +341,7 @@ const load = {
             const a = idx ? idx[t * 3] : t * 3, b = idx ? idx[t * 3 + 1] : t * 3 + 1, c = idx ? idx[t * 3 + 2] : t * 3 + 2;
             T[t * 3] = base + a; T[t * 3 + 1] = base + (flip ? c : b); T[t * 3 + 2] = base + (flip ? b : c);
           }
-          Tc.push(T); runs.push([id, m]); triangles += m; count += m;
+          Tc.push(T); runs.push([id, m, materialName(pr.material)]); triangles += m; count += m;
         }
         parts.push({ name: node.name ?? mesh.name ?? `mesh ${node.mesh}`, triangles: count, points: points - start });
       }
@@ -314,9 +356,13 @@ const load = {
 
     const P = join1(Float64Array, Pc, points * 3, mem), N = join1(Float64Array, Nc, points * 3, mem), UV = join1(Float64Array, UVc, points * 2, mem);
     const tris = join1(Uint32Array, Tc, triangles * 3, mem), part = mem.alloc(Int32Array, triangles, "the triangles' parts");
-    { let at = 0; for (const [id, m] of runs) { part.fill(id, at, at + m); at += m; } }
+    // each triangle's material by name, when the file gives any (its characters in all held to the node's limits first)
+    const named = runs.some(r => r[2]);
+    if (named) plannedFits(ctx.limits, { chars: runs.reduce((t, [, m, name]) => t + m * name.length, 0) }, `load (node '${ctx.node}'): its triangles' material names`);
+    const mat = named ? mem.alloc(Array, triangles, "the triangles' material names") : null;
+    { let at = 0; for (const [id, m, name] of runs) { part.fill(id, at, at + m); if (mat) mat.fill(name, at, at + m); at += m; } }
     // weld: one point per position within a part
-    let Pf = new Float32Array(P), Nf = new Float32Array(N), UVf = new Float32Array(UV), T = tris, Tpart = part, keep = null;
+    let Pf = new Float32Array(P), Nf = new Float32Array(N), UVf = new Float32Array(UV), T = tris, Tpart = part, Tmat = mat, keep = null, cornerUV = null, cornerN = null;
     if (s.weld) {
       const ptPart = mem.alloc(Int32Array, points, "the points' parts").fill(-1);
       for (let k = 0; k < triangles; k++) for (let j = 0; j < 3; j++) ptPart[tris[k * 3 + j]] = part[k];
@@ -329,12 +375,25 @@ const load = {
       const pick = (src, w) => { const o = mem.alloc(Float32Array, keep.length * w, 'the welded points'); keep.forEach((i, j) => { for (let c = 0; c < w; c++) o[j * w + c] = src[i * w + c]; }); return o; };
       Pf = pick(P, 3); Nf = pick(N, 3); UVf = pick(UV, 2);
       const T2 = mem.alloc(Uint32Array, triangles * 3, 'the welded triangles'), part2 = mem.alloc(Int32Array, triangles, "the welded triangles' parts");
-      let kt = 0;
+      const mat2 = mat ? mem.alloc(Array, triangles, "the welded triangles' material names") : null;
+      // (every corner's own uv and normal, kept where a corner's differs from its welded point's)
+      const vUV = hasUV ? mem.alloc(Float32Array, triangles * 6, "the corners' uvs") : null, vN = hasN ? mem.alloc(Float32Array, triangles * 9, "the corners' normals") : null;
+      let kt = 0, uvDiff = false, nDiff = false;
       for (let k = 0; k < triangles; k++) {
         const u0 = remap[tris[k * 3]], u1 = remap[tris[k * 3 + 1]], u2 = remap[tris[k * 3 + 2]];
-        if (u0 !== u1 && u1 !== u2 && u0 !== u2) { T2[kt * 3] = u0; T2[kt * 3 + 1] = u1; T2[kt * 3 + 2] = u2; part2[kt++] = part[k]; }
+        if (!(u0 !== u1 && u1 !== u2 && u0 !== u2)) continue;
+        T2[kt * 3] = u0; T2[kt * 3 + 1] = u1; T2[kt * 3 + 2] = u2; part2[kt] = part[k];
+        if (mat2) mat2[kt] = mat[k];
+        for (let j = 0; j < 3; j++) {
+          const o = tris[k * 3 + j], w = remap[o], c = kt * 3 + j;
+          if (vUV) { vUV[c * 2] = UV[o * 2]; vUV[c * 2 + 1] = UV[o * 2 + 1]; if (Math.abs(vUV[c * 2] - UVf[w * 2]) > 1e-5 || Math.abs(vUV[c * 2 + 1] - UVf[w * 2 + 1]) > 1e-5) uvDiff = true; }
+          if (vN) { for (let q = 0; q < 3; q++) { vN[c * 3 + q] = N[o * 3 + q]; if (Math.abs(vN[c * 3 + q] - Nf[w * 3 + q]) > 1e-4) nDiff = true; } }
+        }
+        kt++;
       }
-      T = T2.slice(0, kt * 3); Tpart = part2.slice(0, kt);
+      T = T2.slice(0, kt * 3); Tpart = part2.slice(0, kt); Tmat = mat2 ? mat2.slice(0, kt) : null;
+      if (uvDiff) cornerUV = vUV.slice(0, kt * 6);
+      if (nDiff) cornerN = vN.slice(0, kt * 9);
     }
     const g = Geometry.fromPositions(Pf);
     // custom attributes (_NAME in the file: name here), zeros where a mesh did not have them; welded as positions are
@@ -349,8 +408,11 @@ const load = {
     const nt = Tpart.length, start = new Uint32Array(nt + 1);
     for (let i = 0; i <= nt; i++) start[i] = i * 3;
     g.setTopology(start, T, new Uint8Array(nt).fill(1));
+    if (cornerUV) g.verts.set('uv', 'f32', 2, cornerUV);
+    if (cornerN) g.verts.set('N', 'f32', 3, cornerN);
     g.prims.add('part', 'i32', 1).data.set(Tpart);
-    g.detail.load = { file: s.file, parts, skipped };
+    if (Tmat) g.prims.set('mat', 'str', 1, Tmat);
+    g.detail.load = { file: s.file, parts, skipped, ...(materials.size ? { materials: [...new Set(materials.values())] } : {}), ...(empties.length ? { empties } : {}) };
     return g;
   },
 };

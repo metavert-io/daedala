@@ -6,6 +6,7 @@ export { graph, Graph, ENGINE_VERSION } from './graph/graph.js';
 export { cook, clearMemo, cacheDirFor } from './graph/cook.js';
 export { Geometry, Field, AttribTable, encode, decode, triangulate } from './geo/geometry.js';
 export { stats } from './geo/stats.js';
+export { geoToDrawPieces, emptiesOf } from './geo/pieces.js';
 export { render } from './render/render.js';
 export { registry, describeOp } from './ops/index.js';
 export { DaedalaError } from './errors.js';

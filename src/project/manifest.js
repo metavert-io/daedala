@@ -42,8 +42,11 @@ const isDir = p => { try { return statSync(p).isDirectory(); } catch { return fa
 // a path that leaves the project: absolute (/x, \\x, C:x) or with a .. segment (either slash)
 const outside = p => /^[\\/]/.test(p) || /^[A-Za-z]:/.test(p) || p.split(/[\\/]/).includes('..');
 // a page's dist or entry that names a folder a page is never served from: a dot folder or file (.git, .daedala, .env...),
-// or node_modules (by any spelling a volume that ignores case matches: confine.js namedIn), anywhere on its way
-export const hiddenPageSegment = p => String(p).split(/[\\/]/).find(s => (s.startsWith('.') && s !== '.') || namedIn(SKIP_DIRS, s)) ?? null;
+// or node_modules, anywhere on its way. A manifest travels between machines, so its text is read the same on every one:
+// node_modules in any case, wherever the volume it is checked on tells cases apart (confine.js namedIn adds the
+// spellings a volume that ignores case matches)
+const SKIP_LOWER = new Set([...SKIP_DIRS].map(s => s.toLowerCase()));
+export const hiddenPageSegment = p => String(p).split(/[\\/]/).find(s => (s.startsWith('.') && s !== '.') || namedIn(SKIP_DIRS, s) || SKIP_LOWER.has(s.toLowerCase())) ?? null;
 
 // Every problem with a manifest object: [{ path, message }]. Empty when it is good.
 export function validateManifest(m) {

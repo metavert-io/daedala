@@ -9,6 +9,10 @@ import { listPlugins } from '../plugins/report.js';
 import { describeOp } from '../ops/index.js';
 import { OWN_ROOT } from '../project/copy.js';
 import { MCP_ACTIONS } from './argv.js';
+import { extractSignatures } from './signatures.js';
+
+// the kinds of entry, as --kind takes them (the CLI and the MCP tools)
+export const CATALOG_KINDS = Object.freeze(['op', 'solver', 'node', 'module', 'command', 'plugin', 'preset']);
 
 // page modules whose header is a note on where the code came from rather than what it does
 const NOTES = {
@@ -30,14 +34,16 @@ function header(file) {
   const paras = lines.join('\n').split(/\n\s*\n/).map(p => p.replace(/\n/g, ' ').trim()).filter(p => p && !/^Origin:/i.test(p));
   return { summary: sentence(paras[0] ?? ''), doc: paras.join('\n\n') };
 }
-// the names a module exports (read from its text: importing a GPU module just to list it costs too much)
-function exportsOf(file) {
+// what a module exports, with each function's parameters and the comment above it (read from its text: importing a GPU
+// module just to list it costs too much; signatures.js, the reading types/modules.d.ts is made from)
+function moduleExports(file) {
   let text = '';
-  try { text = readFileSync(file, 'utf8'); } catch { return []; }
-  const names = new Set();
-  for (const m of text.matchAll(/^export\s+(?:async\s+)?(?:function\*?|const|let|class)\s+([A-Za-z_$][\w$]*)/gm)) names.add(m[1]);
-  for (const m of text.matchAll(/^export\s*\{([^}]*)\}/gm)) for (const part of m[1].split(',')) { const n = part.trim().split(/\s+as\s+/).pop(); if (n && n !== 'default') names.add(n); }
-  return [...names];
+  try { text = readFileSync(file, 'utf8'); } catch { return { exports: [], signatures: [] }; }
+  const sigs = extractSignatures(text, file).filter(s => s.kind !== 'default');
+  return {
+    exports: sigs.map(s => s.name),
+    signatures: sigs.map(s => ({ name: s.name, kind: s.kind, ...(s.kind === 'function' ? { params: s.params ?? '', ...(s.async ? { async: true } : {}) } : {}), ...(s.doc ? { doc: s.doc } : {}) })),
+  };
 }
 
 const quote = a => (/^[A-Za-z0-9_\-+=.,/:@%^]+$/.test(a) ? a : `'${a.replace(/'/g, `'\\''`)}'`);
@@ -59,18 +65,20 @@ function opEntry({ op, callAs, source }) {
 
 function moduleEntries(set) {
   const pkg = JSON.parse(readFileSync(join(OWN_ROOT, 'package.json'), 'utf8')), out = [];
-  for (const [k, rel] of Object.entries(pkg.exports ?? {})) {
+  for (const [k, target] of Object.entries(pkg.exports ?? {})) {
+    // (an export is its file, or { types, default }: its file is the default)
+    const rel = typeof target === 'string' ? target : target?.default;
     if (k === '.' || k === './vite' || typeof rel !== 'string') continue;
-    const file = join(OWN_ROOT, rel), h = header(file), exp = exportsOf(file), spec = `daedala${k.slice(1)}`;
+    const file = join(OWN_ROOT, rel), h = header(file), { exports: exp, signatures } = moduleExports(file), spec = `daedala${k.slice(1)}`;
     const kind = k.startsWith('./solvers/') ? 'solver' : k.startsWith('./nodes/') ? 'node' : 'module';
     const summary = NOTES[k] ?? h.summary;
     out.push({
       kind, name: k.slice(2), category: kind === 'solver' ? 'simulation' : kind === 'node' ? 'page drawing' : 'page tools', summary, source: 'core',
-      details: { import: spec, exports: exp, doc: NOTES[k] ? `${NOTES[k]}\n\n${h.doc}`.trim() : h.doc, file: rel },
+      details: { import: spec, exports: exp, signatures, doc: NOTES[k] ? `${NOTES[k]}\n\n${h.doc}`.trim() : h.doc, file: rel },
       usage: {
         page: `import { ${exp.slice(0, 3).join(', ') || '...'} } from '${spec}';`,
         cli: [`daedala catalog ${quote(k.slice(2))}`],
-        mcp: [{ tool: 'daedala_run', arguments: { action: 'catalog', args: [k.slice(2)] } }],
+        mcp: [{ tool: 'daedala_catalog', arguments: { words: k.slice(2) } }],
       },
     });
   }

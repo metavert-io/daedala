@@ -5,8 +5,11 @@
 // g.get), `loadGraph`, `cook`, `DaedalaError` and its codes, `definePlugin`, `recordOutput` and the ops' settings are the
 // stable surface: they change only with a minor version and a CHANGELOG entry. Everything else exported here is
 // experimental and may change in any release; the page modules (daedala/solvers/*, daedala/nodes/*, daedala/collide,
-// daedala/walk, daedala/pick, daedala/sound, daedala/cache, daedala/city, daedala/kit) are experimental and untyped.
+// daedala/walk, daedala/pick, daedala/sound, daedala/cache, daedala/city, daedala/kit, daedala/pieces...) are experimental,
+// declared in ./modules.d.ts (generated from their exports: every name each module exports, typed loosely) and found
+// through each subpath's "types" condition, so `import { createCloth } from 'daedala/solvers/cloth'` type-checks alone.
 
+/// <reference path="./modules.d.ts" />
 import type { OpSettings, OpMethods } from './ops.js';
 export type * from './ops.js';
 
@@ -125,7 +128,43 @@ export declare function encode(geometry: Geometry): Uint8Array;
 export declare function decode(bytes: Uint8Array): Geometry;
 export declare function triangulate(...args: any[]): any;
 export declare function stats(geometry: Geometry): { [key: string]: unknown };
-export declare function render(geometry: Geometry, options?: { view?: 'persp' | 'top' | 'front' | 'side' | 'sheet'; width?: number; height?: number; color?: string; frame?: number; checker?: number }): Promise<{ png: Uint8Array; width: number; height: number; views?: string[]; range?: { attrib: string; of: string; min: number; max: number } }>;
+/** A render's options: a view, or a camera of its own; a clip plane; one frame, or a filmstrip of several; checks drawn over. */
+export interface RenderOptions {
+  view?: 'persp' | 'top' | 'front' | 'side' | 'sheet';
+  /** Pixels, whole; width x height x frames x nodes at most RENDER_LIMITS.pixels (2^26). Default 960 x 640. */
+  width?: number;
+  height?: number;
+  /** False colour by this point attribute or volume layer (one scale over every geometry drawn). */
+  color?: string;
+  /** One recorded frame (negative: from the end). */
+  frame?: number;
+  /** A filmstrip: up to 16 frames, tiled in one picture and framed alike. */
+  frames?: string | readonly number[];
+  /** A checker texture through uv, this many squares across (1 to 1024). */
+  checker?: number;
+  /** A camera of its own: 'x,y,z,tx,ty,tz', or its eye and the point it looks at. Instead of the view. */
+  cam?: string | { eye: Vec3; look: Vec3 };
+  /** The camera's vertical field of view in degrees (5 to 150; 35). */
+  fov?: number;
+  /** Cut everything at an axis plane and keep one side: 'y<2.5', or { axis: 0 | 1 | 2, op, value }. */
+  clip?: string | { axis: 0 | 1 | 2; op: '<' | '<=' | '>' | '>='; value: number };
+  /** The edges drawn over the faces. */
+  wireframe?: boolean;
+  /** Faces coloured by their world normal (x red, y green, z blue). */
+  normals?: boolean;
+  /** The world's axes and a 1 m grid. */
+  axes?: boolean;
+}
+export interface RenderResult { png: Uint8Array; width: number; height: number; views?: string[]; frames?: number[]; range?: { attrib: string; of: string; min: number; max: number } | null }
+/** A PNG of a geometry, or of several drawn together (each in a tint of its own). */
+export declare function render(geometry: Geometry | readonly Geometry[], options?: RenderOptions): Promise<RenderResult>;
+
+/** A machine draw piece made from a geometry (daedala/solvers/machine-drawn's mesh piece). */
+export interface DrawPiece { mesh: { vertices: number[]; indices: number[]; uvs?: number[] }; name?: string; look?: string; material?: string; collide?: boolean | 'hull' | 'decompose' | 'trimesh'; mass?: number; density?: number; at?: Vec3; rotate?: Vec3; quat?: Vec4 }
+/** A geometry's polygons as machine draw pieces: one a group of its prims, by `by` (default mat, else part, else one piece). */
+export declare function geoToDrawPieces(geometry: Geometry, options?: { by?: string; only?: string | readonly string[]; frame?: { at?: Vec3; quat?: Vec4 }; origin?: Vec3; material?: string; collide?: boolean | 'hull' | 'decompose' | 'trimesh'; look?: string; mass?: number; density?: number; at?: Vec3; rotate?: Vec3; quat?: Vec4 }): DrawPiece[];
+/** A loaded model's empties (detail.load.empties) by name: each { position, quat, scale, extras? }, a copy. */
+export declare function emptiesOf(geometry: Geometry): { [name: string]: { position: [number, number, number]; quat: [number, number, number, number]; scale: [number, number, number]; extras?: unknown } };
 
 /** Every failure: a stable code, the node and op it happened in, a message and a hint. Codes are never renamed. */
 export declare class DaedalaError extends Error {

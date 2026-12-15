@@ -63,6 +63,43 @@ test('the jaw and the lids as bones, read back from a clip', () => {
   assert.ok(faceFromBones(rig, q0, 1, 1, {}).press > 0.3);
 });
 
+test('a played clip\'s jaw is the mouth\'s opening: the morphs part the lips, never drop the jaw again', () => {
+  const rig = createRig(humanoidSkeleton({ height: 1.75 }), { roles: ROLES_MAKEHUMAN });
+  const clipAt = jaw => { const pose = restPose(rig); applyFace(rig, pose, { jaw }); const q = new Float32Array(rig.count * 4); localQuats(rig, pose).forEach((v, i) => q.set(v, i * 4)); return q; };
+  for (const jaw of [0.06, 0.13, 0.3, 0.4]) {
+    const q = clipAt(jaw);
+    let parted = 0;
+    for (let t = 0; t < 12; t += 0.13) {
+      const c = faceFromBones(rig, q, t, 1, {}), w = unitWeights(c);
+      // (MakeHuman's mouth-open is a jaw drop of its own: over an open jaw bone, a syllable gaped and a yawn went past
+      // what a jaw can do)
+      assert.equal(w['mouth-open'] ?? 0, 0, `jaw ${jaw} t ${t}: mouth-open ${w['mouth-open']}`);
+      if ((w['mouth-parling'] ?? 0) > 0) parted++;
+      // (held open past speech's range, a yawn or a bite: the lips keep one shape, no syllables coming and going)
+      if (jaw >= 0.3) { assert.equal(c.wide, 0, `jaw ${jaw} t ${t}: wide ${c.wide}`); assert.ok(c.part > 0.9, `jaw ${jaw}: part ${c.part}`); }
+    }
+    assert.ok(parted > 0, `jaw ${jaw}: the lips part with it`);
+  }
+  // (the same with talking given as a cue)
+  const w = unitWeights(faceFromBones(rig, clipAt(0.13), 3.3, 1, { talking: 1 }));
+  assert.equal(w['mouth-open'] ?? 0, 0);
+});
+
+test('a yawn narrows the eyes; a jaw cue holds the jaw at least that open', () => {
+  for (let t = 0; t < 30; t += 0.29) {
+    const y = faceAt(t, 2, { yawn: 1 });
+    assert.ok(y.blinkL >= 0.5 && y.blinkR >= 0.5, `t ${t}: lids ${y.blinkL} ${y.blinkR}`);
+    assert.ok(faceAt(t, 2, { yawn: 0.5 }).blinkL >= 0.25);
+    assert.ok(faceAt(t, 2, { jaw: 0.25 }).jaw >= 0.25 && faceAt(t, 2, { talking: 1, jaw: 0.05 }).jaw >= 0.05);
+  }
+  // (posed as bones, the narrowed lids read back from the clip)
+  const rig = createRig(humanoidSkeleton({ height: 1.75 }), { roles: ROLES_MAKEHUMAN }), pose = restPose(rig);
+  applyFace(rig, pose, faceAt(1.234, 2, { yawn: 1 }));
+  const q = new Float32Array(rig.count * 4); localQuats(rig, pose).forEach((v, i) => q.set(v, i * 4));
+  const c = faceFromBones(rig, q, 1.234, 2, {});
+  assert.ok(c.blinkL > 0.4 && c.jaw > 0.3, `lids ${c.blinkL} jaw ${c.jaw}`);
+});
+
 test('landmarks from the face bones and the mesh', () => {
   const bones = [{ name: 'eye.L', head: [0.032, 1.64, 0.1] }, { name: 'eye.R', head: [-0.032, 1.64, 0.1] }, { name: 'oris05', head: [0, 1.58, 0.13], tail: [0, 1.575, 0.135] }];
   const pts = [[0, 1.6, 0.15], [0, 1.62, 0.13], [0, 1.575, 0.14], [0.085, 1.62, 0.02], [-0.085, 1.62, 0.02], [0, 1.53, 0.12]].flat();

@@ -259,6 +259,9 @@ shot never serve from those, through a link either).
   nostrils), their walls tagged with each cut's own `tag` or `cutTag`.
 - `daedala/solvers/body`: a cut's `soft` (metres) rounds the edge it leaves over about that width (a smooth maximum), as a
   lip's edge is round, instead of a sharp edge that the grid shows as steps where the cut is not square to it.
+- `character/face`: a `part` control (the lips parted alone, no jaw: what goes with a jaw that is a bone); `faceAt`'s
+  cues take `jaw` (rad: the jaw at least this open, a bite say); a yawn narrows the eyes (the upper lids more than half
+  down at its height, with the squint).
 - `daedala render`: `--cam x,y,z,tx,ty,tz` and `--fov` (a camera of your own), `--clip 'y<2.5'` (every triangle, line and
   cell cut at an axis plane, the side named kept and framed), `--frames 0,15,30,45` (a filmstrip of up to 16 recorded
   frames, framed alike), `--wireframe`, `--normals` (faces coloured by their world normal), `--axes` (the world's axes and a
@@ -572,6 +575,12 @@ shot never serve from those, through a link either).
 
 ### Fixed
 
+- `character/face`: `faceFromBones` no longer opens a jaw that is a bone a second time. Its mouth shapes went to the `open`
+  control, whose MakeHuman unit (mouth-open) drops the jaw in the mesh by about 35 mm at full weight: drawn over the
+  baked jaw, a syllable gaped 30-45 mm and a yawn 60-67 mm, past what a jaw opens. With a jaw bone the lips now part with
+  it (`part`) and `open` stays 0, so the mouth opens as far as the bone (a syllable at 0.13 rad about 12 mm, a yawn at
+  0.34 rad about 35 mm); a jaw held past speech's range (a yawn, a bite) keeps one shape instead of syllables coming and
+  going on it.
 - `daedala/nodes/vat`: drawn as a mesh, `vatNodes`' normal is decoded in the vertex stage and passed on as a varying. Read in
   a material's `normalNode` (as `createVatInstances` and the docs do), a soft animation's normal was decoded at each
   fragment's interpolated point index, a different texel every few pixels: striped shading.

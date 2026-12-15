@@ -4,32 +4,42 @@
 // morphs (MakeHuman's CC0 expression units). Plain JavaScript, browser-safe, deterministic.
 //
 //   FACE_CONTROLS                 the controls: blink, blinkL, blinkR, squint, smile, browUp, browInner, browDown, open,
-//                                 wide, round, press, sneer, jaw, lidsUp (the upper lids raised: a face's own resting
-//                                 openness, as a morph; let it go as a blink or a squint closes them)
+//                                 part, wide, round, press, sneer, jaw, lidsUp (the upper lids raised: a face's own resting
+//                                 openness, as a morph; let it go as a blink or a squint closes them). open is the mouth
+//                                 opened by a morph, the jaw's drop included (MakeHuman's mouth-open drops the chin about
+//                                 35 mm at full weight): for a face whose jaw is not a bone. part is the lips parted
+//                                 alone, no jaw: what goes with a jaw that is a bone
 //   FACE_UNITS                    each control's expression units (MakeHuman's targets/expression/units/<ethnicity>/
 //                                 <unit>.target) and weights; UNIT_NAMES: every unit used
 //   faceAt(t, seed, cues) -> controls     cues: { talking 0..1 (speaking now), listening, mood 0..1 (a resting smile),
-//                                 squint 0..1 (light, smoke, heat), yawn 0..1 (the yawn's envelope), chew 0..1, blow 0..1,
-//                                 effort 0..1, gazeShift 0..1 (a big shift of gaze now: a blink often comes with it),
-//                                 lidsUp 0..1 (this face's upper lids raised at rest) }
+//                                 squint 0..1 (light, smoke, heat), yawn 0..1 (the yawn's envelope: the jaw wide, the
+//                                 eyes narrowed, the brows up), chew 0..1, blow 0..1, effort 0..1, gazeShift 0..1 (a big
+//                                 shift of gaze now: a blink often comes with it), lidsUp 0..1 (this face's upper lids
+//                                 raised at rest), jaw (rad: the jaw at least this open, a bite say) }
 //   blinkAt(t, seed, { rate }) -> { L, R }   eyelid closure 0..1 (a fast close, a slower open; doubles and halves)
 //   visemeAt(t, seed, talking) -> { open, wide, round, press, jaw }   mouth shapes for speech, syllable by syllable
 //   applyFace(rig, pose, controls)        the jaw and the lids (upper, lower) as bones (rig.roles: jaw, lidUpper, lidLower)
 //   unitWeights(controls) -> { unit: weight }   the morphs' weights for the controls
 //   faceFromBones(rig, quats, t, seed, cues) -> controls   the controls from a played clip (its jaw and lids, as baked),
-//                                 with the morph-only ones (smile, brows, mouth shapes) added from the cues and time
+//                                 with the morph-only ones (smile, brows, the lips' shapes) added from the cues and time.
+//                                 The jaw's opening is the bone's alone (open stays 0, the lips part with it); a jaw
+//                                 past speech's range (a yawn, a bite) is not read as syllables
 //   faceLandmarks(bones, positions, isFace) -> { eyeL, eyeR, nose, mouth, mouthL, mouthR, chin, earL, earR, brow }
 //                                 for shading a face: from a MakeHuman-fitted skeleton's face bones and the mesh
 import { fromAngles, jointAngles, limitJoint } from './rig.js';
 import { qmul, qconj } from './math.js';
 
 const D2R = Math.PI / 180;
+// (speech's jaw: visemeAt opens it to 0.16 rad at the most; past this by SPEECH_PAST it is held open, not speaking)
+const SPEECH_JAW = 0.17, SPEECH_PAST = 0.06;
+// (a yawn's upper lids at its height: more than half down, the eyes narrowed)
+const YAWN_LIDS = 0.55;
 const hash = n => { const x = Math.sin(n * 127.1 + 311.7) * 43758.5453; return x - Math.floor(x); };
 const noise1 = (t, seed = 0) => { const i = Math.floor(t), f = t - i, u = f * f * (3 - 2 * f); return (hash(i + seed * 101.3) * (1 - u) + hash(i + 1 + seed * 101.3) * u) * 2 - 1; };
 const clamp01 = x => (x < 0 ? 0 : x > 1 ? 1 : x);
 const smooth = x => { x = clamp01(x); return x * x * (3 - 2 * x); };
 
-export const FACE_CONTROLS = ['blink', 'blinkL', 'blinkR', 'squint', 'smile', 'browUp', 'browInner', 'browDown', 'open', 'wide', 'round', 'press', 'sneer', 'jaw', 'lidsUp'];
+export const FACE_CONTROLS = ['blink', 'blinkL', 'blinkR', 'squint', 'smile', 'browUp', 'browInner', 'browDown', 'open', 'part', 'wide', 'round', 'press', 'sneer', 'jaw', 'lidsUp'];
 export const FACE_UNITS = {
   blinkL: [['eye-left-closure', 1]], blinkR: [['eye-right-closure', 1]],
   squint: [['eye-left-slit', 0.75], ['eye-right-slit', 0.75], ['eyebrows-left-down', 0.3], ['eyebrows-right-down', 0.3], ['nose-left-elevation', 0.15], ['nose-right-elevation', 0.15]],
@@ -38,6 +48,7 @@ export const FACE_UNITS = {
   browInner: [['eyebrows-left-inner-up', 0.9], ['eyebrows-right-inner-up', 0.9]],
   browDown: [['eyebrows-left-down', 0.8], ['eyebrows-right-down', 0.8]],
   open: [['mouth-open', 0.7], ['mouth-parling', 0.3]],
+  part: [['mouth-parling', 1]],
   wide: [['mouth-retraction', 0.8]],
   round: [['mouth-pursing', 0.6], ['mouth-protusion', 0.5]],
   press: [['mouth-compression', 0.9]],
@@ -101,7 +112,7 @@ export function faceAt(t, seed = 1, cues = {}) {
   const { talking = 0, listening = 0, mood = 0.1, squint = 0, yawn = 0, chew = 0, blow = 0, effort = 0, gazeShift = 0 } = cues;
   const b = blinkAt(t, seed, { rate: 15 + 6 * talking - 5 * effort + 20 * gazeShift });
   const v = visemeAt(t, seed, talking);
-  const c = { blink: 0, blinkL: b.L, blinkR: b.R, squint: 0, smile: 0, browUp: 0, browInner: 0, browDown: 0, open: v.open, wide: v.wide, round: v.round, press: Math.max(v.press, 0.45 * (1 - Math.min(1, v.open * 3))), sneer: 0, jaw: v.jaw };
+  const c = { blink: 0, blinkL: b.L, blinkR: b.R, squint: 0, smile: 0, browUp: 0, browInner: 0, browDown: 0, open: v.open, part: 0, wide: v.wide, round: v.round, press: Math.max(v.press, 0.45 * (1 - Math.min(1, v.open * 3))), sneer: 0, jaw: v.jaw };
   // smiles: a resting one by mood, more while talking or listening, coming and going over a few seconds
   const sm = Math.max(0, noise1(t * 0.18, seed + 5)) * (0.25 + 0.5 * Math.max(talking, listening * 0.7)) + mood * 0.3;
   c.smile = clamp01(sm);
@@ -112,12 +123,17 @@ export function faceAt(t, seed = 1, cues = {}) {
   // squinting: against bright light, smoke or the fire's heat
   c.squint = clamp01(squint);
   c.sneer = clamp01(squint * 0.25);
-  // a yawn: the jaw wide, the eyes squeezed, the brows up
-  if (yawn > 0) { c.jaw = Math.max(c.jaw, yawn * 0.42); c.open = Math.max(c.open, yawn * 0.9); c.round = Math.max(c.round, yawn * 0.3); c.squint = Math.max(c.squint, yawn * 0.6); c.browUp = Math.max(c.browUp, yawn * 0.5); c.smile *= 1 - yawn; }
+  // a yawn: the jaw wide, the eyes narrowed (squeezed, the upper lids more than half down at its height), the brows up
+  if (yawn > 0) {
+    c.jaw = Math.max(c.jaw, yawn * 0.42); c.open = Math.max(c.open, yawn * 0.9); c.round = Math.max(c.round, yawn * 0.3); c.squint = Math.max(c.squint, yawn * 0.6); c.browUp = Math.max(c.browUp, yawn * 0.5); c.smile *= 1 - yawn;
+    c.blinkL = Math.max(c.blinkL, yawn * YAWN_LIDS); c.blinkR = Math.max(c.blinkR, yawn * YAWN_LIDS);
+  }
   // chewing: the jaw working, the lips closed over it
   if (chew > 0) { const ch = Math.max(0, Math.sin(t * 2 * Math.PI * 1.6)); c.jaw = Math.max(c.jaw, chew * ch * 0.09); c.press = Math.max(c.press, chew * (1 - ch) * 0.5); }
   // blowing: lips rounded and pushed out
   if (blow > 0) { c.round = Math.max(c.round, blow); c.jaw = Math.max(c.jaw, blow * 0.04); c.squint = Math.max(c.squint, blow * 0.5); }
+  // a jaw held open (a bite): at least as open as asked, the rest as it is
+  if (cues.jaw > 0) c.jaw = Math.max(c.jaw, cues.jaw);
   // the lids' own resting openness, let go as they close
   c.lidsUp = clamp01((cues.lidsUp ?? 0) * (1 - Math.max(c.blinkL, c.blinkR, c.squint)));
   return c;
@@ -145,14 +161,22 @@ export function faceFromBones(rig, quats, t, seed = 1, cues = {}) {
     return jointAngles(rig, i, d).flex; };
   const jaw = R.jaw >= 0 ? ang(R.jaw) : 0;
   const lid = s => (R.lidUpper?.[s] >= 0 ? clamp01(ang(R.lidUpper[s]) / (24 * D2R)) : 0);
+  // (how much the jaw's opening is still speech's: past what syllables open it to, it is a yawn or a bite, held open, and
+  // the lips' shapes no longer come and go with the syllables)
+  const sp = 1 - clamp01((jaw - SPEECH_JAW) / SPEECH_PAST);
   // speech: the baked jaw opening past rest means a syllable; its shape from the syllable's own hash
-  const talking = clamp01(cues.talking ?? (jaw > 0.035 ? (jaw - 0.035) / 0.03 : 0));
+  const talking = clamp01(cues.talking ?? (jaw > 0.035 ? (jaw - 0.035) / 0.03 : 0) * sp);
   const c = faceAt(t, seed, { ...cues, talking: cues.talking ?? talking });
   const open = clamp01((jaw - 0.02) / 0.12);
-  // (the baked jaw governs: the mouth shapes scaled to how open it is)
+  // (the baked jaw governs: the lips' shapes scaled to how open it is: a syllable's within speech's range, past it parted
+  // wide and a little rounded)
   const v = visemeAt(t, seed, 1), tot = v.open + v.wide + v.round + 1e-6;
-  if (cues.talking == null) { c.open = open * (v.open / tot + 0.2); c.wide = open * v.wide / tot; c.round = open * v.round / tot; c.press = jaw < 0.03 && talking > 0 ? v.press : 0; }
+  if (cues.talking == null) { c.open = open * (sp * (v.open / tot + 0.2) + (1 - sp)); c.wide = open * sp * v.wide / tot; c.round = open * (sp * v.round / tot + (1 - sp) * 0.25); c.press = jaw < 0.03 && talking > 0 ? v.press : 0; }
   else c.open = Math.max(c.open, open * 0.8);
+  // (a jaw that is a bone opens the mouth as far as the bone has it: the open morph drops the jaw in the mesh as far again
+  // (MakeHuman's mouth-open, about 35 mm at the chin), and drawn over the bone a syllable gaped 30-45 mm and a yawn went
+  // past what a jaw can do. The lips part with the bone instead)
+  if (R.jaw >= 0) { c.part = clamp01(Math.max(c.part, c.open)); c.open = 0; }
   c.jaw = jaw; c.blinkL = lid('L'); c.blinkR = lid('R');
   c.lidsUp = clamp01((cues.lidsUp ?? 0) * (1 - Math.max(c.blinkL, c.blinkR, c.squint ?? 0) * 1.5));
   // (at rest the lips meet: a light press, less as the jaw opens)

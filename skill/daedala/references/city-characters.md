@@ -154,10 +154,13 @@ settings and functions in full.
   rims and tear ducts, an oily T-zone as a clear-coat lobe. `eyeMaterial({ map, irises: [{ c, r }] })` (limbal ring, iris
   fibres) plus `corneaMaterial()` on the eye mesh's cornea faces (additive: only the catchlight and reflections);
   `cardMaterial({ role: 'brows' | 'lashes' })` blends hair cards; `hairMaterial({ strands })`; `tongueMaterial`.
-  Expressions: `character/face` `faceAt(t, seed, cues)` (blinks, squints, smiles, brows, speech shapes, yawns, chewing as
-  seeded functions of time), `applyFace(rig, pose, controls)` (jaw, lids as bones), `unitWeights(controls)` (weights of
-  MakeHuman's CC0 expression-unit targets as morphs), `faceFromBones(rig, quats, t, seed, cues)` (a played clip's jaw and
-  lids, with the morph-only controls added: a page needs no extra track). Clothes: `clothMaterial` options `seams`
+  Expressions: `character/face` `faceAt(t, seed, cues)` (blinks, squints, smiles, brows, speech shapes, yawns with the
+  eyes narrowed, chewing, a jaw held at least `cues.jaw` rad open, as seeded functions of time), `applyFace(rig, pose,
+  controls)` (jaw, lids as bones), `unitWeights(controls)` (weights of MakeHuman's CC0 expression-unit targets as
+  morphs), `faceFromBones(rig, quats, t, seed, cues)` (a played clip's jaw and lids, with the morph-only controls added: a
+  page needs no extra track). A jaw that is a bone is the mouth's whole opening: the lips part with it (`part`); `open`
+  (MakeHuman's mouth-open drops the jaw in the mesh, about 35 mm) is for a face without a jaw bone, and drawn over one
+  opens the mouth twice over. Clothes: `clothMaterial` options `seams`
   (a [seam distance, along, hem distance] attribute: raised seams, rows of stitches in the look's thread, folded hems,
   dark cut edges), `wrinkles: { attr, act: uniformArray(9) }` (folds where elbows, knees, hips, shoulders and the waist
   bend, set each frame from the joints), `body` + `wear` + `dust` + `knees` (denim fades and whiskers, sun-faded canvas,

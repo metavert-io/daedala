@@ -255,11 +255,18 @@ const load = {
     // in the file: name -> { size, chunks: [{ at (first point), data }] })
     const Pc = [], Nc = [], UVc = [], Tc = [], runs = [], parts = [], empties = [], materials = new Map(), custom = new Map();
     let points = 0, triangles = 0, hasN = true, hasUV = true, skipped = 0, extrasLeft = GLTF_LIMITS.extras;
+    // the file's names, as the result keeps them: a string's first GLTF_LIMITS.name characters, else none
     const clipName = v => String(v).slice(0, GLTF_LIMITS.name);
+    const nameOf = v => (typeof v === 'string' && v ? clipName(v) : null);
+    // the characters of the strings the result keeps in its detail (the parts' names, the empties' names and extras, the
+    // materials' names), counted as they are kept against the node's limits (GEO_LIMITS.chars, with the triangles' material
+    // names): a small file whose nodes place one long-named mesh many times cannot make its detail large
+    let detailChars = 0;
+    const keepChars = (n, what) => { detailChars += n; plannedFits(ctx.limits, { chars: detailChars }, `load (node '${ctx.node}'): ${what}`); };
     // a material by its index: its name (or mat_<index> when it has none), once each
     const materialName = k => {
       if (!Number.isInteger(k) || !J.materials?.[k] || typeof J.materials[k] !== 'object') return '';
-      if (!materials.has(k)) materials.set(k, typeof J.materials[k].name === 'string' && J.materials[k].name ? clipName(J.materials[k].name) : `mat_${k}`);
+      if (!materials.has(k)) { const n = nameOf(J.materials[k].name) ?? `mat_${k}`; keepChars(n.length, "its materials' names"); materials.set(k, n); }
       return materials.get(k);
     };
     const want = s.parts.toLowerCase();
@@ -273,8 +280,8 @@ const load = {
     };
     const onPath = new Set();
     const visit = (k, parent, depth = 0) => {
-      const node = J.nodes?.[k];
-      if (!node || typeof node !== 'object') ctx.fail('bad_file', `${path} names node ${k}, which is missing.`);
+      const node = Number.isInteger(k) && k >= 0 ? J.nodes?.[k] : undefined;
+      if (!node || typeof node !== 'object' || Array.isArray(node)) ctx.fail('bad_file', `${path} names node ${String(k).slice(0, 40)}, which is missing.`);
       if (onPath.has(k)) ctx.fail('bad_file', `${path}: node ${k} is its own ancestor (a cycle in the node tree).`);
       if (depth > GLTF_LIMITS.depth || ++visits > GLTF_LIMITS.nodes) ctx.fail('bad_file', `${path}: its node tree is deeper than ${GLTF_LIMITS.depth} or places more than ${GLTF_LIMITS.nodes} nodes.`);
       onPath.add(k);
@@ -285,13 +292,16 @@ const load = {
         if (node.extras !== undefined && node.extras !== null) {
           const text = JSON.stringify(node.extras) ?? '';
           if ((extrasLeft -= text.length) < 0) ctx.fail('bad_file', `${path}: its empties' extras (custom properties) come to more than ${GLTF_LIMITS.extras} characters of JSON (GLTF_LIMITS.extras).`, { hint: 'Export without the large custom properties on the empties.' });
+          keepChars(text.length, "its empties' extras");
           extras = JSON.parse(text);
         }
-        empties.push({ name: clipName(node.name), ...decompose(M, s.scale), ...(extras !== undefined ? { extras } : {}) });
+        const name = clipName(node.name);
+        keepChars(name.length, "its empties' names");
+        empties.push({ name, ...decompose(M, s.scale), ...(extras !== undefined ? { extras } : {}) });
       }
-      if (node.mesh !== undefined && (!want || (node.name ?? '').toLowerCase().includes(want))) {
-        const mesh = J.meshes?.[node.mesh];
-        if (!mesh || !Array.isArray(mesh.primitives)) ctx.fail('bad_file', `${path}: node ${k} names mesh ${node.mesh}, which is missing.`);
+      if (node.mesh !== undefined && (!want || (typeof node.name === 'string' ? node.name : '').toLowerCase().includes(want))) {
+        const mesh = Number.isInteger(node.mesh) && node.mesh >= 0 ? J.meshes?.[node.mesh] : undefined;
+        if (!mesh || !Array.isArray(mesh.primitives)) ctx.fail('bad_file', `${path}: node ${k} names mesh ${String(node.mesh).slice(0, 40)}, which is missing.`);
         const id = parts.length, Nm = normalMatrix(M), start = points;
         let count = 0;
         for (const pr of mesh.primitives) {
@@ -343,7 +353,10 @@ const load = {
           }
           Tc.push(T); runs.push([id, m, materialName(pr.material)]); triangles += m; count += m;
         }
-        parts.push({ name: node.name ?? mesh.name ?? `mesh ${node.mesh}`, triangles: count, points: points - start });
+        // (its name the node's, else the mesh's, clipped; else mesh <n>: counted with the detail's other strings)
+        const partName = nameOf(node.name) ?? nameOf(mesh.name) ?? `mesh ${node.mesh}`;
+        keepChars(partName.length, "its parts' names");
+        parts.push({ name: partName, triangles: count, points: points - start });
       }
       for (const c of node.children ?? []) visit(c, M, depth + 1);
       onPath.delete(k);
@@ -352,13 +365,13 @@ const load = {
     const roots = scene ? scene.nodes : (J.nodes ?? []).map((_, i) => i).filter(i => !(J.nodes ?? []).some(n => (n.children ?? []).includes(i)));
     const I = [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1];
     for (const r of roots ?? []) visit(r, I);
-    if (!triangles) ctx.fail('empty_file', `${path} has no triangles${want ? ` in mesh nodes named like '${s.parts}'` : ''}.`, { hint: want ? `Parts in the file: ${(J.nodes ?? []).filter(n => n.mesh !== undefined).map(n => n.name).join(', ')}` : undefined });
+    if (!triangles) ctx.fail('empty_file', `${path} has no triangles${want ? ` in mesh nodes named like '${s.parts}'` : ''}.`, { hint: want ? `Parts in the file: ${(Array.isArray(J.nodes) ? J.nodes : []).filter(n => n?.mesh !== undefined).slice(0, 20).map(n => nameOf(n.name) ?? '(no name)').join(', ')}` : undefined });
 
     const P = join1(Float64Array, Pc, points * 3, mem), N = join1(Float64Array, Nc, points * 3, mem), UV = join1(Float64Array, UVc, points * 2, mem);
     const tris = join1(Uint32Array, Tc, triangles * 3, mem), part = mem.alloc(Int32Array, triangles, "the triangles' parts");
     // each triangle's material by name, when the file gives any (its characters in all held to the node's limits first)
     const named = runs.some(r => r[2]);
-    if (named) plannedFits(ctx.limits, { chars: runs.reduce((t, [, m, name]) => t + m * name.length, 0) }, `load (node '${ctx.node}'): its triangles' material names`);
+    if (named) plannedFits(ctx.limits, { chars: detailChars + runs.reduce((t, [, m, name]) => t + m * name.length, 0) }, `load (node '${ctx.node}'): its triangles' material names`);
     const mat = named ? mem.alloc(Array, triangles, "the triangles' material names") : null;
     { let at = 0; for (const [id, m, name] of runs) { part.fill(id, at, at + m); if (mat) mat.fill(name, at, at + m); at += m; } }
     // weld: one point per position within a part

@@ -565,6 +565,10 @@ keeps its trust as it is.
   server, which renders again and again in one process, no longer grows with every picture.
 - The repository's file-system inventory test sees a call after a spread (`[...readdirSync(d)]`); one such listing (the
   console's benchmark budgets) was not counted.
+- `load`: a part's name (its node's, else its mesh's) is a string of at most 256 characters, as material and empty names
+  are, and a name that is not a string is none (`mesh <n>`); the names the result keeps in its detail (parts, empties and
+  their extras, materials) are counted against the node's limits (`GEO_LIMITS.chars`), so a small file that places one
+  long-named mesh many times cannot make the result's detail large. Node and mesh indices must be whole numbers.
 
 ## [0.1.2] - 2026-12-14
 

@@ -88,3 +88,44 @@ test('MCP: a tool named constructor or toString is no tool, and an inherited nam
   assert.equal(r.result.error.code, 'usage');
   assert.match(r.result.error.message, /is needed/);
 });
+
+// ------------------------------------------------------------------ load: the file's names, clipped and counted
+// a .gltf whose node tree places one mesh node `leaves` times through a chain of nodes each naming the next twice (a DAG)
+function dagGltf(file, { levels, name, meshName, emptyName, extras }) {
+  const pos = Buffer.from(new Float32Array([0, 0, 0, 1, 0, 0, 0, 1, 0]).buffer);
+  const nodes = Array.from({ length: levels }, (_, i) => ({ children: [i + 1, i + 1] }));
+  nodes.push({ name, mesh: 0 });
+  if (emptyName !== undefined) { nodes[0].children.push(nodes.length); nodes.push({ name: emptyName, translation: [9, 0, 0], ...(extras ? { extras } : {}) }); }
+  writeFileSync(file, JSON.stringify({
+    asset: { version: '2.0' }, scene: 0, scenes: [{ nodes: [0] }], nodes,
+    meshes: [{ name: meshName, primitives: [{ attributes: { POSITION: 0 } }] }],
+    buffers: [{ byteLength: pos.length, uri: `data:application/octet-stream;base64,${pos.toString('base64')}` }],
+    bufferViews: [{ buffer: 0, byteLength: pos.length }],
+    accessors: [{ bufferView: 0, componentType: 5126, count: 3, type: 'VEC3' }],
+  }));
+}
+
+test('load: a long node name placed many times is clipped, and the names a result keeps are counted against its limits', async () => {
+  const dir = tempDir(), file = join(dir, 'dag.gltf');
+  dagGltf(file, { levels: 12, name: 'x'.repeat(100000), meshName: 'm' });   // 4,096 placements of one 100,000-character name
+  const { values } = await cook(graph('t', g => { g.load('dag', { file }); }), { cacheDir: tempDir() });
+  const parts = values.get('dag').detail.load.parts;
+  assert.equal(parts.length, 4096);
+  assert.ok(parts.every(p => p.name.length === GLTF_LIMITS.name), `each part's name clipped to ${GLTF_LIMITS.name}: ${parts[0].name.length}`);
+  // the parts' names are counted with the result's other strings: past the cook's limit, over_limit before the result is made
+  const e = await rejectsWith('over_limit', () => cook(graph('t2', g => { g.load('dag', { file }); }), { cacheDir: tempDir(), force: true, limits: { chars: 100000 } }));
+  assert.match(e.message, /parts' names/);
+  // a name that is not a string is no name: the mesh's, else mesh <n>; and the parts filter reads only strings
+  const f2 = join(dir, 'numbers.gltf');
+  dagGltf(f2, { levels: 1, name: 12345, meshName: { not: 'a name' } });
+  const { values: v2 } = await cook(graph('t3', g => { g.load('a', { file: f2 }); }), { cacheDir: tempDir() });
+  const a = v2.get('a');
+  assert.deepEqual([...new Set(a.detail.load.parts.map(p => p.name))], ['mesh 0']);
+  await rejectsWith('empty_file', () => cook(graph('t4', g => { g.load('b', { file: f2, parts: 'x' }); }), { cacheDir: tempDir() }));
+  // an empty's name is clipped and its extras counted too
+  const f3 = join(dir, 'empty.gltf');
+  dagGltf(f3, { levels: 1, name: 'mesh', meshName: 'm', emptyName: 'p'.repeat(5000), extras: { note: 'n'.repeat(5000) } });
+  const { values: v3 } = await cook(graph('t5', g => { g.load('c', { file: f3 }); }), { cacheDir: tempDir() });
+  assert.equal(v3.get('c').detail.load.empties[0].name.length, GLTF_LIMITS.name);
+  await rejectsWith('over_limit', () => cook(graph('t6', g => { g.load('c', { file: f3 }); }), { cacheDir: tempDir(), force: true, limits: { chars: 3000 } }));
+});

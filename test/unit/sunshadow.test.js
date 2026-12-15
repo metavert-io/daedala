@@ -156,3 +156,22 @@ test('a map the caller\'s test rules out is neither drawn nor used; base gives t
   const { sun: sun2 } = placed(cam);
   assert.equal(sun2.shadow.biasNode, null); assert.equal(sun2.shadow.normalBias, 0);
 });
+
+// blend 0 (the documented lower end) put the hand-over at the slice's end: smoothstep(far, far, depth) in the shader, which
+// WGSL leaves undefined (its edges must not meet). The shader's hand-over now starts a float32 step short of the end; any
+// blend whose hand-over is short of the end in float32 is as before.
+test('blend 0 hands over hard, never with smoothstep\'s edges meeting; other blends as they were', async () => {
+  const { handoverStart } = await import('../../src/nodes/sunshadow.js');
+  const cam = camera(); cam.position.set(1.3, 0.9, 1.3); cam.lookAt(0, 0.1, 0); cam.updateMatrixWorld();
+  for (const blend of [0, 1e-12, -0.2]) {
+    const { node } = placed(cam, { splits: [1.5, 4.5, 12], blend });
+    node.cascades.forEach((c, i) => {
+      const from = Math.fround(node._U[i].from.value), to = Math.fround(node._U[i].to.value);
+      assert.ok(from < to, `map ${i}: from ${from} below to ${to} (blend ${blend})`);
+      assert.ok(to - from <= to * 2 ** -23, 'a hard hand-over: one float32 step');
+    });
+  }
+  const { node } = placed(cam, { splits: [1.5, 4.5, 12], blend: 0.15 });
+  node.cascades.forEach((c, i) => { assert.equal(node._U[i].from.value, c.handover); assert.equal(node._U[i].to.value, c.far); });
+  assert.equal(handoverStart(3.2, 4), 3.2); assert.equal(handoverStart(4, 4), 4 - 2 ** -22);   // (float32s under 4 are 2^-22 apart)
+});

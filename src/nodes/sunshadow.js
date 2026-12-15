@@ -19,7 +19,8 @@
 //
 //   const node = sunShadows(sun, { camera, splits: [5], mapSize: 4096 }); sun.shadow.shadowNode = node
 //     splits (m): where each near map's slice ends, by depth from the camera (it starts where the last ended, less the
-//       hand-over); blend (0..0.5): the share of a slice's end over which it hands over to the next (0.15);
+//       hand-over); blend (0..0.5): the share of a slice's end over which it hands over to the next (0.15; 0, a hard
+//       hand-over: the shader's then starts a float32 step short of the slice's end, as smoothstep's edges may not meet);
 //     mapSize (texels, a number or one per map: 2048); radius (texels: 1): the filter's;
 //     bias, slopeBias, maxSlope, normalBias (texels of each map: 0.5, 1, 5, 1.25; a number or one per map): the depth bias
 //       toward the light (bias + slopeBias x the tangent of the angle between the normal and the light, at most maxSlope)
@@ -43,6 +44,8 @@
 //   snapToTexels(center, frame, texel, out) -> out: the centre moved onto the texel grid across the light
 //   cascadeBias({ texel, range, bias, normalBias }) -> { bias, normalBias }: three.js's units (bias as a share of the
 //     shadow camera's depth range, negative toward the light; normalBias in metres), without the slope
+//   handoverStart(handover, far) -> the hand-over's start the shader takes: as given, or a float32 step under far where
+//     the two would meet (smoothstep is undefined in WGSL when its edges meet)
 import * as THREE from 'three/webgpu';
 import { ShadowBaseNode, NodeUpdateType } from 'three/webgpu';
 import { Fn, If, float, vec3, vec4, uniform, reference, min, max, sqrt, smoothstep, positionView, normalWorld, renderGroup, shadow, lightShadowMatrix, shadowPositionWorld } from 'three/tsl';
@@ -101,6 +104,16 @@ export function cascadeBias({ texel, range, bias = 1, normalBias = 1.5 }) {
 }
 
 const perMap = (v, i) => (Array.isArray(v) ? v[Math.min(i, v.length - 1)] : v);
+
+// The hand-over's start as the shader takes it (a float32 uniform): smoothstep(from, to, depth) is undefined in WGSL when
+// from >= to, so where the hand-over meets the slice's end (blend 0, or within a float32 of it) it starts at the largest
+// float32 below the end's: a hard hand-over. Any other is as given.
+const F32 = new Float32Array(1), U32 = new Uint32Array(F32.buffer);
+export function handoverStart(handover, far) {
+  if (Math.fround(handover) < Math.fround(far)) return handover;
+  F32[0] = far; U32[0] -= 1;   // (far > 0: the next float32 down)
+  return F32[0];
+}
 
 class CascadeLight extends THREE.Object3D {
   constructor() { super(); this.target = new THREE.Object3D(); this.castShadow = true; }
@@ -197,7 +210,7 @@ export class SunShadowNode extends ShadowBaseNode {
       }
       const b = cascadeBias({ texel: c.texel, range, bias: perMap(this.bias, i), normalBias: perMap(this.normalBias, i) });
       c.shadow.bias = b.bias; c.shadow.normalBias = b.normalBias;
-      this._U[i].from.value = s.handover; this._U[i].to.value = s.far; this._U[i].texelDepth.value = c.texel / range;
+      this._U[i].from.value = handoverStart(s.handover, s.far); this._U[i].to.value = s.far; this._U[i].texelDepth.value = c.texel / range;
       // (a map with nothing it could shadow, by the caller's test, is not drawn and not used)
       c.active = this.active ? !!this.active(c, camera) : true;
       this._U[i].on.value = c.active ? 1 : 0; c.shadow.autoUpdate = c.active;

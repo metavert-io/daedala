@@ -63,15 +63,19 @@ export function idlePlan(t0, t1, seed = 1, { posture = 'sit', warmth = 0, busy =
     let t = t0 + margin + 1 + 6 * hash(seed * 7 + t0 + track.length), last = null, n = 0;
     while (t < t1 - margin - 1) {
       const r = hash(seed * 31 + t * 1.7 + n * 3.1);
-      // (weights: warming the hands more as it gets colder, nothing twice running)
-      const ws = list.map(([k, f]) => (k === last ? 0 : f.weight * (f.warm ? 0.3 + 1.4 * warmth : 1)));
+      // (weights: warming the hands more as it gets colder, nothing twice running; but the weight going from one foot to
+      // the other again and again, standing a while (once only, a figure stood waiting half a minute and more as still as
+      // a post))
+      const ws = list.map(([k, f]) => (k === last && track !== 'weight' ? 0 : f.weight * (f.warm ? 0.3 + 1.4 * warmth : 1)));
       const tot = ws.reduce((a, b) => a + b, 0); if (tot <= 0) break;
       let acc = 0, pick = list[0];
       for (let i = 0; i < list.length; i++) { acc += ws[i] / tot; if (r <= acc) { pick = list[i]; break; } }
       const [kind, f] = pick, h2 = hash(seed * 13 + t * 0.7 + n);
       const len = Math.min(f.len[0] + (f.len[1] - f.len[0]) * h2, t1 - margin - t);
       if (len < f.len[0] * 0.6) break;
-      out[track].push({ kind, t0: t, t1: t + len, side: hash(seed * 5 + t) < 0.55 ? 'R' : 'L', amp: 0.75 + 0.5 * hash(seed * 11 + t), variant: Math.floor(hash(seed * 19 + t) * 3) });
+      // (a shift of the weight onto the other foot from the last)
+      const prev = out[track][out[track].length - 1], side = track === 'weight' && prev ? (prev.side === 'R' ? 'L' : 'R') : hash(seed * 5 + t) < 0.55 ? 'R' : 'L';
+      out[track].push({ kind, t0: t, t1: t + len, side, amp: 0.75 + 0.5 * hash(seed * 11 + t), variant: Math.floor(hash(seed * 19 + t) * 3) });
       last = kind; n++;
       // the pause before the next: a few seconds to twenty, longer when busy (talking, watching)
       const gap = (track === 'legs' ? 8 : track === 'weight' ? 2 : 3) + (track === 'legs' ? 40 : 14) * hash(seed * 23 + t) * (1 + busy);

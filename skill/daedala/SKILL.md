@@ -452,11 +452,20 @@ with `daedala guide 5`). This skill is the short version; where they differ, the
   hands rest along the chair's arms. Sitting down is slower than standing up (2-3 s to settled): followed by a seated
   action (a wait, `rotate-stick`, `eat`), the seat is taken at the end of the sit's window and the settling back runs
   1.1 s into that action (`sitTiming`), so give a sit 1.5 s and the action after it the rest. A hand holding something
-  keeps it and stays off the armrests. Balance: a state with `balanceW` keeps the centre of mass (`character/collide`
+  keeps it and stays off the armrests; a long one held by its handle (a roasting fork, `hold: 'stick'`) is carried pointing
+  ahead and up, never trailing on the ground. Squatting to set a thing down low, the trunk leans no further than a squat lift
+  (`squatTrunk(h)`: 42 degrees for hands 29 cm up, 61 at 5 cm) and the hips drop instead; the head bows at most 45
+  degrees, the eyes doing the rest. Looks turn by angle round the front of the body (a look swapped from behind to ahead
+  no longer bows the head on the way); the hat fidget takes the brim's edge from beside the head, the head levelled, the
+  hand up beside the face at the brim, palm in, the finger and thumb closing as it comes onto it. A
+  hand-over (`give`/`take` with `extra.meet`) is held by its two near ends, each hand from its own side; seated, pass
+  `extra.makeWay` (0..1) to draw the feet back while someone walks past in front.
+  Balance: a state with `balanceW` keeps the centre of mass (`character/collide`
   `massCentre`, Winter's segments) 3 cm inside the support, anticipating a foot's lift, rate-limited. Idle life
   (`character/idle`, used for every wait over 6 s): `breathAt(t, seed)` (12-16 a minute, the chest and shoulders rise),
   `swayAt`, `idlePlan(t0, t1, seed, { posture, warmth })` + `idleAt` (shifts, leaning in with the elbows on the knees,
-  hands to the fire, rubbed, clasped, the hat, a scratch, ankles crossed; weight onto one leg standing), all functions of
+  hands to the fire, rubbed, clasped, the hat, a scratch, ankles crossed; standing, the weight from one foot to the other
+  again and again), all functions of
   t; pass `idle: { warmthAt(t), fire }` to the performer. Self-collision: `bodyCapsules(rig, { fit: { positions,
   skinIndex, skinWeight } })` (a trunk of two side-by-side capsules for its oval section, limbs, head; fitted to the
   clothed mesh; `extra` for what is worn and hair: a brim's ring, a crown, a ponytail hanging (`hang`) or laid to

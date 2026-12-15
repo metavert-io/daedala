@@ -290,3 +290,106 @@ test('motion: an elbow kept clear of the body never winds round its arm: the kep
   assert.ok(Math.min(...swivelTurns(-2.5, 'arm')) >= -2.5 + SWIVEL_UNWIND - 1e-9);
   assert.ok(Math.max(...swivelTurns(0.6, 'leg').map(Math.abs)) <= SWIVEL_LIMIT.leg + 1e-9);
 });
+
+test('motion: a look that swaps from behind to in front turns the head round the side, not down past the feet on the way', async () => {
+  const { qrot } = await import('../../src/character/math.js');
+  // standing facing +z; looking at a point 2.5 m behind (a little to the left), then at one 2.5 m ahead, both 0.9 m up:
+  // the eyes are about 1.6 m up, so each look is about 16 degrees down
+  const P = createPerformer(rig, { actions: [{ t0: 0, t1: 4, kind: 'wait', target: {} }], objects: {}, start: { pos: [0, 0], facing: [0, 1] }, seed: 5, idle: false });
+  const head = rig.roles.head, faceLocal = qrot([-rig.bones[head].restRot[0], -rig.bones[head].restRot[1], -rig.bones[head].restRot[2], rig.bones[head].restRot[3]], [0, 0, 1]);
+  let lowest = Infinity, side = 0;
+  P.run({ t0: 0, t1: 4, fps: 30, extraAt: t => ({ look: t < 1.5 ? [0.6, 0.9, -2.5] : [0, 0.9, 2.5] }), onFrame: (t, pose, info) => {
+    if (t < 1.5) return;
+    const f = qrot(info.world.rot[head], faceLocal);
+    lowest = Math.min(lowest, Math.asin(Math.max(-1, Math.min(1, f[1]))) * 180 / Math.PI);
+    side = Math.max(side, Math.abs(f[0]));
+  } });
+  assert.ok(lowest > -32, `the face pitched ${lowest.toFixed(0)} degrees down on its way round`);
+  assert.ok(side > 0.5, `the face turned no further than ${side.toFixed(2)} to the side on its way round`);
+});
+
+test('motion: a roasting fork carried by its handle points ahead and up, its tines well off the ground, walking and sitting down with it', () => {
+  const L = 1.1, fork = { pose: { pos: [0.25, 0.3, 0.75], quat: qframe(normalize([0.3, 0.55, 0.8]), [0, 1, 0]) }, length: L, diameter: 0.0094, type: 'prop' };
+  const acts = [
+    { t0: 0, t1: 0.9, kind: 'crouch', target: { at: [0, 0], facing: [0, 1] } },
+    { t0: 0.9, t1: 2.3, kind: 'pick', target: { prop: 'fork', hand: 'R', hold: 'stick' } },
+    { t0: 2.3, t1: 3.2, kind: 'stand', target: {} },
+    { t0: 3.2, t1: 5.6, kind: 'walk', target: { path: [[0, 0], [0, -1.2], [-0.4, -1.8]] } },
+    { t0: 5.6, t1: 6.4, kind: 'turn', target: { facing: [0, 1] } },
+    { t0: 6.4, t1: 7.9, kind: 'sit', target: { at: [-0.4, 0.44, -1.95], facing: [0, 1] } },
+    { t0: 7.9, t1: 9.5, kind: 'sit', target: {} },
+  ];
+  const P = createPerformer(rig, { actions: acts, objects: { fork }, start: { pos: [0, 0], facing: [0, 1] }, seed: 3, idle: false });
+  let lowest = Infinity, at = 0, down = 0;
+  P.run({ t0: 0, t1: 9.5, fps: 30, onFrame: (t, pose, info) => {
+    if (t < 3.2) return;
+    const k = info.holds.find(x => x.item === 'fork'); if (!k) return;
+    const hand = { pos: info.world.pos[S.R.hand], rot: info.world.rot[S.R.hand] }, f = pmul(hand, k.offset);
+    // (its far end, the tines: half its length along its local Y from its middle)
+    const tip = pmul(f, { pos: [0, L / 2, 0], rot: [0, 0, 0, 1] }).pos, axis = normalize(sub(tip, f.pos));
+    if (tip[1] < lowest) { lowest = tip[1]; at = t; }
+    down = Math.max(down, -axis[1]);
+  } });
+  assert.ok(lowest > 0.6, `the tines came down to ${lowest.toFixed(2)} m over the ground at ${at.toFixed(2)} s`);
+  assert.ok(down < 0.05, `the fork pointed down by ${down.toFixed(2)} while carried`);
+});
+
+test('motion: squatting to set a thing down on the ground, the knees bend and the back stays as upright as a squat lift keeps it, the head up', async () => {
+  const { qrot } = await import('../../src/character/math.js');
+  // (Kingma et al. 2006: 42 degrees with the hands 29 cm up, 61 with them 5 cm up)
+  const squatTrunk = h => (42 + 19 * Math.max(0, Math.min(1, (0.29 - h) / 0.24))) * Math.PI / 180;
+  // (a stick taken off a box's lid 0.4 m up 0.5 m ahead, set down on the ground 0.3 m ahead of the squat)
+  const objects = { stk: { pose: { pos: [0.08, 0.4, 0.5], quat: qframe([1, 0, 0], [0, 1, 0]) }, length: 0.3, diameter: 0.02, type: 'stick' } };
+  const down = { pos: [0.05, 0.012, 0.3], quat: qframe([1, 0, 0.2], [0, 1, 0]) };
+  const acts = [
+    { t0: 0, t1: 0.9, kind: 'crouch', target: { at: [0, 0], facing: [0, 1] } },
+    { t0: 0.9, t1: 2.3, kind: 'pick', target: { pieces: ['stk'], hand: 'R', hold: 'one-hand' } },
+    { t0: 2.3, t1: 4.9, kind: 'place', target: { piece: 'stk', hand: 'R', pose: down } },
+  ];
+  const P = createPerformer(rig, { actions: acts, objects, start: { pos: [0, 0], facing: [0, 1] }, seed: 2, idle: false });
+  const R = rig.roles, head = R.head, faceLocal = qrot([-rig.bones[head].restRot[0], -rig.bones[head].restRot[1], -rig.bones[head].restRot[2], rig.bones[head].restRot[3]], [0, 0, 1]);
+  const neck = R.neck.find(i => i >= 0);
+  let trunk = 0, face = 0;
+  // (looking at where it goes, as a camper does)
+  P.run({ t0: 0, t1: 4.9, fps: 30, extraAt: (t, seg) => ({ look: seg.a.kind === 'place' ? down.pos : objects.stk.pose.pos }), onFrame: (t, pose, info) => {
+    if (info.seg.a.kind !== 'place') return;
+    const w = info.world, hm = [0, 1, 2].map(i => (w.pos[S.L.thigh][i] + w.pos[S.R.thigh][i]) / 2), d = normalize(sub(w.pos[neck], hm));
+    trunk = Math.max(trunk, Math.acos(d[1]) * 180 / Math.PI);
+    face = Math.max(face, -Math.asin(Math.max(-1, Math.min(1, qrot(w.rot[head], faceLocal)[1]))) * 180 / Math.PI);
+  } });
+  const cap = squatTrunk(0.012) * 180 / Math.PI;
+  assert.ok(trunk < cap + 4, `setting it down the trunk leant ${trunk.toFixed(0)} degrees (a squat lift: ${cap.toFixed(0)})`);
+  assert.ok(face < 58, `setting it down the face bowed ${face.toFixed(0)} degrees below the level`);
+  const end = P.objPose('stk');
+  assert.ok(end && dist(end.pos, down.pos) < 0.03, `set down ${end ? (dist(end.pos, down.pos) * 100).toFixed(1) + ' cm' : 'never'} from its place`);
+});
+
+test('motion: seated, someone passing in front: the feet drawn back toward the chair and out again (makeWay)', () => {
+  const acts = [
+    { t0: 0, t1: 1.5, kind: 'sit', target: { at: [0, 0.44, 0], facing: [0, 1] } },
+    { t0: 1.5, t1: 8, kind: 'sit', target: {} },
+  ];
+  const P = createPerformer(rig, { actions: acts, objects: {}, start: { pos: [0, -0.42], facing: [0, 1] }, seed: 4, idle: false });
+  const toes = {};
+  P.run({ t0: 0, t1: 8, fps: 30, extraAt: t => ({ makeWay: t > 3 && t < 6 ? Math.min(1, (t - 3) / 0.6, (6 - t) / 0.6) : 0 }), onFrame: (t, pose, info) => {
+    for (const at of [2.5, 4.5, 7.5]) if (Math.abs(t - at) < 0.017) toes[at] = Math.max(info.world.pos[S.L.foot][2], info.world.pos[S.R.foot][2]);
+  } });
+  assert.ok(toes[2.5] - toes[4.5] > 0.15, `the feet came back only ${((toes[2.5] - toes[4.5]) * 100).toFixed(0)} cm as someone passed`);
+  assert.ok(Math.abs(toes[7.5] - toes[2.5]) < 0.02, 'and went out again after');
+});
+
+test('motion: a hand-over taken from behind: the hand comes to the thing from its own side, the wrist toward the body, not past it', () => {
+  // kneeling facing +z, taking a thing held out from behind and to the left (where a giver stands behind the free side)
+  const meet = [0.2, 0.9, -0.42];
+  const P = createPerformer(rig, { actions: [
+    { t0: 0, t1: 1.2, kind: 'kneel', target: { at: [0, 0], facing: [0, 1], knee: 'R' } },
+    { t0: 1.2, t1: 2.6, kind: 'take', target: { item: 'box', from: 'giver', hand: 'L' } },
+  ], objects: { box: { pose: { pos: meet, quat: [0, 0, 0, 1] }, length: 0.055, diameter: 0.03, type: 'prop' } }, start: { pos: [0, 0], facing: [0, 1] }, seed: 2, idle: false });
+  let side = Infinity;
+  P.run({ t0: 0, t1: 2.6, fps: 30, extraAt: () => ({ meet }), onFrame: (t, pose, info) => {
+    const u = (t - 1.2) / 1.4; if (u < 0.4 || u > 0.6) return;
+    const w = info.world, sh = [0, 1, 2].map(i => (w.pos[S.L.upperarm][i] + w.pos[S.R.upperarm][i]) / 2), toMe = normalize([sh[0] - meet[0], 0, sh[2] - meet[2]]);
+    side = Math.min(side, dot(sub(w.pos[S.L.hand], meet), toMe));
+  } });
+  assert.ok(side > 0.03, `the wrist came ${(side * 100).toFixed(0)} cm toward the body from the thing (past it: negative)`);
+});

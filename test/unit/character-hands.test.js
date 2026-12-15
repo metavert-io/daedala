@@ -534,3 +534,108 @@ test('motion: a split held in both hands moves at a heavier pace than a light th
   // (1.5 m/s about the posture's own pelvis; measured about the pelvis bone, which the trunk's reach moves, a little more)
   assert.ok(fastest < 1.7, `a hand holding the split moved ${fastest.toFixed(2)} m/s at ${at.toFixed(2)} s`);
 });
+
+test('motion: seated, a hand setting a cap right comes up beside the head and takes the bill at its side, never before the eyes', () => {
+  const rig2 = createRig(humanoidSkeleton({ height: 1.7 }), { roles: ROLES_MAKEHUMAN });
+  const R2 = rig2.roles, head = R2.head, S2 = R2.sides;
+  // (a cap: its crown over the head, its bill across the front of the forehead a little over the eyes)
+  const C2 = bodyCapsules(rig2, { extra: [{ name: 'crown', bone: head, a: [0, 0.12, 0.01], b: [0, 0.13, 0.0], r: 0.08 }, { name: 'bill', bone: head, a: [-0.06, 0.1, 0.13], b: [0.06, 0.1, 0.13], r: 0.013 }] });
+  const W0 = fk(rig2, restPose(rig2)), restQ = W0.rot[head];
+  const tip = (w, i) => add(w.pos[i], qrot(w.rot[i], [0, Math.hypot(...sub(rig2.bones[i].tail, rig2.bones[i].head)), 0]));
+  let before = 0, n = 0, nearest = Infinity, at = '';
+  for (const seed of [23, 31, 43, 57]) {
+    const P = createPerformer(rig2, { actions: [
+      { t0: 0, t1: 1.5, kind: 'sit', target: { at: [0, 0.45, 0], facing: [0, 1] } },
+      { t0: 1.5, t1: 60, kind: 'sit', target: { idle: true } },
+    ], objects: {}, seed, capsules: C2, idle: { kinds: { sit: ['hat'] } } });
+    // (looking now up at the sky, now at the fire ahead, now aside at someone)
+    const lookAt = t => [[Math.sin(t * 0.1) * 3, 8, 6], [0, 0.25, 1.6], [1.6, 1.1, 0.9]][Math.floor(t / 7) % 3];
+    P.run({ t0: 0, t1: 60, fps: 30, extraAt: t => ({ look: lookAt(t) }), onFrame: (t, pose, info) => {
+      const w = info.world, eye = scale(add(w.pos[R2.eye.L], w.pos[R2.eye.R]), 0.5), q = [w.rot[head][0], w.rot[head][1], w.rot[head][2], w.rot[head][3]];
+      // (the head's own axes: its rest frame turned as it is)
+      const turn = v => qrot(q, qrot(qconj(restQ), v)), x = turn([1, 0, 0]), y = turn([0, 1, 0]), z = turn([0, 0, 1]);
+      for (const h of ['L', 'R']) {
+        const T = info.hands[h]?.target; if (T?.idle !== 'hat') continue;
+        n++;
+        const el = w.pos[S2[h].forearm], wr = w.pos[S2[h].hand], fi = tip(w, S2[h].fingers.index[2]), th = tip(w, S2[h].fingers.thumb[2]);
+        for (let k = 0; k <= 8; k++) for (const p of [lerp(el, wr, k / 8), lerp(wr, fi, k / 8), lerp(wr, th, k / 8)]) {
+          const d = sub(p, eye), lx = dot(d, x), ly = dot(d, y), lz = dot(d, z);
+          // (in the line of sight: in front of the eyes, within 6 cm of their middle sideways and between 7 cm below and
+          // 3 cm above them)
+          if (lz > 0 && lz < 0.3 && Math.abs(lx) < 0.06 && ly > -0.07 && ly < 0.03) { before++; at = `seed ${seed}, ${t.toFixed(2)} s`; }
+        }
+        // (the pinch, between the thumb's and the finger's tips, against the bill's edge on that side)
+        if (T.w > 0.95) { const bill = add(w.pos[head], turn([h === 'L' ? 0.073 : -0.073, 0.1, 0.13])); nearest = Math.min(nearest, dist(scale(add(fi, th), 0.5), bill)); }
+      }
+    } });
+  }
+  assert.ok(n > 100, 'no hand went to the cap');
+  assert.ok(before === 0, `a hand or forearm before the eyes ${before} times (${at})`);
+  assert.ok(nearest < 0.035, `the pinch came no nearer than ${(nearest * 100).toFixed(1)} cm to the bill's side`);
+});
+
+test('motion: a hand going up to set a cap right goes up beside the face at the brim, not over the head as a hand waves', () => {
+  const rig2 = createRig(humanoidSkeleton({ height: 1.7 }), { roles: ROLES_MAKEHUMAN });
+  const R2 = rig2.roles, head = R2.head, S2 = R2.sides;
+  const C2 = bodyCapsules(rig2, { extra: [{ name: 'crown', bone: head, a: [0, 0.12, 0.01], b: [0, 0.13, 0.0], r: 0.08 }, { name: 'bill', bone: head, a: [-0.06, 0.1, 0.13], b: [0.06, 0.1, 0.13], r: 0.013 }] });
+  const restQ = fk(rig2, restPose(rig2)).rot[head];
+  const tip = (w, i) => add(w.pos[i], qrot(w.rot[i], [0, Math.hypot(...sub(rig2.bones[i].tail, rig2.bones[i].head)), 0]));
+  let over = -1, at = '', n = 0;
+  for (const seed of [23, 31, 43, 57]) {
+    const P = createPerformer(rig2, { actions: [
+      { t0: 0, t1: 1.5, kind: 'sit', target: { at: [0, 0.45, 0], facing: [0, 1] } },
+      { t0: 1.5, t1: 60, kind: 'sit', target: { idle: true } },
+    ], objects: {}, seed, capsules: C2, idle: { kinds: { sit: ['hat'] } } });
+    // (looking now up at the sky, now at the fire ahead, now aside at someone)
+    const lookAt = t => [[Math.sin(t * 0.1) * 3, 8, 6], [0, 0.25, 1.6], [1.6, 1.1, 0.9]][Math.floor(t / 7) % 3];
+    P.run({ t0: 0, t1: 60, fps: 30, extraAt: t => ({ look: lookAt(t) }), onFrame: (t, pose, info) => {
+      const w = info.world, q = w.rot[head], bill = add(w.pos[head], qrot(q, qrot(qconj(restQ), [0, 0.1, 0.13])));
+      for (const h of ['L', 'R']) {
+        const T = info.hands[h]?.target; if (T?.idle !== 'hat' || T.w <= 0.05 || T.w >= 0.99) continue;
+        n++;
+        // (the wrist and the finger tips, over the bill's height, on the way up)
+        for (const p of [w.pos[S2[h].hand], tip(w, S2[h].fingers.index[2])]) if (p[1] - bill[1] > over) { over = p[1] - bill[1]; at = `seed ${seed}, ${t.toFixed(2)} s`; }
+      }
+    } });
+  }
+  assert.ok(n > 30, 'no hand went up to the cap');
+  // (out to its side, up and back, and placed as if already palm down over the edge, it rose 22 cm over the bill, over a
+  // face turned up to the sky)
+  assert.ok(over < 0.16, `on its way up the hand rose ${(over * 100).toFixed(1)} cm over the bill (${at})`);
+});
+
+test('motion: a hand setting a cap right closes on the bill as it arrives, never hovering over it with the fingers shut', () => {
+  const rig2 = createRig(humanoidSkeleton({ height: 1.7 }), { roles: ROLES_MAKEHUMAN });
+  const R2 = rig2.roles, head = R2.head, S2 = R2.sides;
+  const C2 = bodyCapsules(rig2, { extra: [{ name: 'crown', bone: head, a: [0, 0.12, 0.01], b: [0, 0.13, 0.0], r: 0.08 }, { name: 'bill', bone: head, a: [-0.06, 0.1, 0.13], b: [0.06, 0.1, 0.13], r: 0.013 }] });
+  const restQ = fk(rig2, restPose(rig2)).rot[head];
+  let worst = 0, at = '', n = 0;
+  for (const seed of [23, 31, 43, 57]) {
+    const P = createPerformer(rig2, { actions: [
+      { t0: 0, t1: 1.5, kind: 'sit', target: { at: [0, 0.45, 0], facing: [0, 1] } },
+      { t0: 1.5, t1: 60, kind: 'sit', target: { idle: true } },
+    ], objects: {}, seed, capsules: C2, idle: { kinds: { sit: ['hat'] } } });
+    const lookAt = t => [[Math.sin(t * 0.1) * 3, 8, 6], [0, 0.25, 1.6], [1.6, 1.1, 0.9]][Math.floor(t / 7) % 3];
+    // (per fidget: the wrist's distances from the bill's side while the reach is full and the finger and thumb are shut)
+    let shut = [];
+    const done = () => { if (shut.length) { const near = Math.min(...shut.map(x => x.d)); for (const x of shut) if (x.d - near > worst) { worst = x.d - near; at = `seed ${seed}, ${x.t.toFixed(2)} s`; } } shut = []; };
+    P.run({ t0: 0, t1: 60, fps: 30, extraAt: t => ({ look: lookAt(t) }), onFrame: (t, pose, info) => {
+      const w = info.world, q = w.rot[head], turn = v => qrot(q, qrot(qconj(restQ), v));
+      let on = false;
+      for (const h of ['L', 'R']) {
+        const T = info.hands[h]?.target; if (T?.idle !== 'hat') continue;
+        on = true;
+        // (shut: the pinch closed (the fingers otherwise loosely curled on the way))
+        if (T.w < 0.99 || (T.pinch ?? T.gripW ?? 0) < 0.6) continue;
+        n++;
+        shut.push({ t, d: dist(w.pos[S2[h].hand], add(w.pos[head], turn([h === 'L' ? 0.073 : -0.073, 0.1, 0.13]))) });
+      }
+      if (!on) done();
+    } });
+    done();
+  }
+  assert.ok(n > 30, 'no hand closed on the cap');
+  // (held out beside the brim with the finger and thumb already shut, the wrist was 10-17 cm further off than when it took
+  // it; the head turning up or aside as it is held moves the bill several cm)
+  assert.ok(worst < 0.08, `with the fingers shut the hand was ${(worst * 100).toFixed(1)} cm further off the bill than when it took it (${at})`);
+});

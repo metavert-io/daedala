@@ -99,6 +99,37 @@ const WORK_SPEED = 2.4, WORK_TURN = 20, WORK_SPEED_HEAVY = 1.5;
 // after the last blow the braced hands come up off the ground over this last share of it (they went in its last 15%, 0.4 s:
 // the hand off the ground at 3 m/s, the face up from the fire as fast)
 const BLOW_OFF = 0.62;
+// a long thing carried by its handle (longer than this, m) points this far (rad) above the level, ahead
+const STICK_LONG = 0.5, STICK_UP = 0.5;
+// squatting to reach low (Kingma, Faber, Bakker and van Dieen 2006, Phys Ther 86:1091, fig. 4: a 20 kg box lifted in a squat
+// with the back as upright as one can, between the feet: the trunk 42 degrees from vertical with the hands starting 29 cm
+// up, 61 with them 5 cm up): the trunk's limit by the hands' height over the ground (rad), what each radian past it costs
+// against 5 a metre the hand misses by, setting a thing down (SQUAT_KINDS) under SQUAT_LOW (m); how much lower (m)
+// the hips may go than the squat's own, and how far below the level (rad) the head bows over what it looks at
+export const squatTrunk = h => (42 + 19 * clamp((0.29 - h) / 0.24, 0, 1)) * Math.PI / 180;
+const SQUAT_KINDS = new Set(['place']), SQUAT_TRUNK_W = 3, SQUAT_LOW = 0.35, SQUAT_DROP = 0.14, SQUAT_HEAD_DOWN = 45 * Math.PI / 180;
+// a hat set right takes its brim (or a cap's bill) this much toward its side as toward its front: at the side, not before
+// the eyes
+const HAT_SIDE = 1.6;
+// and the head comes level for it, to within this (rad) of the horizontal
+const HAT_LEVEL = 0.2;
+// and its hand comes in to the edge from this far (m) out beside it
+const HAT_IN = 0.12;
+// and from there in to the edge without stopping, the finger and thumb closing as it comes onto it: going in this long
+// (s) after the reach is all the way up (as the head comes level), taking HAT_CLOSE
+const HAT_WAIT = 0.08, HAT_CLOSE = 0.3;
+// and the way up to beside the face runs this far forward of straight out to the side (as a share of it): in front of the
+// shoulder, at the brim's height
+const HAT_FWD = 0.25;
+// and this far down (as a share of it): level with the brim, not down onto it from over the head
+const HAT_LOW = 0.05;
+// a look's distance from the eyes is taken as at least this (m) while the gaze turns to it
+const GAZE_NEAR = 0.3;
+// seated, with someone passing in front (`makeWay` 0..1 in a frame's extras), the feet are drawn back this far (m)
+const MAKE_WAY = 0.2;
+// and by angle round the body only while it and the look are within about 60 degrees of the level (the cosine of their
+// elevation over this); steeper, as a point
+const GAZE_STEEP = 0.5;
 // a hand at rest is no further from its shoulder than this share of the arm's length (the elbow bent about 20 degrees)
 const REST_REACH = 0.96;
 // low down (squatting, kneeling), a thing carried in both hands is held this far past the knees and this far over them (m)
@@ -141,8 +172,9 @@ const TOSS_FLIGHTS = [0.22, 0.26, 0.3, 0.35, 0.4, 0.46, 0.52, 0.6], TOSS_SPEED_M
 const TOSS_AZIMUTHS = [0.35, -0.35, 0.7, -0.7], TOSS_LAUNCH = 40 * Math.PI / 180;
 // kneeling or squatting, the other heights over its place a toss may be let go from (m; the first is 0.06)
 const TOSS_LIFTS = [0.2, 0.34];
-// a hand going out to a hand-over rises this much (m) at the middle of its way, over the thigh it rested on
-const HANDOVER_RISE = 0.12;
+// a hand going out to a hand-over rises this much (m) at the middle of its way, over the thigh it rested on; each hand
+// holds the thing this far (m) from the meeting point toward its own body
+const HANDOVER_RISE = 0.12, HANDOVER_END = 0.035;
 // a toss thrown with one hand swings back this far (m) out to that hand's side at its wind-up
 const SWING_OUT = 0.07;
 // a split or a log tossed in both hands is held by its outer end and this far toward its middle (m, at most; or this share
@@ -462,7 +494,7 @@ export function createPerformer(rig, { actor = 'actor', actions, ground = () => 
             // (a log, heavy, is lifted straight to where it is held low, past the knees: lifted to the chest's carry squatting,
             // the trunk folded down onto the thighs under it; a split goes up to the chest's carry, the hands coming together
             // from its ends without crossing however it lay)
-            const dest = gather ? { pos: heldL ? meet : add(meet, scale(right, 0.05)), rot: tgt.rot } : carryPose(h, T.hold, frame, o, { lifting: o.type !== 'log' });
+            const dest = gather ? { pos: heldL ? meet : add(meet, scale(right, 0.05)), rot: tgt.rot } : carryPose(h, T.hold, frame, o, { lifting: o.type !== 'log', picking: true });
             pose = lerpPose(tgt, dest, ease(u, 0.52, gather ? 0.8 : 0.95));
             if (gather && u > 0.86) pose = lerpPose(dest, frame.restHand[h], ease(u, 0.86, 1));
           }
@@ -787,8 +819,13 @@ export function createPerformer(rig, { actor = 'actor', actions, ground = () => 
           out[h] = { pos, rot: handRot(h, normalize(add(fwd, [0, -0.4, 0])), [0, 1, 0], frame), w: 1, grip: gripPose(rig, h, { kind: 'pinch' }), gripW: 1 - ease(u, 0.55, 0.62) };
           break;
         }
-        const meetPt = frame.meet ?? add(shoulderMid, add(scale(fwd, 0.45), [0, -0.3, 0]));
-        const meetPose = { pos: meetPt, rot: yawQ(frame.state.yaw) };
+        // (each hand at the end of the thing nearer its own body, HANDOVER_END out from the meeting point toward it: both
+        // pinched at the one point, the two hands were in each other)
+        const meet0 = frame.meet ?? add(shoulderMid, add(scale(fwd, 0.45), [0, -0.3, 0]));
+        const toMe = normalize([shoulderMid[0] - meet0[0], 0, shoulderMid[2] - meet0[2]]), meetPt = frame.meet ? add(meet0, scale(toMe, HANDOVER_END)) : meet0;
+        // (turned the way the hand reaches to it from the body, not the way the body faces: reaching back over a shoulder for
+        // it, the hand turned the body's way came at it from the far side, in the giver's hand)
+        const meetPose = { pos: meetPt, rot: frame.meet ? yawQ(yawOf([-toMe[0], -toMe[2]])) : yawQ(frame.state.yaw) };
         const hold = holds.get(item);
         const off = hold && hold.hand === h ? hold.offset : gripOffset(rig, h, { kind: 'pinch' });
         const tgt = pmul(meetPose, pinv(off));
@@ -998,7 +1035,7 @@ export function createPerformer(rig, { actor = 'actor', actions, ground = () => 
     return best;
   }
   // where hands go when carrying (in the body's frame)
-  function carryPose(h, hold, frame, o, { lifting = false } = {}) {
+  function carryPose(h, hold, frame, o, { lifting = false, picking = false } = {}) {
     const fwd = fwdOf(frame.state.yaw), right = rightOf(frame.state.yaw), s = h === 'L' ? -1 : 1, sh = frame.shoulder[h];
     // (kneeling or squatting, a bundle rests in front at the lap, the sticks pointing forward, where the other hand can
     // take from it)
@@ -1036,6 +1073,24 @@ export function createPerformer(rig, { actor = 'actor', actions, ground = () => 
     // hand took it, the two crossed when it lay pointing away)
     if (hold === 'two-hands' && !lifting && (frame.state.kind === 'kneel' || frame.state.kind === 'crouch')) return { pos: add(add(kneesOf(frame), scale(fwd, TWO_LOW_FWD)), add(scale(right, s * 0.17), [0, TWO_LOW_UP, 0])), rot: handRot(h, normalize(add(fwd, scale(right, -s * 0.5))), scale(right, -s), frame) };
     if (hold === 'two-hands') return { pos: add(add(frame.chest, scale(fwd, 0.3)), add(scale(right, s * 0.17), [0, -0.4, 0])), rot: handRot(h, normalize(add(fwd, scale(right, -s * 0.5))), scale(right, -s), frame) };
+    // (a long thing held by its handle (a roasting fork, a hot dog on its tines): carried as a person carries one, the hand
+    // at the hip a little ahead, the forearm forward, the thing pointing ahead and STICK_UP above the level, out a little to
+    // the hand's side, its far end well clear of the ground; seated, from over the thigh; low down, from past the knee.
+    // Hung from a relaxed hand it pointed down at the ground, the tines and the hot dog dragging there)
+    // (not where a pick of it ends: the loading or the putting back that follows takes it from the hand as the pick left it)
+    const stick = hold === 'stick' && !picking && [...holds.values()].find(v => v.hand === h && v.kind === 'stick');
+    if (stick && (o?.length ?? 0) > STICK_LONG) {
+      const k = frame.state.kind, low = k === 'crouch' || k === 'kneel';
+      let p = k === 'sit' ? overThigh(h, frame.world, 0.6, 0.1)
+        : low ? add(add(knee(h), scale(fwd, 0.12)), add(scale(right, s * 0.04), [0, 0.06, 0]))
+        : add(add(sh, [0, -dims.upperArm - 0.08, 0]), add(scale(fwd, 0.24), scale(right, s * 0.02)));
+      // (within an easy reach of the shoulder, as a rest is)
+      { const d = sub(p, sh), Ld = length(d), far = dims.arm * 0.9; if (Ld > far) p = add(sh, scale(d, far / Ld)); }
+      const dir = normalize(add(add(scale(fwd, Math.cos(STICK_UP)), [0, Math.sin(STICK_UP), 0]), scale(right, s * 0.15)));
+      // (a fist round the handle, the knuckles forward and down, turned so the thing points along dir)
+      const r0 = handRot(h, normalize(add(fwd, [0, -0.5, 0])), scale(right, -s), frame), along = qrot(qmul(r0, stick.offset.rot), [0, 1, 0]);
+      return { pos: p, rot: qmul(qbetween(along, dir), r0) };
+    }
     return frame.restHand[h];
   }
   // (a bundle held out by `k` toward the middle in front, for the other hand to take from: PRESENT_SIDE to its own side of
@@ -1285,15 +1340,15 @@ export function createPerformer(rig, { actor = 'actor', actions, ground = () => 
   if (CAPS) { const W0 = fk(rig, restPose(rig)); for (const h of ['L', 'R']) { const S = R.sides[h], mid = S.fingers.middle?.[0] ?? -1; knuckles[h] = mid >= 0 ? qrot(qconj(W0.rot[S.hand]), sub(W0.pos[mid], W0.pos[S.hand])) : [0, 0.08, 0]; } }
   // (where a pinch holds a thing, in the hand's frame: between the thumb's and the index finger's tips)
   const pinchAt = { L: gripOffset(rig, 'L', { kind: 'pinch' }).pos, R: gripOffset(rig, 'R', { kind: 'pinch' }).pos };
-  // (the front edge of what is worn on the head, toward one side: the end of a brim's or a bill's capsule furthest along
-  // the head's forward and a little to that side, out by its radius; null with nothing worn)
-  function brimEdge(world, hf, side) {
+  // (the edge of what is worn on the head toward one side: the end of a brim's or a bill's capsule furthest along the
+  // head's forward and toward that side, by `toSide` as much again, out by its radius that way; null with nothing worn)
+  function brimEdge(world, hf, side, toSide = 0.5) {
     if (!CAPS) return null;
     const P = posed(CAPS, world), hp = world.pos[R.head];
     let best = null;
     for (const i of headIds) {
       const c = CAPS.caps[i]; if (c.group !== 'worn' || /crown/i.test(c.name)) continue;
-      for (const q of [P[i].a, P[i].b]) { const d = sub(q, hp), sc = dot(d, hf) + 0.5 * dot(d, side); if (!best || sc > best.sc) best = { sc, p: add(q, scale(hf, c.r)) }; }
+      for (const q of [P[i].a, P[i].b]) { const d = sub(q, hp), sc = dot(d, hf) + toSide * dot(d, side); if (!best || sc > best.sc) best = { sc, p: add(q, scale(normalize(add(hf, scale(side, toSide))), c.r)) }; }
     }
     return best?.p ?? null;
   }
@@ -1319,6 +1374,10 @@ export function createPerformer(rig, { actor = 'actor', actions, ground = () => 
   // the thigh, only against the thigh beyond the hip's own flesh (from 40% of the way to the knee), so a hip that bends
   // is not counted as the trunk in the thigh)
   const FOLD_FROM = 0.4;
+  // (the trunk's inclination from upright: the line from the middle of the hips to the base of the neck, as a squat lift's
+  // trunk inclination is measured)
+  const neckBase = R.neck.find(i => i >= 0) ?? R.head;
+  const trunkIncline = w => { const hm = scale(add(w.pos[R.sides.L.thigh], w.pos[R.sides.R.thigh]), 0.5), d = normalize(sub(w.pos[neckBase], hm)); return Math.acos(clamp(d[1], -1, 1)); };
   function trunkOnThighs(P) {
     let pen = 0;
     for (const tn of ['abdomenL', 'abdomenR', 'chestL', 'chestR']) for (const ln of ['thighL', 'thighR']) {
@@ -1558,17 +1617,39 @@ export function createPerformer(rig, { actor = 'actor', actions, ground = () => 
       }
       case 'hat': {
         if (h !== U.side) return null;
-        // the brim (or the cap's bill) taken at its front on the hand's side between the finger and thumb, lifted a touch and
-        // set down again: the hand comes from in front and outside, the fingers over the edge pointing in toward the head
+        // the brim (or the cap's bill) taken at its edge on the hand's side between the finger and thumb, lifted a touch and
+        // set down again: the hand comes up beside the head and takes the edge from its side, the fingers in over the top of
+        // it and the thumb under it, the wrist by the temple, the elbow out (taken from in front, the fingers pointing back at the
+        // head, the hand and the wrist were before the eyes the while: under a cap's bill, right across them; from above,
+        // they were before the eyes of a face turned up to the sky)
         // (the edge where the worn things' capsules have it, the head turned as it is; without them a hand's width in front
-        // of the forehead. It was a point 10 cm over and in front of the head's bone along the world's up: looking up at
-        // the sky, that put the hand at arm's length over the head, short of it for over a second)
-        const hb = R.head, hf = normalize(qrot(W.rot[hb], qrot(qconj(rig.bones[hb].restRot), [0, 0, 1])));
-        const lift = Math.sin(Math.PI * smooth((U.u - 0.3) / 0.4)) * 0.015, side = scale(r, sg);
-        const edge = brimEdge(W, hf, side) ?? add(add(W.pos[hb], scale(hf, 0.16)), add(qrot(W.rot[hb], qrot(qconj(rig.bones[hb].restRot), [0, 0.07, 0])), scale(side, 0.05)));
-        const rot = handRot(h, normalize(add(add(scale(hf, -0.5), scale(side, -0.85)), [0, -0.1, 0])), [0, -1, 0], frame);
-        const p = sub(add(edge, [0, lift, 0]), qrot(rot, pinchAt[h]));
-        return out(round(p), rot, gripPose(rig, h, { kind: 'pinch' }), 0.8);
+        // of the forehead and to its side. It was a point 10 cm over and in front of the head's bone along the world's up:
+        // looking up at the sky, that put the hand at arm's length over the head, short of it for over a second)
+        const hb = R.head, hq = qmul(W.rot[hb], qconj(rig.bones[hb].restRot)), hf = normalize(qrot(hq, [0, 0, 1])), hu = normalize(qrot(hq, [0, 1, 0]));
+        const side = scale(normalize(cross(hf, hu)), sg), lift = Math.sin(Math.PI * smooth((U.u - 0.3) / 0.4)) * 0.015;
+        const edge = brimEdge(W, hf, side, HAT_SIDE) ?? add(add(W.pos[hb], scale(hf, 0.16)), add(scale(hu, 0.07), scale(side, 0.07)));
+        const rot = handRot(h, normalize(add(add(scale(side, -0.8), scale(hf, 0.3)), scale(hu, -0.45))), scale(hu, -1), frame);
+        const pin = add(edge, scale(hu, lift));
+        // (on its way from where it rests: up in front of the shoulder and out to its side, at the brim's height beside the
+        // face, the palm turned to the head and turning down over the edge as the reach comes up, never across the front of the
+        // face nor over the top of the head; then in to the edge from there without stopping, HAT_IN out that way, over
+        // HAT_CLOSE as soon as the reach is up, the finger and thumb closing as they come onto it. Out to the side, up and
+        // back, the hand rose over the head palm out, as a hand waves; held out beside the brim with the finger and thumb
+        // shut, it hovered)
+        // (the way's directions level, whatever the head's pitch as it begins: from a face turned up to the sky, out to its
+        // side and forward went up over the head)
+        const lf = normalize([hf[0], 0, hf[2]]), ls = normalize([side[0], 0, side[2]]);
+        const ww = clamp(U.w, 0, 1), o = normalize(add(add(ls, scale(lf, HAT_FWD)), [0, -HAT_LOW, 0])), d_ = Math.max(0.5, (U.t1 ?? 1) - (U.t0 ?? 0));
+        const uIn = (Math.min(0.7, d_ * 0.3) + HAT_WAIT) / d_, kIn = smooth((U.u - uIn) / (HAT_CLOSE / d_));
+        const rise = handRot(h, normalize(add(scale(lf, 0.25), [0, 0.75, 0])), scale(ls, -1), frame), hand = qslerp(rise, rot, smooth((ww - 0.55) / 0.45));
+        // (placed by where its pinch is, turned as it is: the wrist where the finger and thumb, beside the brim, have it; placed
+        // as if already turned palm down over the edge, the hand turned up on the way stood a hand's length over the head)
+        const stage = sub(add(pin, scale(o, HAT_IN * (1 - kIn))), qrot(hand, pinchAt[h]));
+        const bow = ww >= 1 ? stage : add(stage, scale(normalize(add(ls, scale(lf, 0.4))), IDLE_ROUND * Math.sin(Math.PI * ww) / Math.max(ww, 0.15)));
+        // (the fingers loosely curled on the way, as a hand rests, then into the pinch as they come onto the edge: open and
+        // flat on the way up, the hand read as a wave)
+        const kG = smooth((kIn - 0.45) / 0.55), pinch = gripPose(rig, h, { kind: 'pinch' }), fingers = new Map([...pinch].map(([i, q]) => [i, qslerp(relax.get(i) ?? q, q, kG)]));
+        return { ...out(bow, hand, fingers, 0.8), pinch: kG, pole: normalize(add(add(side, scale(hu, -0.5)), scale(hf, -0.2))) };
       }
       case 'scratch': {
         if (h !== U.side) return null;
@@ -1599,18 +1680,36 @@ export function createPerformer(rig, { actor = 'actor', actions, ground = () => 
   // ---------------------------------------------------------------------------------------------- the gaze
   // eyes and head chasing what is looked at: the eyes by a fast step (a saccade, about 60 ms), the head by a critically
   // damped spring whose time grows with how far it has to turn; both kept between frames (run() goes in order)
+  // (both move by angle about the eyes, the way round the front of the body, and by distance: moved as points, a look that
+  // swapped from behind to in front went straight through the body and under the head, the head bowing to the feet half
+  // way)
   const gaze = { eye: null, head: null, hv: [0, 0, 0], w: 1, t: -Infinity };
-  function gazeStep(look, w, t, dt, world) {
+  // (a point's bearing about the body's facing (0 ahead, + to its left), its elevation, and its distance's log, from the eyes)
+  const gazeAngles = (p, from, yaw) => { const d = sub(p, from), L = Math.max(GAZE_NEAR, length(d)); return [angDiff(Math.atan2(d[0], d[2]), yaw), Math.asin(clamp(d[1] / L, -1, 1)), Math.log(L)]; };
+  const gazePoint = (a, from, yaw) => { const y = yaw + a[0], c = Math.cos(a[1]), L = Math.exp(a[2]); return add(from, scale([Math.sin(y) * c, Math.sin(a[1]), Math.cos(y) * c], L)); };
+  function gazeStep(look, w, t, dt, world, yaw = 0) {
     const eyeMid = world.pos[R.head];
-    if (!gaze.head || t - gaze.t > 0.5) { gaze.eye = look.slice(); gaze.head = look.slice(); gaze.hv = [0, 0, 0]; gaze.w = w; }
+    if (!gaze.head || t - gaze.t > 0.5) { gaze.eye = look.slice(); gaze.head = look.slice(); gaze.hv = [0, 0, 0]; gaze.pv = [0, 0, 0]; gaze.w = w; }
     else {
-      gaze.eye = lerp(gaze.eye, look, 1 - Math.exp(-dt / 0.03));
+      const to = gazeAngles(look, eyeMid, yaw), e0 = gazeAngles(gaze.eye, eyeMid, yaw), h0 = gazeAngles(gaze.head, eyeMid, yaw);
+      // (by angle while both are off the vertical; looking steeply up or down, where a bearing means little and flips, as a
+      // point: no way round the body comes into it there)
+      const steep = Math.min(Math.cos(to[1]), Math.cos(h0[1]), Math.cos(e0[1])) < GAZE_STEEP;
+      const ke = 1 - Math.exp(-dt / 0.03);
+      gaze.eye = steep ? lerp(gaze.eye, look, ke) : gazePoint(e0.map((v, i) => v + (to[i] - v) * ke), eyeMid, yaw);
       // (the turn still to go, as an angle from the eyes: a bigger turn is slower)
       const a = Math.acos(clamp(dot(normalize(sub(gaze.head, eyeMid)), normalize(sub(look, eyeMid))), -1, 1));
       const T = 0.16 + 0.22 * Math.min(1, a / 1.5), om = 1 / T;
-      // (critically damped: x'' = om^2 (target - x) - 2 om x')
-      const acc = sub(scale(sub(look, gaze.head), om * om), scale(gaze.hv, 2 * om));
-      gaze.hv = add(gaze.hv, scale(acc, dt)); gaze.head = add(gaze.head, scale(gaze.hv, dt));
+      // (critically damped: x'' = om^2 (target - x) - 2 om x', in bearing, elevation and distance, or on the point)
+      if (steep) {
+        gaze.hv = [0, 0, 0];
+        const acc = sub(scale(sub(look, gaze.head), om * om), scale(gaze.pv ?? [0, 0, 0], 2 * om));
+        gaze.pv = add(gaze.pv ?? [0, 0, 0], scale(acc, dt)); gaze.head = add(gaze.head, scale(gaze.pv, dt));
+      } else {
+        gaze.pv = [0, 0, 0];
+        const h1 = h0.map((x, i) => { const acc = om * om * (to[i] - x) - 2 * om * gaze.hv[i]; gaze.hv[i] += acc * dt; return x + gaze.hv[i] * dt; });
+        gaze.head = gazePoint(h1, eyeMid, yaw);
+      }
       gaze.w += (w - gaze.w) * (1 - Math.exp(-dt / 0.3));
     }
     gaze.t = t;
@@ -1626,7 +1725,10 @@ export function createPerformer(rig, { actor = 'actor', actions, ground = () => 
     const idleNow = seg.idle ? idleAt(seg.idle, t) : null;
     const s0 = balanced(idleNow ? idleState(seg.at(t), idleNow, t) : seg.at(t), seg, t, 1 / (extra.fps ?? 30));
     // (a lean asked for from outside: back from a fire's heat, say)
-    const s = extra.trunk ? { ...s0, pelvisPitch: s0.pelvisPitch + (extra.trunk.pitch ?? 0), spine: { ...s0.spine, flex: s0.spine.flex + (extra.trunk.flex ?? 0) } } : s0;
+    const s1 = extra.trunk ? { ...s0, pelvisPitch: s0.pelvisPitch + (extra.trunk.pitch ?? 0), spine: { ...s0.spine, flex: s0.spine.flex + (extra.trunk.flex ?? 0) } } : s0;
+    // (seated, someone passing in front: the feet drawn back toward the chair, by MAKE_WAY at most, the knees coming up)
+    const mw = s1.kind === 'sit' && !s1.postureBlend ? smooth(clamp(extra.makeWay ?? 0, 0, 1)) : 0;
+    const s = mw > 0 ? { ...s1, feet: Object.fromEntries(Object.entries(s1.feet).map(([h, F]) => [h, F ? { ...F, pos: sub(F.pos, scale(fwdOf(s1.yaw), MAKE_WAY * mw)) } : F])) } : s1;
     const pose = restPose(rig);
     // pelvis: its anchor, turned to face the state's yaw, pitched and rolled
     const yawq = yawQ(s.yaw + (s.pelvisYaw ?? 0));
@@ -1782,7 +1884,14 @@ export function createPerformer(rig, { actor = 'actor', actions, ground = () => 
     // (the pelvis may tip and shift forward and drop only when crouching or kneeling; standing, the spine bends)
     // (by posture: kneeling the hips hinge far forward over the knee; squatting they are already folded, so the back
     // bends; standing, a hinge at the hips)
-    const B_ = { kneel: [0.6, 0.28, 0.15], crouch: [0.25, 0.08, 0.06], stand: [0.4, 0.06, 0.0], sit: [0.55, 0.16, 0.0] }[s.kind] ?? [0.3, 0.05, 0];
+    // (the hands reaching low from a squat: the lowest one's height over the ground sets the trunk's limit)
+    let squatCap = null;
+    // (setting a thing down low, under SQUAT_LOW over the ground; picking up, the reach is left as it was: held upright,
+    // the arms gathering sticks from the ground came in against the trunk)
+    if (s.kind === 'crouch' && SQUAT_KINDS.has(seg.a.kind) && !(seg.a.kind === 'pick' && seg.a.target?.prop)) for (const h of ['L', 'R']) { const T = targets[h]; if (T.relaxed || T.noReach || T.carried || (T.w ?? 1) < 1) continue; const hh = T.pos[1] - ground(T.pos[0], T.pos[2]); if (hh > SQUAT_LOW) continue; const c = squatTrunk(hh); squatCap = squatCap == null ? c : Math.max(squatCap, c); }
+    // (squatting to set a thing down low, the knees bend further and the hips go down over the heels rather than the back
+    // folding: up to SQUAT_DROP lower, against 6 cm otherwise)
+    const B_ = { kneel: [0.6, 0.28, 0.15], crouch: [0.25, 0.08, squatCap != null ? SQUAT_DROP : 0.06], stand: [0.4, 0.06, 0.0], sit: [0.55, 0.16, 0.0] }[s.kind] ?? [0.3, 0.05, 0];
     const hiB = [1.1, 0.7, 0.35, ...B_], loB = [-0.35, -0.7, -0.35, -0.1, -0.05, 0];
     // (the feet stay where they stand: a pelvis that would take a hip out of its foot's reach, or crush its knee past
     // its bend, is penalised)
@@ -1832,6 +1941,9 @@ export function createPerformer(rig, { actor = 'actor', actions, ground = () => 
       if (CAPS) res.push(Math.max(0, trunkOnThighs(posed(CAPS, w)) - 0.025) * FOLD_W);
       // (nor its head, its hat's brim or its hair into a hand where the hand's target holds it)
       if (CAPS && headIds.length) res.push(Math.max(0, headOnHands(w, targets)) * 8);
+      // (squatting to reach low, the trunk no further from upright than people hold it in a squat lift: 42 degrees for the
+      // hands at 29 cm over the ground, 61 at 5 cm (squatTrunk); past it, the hips drop instead)
+      res.push(squatCap != null ? Math.max(0, trunkIncline(w) - squatCap) * SQUAT_TRUNK_W : 0);
       res.push(adj[0] * 0.22, adj[1] * 0.35, adj[2] * 0.5, adj[3] * 0.2, adj[4] * 0.6, adj[5] * 0.6);
       return res;
     };
@@ -1907,10 +2019,25 @@ export function createPerformer(rig, { actor = 'actor', actions, ground = () => 
     // clearLimbs, and the head never reads what clearLimbs did. Turned after the arms were cleared and limited by the
     // cleared arms, the two pulled against each other from frame to frame: an elbow cleared of the head as it was, the
     // head turned into it, the elbow cleared again the next frame, the other way)
-    const look = extra.look;
+    let look = extra.look;
+    // (setting a hat or a cap right, the head comes level, the eyes still on what they were on: a face turned up to the sky
+    // with a hand at the bill had the hand before its eyes, wherever on the bill it took it)
+    // (levelled before the hand gets there: by the time the hand is half way)
+    const hatW = idleNow?.upper?.kind === 'hat' ? smooth(clamp(idleNow.upper.w * 2, 0, 1)) : 0;
+    if (look && hatW > 0) {
+      const e = world.pos[R.head], d = sub(look, e), hz = Math.max(1e-6, Math.hypot(d[0], d[2])), el = Math.atan2(d[1], hz), el1 = el + (clamp(el, -HAT_LEVEL, HAT_LEVEL) - el) * hatW;
+      look = add(e, [d[0], Math.tan(el1) * hz, d[2]]);
+    }
     if (look) {
-      const g = gazeStep(look, extra.lookW ?? 1, t, 1 / (extra.fps ?? 30), world);
+      const g = gazeStep(look, extra.lookW ?? 1, t, 1 / (extra.fps ?? 30), world, s.yaw);
       const eyePoint = add(g.eye, [noise1(t * 0.7, seed + 3) * 0.02, noise1(t * 0.6, seed + 4) * 0.015, 0]);
+      // (squatting over something low, the head bows no further than SQUAT_HEAD_DOWN below the level: the eyes look the
+      // rest of the way down, and the face stays up out of the knees)
+      // (at the look's own distance, toward its bearing, or ahead where it is straight below)
+      if (s.kind === 'crouch') {
+        const e = world.pos[R.head], d = sub(g.head, e), hz = Math.hypot(d[0], d[2]), L = Math.max(GAZE_NEAR, length(d)), el = Math.atan2(d[1], hz);
+        if (el < -SQUAT_HEAD_DOWN) { const b = hz > 0.05 * L ? Math.atan2(d[0], d[2]) : s.yaw, c = Math.cos(SQUAT_HEAD_DOWN); g.head = add(e, scale([Math.sin(b) * c, -Math.sin(SQUAT_HEAD_DOWN), Math.cos(b) * c], L)); }
+      }
       if (!capsules || !headIds.length) lookAt(rig, pose, g.head, { weight: g.w, eyePoint });
       else {
         // (bent low over a pick, it looks with the eyes more; how far it may turn grows back at most 2/s, and is the

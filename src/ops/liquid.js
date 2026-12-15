@@ -66,7 +66,8 @@ export function liquidMemory([NX, NY, NZ], NP, W, { bodies = false, track = 0, c
 // the grid, back and moved); each frame, whitewater's pool and its tries once; each time the particles are read back and
 // gone through (track's frames, a cache's, the sea's start and run-up, the end), each particle LIQUID_READ times, and each
 // time the grid is (track's frames, the sea's measures, the end), each cell twice that; filling a mesh, LIQUID_RAY a ray; at
-// sea, the search for the biggest sets LIQUID_WAVE for each wave at each of its samples.
+// sea, the search for the biggest sets LIQUID_WAVE for each wave at each of its samples; the fills, their dispatches and
+// lattice points; and the jets, what they emit each substep they are on (jetFrame).
 // The substeps are counted as they are taken: before anything is made, the fewest every frame takes (`substeps`), so a run
 // that cannot fit even so fails at once; then, frame by frame, each substep a frame takes past those, before it is run
 // (liquidSubstep, a work counter), so a run that is fast for long fails as soon as its budget is spent. What a frame takes
@@ -80,16 +81,69 @@ export const LIQUID_FLOOR = 1 << 17, LIQUID_STEP = 16, LIQUID_PARTICLE = 4, LIQU
 // a substep's cell passes: every cell (a small grid as LIQUID_FLOOR) for each iteration and LIQUID_STEP more, and every
 // particle of the capacity LIQUID_PARTICLE times
 export const liquidSubstep = ({ cells, particles = 0, iterations }) => Math.max(cells, LIQUID_FLOOR) * (iterations + LIQUID_STEP) + particles * LIQUID_PARTICLE;
-export function liquidWork({ cells, particles = 0, frames, substeps, iterations, whitewater = 0, readParticles = 0, readGrid = 0, rays = 0, waveSamples = 0 }) {
+// What jets emit, and filling the fills: a dispatch of JET_BATCH threads (the solver's emitBatch) counted JET_DISPATCH, an
+// eighth of a cell pass a thread, and one of FILL_BATCH (its fillBatch) FILL_DISPATCH at the same rate; each particle made,
+// or lattice point tried, LIQUID_PARTICLE
+export const JET_BATCH = 1 << 16, JET_DISPATCH = 8192, FILL_BATCH = 1 << 20, FILL_DISPATCH = 1 << 17;
+// fills: { points, dispatches } (the fills' lattice points and the dispatches they take: fillLattice); jets: the units of
+// what the jets emit (jetFrame's, summed over the frames each is on)
+export function liquidWork({ cells, particles = 0, frames, substeps, iterations, whitewater = 0, readParticles = 0, readGrid = 0, rays = 0, waveSamples = 0, fills = null, jets = 0 }) {
+  const fillUnits = fills ? fills.dispatches * FILL_DISPATCH + fills.points * LIQUID_PARTICLE : 0;
   const units = frames * substeps * liquidSubstep({ cells, particles, iterations }) + frames * whitewater
-    + LIQUID_READ * (readParticles * particles + 2 * readGrid * cells) + rays * LIQUID_RAY + waveSamples * LIQUID_WAVE;
+    + LIQUID_READ * (readParticles * particles + 2 * readGrid * cells) + rays * LIQUID_RAY + waveSamples * LIQUID_WAVE + fillUnits + jets;
   const terms = [`${frames} frames x ${substeps} substeps x (${cells} cells${cells < LIQUID_FLOOR ? `, counted as ${LIQUID_FLOOR},` : ''} x (${iterations} + ${LIQUID_STEP})${particles ? ` + ${particles} particles x ${LIQUID_PARTICLE}` : ''})`];
   if (whitewater) terms.push(`${frames} frames x ${whitewater} of whitewater's pool and tries`);
   if (readParticles && particles) terms.push(`${readParticles} reads x ${particles} particles x ${LIQUID_READ}`);
   if (readGrid) terms.push(`${readGrid} reads x ${cells} cells x ${2 * LIQUID_READ}`);
   if (rays) terms.push(`${rays} rays filling a mesh x ${LIQUID_RAY}`);
   if (waveSamples) terms.push(`${waveSamples} wave samples searching for the biggest sets x ${LIQUID_WAVE}`);
+  if (fillUnits) terms.push(`the fills' ${fills.dispatches} dispatches x ${FILL_DISPATCH} and ${fills.points} lattice points x ${LIQUID_PARTICLE}`);
+  if (jets) terms.push(`${jets} for what the jets emit (${JET_DISPATCH} a dispatch and ${LIQUID_PARTICLE} a particle, each substep they are on)`);
   return { units, product: `cell passes (${terms.join(' + ')})` };
+}
+
+// What jets emit in a frame of dtf at k substeps, as the solver makes them (each substep, a jet that is on emits
+// pi r^2 v h / Vp particles, what is left of a particle carried, at most np at once, in batches of JET_BATCH):
+// { particles, units } (JET_DISPATCH a batch and LIQUID_PARTICLE a particle). jets: [{ radius, v (m/s), on }]
+export function jetFrame(jets, { dtf, k, Vp, np }) {
+  let particles = 0, units = 0;
+  for (const j of jets) {
+    if (!j.on || !(j.v > 0)) continue;
+    const each = Math.PI * j.radius ** 2 * j.v * dtf / k / Vp, n = Math.min(Math.ceil(each) + 1, np);
+    particles += each * k; units += k * (JET_DISPATCH * Math.ceil(n / JET_BATCH) + LIQUID_PARTICLE * n);
+  }
+  return { particles, units };
+}
+
+// The frames a jet is on in: the run turns it on for frame m (its time m / fps; the spin-up's frames before 0) when
+// start <= m / fps < stop, so a jet on for a moment, far less than a frame, is on for the whole frame it falls in. The
+// frames from `first` to `last`: [from, to), each found as the run tests it (a search over the frames, 64 steps at most).
+export function jetOn({ start, stop }, fps, first, last) {
+  const least = test => { let lo = first, hi = last + 1; while (lo < hi) { const m = Math.floor((lo + hi) / 2); if (test(m)) hi = m; else lo = m + 1; } return lo; };
+  const from = least(m => m / fps >= start), to = least(m => !(m / fps < stop));
+  return { from, to, frames: Math.max(0, to - from) };
+}
+// The jets of a run (checked settings: at, velocity, radius, start, stop) over its frames `first` to `last` at fps, a
+// particle Vp m^3: each one's frames and what it emits in a frame (pi r^2 |v| / fps / Vp); what they all need over the run
+// (each its frames' worth); and the most they emit in one frame together (the sum of those on, at the frame each starts).
+export function liquidJets(jets, { fps, first, last, Vp }) {
+  const list = jets.map(j => {
+    const v = Math.hypot(...j.velocity), on = jetOn(j, fps, first, last);
+    return { radius: j.radius, v, ...on, need: Math.PI * j.radius ** 2 * v * (on.frames / fps) / Vp, frame: Math.PI * j.radius ** 2 * v / fps / Vp };
+  });
+  let peak = 0;
+  for (const a of list) if (a.frames) peak = Math.max(peak, list.reduce((t, b) => t + (b.frames && b.from <= a.from && a.from < b.to ? b.frame : 0), 0));
+  return { list, need: list.reduce((t, a) => t + a.need, 0), peak };
+}
+// The work of what the jets emit over the run at k substeps a frame (liquidJets' list): each jet's jetFrame for its frames
+export const jetRunWork = (list, { fps, k, Vp, np }) => list.reduce((t, a) => t + (a.frames ? a.frames * jetFrame([{ radius: a.radius, v: a.v, on: true }], { dtf: 1 / fps, k, Vp, np }).units : 0), 0);
+// What the jets on in a frame (on[q]: jet q of liquidJets' list) emit at k substeps past what they emit at the fewest, as
+// the run counts each substep a frame takes past those (0 at the fewest or with none on)
+export function jetsPast(list, on, { fps, k, fewest, Vp, np }) {
+  const now = list.filter((a, q) => on[q]).map(a => ({ radius: a.radius, v: a.v, on: true }));
+  if (!now.length || !(k > fewest)) return 0;
+  const at = n => jetFrame(now, { dtf: 1 / fps, k: n, Vp, np }).units;
+  return Math.max(0, at(k) - at(fewest));
 }
 
 // The mesh fill's jitter (seed = seed x 16807 mod 2^31 - 1 from 7, three draws a site, the sites in the lattice's order) as
@@ -104,7 +158,14 @@ export function rowSeed(n) {
   return (i, j, k) => mulmod(mulmod(mulmod(7, powmod(slab, k)), powmod(row, j)), powmod(site, i));
 }
 
-const checkFills = (v, key, op, node) => v.map((e, k) => {
+// the most fills and jets a liquid may have (each fill is a dispatch or more before the run, each jet one or more every
+// substep it is on; a machine's liquid region takes as many jets)
+export const MAX_FILLS = 256, MAX_JETS = 64;
+const checkFills = (v, key, op, node) => {
+  if (v.length > MAX_FILLS) fail('setting_range', `${op.name} (node '${node}'): ${v.length} fills; at most ${MAX_FILLS}.`, { node, op: op.name, hint: 'Join the fills into fewer boxes or spheres.' });
+  return v.map((e, k) => checkFill(e, k, op, node));
+};
+const checkFill = (e, k, op, node) => {
   const bad = m => fail('setting_type', `${op.name} fill ${k} (node '${node}'): ${m}`, { node, op: op.name });
   if (!e || typeof e !== 'object') bad('each fill is an object.');
   for (const name of Object.keys(e)) if (!['min', 'max', 'centre', 'radius', 'velocity'].includes(name)) bad(`unknown key '${name}'.`);
@@ -114,8 +175,12 @@ const checkFills = (v, key, op, node) => v.map((e, k) => {
   if (ball && !(vec(e.centre, 3) && Number.isFinite(e.radius) && e.radius > 0)) bad('centre must be [x, y, z] and radius a number > 0.');
   if (e.velocity !== undefined && !vec(e.velocity, 3)) bad('velocity must be [x, y, z].');
   return { ...e, velocity: e.velocity ?? [0, 0, 0] };
-});
-const checkJets = (v, key, op, node) => v.map((e, k) => {
+};
+const checkJets = (v, key, op, node) => {
+  if (v.length > MAX_JETS) fail('setting_range', `${op.name} (node '${node}'): ${v.length} jets; at most ${MAX_JETS}.`, { node, op: op.name, hint: 'Fewer jets: one wider nozzle for several side by side.' });
+  return v.map((e, k) => checkJet(e, k, op, node));
+};
+const checkJet = (e, k, op, node) => {
   const bad = m => fail('setting_type', `${op.name} jet ${k} (node '${node}'): ${m}`, { node, op: op.name });
   if (!e || typeof e !== 'object') bad('each jet is an object.');
   for (const name of Object.keys(e)) if (!['at', 'velocity', 'radius', 'start', 'stop'].includes(name)) bad(`unknown key '${name}'.`);
@@ -125,7 +190,7 @@ const checkJets = (v, key, op, node) => v.map((e, k) => {
   if (e.start !== undefined && !Number.isFinite(e.start)) bad('start must be a number (s).');
   if (e.stop !== undefined && e.stop !== Infinity && !Number.isFinite(e.stop)) bad('stop must be a number (s), or Infinity.');
   return { at: e.at, velocity: e.velocity, radius: e.radius, start: e.start ?? 0, stop: e.stop ?? Infinity };
-});
+};
 
 // the longest spinup (as long as a run may be) and the longest stretch of the sea's clock searched for its biggest sets (a day)
 const SEA_MAX_SPINUP = 3600, SEA_MAX_SEARCH = 86400;
@@ -181,8 +246,8 @@ const liquid = {
     substeps: { type: 'int', default: 2, min: 1, max: 200, doc: 'The fewest substeps per frame; more are taken when the liquid is fast, so that no particle moves more than `cfl` cells in one.' },
     maxSubsteps: { type: 'int', default: 40, min: 1, max: 1000, doc: 'The most substeps per frame.' },
     cfl: { type: 'number', default: 1, min: 0.1, max: 5, doc: 'Cells a particle may move per substep.' },
-    fills: { type: 'array', default: [], check: checkFills, doc: 'Liquid at the start: [{ min, max } or { centre, radius }, velocity]. Particles on the rest lattice, jittered.' },
-    jets: { type: 'array', default: [], check: checkJets, doc: 'Jets: [{ at: [x, y, z] (the nozzle\'s centre), velocity: [x, y, z], radius (m), start, stop (s) }]. Each adds the volume that flows through its disc.' },
+    fills: { type: 'array', default: [], check: checkFills, doc: 'Liquid at the start: [{ min, max } or { centre, radius }, velocity]. Particles on the rest lattice, jittered. At most 256.' },
+    jets: { type: 'array', default: [], check: checkJets, doc: 'Jets: [{ at: [x, y, z] (the nozzle\'s centre), velocity: [x, y, z], radius (m), start, stop (s) }]. Each adds the volume that flows through its disc, for the whole of every frame whose time is in [start, stop). At most 64.' },
     transfer: { type: 'enum', values: ['apic', 'flip'], default: 'apic', doc: "apic: smooth, keeps rotation, a little damping; flip: livelier splashes (mixed with `flip` of PIC)." },
     flip: { type: 'number', default: 0.97, min: 0, max: 1, doc: 'With transfer flip: the share of FLIP (the rest PIC).' },
     pressure: { type: 'enum', values: ['mgpcg', 'multigrid'], default: 'mgpcg', doc: 'mgpcg: conjugate gradients with a multigrid V-cycle, to the tolerance; multigrid: `cycles` of those steps from the last substep\'s pressure (faster, looser; for pages).' },
@@ -231,7 +296,7 @@ const liquid = {
     const WW = s.whitewater ? s.whitewaterOptions.count ?? 65536 : 0, tries = s.whitewater ? s.whitewaterOptions.tries ?? 8192 : 0;
     // what the grid and whitewater's pool hold (one copy of each buffer: liquidValues), and with them a capacity given, within
     // the node's values; an automatic capacity, and a mesh's fill, are held to the particles they leave room for
-    const { liquidValues } = await import('../solvers/liquid.js');
+    const { liquidValues, fillLattice } = await import('../solvers/liquid.js');
     const runValues = particles => liquidValues({ particles, nx: NX, ny: NY, nz: NZ, whitewater: WW });
     const gridValues = runValues(0);
     if (s.particles || gridValues > lim.values) plannedFits(lim, { values: runValues(s.particles || 0) }, "the liquid's particles and grid");
@@ -252,7 +317,11 @@ const liquid = {
     const iters = s.pressure === 'mgpcg' ? s.iterations : s.cycles;
     const waves = seaOn && s.sea.ocean ? (s.sea.ocean.components ?? 48) + (s.sea.ocean.swellComponents ?? 8) : 1;
     const waveSamples = seaOn && s.sea.time === 'biggest' ? Math.ceil(((s.sea.search ?? 600) + s.seconds) / 0.25) * waves : 0;
-    const work = (particles, rays = 0) => liquidWork({ cells: NC, particles, frames: steps + spinSteps, substeps: s.substeps, iterations: iters, whitewater: WW + tries, readParticles, readGrid, rays, waveSamples });
+    // (and, with the run at its capacity, the fills' lattices and dispatches, and what the jets emit over the frames each is
+    // on at the fewest substeps: those past them are counted as they are taken)
+    const fillSpecs = s.fills.map(f => (f.centre ? { sphere: { centre: f.centre, radius: f.radius }, velocity: f.velocity } : { min: f.min, max: f.max, velocity: f.velocity }));
+    const fillsLaid = fillSpecs.reduce((t, f) => { const l = fillLattice(f, spacing, FILL_BATCH); return { points: t.points + l.total, dispatches: t.dispatches + l.dispatches }; }, { points: 0, dispatches: 0 });
+    const work = (particles, rays = 0, more = {}) => liquidWork({ cells: NC, particles, frames: steps + spinSteps, substeps: s.substeps, iterations: iters, whitewater: WW + tries, readParticles, readGrid, rays, waveSamples, ...more });
     const ask = 'Fewer seconds or frames per second, fewer substeps (maxSubsteps) or pressure iterations, or fewer cells (a larger dx or a smaller box)';
     const workBase = work(0);
     plannedWork(ctx.limits, 'liquid', workBase.units, { where: 'liquid', product: workBase.product, ask });
@@ -323,10 +392,12 @@ const liquid = {
         if (fillIn.points.has('v')) { startV = mem.alloc(Float32Array, 3 * fillIn.pointCount, "the first input's velocities"); startV.set(fillIn.points.data('v', { type: 'f32', size: 3 })); }
       }
     }
-    // capacity: what the fills and jets will need, with room to spare
+    // capacity: what the fills and jets will need, with room to spare (a jet what it emits over the frames it is on, a whole
+    // frame each: liquidJets)
     let need = (startP?.length ?? 0) / 3;
     for (const f of s.fills) need += f.centre ? (4 / 3) * Math.PI * f.radius ** 3 / Vp : f.max.reduce((t, v, c) => t * (v - f.min[c]), 1) / Vp;
-    for (const j of s.jets) need += Math.PI * j.radius ** 2 * Math.hypot(...j.velocity) * Math.max(0, Math.min(s.seconds, j.stop) - j.start) / Vp;
+    const jetPlan = liquidJets(s.jets, { fps: s.fps, first: -spinSteps, last: steps - 1, Vp });
+    for (const j of jetPlan.list) need += j.need;
     // (at sea: the box full to the sea's level and the highest crests, with room for the water coming and going; its cells
     // clear of the obstacles: a box round a stack is mostly rock. A guess on the generous side: a capacity given is not
     // held to it, and the automatic one stays within what one storage buffer may hold, 128 MB of the particles' affine
@@ -349,6 +420,10 @@ const liquid = {
     // held to them above, before anything was made)
     if (!s.particles) NP = Math.min(NP, room);
     if (!s.particles && fillNeed > NP) plannedFits(lim, { values: runValues(Math.ceil(fillNeed)) }, "the liquid's particles and grid");
+    // (and what the jets emit together in one frame, at most, within the particles the run holds, as a machine's liquid region
+    // holds its jets each frame: the capacity above holds what they emit over the whole run, so this one cannot be past it
+    // unless that is wrong; a capacity this GPU cannot hold is refused below, never cut under what the fills and jets need)
+    if (!(jetPlan.peak <= NP)) ctx.fail('setting_range', `The jets would emit ${jetPlan.peak.toPrecision(3)} particles in one frame, more than the ${NP} the run may hold.`, { hint: 'A smaller jet radius or speed, a coarser dx, a higher fps, or more particles.' });
     // what it makes, at most: every particle and whitewater's whole pool live at the end (P and v, and whitewater's three),
     // and the grid's six layers, held to the node's limits before the GPU is asked for
     plannedFits(lim, { points: NP + WW, values: (6 + (WW ? 3 : 0)) * (NP + WW) + 6 * NC }, `liquid (${NP} particles${WW ? ` and ${WW} of whitewater` : ''} at most, and a grid of ${NX} x ${NY} x ${NZ} cells)`);
@@ -400,9 +475,10 @@ const liquid = {
     // (and what the run makes again each time it measures, once: track's densities a cell, the run-up's columns)
     if (s.track) mem.reserve(NC, "a measure's densities");
     if (seaOn && s.sea.runup) mem.reserve(Math.ceil(2.25 * NX * NZ), "the run-up's columns");
-    const workAll = work(NP, rays);
+    const workAll = work(NP, rays, { fills: fillsLaid, jets: jetRunWork(jetPlan.list, { fps: s.fps, k: s.substeps, Vp, np: NP }) });
     plannedWork(ctx.limits, 'liquid', workAll.units, { where: 'liquid', product: workAll.product, ask });
-    // (and as it runs: what that counted, then each substep a frame takes past the fewest, before it is run)
+    // (and as it runs: what that counted, then each substep a frame takes past the fewest, with what the jets on emit in it,
+    // before it is run)
     const runWork = workCounter(ctx.limits, 'liquid', { where: 'liquid', product: `cell passes (the run, its substeps counted as they are taken: ${s.substeps} to ${Math.max(s.substeps, s.maxSubsteps)} a frame over ${steps + spinSteps} frames, ${NX} x ${NY} x ${NZ} cells, ${NP} particles)`, ask });
     runWork.add(workAll.units);
     const perSubstep = liquidSubstep({ cells: NC, particles: NP, iterations: iters });
@@ -460,7 +536,7 @@ const liquid = {
     await trapGpuErrors(gpu, 'the liquid solver', async () => {
       if (startP) sim.setParticles(startP, startV);
       if (world) coupler.sync();   // (fills keep out of the bodies)
-      for (const f of s.fills) sim.fill(f.centre ? { sphere: { centre: f.centre, radius: f.radius }, velocity: f.velocity } : { min: f.min, max: f.max, velocity: f.velocity });
+      for (const f of fillSpecs) sim.fill(f);
       if (seaCp && !s.fills.length && !startP) seaCp.fillToSea();
       const jets = s.jets.map(j => sim.addJet({ centre: j.at, velocity: j.velocity, radius: j.radius, on: false }));
       await gpu.device.queue.onSubmittedWorkDone();
@@ -598,7 +674,7 @@ const liquid = {
         jets.forEach((j, q) => { j.on = t >= s.jets[q].start && t < s.jets[q].stop; });
         if (world) coupler.sync();
         const n = sim.substepsFor(1 / s.fps); subsUsed += n; subsMax = Math.max(subsMax, n);
-        if (n > s.substeps) runWork.add((n - s.substeps) * perSubstep);
+        if (n > s.substeps) runWork.add((n - s.substeps) * perSubstep + jetsPast(jetPlan.list, jets.map(j => j.on), { fps: s.fps, k: n, fewest: s.substeps, Vp, np: NP }));
         sim.step(1 / s.fps, n);
         if (world) {
           await coupler.apply();

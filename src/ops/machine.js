@@ -18,7 +18,7 @@ import { fail } from '../errors.js';
 import { GEO_LIMITS, nodeMemory, overLimit, plannedFits, plannedWork, workCounter } from '../geo/limits.js';
 import { MACHINE_LIMITS, checkPiece } from '../solvers/machine-limits.js';
 import { clothArrays, clothWork } from './cloth.js';
-import { LIQUID_PARTICLE, LIQUID_READ, liquidMemory, liquidWork } from './liquid.js';
+import { LIQUID_READ, jetFrame, liquidMemory, liquidWork } from './liquid.js';
 import { mpmBuffers, mpmWork } from './sim.js';
 import * as SH from './shapes.js';
 
@@ -132,20 +132,6 @@ function regionMemory(r, { boxes, fill, cached }) {
 // the values one more box of a region holds (its share of regionMemory), for the boxes a region is given past those counted
 // before the run (contain: what its box meets when it starts)
 const boxValues = type => (type === 'liquid' ? 84 : 64) + 64;
-// What a liquid region's jets emit in a frame of dtf at k substeps, as its solver makes them (each substep, a jet that is on
-// emits pi r^2 v h / Vp particles, what is left of a particle carried, at most the region's np at once, in batches of
-// JET_BATCH): { particles, units } (units: WORK_LIMITS.machineLiquid's, JET_DISPATCH a batch and LIQUID_PARTICLE a
-// particle). jets: [{ radius, v (m/s), on }]
-const JET_BATCH = 1 << 16, JET_DISPATCH = 8192;
-function jetFrame(jets, { dtf, k, Vp, np }) {
-  let particles = 0, units = 0;
-  for (const j of jets) {
-    if (!j.on || !(j.v > 0)) continue;
-    const each = Math.PI * j.radius ** 2 * j.v * dtf / k / Vp, n = Math.min(Math.ceil(each) + 1, np);
-    particles += each * k; units += k * (JET_DISPATCH * Math.ceil(n / JET_BATCH) + LIQUID_PARTICLE * n);
-  }
-  return { particles, units };
-}
 
 const machineOp = {
   name: 'machine', version: 1, category: 'simulate',

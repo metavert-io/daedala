@@ -1279,9 +1279,9 @@ export interface LiquidSettings {
   maxSubsteps?: number;
   /** Cells a particle may move per substep. Default: 1. */
   cfl?: number;
-  /** Liquid at the start: [{ min, max } or { centre, radius }, velocity]. Particles on the rest lattice, jittered. Default: []. */
+  /** Liquid at the start: [{ min, max } or { centre, radius }, velocity]. Particles on the rest lattice, jittered. At most 256. Default: []. */
   fills?: readonly unknown[];
-  /** Jets: [{ at: [x, y, z] (the nozzle's centre), velocity: [x, y, z], radius (m), start, stop (s) }]. Each adds the volume that flows through its disc. Default: []. */
+  /** Jets: [{ at: [x, y, z] (the nozzle's centre), velocity: [x, y, z], radius (m), start, stop (s) }]. Each adds the volume that flows through its disc, for the whole of every frame whose time is in [start, stop). At most 64. Default: []. */
   jets?: readonly unknown[];
   /** apic: smooth, keeps rotation, a little damping; flip: livelier splashes (mixed with `flip` of PIC). Default: "apic". */
   transfer?: "apic" | "flip";

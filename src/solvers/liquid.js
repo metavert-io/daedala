@@ -30,6 +30,7 @@
 //   (refused before anything is allocated: more particles or faces than one storage buffer of the device holds)
 // liquidCapacity(device) -> { particles, faces, whitewater, bytes }: the most one liquid may hold on that device
 // liquidValues({ particles, nx, ny, nz, whitewater }): the numbers it holds in all, one copy of each buffer
+// fillLattice(spec, spacing, B): the lattice a fill lays and the dispatches it takes, counted without laying it out
 import * as THREE from 'three/webgpu';
 import {
   Fn, If, Loop, float, int, vec2, vec3, vec4, ivec3, instancedArray, instanceIndex, uniform, uniformArray, atomicAdd, atomicSub, atomicLoad,
@@ -66,6 +67,18 @@ export function liquidCapacity(device) {
 export function liquidValues({ particles, nx, ny, nz, whitewater = 0 }) {
   const NC = nx * ny * nz, NF = (nx + 1) * ny * nz + nx * (ny + 1) * nz + nx * ny * (nz + 1);
   return particles * 21 + NF * 14 + NC * 24 + whitewater * 11;
+}
+
+// A fill's lattice as fill() lays it: a box ({ min, max }) or a sphere's box ({ sphere: { centre, radius } }) at the rest
+// spacing: its corner, its points along each axis and in all, and the dispatches of at most B points it takes (whole layers,
+// rows of a layer or runs of a row; none for a lattice of no points). Counted without laying it out, so the liquid op prices
+// a fill of any size before it is made. -> { lo, n: [n0, n1, n2], total, dispatches }
+export function fillLattice(spec, spacing, B = 1 << 20) {
+  const lo = spec.sphere ? spec.sphere.centre.map(v => v - spec.sphere.radius) : spec.min, hi = spec.sphere ? spec.sphere.centre.map(v => v + spec.sphere.radius) : spec.max;
+  const n = [0, 1, 2].map(c => Math.max(0, Math.round((hi[c] - lo[c]) / spacing))), [n0, n1, n2] = n, total = n0 * n1 * n2;
+  const dispatches = total === 0 ? 0 : total <= B ? 1 : n0 * n1 <= B ? Math.ceil(n2 / Math.max(1, Math.floor(B / (n0 * n1))))
+    : n0 <= B ? n2 * Math.ceil(n1 / Math.max(1, Math.min(n1, Math.floor(B / n0)))) : n2 * n1 * Math.ceil(n0 / Math.min(n0, B));
+  return { lo, n, total, dispatches };
 }
 
 export function createLiquid(renderer, o) {
@@ -858,16 +871,16 @@ export function createLiquid(renderer, o) {
   // ---- setting up and adding liquid
   function fill(spec) {
     // a box (min, max) or a sphere (centre, radius), filled on the lattice of the rest spacing (jittered), at a velocity
-    const lo = spec.sphere ? spec.sphere.centre.map(v => v - spec.sphere.radius) : spec.min, hi = spec.sphere ? spec.sphere.centre.map(v => v + spec.sphere.radius) : spec.max;
-    const n = [0, 1, 2].map(c => Math.max(0, Math.round((hi[c] - lo[c]) / spacing)));
-    const total = n[0] * n[1] * n[2];
+    const B = o.fillBatch ?? 1 << 20, { lo, n, total } = fillLattice(spec, spacing, B);
     E.lo.value.set(...lo); E.n.value.set(n[0], n[1], n[2]); E.shape.value = spec.sphere ? 1 : 0; E.jitter.value = spec.jitter ?? 0.5;
     if (spec.sphere) { E.centre.value.set(...spec.sphere.centre); E.radius.value = spec.sphere.radius; }
     E.vel.value.set(...(spec.velocity ?? [0, 0, 0]));
-    const B = o.fillBatch ?? 1 << 20;
     // (a fill takes at most the capacity's particles: a lattice of more than eight times that (a sphere's box is under twice
     // its volume) is refused, as is one that is not a count, before anything is dispatched)
     if (!(total <= 8 * NP + B)) throw new Error(`fill: ${total} lattice points, more than eight times the ${NP} particles this liquid may hold (fill a smaller box, or give it a larger capacity)`);
+    // (a lattice of no points dispatches nothing; it takes the draw of the seed its dispatch took, so the fills after it are
+    // jittered as they were)
+    if (total === 0) { seed = (seed + 1) % 100003; return 0; }
     // (a lattice past what one dispatch fills is filled a block at a time: whole layers of it, or rows of a layer, or runs of
     // a row, each block's corner on the same lattice, so every point is where one fill of the whole would put it)
     const blocks = [];

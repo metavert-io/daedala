@@ -53,7 +53,7 @@ export const WORK_LIMITS = Object.freeze({
   strandsRecord: 2 ** 32,   // strands' record: its search's terms (half the frames x frequencies) + frames read x 32,768
   smokeProbes: 2 ** 32,     // smoke's probes: their search's terms, probes x half the frames x frequencies
   smoke: 7e11,              // smoke: cell passes, max(cells, 65,536) x frames x substeps x (iterations + 32)
-  liquid: 2.5e11,           // liquid: cell passes, each substep counted as it is taken, (max(cells, 131,072) x (iterations + 16) + particles x 4) a substep, and read-backs, whitewater, a mesh fill's rays, the sea's search (liquidWork)
+  liquid: 2.5e11,           // liquid: cell passes, each substep counted as it is taken, (max(cells, 131,072) x (iterations + 16) + particles x 4) a substep, what the jets emit each substep they are on (8,192 a dispatch, 4 a particle), and read-backs, whitewater, the fills' lattices and dispatches, a mesh fill's rays, the sea's search (liquidWork)
   firebrands: 2 ** 31,      // firespread's embers: the firebrands its torching and crowning cells send, each spotted (counted as they come)
   crevasses: 2 ** 33,       // glacier's crevasse lines: cells looked at for their spacing, round each seed and traced point (counted as they go)
   routeLegs: 2 ** 26,       // route's searches: the cells of every leg's box, summed (each an A* over 16 headings)

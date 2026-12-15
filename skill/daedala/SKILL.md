@@ -432,7 +432,7 @@ with `daedala guide 5`). This skill is the short version; where they differ, the
   (`squatTrunk(h)`: 42 degrees for hands 29 cm up, 61 at 5 cm) and the hips drop instead; the head bows at most 45
   degrees, the eyes doing the rest. Looks turn by angle round the front of the body (a look swapped from behind to ahead
   no longer bows the head on the way); the hat fidget takes the brim's edge from beside the head, the head levelled, the
-  finger and thumb closing as the hand comes onto it. A
+  hand up beside the face at the brim, palm in, the finger and thumb closing as it comes onto it. A
   hand-over (`give`/`take` with `extra.meet`) is held by its two near ends, each hand from its own side; seated, pass
   `extra.makeWay` (0..1) to draw the feet back while someone walks past in front.
   Balance: a state with `balanceW` keeps the centre of mass (`character/collide`

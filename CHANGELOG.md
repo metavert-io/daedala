@@ -548,6 +548,11 @@ may change the stable interface described in the README, and a patch version (0.
 - `character/motion`, a hand-over: each hand comes to the thing from its own body, turned the way it reaches (not the way
   the body faces), and holds the end nearer it (`HANDOVER_END`): reaching back over a shoulder for a matchbox held out
   from behind, the taker's hand came at it from the giver's side, into the giver's hand.
+- `character/motion`: the hat fidget's hand goes up beside the face at the brim's height (`HAT_FWD`, `HAT_LOW`, its way
+  level whatever the head's pitch), the palm toward the head and the fingers loosely curled, turning palm down over the edge
+  as the reach comes up, placed by where its pinch is: out to the side, up and back, and placed as if already palm down,
+  it rose a hand's length over the head palm out, as a hand waves (22 cm over the bill under a face turned to the sky).
+  Its target carries `pinch` (0..1), the finger and thumb closing.
 - `character/motion`: the hat fidget's hand goes in to the brim's edge as soon as its reach is up (`HAT_WAIT`, then
   `HAT_CLOSE`), the finger and thumb closing as they come onto it: held out beside the brim a quarter second with the
   finger and thumb already shut, it hovered over the brim before it took it.

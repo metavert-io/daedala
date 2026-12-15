@@ -118,6 +118,11 @@ const HAT_IN = 0.12;
 // and from there in to the edge without stopping, the finger and thumb closing as it comes onto it: going in this long
 // (s) after the reach is all the way up (as the head comes level), taking HAT_CLOSE
 const HAT_WAIT = 0.08, HAT_CLOSE = 0.3;
+// and the way up to beside the face runs this far forward of straight out to the side (as a share of it): in front of the
+// shoulder, at the brim's height
+const HAT_FWD = 0.25;
+// and this far down (as a share of it): level with the brim, not down onto it from over the head
+const HAT_LOW = 0.05;
 // a look's distance from the eyes is taken as at least this (m) while the gaze turns to it
 const GAZE_NEAR = 0.3;
 // seated, with someone passing in front (`makeWay` 0..1 in a frame's extras), the feet are drawn back this far (m)
@@ -1624,15 +1629,27 @@ export function createPerformer(rig, { actor = 'actor', actions, ground = () => 
         const side = scale(normalize(cross(hf, hu)), sg), lift = Math.sin(Math.PI * smooth((U.u - 0.3) / 0.4)) * 0.015;
         const edge = brimEdge(W, hf, side, HAT_SIDE) ?? add(add(W.pos[hb], scale(hf, 0.16)), add(scale(hu, 0.07), scale(side, 0.07)));
         const rot = handRot(h, normalize(add(add(scale(side, -0.8), scale(hf, 0.3)), scale(hu, -0.45))), scale(hu, -1), frame);
-        const p = sub(add(edge, scale(hu, lift)), qrot(rot, pinchAt[h]));
-        // (on its way from where it rests: out to its side, up and back, never across the front; and forward and in to the
-        // edge from beside the temple, HAT_IN out that way, without stopping there: in over HAT_CLOSE as soon as the reach is
-        // up, the finger and thumb closing as they come onto the edge, so the hand takes it as it arrives (held out there a
-        // quarter second, the finger and thumb already shut, it hovered over the brim before it took it))
-        const ww = clamp(U.w, 0, 1), o = normalize(add(add(scale(side, 1), scale(hu, 0.4)), scale(hf, -0.6))), d_ = Math.max(0.5, (U.t1 ?? 1) - (U.t0 ?? 0));
-        const uIn = (Math.min(0.7, d_ * 0.3) + HAT_WAIT) / d_, kIn = smooth((U.u - uIn) / (HAT_CLOSE / d_)), stage = add(p, scale(o, HAT_IN * (1 - kIn)));
-        const bow = ww >= 1 ? stage : add(stage, scale(o, IDLE_ROUND * Math.sin(Math.PI * ww) / Math.max(ww, 0.15)));
-        return { ...out(bow, rot, gripPose(rig, h, { kind: 'pinch' }), 0.8 * smooth((kIn - 0.45) / 0.55)), pole: normalize(add(add(side, scale(hu, -0.5)), scale(hf, -0.2))) };
+        const pin = add(edge, scale(hu, lift));
+        // (on its way from where it rests: up in front of the shoulder and out to its side, at the brim's height beside the
+        // face, the palm turned to the head and turning down over the edge as the reach comes up, never across the front of the
+        // face nor over the top of the head; then in to the edge from there without stopping, HAT_IN out that way, over
+        // HAT_CLOSE as soon as the reach is up, the finger and thumb closing as they come onto it. Out to the side, up and
+        // back, the hand rose over the head palm out, as a hand waves; held out beside the brim with the finger and thumb
+        // shut, it hovered)
+        // (the way's directions level, whatever the head's pitch as it begins: from a face turned up to the sky, out to its
+        // side and forward went up over the head)
+        const lf = normalize([hf[0], 0, hf[2]]), ls = normalize([side[0], 0, side[2]]);
+        const ww = clamp(U.w, 0, 1), o = normalize(add(add(ls, scale(lf, HAT_FWD)), [0, -HAT_LOW, 0])), d_ = Math.max(0.5, (U.t1 ?? 1) - (U.t0 ?? 0));
+        const uIn = (Math.min(0.7, d_ * 0.3) + HAT_WAIT) / d_, kIn = smooth((U.u - uIn) / (HAT_CLOSE / d_));
+        const rise = handRot(h, normalize(add(scale(lf, 0.25), [0, 0.75, 0])), scale(ls, -1), frame), hand = qslerp(rise, rot, smooth((ww - 0.55) / 0.45));
+        // (placed by where its pinch is, turned as it is: the wrist where the finger and thumb, beside the brim, have it; placed
+        // as if already turned palm down over the edge, the hand turned up on the way stood a hand's length over the head)
+        const stage = sub(add(pin, scale(o, HAT_IN * (1 - kIn))), qrot(hand, pinchAt[h]));
+        const bow = ww >= 1 ? stage : add(stage, scale(normalize(add(ls, scale(lf, 0.4))), IDLE_ROUND * Math.sin(Math.PI * ww) / Math.max(ww, 0.15)));
+        // (the fingers loosely curled on the way, as a hand rests, then into the pinch as they come onto the edge: open and
+        // flat on the way up, the hand read as a wave)
+        const kG = smooth((kIn - 0.45) / 0.55), pinch = gripPose(rig, h, { kind: 'pinch' }), fingers = new Map([...pinch].map(([i, q]) => [i, qslerp(relax.get(i) ?? q, q, kG)]));
+        return { ...out(bow, hand, fingers, 0.8), pinch: kG, pole: normalize(add(add(side, scale(hu, -0.5)), scale(hf, -0.2))) };
       }
       case 'scratch': {
         if (h !== U.side) return null;

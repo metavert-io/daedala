@@ -38,7 +38,8 @@ test('the MCP server lists its tools and answers a call', async () => {
   send({ jsonrpc: '2.0', id: 2, method: 'tools/list' });
   send({ jsonrpc: '2.0', id: 3, method: 'tools/call', params: { name: 'daedala_describe', arguments: { op: 'cables' } } });
   send({ jsonrpc: '2.0', id: 4, method: 'nope' });
-  for (let t = 0; t < 100 && replies.length < 4; t++) await new Promise(r => setTimeout(r, 50));
+  // (up to 15 s: with the whole suite running at once, the server can take a few seconds to start)
+  for (let t = 0; t < 300 && replies.length < 4; t++) await new Promise(r => setTimeout(r, 50));
   child.kill();
   const by = Object.fromEntries(replies.map(r => [r.id, r]));
   assert.equal(by[1].result.serverInfo.name, 'daedala');

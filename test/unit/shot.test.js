@@ -113,7 +113,7 @@ for (const [name, pw] of engines) {
   test(`shot with ${name}: the built page served on 127.0.0.1 and stopped, its ready word waited for, its errors reported`, async () => {
     const dir = site(`<!doctype html><html><body style="margin:0;background:#228844"><script>
 window.__daedalaReady = false;
-console.error('boom from the page'); console.warn('a warning'); fetch('data/missing.json');
+console.error('boom from the page'); console.warn('a warning'); fetch('data/missing.json'); fetch('/outside-the-page.json');
 setTimeout(() => { document.body.style.background = '#cc3333'; document.title = location.search; window.__daedalaReady = true; }, 300);
 </script></body></html>`);
     // an old picture where the shot goes: gone whatever happens
@@ -132,7 +132,7 @@ setTimeout(() => { document.body.style.background = '#cc3333'; document.title = 
     assert.ok(r.errors.some(e => /boom from the page/.test(e)), JSON.stringify(r.errors));
     assert.ok(r.errors.some(e => /404/.test(e)), 'a failed load is an error');
     assert.ok(r.warnings.some(w => /a warning/.test(w)));
-    assert.ok(!JSON.stringify(r).includes('127.0.0.1:'), 'the served address (and its path\'s secret) is never shown');
+    assert.ok(!JSON.stringify(r).includes('127.0.0.1:'), `the served address (and its path's secret) is never shown: ${JSON.stringify(r).match(/.{0,60}127\.0\.0\.1:.{0,60}/g)}`);
     // --fail-on-error: the same picture, and the errors, as a failure
     const e = await rejectsWith('page_errors', () => pageShot(dir, { playwright: pw, size: '64x64', failOnError: true }));
     assert.ok(existsSync(e.details.file));

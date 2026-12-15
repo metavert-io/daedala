@@ -310,11 +310,12 @@ async function serveBuiltPage(root, entry) {
     }
   });
   await new Promise((ok, bad) => { server.once('error', bad); server.listen(0, '127.0.0.1', ok); });
-  const base = `http://127.0.0.1:${server.address().port}${prefix}`;
+  const host = `127.0.0.1:${server.address().port}`, origin = `http://${host}`, base = `${origin}${prefix}`;
   return {
     url: `${base}${entry.split('/').map(encodeURIComponent).join('/')}`,
-    // (the path's secret is never shown: messages and the result name the page's own paths)
-    mask: t => t.split(base).join('/').split(token).join('…'),
+    // (the path's secret and the served address are never shown: messages and the result name the page's own paths. A
+    // load outside the secret path, such as the browser's own /favicon.ico, is named by its path alone)
+    mask: t => t.split(base).join('/').split(origin).join('').split(host).join('').split(token).join('…'),
     close: () => new Promise(r => { server.closeAllConnections?.(); server.close(() => r()); }),
   };
 }

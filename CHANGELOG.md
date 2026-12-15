@@ -113,113 +113,6 @@ may change the stable interface described in the README, and a patch version (0.
   within a hundredth of a degree of the source's, where the 8 + 8 bits in the offset's texel miss by tenths and band on
   smooth cloth; `daedala/nodes/vat` and `decodeRaw` read either. `detail.vat.normalError` reports the normals' error in
   degrees, and `stride` the texels a point.
-- `machine`: a chain-reaction machine run from start to end on Rapier. Bodies of simple shapes and named materials;
-  hinges, sliders, ball joints, welds and springs with limits, motors and Coulomb friction; ropes over pulleys and onto
-  drums; gears and racks; fuses a flame or a focused beam heats until they light and burn through; bellows that blow a jet;
-  floating hulls; trigger boxes; rules that say what happens when; stages checked in order, with every hit, rule and event
-  recorded. Cloth pinned to its bodies, liquid regions and sand regions are coupled frame by frame, both ways (`couple:
-  false` runs stand-ins without a GPU). `out` writes the run for a page: tracks, machine.json and the regions' caches.
-  `daedala/solvers/machine` runs a machine live in a page. Checked against a rope pendulum's period, an Atwood machine, a
-  ball rolling down an incline and slowed by rolling resistance, gears in mesh, a weight unwinding a drum, a fuse's
-  ignition time and the volume bellows expel (`test/physics/machine.ts` and the unit tests).
-- `daedala/tracks`: where every part of a baked run was at every frame, for pages to play back and scrub: positions and
-  rotations (20 bytes a frame, rotations kept on one side so playback never flips), point sets quantized to their box, only
-  the frames a part moves in, gzipped. `loadTracks` with `pose`, `apply`, `matrix` and `pointsAt`; `writeTracks` in Node.
-- `daedala/solvers/mpm-bodies`: moving solids in the material point method, both ways. Rounded boxes the material cannot
-  enter, with Coulomb friction, that take the push of what they stop (a bucket of sand at rest is pushed down by its
-  weight); a silo drains at a steady rate that follows Beverloo's law. The MPM solver's custom boundary now also gets the
-  node's mass.
-- Editions: `daedala.json`'s `"edition"` says which edition of Daedala's defaults a project's scenes are written against
-  (1, Daedala 0.1's, when left out; `daedala init` writes the newest, and a loose file takes it). An op setting may default by
-  edition (`editions: { 2: value }`); the resolved value is in the node's cache key, and a setting a scene gives always wins.
-  `daedala project edition` shows a project's edition, `--set N --dry-run` lists the nodes whose defaults would change and
-  what to check again, and `--set N` writes it. `daedala describe` shows each setting's default by edition. The built-in
-  examples stay at edition 1, and every edition-1 output is as it was: every example and test scene's node outputs are the
-  same as Daedala 0.1.1's, the machine's `out` files too (what edition 2 adds to the machine waits for edition 2 or the
-  setting that asks: thin sand walls for `contain` or a region's `margin`, a fractured body's piece meshes and `draw` in
-  machine.json for `collideAsDrawn`, a wall listed twice still given twice). Each graph's edition is its own, fixed when it
-  is built (`graph.edition`): `graph(name, build, { edition })` and `loadGraph(file, { edition })` give it for that graph or
-  that load only (never the whole process's), a scene loaded again after its project moves edition is built at the new one
-  (in the MCP server and the console too), and a project nested in another is its own (its own `daedala.json`'s edition,
-  else 1). A plugin's op settings may declare `editions` too.
-- `machine` at edition 2: collisions and containment on. A body's `draw` (pieces in its frame: primitives, rings, tubes,
-  lathes, extrusions, meshes; `daedala/solvers/machine-drawn`) is both what a page draws and what the machine collides with
-  (`collideAsDrawn`): primitives exactly, rings and tubes as capsules, a lathe's outline cut into convex pieces turned into
-  boxes sector by sector, meshes as hulls; a fractured body's pieces are drawn as their own meshes. Cloth collides with the
-  bodies both ways (`clothContacts`); ropes hang as chains of beads that sag, wrap their pulleys, go round what lies in their
-  way and dangle in two when cut (`ropeContacts`); liquid and sand are kept out of every body in their box (`contain`);
-  small dynamic bodies get continuous collision (`ccd: 'auto'`); and every run is audited for anything passing through
-  anything (`audit`: `detail.machine.penetration`, parts at every frame and halfway between, cloth, ropes and particles,
-  failing the scene's checks past 3 mm unless declared `joined`, whether the run was cooked or read from the cache: an
-  op's `reports(value, settings)` gives checks its result carries). Rapier's ball-against-hull contacts and point projections
-  go wrong for some small flat hulls, so lathes collide as boxes and hulls are measured from their own planes
-  (`daedala/solvers/hull`). `daedala/solvers/cloth` takes an opt-in `contact` hook.
-- `machine`: the audit gives each finding (and `worst`) `point`, the world point of its deepest overlap, next to `pair`,
-  `depth` and `at`. At edition 2 (`wakeOnRule`), a body a rule acts on (release, fix, wake, move, impulse, load, a cut, a
-  motor or unlock on its joint), a fuse burning through a rope it hangs on, or a coupling starting with it wakes with
-  everything attached to it through joints, gears, racks and ropes, so a part that moves only late needs no
-  `canSleep: false`; edition 1 wakes only the body an action names, as before. A gear or rack that names a joint where a
-  body goes says which bodies that joint joins. A hinge motor's `speed` is documented as degrees a second (as it always
-  was), not radians.
-- `machine`: a fractured body's pieces, once broken, are kept out of each other and of what they meet by their hulls' own
-  planes as well as by Rapier's contacts (at edition 2, with `collideAsDrawn`): Rapier can report two small thin hulls
-  apart while they overlap, and shards settled into each other. `trackFps` records the parts' poses between frames too (a
-  multiple of `fps`; the cloth and ropes blended to it), so a small part spinning fast, which a page blends along a chord
-  of its arc, follows its real path, and the audit checks it there. A piece caught between two moving bodies closing on it slips out sideways. With `contain`, a piece that has broken
-  off is judged, and moves the liquid or sand, by its own body, not by what is left of the one it broke from.
-- `daedala/director`: replays (`options.replays: [{ from, to, at, speed, shot, focus }]`). When the run reaches `at`, it
-  waits while a stretch it has already shown plays again, slower, from another angle, between cuts, then goes on; `at(r)`
-  gives the earlier sim time and `replay` (its index) there, and `realAt(s)` the first time a moment is shown. None by
-  default.
-- `daedala/solvers/liquid-surface`: `stretch` draws each particle drawn out behind it along its velocity as seen from the
-  camera (a trail over where it has just been, never ahead of it into a vessel's floor; water going up, which has just
-  bounced, stays round), so a pour's particles, strung out
-  like beads at a liquid's cell size, read as one unbroken stream; `thin: [from, to, scale]`
-  draws fast particles narrower; `colorAt({ W, thick, tint })` and `normal({ W, N })` let a page shade the surface (sand
-  darker where it lies packed, grains on a heap). All off by default.
-- `daedala/solvers/liquid`: `sided` puts each particle back out of a body on the side it came from (judged from where it
-  was before the move), so walls and debris thinner than a cell hold water; off by default (the machine turns it on with
-  `contain`).
-- `daedala/solvers/mpm-bodies`: walls as thin as they are drawn. Given the grid's cell size (`dx`), a plate under two and a
-  half cells thick holds the material at the nodes within half a cell of its faces, and `collide` (passed to `createMPM`)
-  keeps every particle on the side of each body it came from, a `margin` off it (0.4 dx). The momentum it takes goes to the
-  body as the grid's does. A bucket of plate half a cell thick holds every grain of the sand poured into it and is pushed
-  down by its weight within 2 %; through the grid alone every grain fell through it. Pushes are rounded by a dither, so a
-  body's many small pushes add up. `createMPM` takes `friction: { sand }` (a material's own Drucker-Prager coefficient), and
-  the machine op's sand regions take `grainFriction` and `margin`. Sand poured onto a plate in 6 mm cells heaps at 32 degrees
-  with friction 1.0 (10 to 14 degrees at the default 0.62, which still matches Lube's granular collapses at a metre's scale).
-- `daedala/solvers/cloth`: `reactions`, the force the cloth pulls each pinned point with (its weight and the wind on it
-  included), and `setPin` to move a pinned point, the sheet following. In `machine`, cloths pin to bodies and pull on them,
-  and `pleats` make a sheet that hangs gathered.
-- `machine` regions: `keep` (boxes, or round vessels, in a body's frame or the world's, where the water or sand belongs:
-  its vessels and the way between them); the report's `regions.<name>.outsideMax` and `outsideFinal` are the share outside
-  them all, and each region measure gives `fraction`, the share of all the material it holds. A check can say the tea ends
-  in the cup and was never anywhere else.
-- Expressions: `ordered(a, b, ...)`, true when no argument is negative and each is at least the one before (stage times in
-  order).
-- `daedala/sound`: impacts from contact events. `impactSound` strikes two bodies by material (every machine material) and
-  shape (bar, block, plate, disc, shell, sphere): the Hertzian contact time (`hertzContact`) weights both bodies' modes
-  (`strikeModes`: free-free beams with Timoshenko's correction, simply supported plates, Leissa's discs, Rayleigh's shells,
-  Lamb's spheres), hard pairs click and soft ones thud, at an absolute level that grows with speed and mass.
-  `createImpactBank` makes each bucket once for pages that play hundreds of hits. Checked against the hand-worked contact
-  time of a steel ball and a steel bar's first mode.
-- `daedala/director`: an event-driven camera director for pages. From a run's stages (when each started and finished, what
-  to look at, how to shoot it) it plans an opening, one shot per stage with cuts or eases, slow motion eased in and out over
-  the moments asked for, and a closing reveal; `at(r)` gives the camera and the run's time at any playback time, purely, so
-  a page can scrub and replay. `frameShot` frames a set of points; `createTimeline` is the clock on its own.
-- `daedala/nodes/twilight`: the sky from afternoon through twilight to night for a page. `createTwilight({ units })`
-  gives a TSL function of a direction (`skyAt`) and uniforms that `update(sunDir)` sets: by day daedala/nodes/sky's
-  Preetham model measured against its own zenith and scaled to the zenith's real light (its aureole eased with a low
-  sun); below the sun the zenith's light after measured twilight values (`zenithLuminance`), the glow over the set sun,
-  the Earth's shadow rising about as fast as the sun sinks (`earthShadowTop`) with the belt of Venus over it until civil
-  dusk, and the airglow of a moonless night. `twilightState` and `twilightJS` are its CPU twins.
-- `daedala/nodes/stars`: the night sky for a page. `createStarSky({ lat, lst, magLimit, faint })` draws the Yale Bright
-  Star Catalogue's stars where they stand for a latitude and a sidereal time (brightness from the V magnitude, colour
-  from B-V through Ballesteros' temperature and a blackbody, extinction and reddening by air mass, twinkling stronger
-  toward the horizon, nothing below it), a field of fainter stars to magnitude 9 crowding toward the galactic plane, and
-  the Milky Way in galactic coordinates (the bulge, the star clouds, the Great Rift and the Ophiuchus dark clouds, the
-  dust's reddening, the brightest nebulae), all in cd/m^2 for one exposure with a twilight sky; optional constellation
-  figures. CPU helpers: `altAz`, `galactic`, `equatorialToWorld`, `airmass`, `bvToKelvin`, `kelvinToRgb`, `findStar`.
 - `daedala/nodes/ground`: `pavedGround`, ground with real relief close up: a tile of packed stones, sand grain, wind
   ripples and the marks left on the ground, found by marching the view ray through that height field (parallax occlusion
   in world space, refined between its last two steps, more steps near the eye) and shadowed by marching toward the key
@@ -260,68 +153,6 @@ may change the stable interface described in the README, and a patch version (0.
   size, coloured from a stone palette), twigs and bark chips, placed by a function, a density (`keep`), exclusions and
   sources (`aroundSources`: under shrubs, blown downwind; `annulus`), from one seeded draw; pebbles' `jitter` of
   saturation; `pebbleGeometry`'s `cuts` (planes through it: an angular clast).
-- `desertplant`: the plants of an upland desert of the American Southwest, modelled whole by species, at three levels of
-  detail from one structure per seed: saguaro (pleated ribs, an areole every 2.5 cm along each crest with its spines, arms
-  by age, a corky foot, woodpecker cavities with their callused rims), teddy-bear and chain-fruit cholla (joints of
-  tubercles; dense straw-gold spines, or a soft shell of them further off; fallen joints; hanging chains of fruit), prickly
-  pear (pads on pads, areoles on a lattice, purple fruit), ocotillo (canes, spines, leaves after rain), barrel cactus
-  (deep ribs, hooked red-tan spines, leaning south-south-west, yellow fruit), palo verde, mesquite (with bean pods),
-  creosote bush and brittlebush (branching axes, pipe-model radii, leaves as cards). Points carry part, mat, along,
-  crest, tone, uv, kind and sway for a page's shading and wind. The builder itself is `daedala/desert` (browser-safe), so a
-  page builds the same plants in workers.
-- `desertscatter` and `daedala/solvers/desertscatter`: desert plants placed the way they grow: dart throwing with
-  variable radii, species by species, kept by habitat (water, rock, a wash's bed, slope) and by competition between their
-  roots (creosote bush's regular spacing), young saguaros under nurse trees, teddy-bear cholla in patches. Each species
-  gets its number (its density, plants per square metre where its habitat is perfect, times the area times its mean
-  habitat there; `densities` scales species one by one); `nearestNeighbour` gives Clark and Evans' ratio.
-- `twig` presets `creosote`, `paloverde`, `mesquite`, `brittlebush`, `ocotillo`: the desert sprays, one 20 cm cell each,
-  drawn at the scale their cards show them (the desertplant op's atlas).
-- `campfire` and `daedala/solvers/campfire`: a campfire at the scale of its pieces, from tinder to logs laid by hand over
-  time. Each piece is cut into segments that heat by radiation (view factors between cylinders, the flames, the bed of
-  coals) and convection, dry at the boil, char inward behind a char front (0.5 to 1 mm/min in burning wood, no faster
-  than a few times the crib burning rate for its thickness), give off gas that flames above the critical mass flux with a
-  pilot, and glow where their char meets air (oxidation limited by kinetics and diffusion, slowed by ash). The flames are
-  McCaffrey's plume from each flaming segment and the fire's merged flame zone from Heskestad's virtual origin, leaning
-  with the wind (the AGA tilt); the draft limits what burns inside; pieces break where they have burned through, fall
-  onto what is under them and crumble into a bed of coals and ash. Smoke rate and colour, sparks (pops and showers), the
-  fire's light (lumens and colour temperature) and `heatAt(point)`; `roastHotdog` browns a hot dog along a path (Maillard
-  kinetics). `runCampfire` records a run frame by frame for a page; `lay()` adds fuel while it burns.
-  `blackbody`/`blackbodyTable` give the colour of glowing things from Planck's law and the CIE 1931 observer.
-- Characters, for people and animals that do things with their hands:
-  - `daedala/character/rig`: a rig from any skeleton of bones (head, tail, rotation-plane normal): rest frames, poses
-    as each bone's turn from its rest, forward kinematics, skinning matrices, the local quaternions a three.js skeleton
-    holds, and anatomical joint limits (`LIMITS`) whose signs are measured on the rest pose (a knee bends the foot back,
-    an elbow brings the wrist to the shoulder, a finger curls toward the palm; hinges measured from straight).
-    `ROLES_MAKEHUMAN` names MakeHuman's default skeleton's bones by role; `humanoidSkeleton({ height })` is a plain
-    figure with those names.
-  - `daedala/character/ik`: exact two-bone limbs with a pole (the turn about the line to the target chosen to keep the
-    upper bone inside its limits), the hand or foot turned to a target with the twist a wrist cannot take given to the
-    forearm; `lookAt` over the neck, the head and the eyes; `setChain` (a bend spread over a spine within each bone's
-    limits); `solveDLS` (damped least squares).
-  - `daedala/character/hand`: where a thing sits in a hand (`gripOffset`: power, pinch, cradle) and the fingers closed
-    round a cylinder until each phalanx touches it (`gripPose`), cupped, relaxed (fingers drawn together, curled more
-    toward the little finger) or open (together and all but straight, laid flat).
-  - `daedala/character/motion`: `createPerformer(rig, { actions, objects, ground, start })`: a timeline of actions
-    (walk a path with planted feet, turn on the spot in stages, crouch, kneel on one knee, sit in a chair, stand; pick
-    a thing up and gather sticks from one hand into the other; carry in one hand, an armful or both hands against the
-    body; hand over (to a dog: held out low where its muzzle comes, `extra.meet`); place at an exact pose, the piece
-    taken into the grip whose turn about it the arm can reach, or turned in the fingers to it on the way when it was
-    carried in that hand, the elbow's swing about the line to the hand chosen so the hand turns as the piece needs;
-    strike a match and shield it; blow; stretch; look) performed as poses: the spine and the pelvis bend and shift so the hands
-    reach (each try solving the limbs too, so planted feet do not slide), what each hand holds tracked as it goes,
-    breathing and blinking on top.
-  - `daedala/character/clip`: baked animation as keyframes kept where interpolation would miss by more than a tolerance,
-    16-bit, packed; `createSampler` plays any time, in any order.
-  - `daedala/character/makehuman`: readers for MakeHuman's CC0 assets (its base mesh, targets, skeleton, weights and
-    proxies: clothes, hair, eyes, brows, teeth) and the fitting: `macroTargets` (gender, age, muscle, weight, height,
-    proportions, ethnicity), `fitSkeleton`, `fitProxy`, `proxyWeights`, `renderMesh`.
-  - `daedala/character/dog`: a dog's skeleton, its body as shapes for `buildBody`, its coat's colours, its postures
-    (standing, sitting, lying, trotting) as joints, the head turned to look, the jaw and tongue panting, the ears and
-    the tail wagging; `poseFromJoints` poses a rig from them.
-  - `daedala/nodes/human`: skin (a wrapped, red-shifted diffuse: light scattered under the skin; translucency of thin
-    parts lit from behind; pores), cloth by its weave (canvas, flannel checks, denim, leather, felt, twill) over a
-    garment's own folds, hair cards, eyes, brows and lashes, teeth.
-- `decodePng` and `resizeImage` (with `encodePNG`) from 'daedala': PNG in and out for bakes that read textures.
 - `daedala/character/quadruped`: a four-legged animal's motion as a function of time and a seed, so a page can show any
   moment: a plan made once from activities (sit, stand or lie at a place facing a way; go somewhere; visit a point held
   out and come back; lie down after turning round on the spot and doze) and any moment's pose from it. Gaits as each leg's
@@ -620,12 +451,6 @@ may change the stable interface described in the README, and a patch version (0.
   the body, and by distance (`GAZE_NEAR`), not as a point in a straight line: a look that swapped from behind to in front
   went through the body and under the head, the head bowing toward the feet half way (a turn into a chair, a walk
   setting off the other way). Looking steeply up or down (`GAZE_STEEP`), where a bearing means little, it moves as a point.
-
-- MPM sand packs: below its contact density (the gathered density over the nodes it is at, 0.62 of packed) a grain carries no
-  pressure, and from there it stiffens as it packs (fully at packed). A loose cloud dropped into a box settles to its packed
-  density (within 8 %, `test/physics/sand-packing.ts`); before, the pressure each grain's arrival built was kept although
-  its neighbours were apart, and it stood as a foam at about 15 % of it (a stream poured into a bucket filled the bucket).
-  The column collapse still meets Lube et al.'s runout (2.75 m against 2.86).
 - `daedala/character/dog` is made again: a dog built from proportions (`DOG_PROPORTIONS`, `dogJointsFor`: height,
   length, legs, girth, bone, head, muzzle, ears erect, half-folded or dropped, tail) on a reference dog of 0.58 m at the
   withers, with a fuller skeleton (two neck bones, a jaw and a four-bone tongue, ears of two bones, eyes, upper and lower
@@ -665,6 +490,205 @@ may change the stable interface described in the README, and a patch version (0.
 - `daedala/nodes/vat`: drawn as a mesh, `vatNodes`' normal is decoded in the vertex stage and passed on as a varying. Read in
   a material's `normalNode` (as `createVatInstances` and the docs do), a soft animation's normal was decoded at each
   fragment's interpolated point index, a different texel every few pixels: striped shading.
+
+## [0.1.2] - 2026-12-14
+
+**Upgrading from 0.1.1:** `daedala init` and `init --manifest` show what they will write and run, then ask; scripts pass
+`--yes` (with no terminal and no `--yes`, nothing is written), and the console's API wants `confirm: true` for them (409
+`needs_confirm` otherwise). `daedala project add` only registers a project (`daedala project trust` trusts it), and
+`daedala plugin trust` shows the plugin's review (its files, what it contributes, what changed) and asks before it
+writes. An op whose settings ask for more work than its budget (`WORK_LIMITS`), or more memory than its node's account,
+fails with `over_limit`; the budgets are at least ten times the largest real scenes, and the one raise is a script's
+`cook(g, { limits: { work: N } })`, at most 64 (`WORK_CEILING`). `export` and `load` refuse a path outside the scene's
+project (`outside_project`; through MCP, `outside_root`). Cache keys change (Daedala's code is part of every key), so
+each scene cooks once more; `daedala cache --prune --stale` removes what 0.1.1 made. Projects stay at edition 1 unless
+their `daedala.json` sets `"edition"`; `daedala init` writes the newest (2), and
+`daedala project edition --set 2 --dry-run` lists what moving would change. A liquid takes at most 64 jets and 256
+fills. MPM sand now settles to its packed density, and `fracture` cuts meshes that left slivers into fewer, cleaner
+triangles, so scenes using them come out differently. SECURITY.md's "Upgrading from an earlier build" has the rest.
+
+### Added
+
+- `machine`: a chain-reaction machine run from start to end on Rapier. Bodies of simple shapes and named materials;
+  hinges, sliders, ball joints, welds and springs with limits, motors and Coulomb friction; ropes over pulleys and onto
+  drums; gears and racks; fuses a flame or a focused beam heats until they light and burn through; bellows that blow a jet;
+  floating hulls; trigger boxes; rules that say what happens when; stages checked in order, with every hit, rule and event
+  recorded. Cloth pinned to its bodies, liquid regions and sand regions are coupled frame by frame, both ways (`couple:
+  false` runs stand-ins without a GPU). `out` writes the run for a page: tracks, machine.json and the regions' caches.
+  `daedala/solvers/machine` runs a machine live in a page. Checked against a rope pendulum's period, an Atwood machine, a
+  ball rolling down an incline and slowed by rolling resistance, gears in mesh, a weight unwinding a drum, a fuse's
+  ignition time and the volume bellows expel (`test/physics/machine.ts` and the unit tests).
+- `daedala/tracks`: where every part of a baked run was at every frame, for pages to play back and scrub: positions and
+  rotations (20 bytes a frame, rotations kept on one side so playback never flips), point sets quantized to their box, only
+  the frames a part moves in, gzipped. `loadTracks` with `pose`, `apply`, `matrix` and `pointsAt`; `writeTracks` in Node.
+- `daedala/solvers/mpm-bodies`: moving solids in the material point method, both ways. Rounded boxes the material cannot
+  enter, with Coulomb friction, that take the push of what they stop (a bucket of sand at rest is pushed down by its
+  weight); a silo drains at a steady rate that follows Beverloo's law. The MPM solver's custom boundary now also gets the
+  node's mass.
+- Editions: `daedala.json`'s `"edition"` says which edition of Daedala's defaults a project's scenes are written against
+  (1, Daedala 0.1's, when left out; `daedala init` writes the newest, and a loose file takes it). An op setting may default by
+  edition (`editions: { 2: value }`); the resolved value is in the node's cache key, and a setting a scene gives always wins.
+  `daedala project edition` shows a project's edition, `--set N --dry-run` lists the nodes whose defaults would change and
+  what to check again, and `--set N` writes it. `daedala describe` shows each setting's default by edition. The built-in
+  examples stay at edition 1, and every edition-1 output is as it was: every example and test scene's node outputs are the
+  same as Daedala 0.1.1's, the machine's `out` files too (what edition 2 adds to the machine waits for edition 2 or the
+  setting that asks: thin sand walls for `contain` or a region's `margin`, a fractured body's piece meshes and `draw` in
+  machine.json for `collideAsDrawn`, a wall listed twice still given twice). Each graph's edition is its own, fixed when it
+  is built (`graph.edition`): `graph(name, build, { edition })` and `loadGraph(file, { edition })` give it for that graph or
+  that load only (never the whole process's), a scene loaded again after its project moves edition is built at the new one
+  (in the MCP server and the console too), and a project nested in another is its own (its own `daedala.json`'s edition,
+  else 1). A plugin's op settings may declare `editions` too.
+- `machine` at edition 2: collisions and containment on. A body's `draw` (pieces in its frame: primitives, rings, tubes,
+  lathes, extrusions, meshes; `daedala/solvers/machine-drawn`) is both what a page draws and what the machine collides with
+  (`collideAsDrawn`): primitives exactly, rings and tubes as capsules, a lathe's outline cut into convex pieces turned into
+  boxes sector by sector, meshes as hulls; a fractured body's pieces are drawn as their own meshes. Cloth collides with the
+  bodies both ways (`clothContacts`); ropes hang as chains of beads that sag, wrap their pulleys, go round what lies in their
+  way and dangle in two when cut (`ropeContacts`); liquid and sand are kept out of every body in their box (`contain`);
+  small dynamic bodies get continuous collision (`ccd: 'auto'`); and every run is audited for anything passing through
+  anything (`audit`: `detail.machine.penetration`, parts at every frame and halfway between, cloth, ropes and particles,
+  failing the scene's checks past 3 mm unless declared `joined`, whether the run was cooked or read from the cache: an
+  op's `reports(value, settings)` gives checks its result carries). Rapier's ball-against-hull contacts and point projections
+  go wrong for some small flat hulls, so lathes collide as boxes and hulls are measured from their own planes
+  (`daedala/solvers/hull`). `daedala/solvers/cloth` takes an opt-in `contact` hook.
+- `machine`: the audit gives each finding (and `worst`) `point`, the world point of its deepest overlap, next to `pair`,
+  `depth` and `at`. At edition 2 (`wakeOnRule`), a body a rule acts on (release, fix, wake, move, impulse, load, a cut, a
+  motor or unlock on its joint), a fuse burning through a rope it hangs on, or a coupling starting with it wakes with
+  everything attached to it through joints, gears, racks and ropes, so a part that moves only late needs no
+  `canSleep: false`; edition 1 wakes only the body an action names, as before. A gear or rack that names a joint where a
+  body goes says which bodies that joint joins. A hinge motor's `speed` is documented as degrees a second (as it always
+  was), not radians.
+- `machine`: a fractured body's pieces, once broken, are kept out of each other and of what they meet by their hulls' own
+  planes as well as by Rapier's contacts (at edition 2, with `collideAsDrawn`): Rapier can report two small thin hulls
+  apart while they overlap, and shards settled into each other. `trackFps` records the parts' poses between frames too (a
+  multiple of `fps`; the cloth and ropes blended to it), so a small part spinning fast, which a page blends along a chord
+  of its arc, follows its real path, and the audit checks it there. A piece caught between two moving bodies closing on it slips out sideways. With `contain`, a piece that has broken
+  off is judged, and moves the liquid or sand, by its own body, not by what is left of the one it broke from.
+- `daedala/director`: replays (`options.replays: [{ from, to, at, speed, shot, focus }]`). When the run reaches `at`, it
+  waits while a stretch it has already shown plays again, slower, from another angle, between cuts, then goes on; `at(r)`
+  gives the earlier sim time and `replay` (its index) there, and `realAt(s)` the first time a moment is shown. None by
+  default.
+- `daedala/solvers/liquid-surface`: `stretch` draws each particle drawn out behind it along its velocity as seen from the
+  camera (a trail over where it has just been, never ahead of it into a vessel's floor; water going up, which has just
+  bounced, stays round), so a pour's particles, strung out
+  like beads at a liquid's cell size, read as one unbroken stream; `thin: [from, to, scale]`
+  draws fast particles narrower; `colorAt({ W, thick, tint })` and `normal({ W, N })` let a page shade the surface (sand
+  darker where it lies packed, grains on a heap). All off by default.
+- `daedala/solvers/liquid`: `sided` puts each particle back out of a body on the side it came from (judged from where it
+  was before the move), so walls and debris thinner than a cell hold water; off by default (the machine turns it on with
+  `contain`).
+- `daedala/solvers/mpm-bodies`: walls as thin as they are drawn. Given the grid's cell size (`dx`), a plate under two and a
+  half cells thick holds the material at the nodes within half a cell of its faces, and `collide` (passed to `createMPM`)
+  keeps every particle on the side of each body it came from, a `margin` off it (0.4 dx). The momentum it takes goes to the
+  body as the grid's does. A bucket of plate half a cell thick holds every grain of the sand poured into it and is pushed
+  down by its weight within 2 %; through the grid alone every grain fell through it. Pushes are rounded by a dither, so a
+  body's many small pushes add up. `createMPM` takes `friction: { sand }` (a material's own Drucker-Prager coefficient), and
+  the machine op's sand regions take `grainFriction` and `margin`. Sand poured onto a plate in 6 mm cells heaps at 32 degrees
+  with friction 1.0 (10 to 14 degrees at the default 0.62, which still matches Lube's granular collapses at a metre's scale).
+- `daedala/solvers/cloth`: `reactions`, the force the cloth pulls each pinned point with (its weight and the wind on it
+  included), and `setPin` to move a pinned point, the sheet following. In `machine`, cloths pin to bodies and pull on them,
+  and `pleats` make a sheet that hangs gathered.
+- `machine` regions: `keep` (boxes, or round vessels, in a body's frame or the world's, where the water or sand belongs:
+  its vessels and the way between them); the report's `regions.<name>.outsideMax` and `outsideFinal` are the share outside
+  them all, and each region measure gives `fraction`, the share of all the material it holds. A check can say the tea ends
+  in the cup and was never anywhere else.
+- Expressions: `ordered(a, b, ...)`, true when no argument is negative and each is at least the one before (stage times in
+  order).
+- `daedala/sound`: impacts from contact events. `impactSound` strikes two bodies by material (every machine material) and
+  shape (bar, block, plate, disc, shell, sphere): the Hertzian contact time (`hertzContact`) weights both bodies' modes
+  (`strikeModes`: free-free beams with Timoshenko's correction, simply supported plates, Leissa's discs, Rayleigh's shells,
+  Lamb's spheres), hard pairs click and soft ones thud, at an absolute level that grows with speed and mass.
+  `createImpactBank` makes each bucket once for pages that play hundreds of hits. Checked against the hand-worked contact
+  time of a steel ball and a steel bar's first mode.
+- `daedala/director`: an event-driven camera director for pages. From a run's stages (when each started and finished, what
+  to look at, how to shoot it) it plans an opening, one shot per stage with cuts or eases, slow motion eased in and out over
+  the moments asked for, and a closing reveal; `at(r)` gives the camera and the run's time at any playback time, purely, so
+  a page can scrub and replay. `frameShot` frames a set of points; `createTimeline` is the clock on its own.
+- `daedala/nodes/twilight`: the sky from afternoon through twilight to night for a page. `createTwilight({ units })`
+  gives a TSL function of a direction (`skyAt`) and uniforms that `update(sunDir)` sets: by day daedala/nodes/sky's
+  Preetham model measured against its own zenith and scaled to the zenith's real light (its aureole eased with a low
+  sun); below the sun the zenith's light after measured twilight values (`zenithLuminance`), the glow over the set sun,
+  the Earth's shadow rising about as fast as the sun sinks (`earthShadowTop`) with the belt of Venus over it until civil
+  dusk, and the airglow of a moonless night. `twilightState` and `twilightJS` are its CPU twins.
+- `daedala/nodes/stars`: the night sky for a page. `createStarSky({ lat, lst, magLimit, faint })` draws the Yale Bright
+  Star Catalogue's stars where they stand for a latitude and a sidereal time (brightness from the V magnitude, colour
+  from B-V through Ballesteros' temperature and a blackbody, extinction and reddening by air mass, twinkling stronger
+  toward the horizon, nothing below it), a field of fainter stars to magnitude 9 crowding toward the galactic plane, and
+  the Milky Way in galactic coordinates (the bulge, the star clouds, the Great Rift and the Ophiuchus dark clouds, the
+  dust's reddening, the brightest nebulae), all in cd/m^2 for one exposure with a twilight sky; optional constellation
+  figures. CPU helpers: `altAz`, `galactic`, `equatorialToWorld`, `airmass`, `bvToKelvin`, `kelvinToRgb`, `findStar`.
+- `desertplant`: the plants of an upland desert of the American Southwest, modelled whole by species, at three levels of
+  detail from one structure per seed: saguaro (pleated ribs, an areole every 2.5 cm along each crest with its spines, arms
+  by age, a corky foot, woodpecker cavities with their callused rims), teddy-bear and chain-fruit cholla (joints of
+  tubercles; dense straw-gold spines, or a soft shell of them further off; fallen joints; hanging chains of fruit), prickly
+  pear (pads on pads, areoles on a lattice, purple fruit), ocotillo (canes, spines, leaves after rain), barrel cactus
+  (deep ribs, hooked red-tan spines, leaning south-south-west, yellow fruit), palo verde, mesquite (with bean pods),
+  creosote bush and brittlebush (branching axes, pipe-model radii, leaves as cards). Points carry part, mat, along,
+  crest, tone, uv, kind and sway for a page's shading and wind. The builder itself is `daedala/desert` (browser-safe), so a
+  page builds the same plants in workers.
+- `desertscatter` and `daedala/solvers/desertscatter`: desert plants placed the way they grow: dart throwing with
+  variable radii, species by species, kept by habitat (water, rock, a wash's bed, slope) and by competition between their
+  roots (creosote bush's regular spacing), young saguaros under nurse trees, teddy-bear cholla in patches. Each species
+  gets its number (its density, plants per square metre where its habitat is perfect, times the area times its mean
+  habitat there; `densities` scales species one by one); `nearestNeighbour` gives Clark and Evans' ratio.
+- `twig` presets `creosote`, `paloverde`, `mesquite`, `brittlebush`, `ocotillo`: the desert sprays, one 20 cm cell each,
+  drawn at the scale their cards show them (the desertplant op's atlas).
+- `campfire` and `daedala/solvers/campfire`: a campfire at the scale of its pieces, from tinder to logs laid by hand over
+  time. Each piece is cut into segments that heat by radiation (view factors between cylinders, the flames, the bed of
+  coals) and convection, dry at the boil, char inward behind a char front (0.5 to 1 mm/min in burning wood, no faster
+  than a few times the crib burning rate for its thickness), give off gas that flames above the critical mass flux with a
+  pilot, and glow where their char meets air (oxidation limited by kinetics and diffusion, slowed by ash). The flames are
+  McCaffrey's plume from each flaming segment and the fire's merged flame zone from Heskestad's virtual origin, leaning
+  with the wind (the AGA tilt); the draft limits what burns inside; pieces break where they have burned through, fall
+  onto what is under them and crumble into a bed of coals and ash. Smoke rate and colour, sparks (pops and showers), the
+  fire's light (lumens and colour temperature) and `heatAt(point)`; `roastHotdog` browns a hot dog along a path (Maillard
+  kinetics). `runCampfire` records a run frame by frame for a page; `lay()` adds fuel while it burns.
+  `blackbody`/`blackbodyTable` give the colour of glowing things from Planck's law and the CIE 1931 observer.
+- Characters, for people and animals that do things with their hands:
+  - `daedala/character/rig`: a rig from any skeleton of bones (head, tail, rotation-plane normal): rest frames, poses
+    as each bone's turn from its rest, forward kinematics, skinning matrices, the local quaternions a three.js skeleton
+    holds, and anatomical joint limits (`LIMITS`) whose signs are measured on the rest pose (a knee bends the foot back,
+    an elbow brings the wrist to the shoulder, a finger curls toward the palm; hinges measured from straight).
+    `ROLES_MAKEHUMAN` names MakeHuman's default skeleton's bones by role; `humanoidSkeleton({ height })` is a plain
+    figure with those names.
+  - `daedala/character/ik`: exact two-bone limbs with a pole (the turn about the line to the target chosen to keep the
+    upper bone inside its limits), the hand or foot turned to a target with the twist a wrist cannot take given to the
+    forearm; `lookAt` over the neck, the head and the eyes; `setChain` (a bend spread over a spine within each bone's
+    limits); `solveDLS` (damped least squares).
+  - `daedala/character/hand`: where a thing sits in a hand (`gripOffset`: power, pinch, cradle) and the fingers closed
+    round a cylinder until each phalanx touches it (`gripPose`), cupped, relaxed (fingers drawn together, curled more
+    toward the little finger) or open (together and all but straight, laid flat).
+  - `daedala/character/motion`: `createPerformer(rig, { actions, objects, ground, start })`: a timeline of actions
+    (walk a path with planted feet, turn on the spot in stages, crouch, kneel on one knee, sit in a chair, stand; pick
+    a thing up and gather sticks from one hand into the other; carry in one hand, an armful or both hands against the
+    body; hand over (to a dog: held out low where its muzzle comes, `extra.meet`); place at an exact pose, the piece
+    taken into the grip whose turn about it the arm can reach, or turned in the fingers to it on the way when it was
+    carried in that hand, the elbow's swing about the line to the hand chosen so the hand turns as the piece needs;
+    strike a match and shield it; blow; stretch; look) performed as poses: the spine and the pelvis bend and shift so the hands
+    reach (each try solving the limbs too, so planted feet do not slide), what each hand holds tracked as it goes,
+    breathing and blinking on top.
+  - `daedala/character/clip`: baked animation as keyframes kept where interpolation would miss by more than a tolerance,
+    16-bit, packed; `createSampler` plays any time, in any order.
+  - `daedala/character/makehuman`: readers for MakeHuman's CC0 assets (its base mesh, targets, skeleton, weights and
+    proxies: clothes, hair, eyes, brows, teeth) and the fitting: `macroTargets` (gender, age, muscle, weight, height,
+    proportions, ethnicity), `fitSkeleton`, `fitProxy`, `proxyWeights`, `renderMesh`.
+  - `daedala/character/dog`: a dog's skeleton, its body as shapes for `buildBody`, its coat's colours, its postures
+    (standing, sitting, lying, trotting) as joints, the head turned to look, the jaw and tongue panting, the ears and
+    the tail wagging; `poseFromJoints` poses a rig from them.
+  - `daedala/nodes/human`: skin (a wrapped, red-shifted diffuse: light scattered under the skin; translucency of thin
+    parts lit from behind; pores), cloth by its weave (canvas, flannel checks, denim, leather, felt, twill) over a
+    garment's own folds, hair cards, eyes, brows and lashes, teeth.
+- `decodePng` and `resizeImage` (with `encodePNG`) from 'daedala': PNG in and out for bakes that read textures.
+
+### Changed
+
+- MPM sand packs: below its contact density (the gathered density over the nodes it is at, 0.62 of packed) a grain carries no
+  pressure, and from there it stiffens as it packs (fully at packed). A loose cloud dropped into a box settles to its packed
+  density (within 8 %, `test/physics/sand-packing.ts`); before, the pressure each grain's arrival built was kept although
+  its neighbours were apart, and it stood as a foam at about 15 % of it (a stream poured into a bucket filled the bucket).
+  The column collapse still meets Lube et al.'s runout (2.75 m against 2.86).
+
+### Fixed
+
 - `fracture`: pieces no longer come out with triangles of no area, two points in one place, or holes. Where a plane passed
   through a point of the mesh, the cut added a second point a hair from it (the branch meant to use the point itself never
   ran); the cap's ear clipping could not cut past such a pair, nor past the end of a long edge with many points along it,
@@ -1400,6 +1424,7 @@ version runs; browsers sign in once more (old sessions have no key, and `/login?
 - Tested on macOS on Apple Silicon. Linux and Windows run the CPU parts; the GPU solvers need a WebGPU adapter through
   Dawn and are untested there. `daedala doctor` explains what is missing and what to do.
 
-[Unreleased]: https://github.com/metavert-io/daedala/compare/v0.1.1...HEAD
+[Unreleased]: https://github.com/metavert-io/daedala/compare/v0.1.2...HEAD
+[0.1.2]: https://github.com/metavert-io/daedala/releases/tag/v0.1.2
 [0.1.1]: https://github.com/metavert-io/daedala/releases/tag/v0.1.1
 [0.1.0]: https://github.com/metavert-io/daedala/releases/tag/v0.1.0

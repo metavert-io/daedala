@@ -221,6 +221,9 @@ function kneeCurve(plan, phi, amp = 1) {
   return 4 + (k0 - 4) * (plan.kS * (1 - w) + kSw * w);
 }
 const HIP_MEAN = 11.5;
+// a swinging leg's reach limits the hips' height over the first and the last CAP_EASE of its swing, from CAP_SLACK (m) over
+// it to none at the lift-off and the landing, evenly (the hips come down into the landing over its last part)
+const CAP_EASE = 0.6, CAP_SLACK = 0.08;
 const hipCurve = (plan, phi, amp = 1) => HIP_MEAN + (norm('hip', toNorm(phi, plan.beta)) - HIP_MEAN) * amp;
 const ankleCurve = (plan, phi) => norm('ankle', toNorm(phi, plan.beta)) * plan.aA;
 // the foot's pitch over the ground (toes up +), degrees: the ankle's dorsiflexion less the shank's forward lean
@@ -308,9 +311,23 @@ function stanceFoot(plan, foot, ph, startFoot) {
   return { pos: land.pos, yaw, ankle, rot, planted: true, contact, toeBend, pitch };
 }
 // the hips' height that gives the standing knees the curve's bend, weighted by how much each foot carries
-function pelvisHeight(plan, t, rootXZ, rot, feetSt) {
+function pelvisHeight(plan, t, rootXZ, rot, feetSt, ph = null) {
   const dims = plan.dims, l1 = dims.thigh, l2 = dims.shin;
   let ys = 0, ws = 0, cap = Infinity;
+  // (a swinging foot's reach too, near its lift-off and its landing, eased in and out (CAP_EASE of the swing): counted
+  // only once it stood, the leg's reach from the landing foot took the hips down 4 cm in the frame it landed)
+  const dMaxAll = Math.sqrt(l1 * l1 + l2 * l2 + 2 * l1 * l2 * Math.cos(4.5 * D2R));
+  for (const foot of ['L', 'R']) {
+    const p = ph?.[foot]; if (!p || p.stance || !p.swing) continue;
+    // (the most the hips' height can be at the lift-off and at the landing, the hip where the path has it then)
+    const f = p.swing, w = clamp((t - f.tTO) / (f.tHS - f.tTO), 0, 1), ends = landing(plan, foot, f);
+    for (const [A, tt, k] of [[ends.liftAnkle, f.tTO, clamp(w / CAP_EASE, 0, 1)], [ends.landAnkle, f.tHS, clamp((1 - w) / CAP_EASE, 0, 1)]]) {
+      if (k >= 1) continue;
+      const P = pelvisXZ(plan, tt), hipOff = qrot(yawQ(P.yaw), foot === 'L' ? dims.hipOff : [-dims.hipOff[0], dims.hipOff[1], dims.hipOff[2]]);
+      const h = Math.hypot(P.p[0] + hipOff[0] - A[0], P.p[2] + hipOff[2] - A[2]), yMax = A[1] + Math.sqrt(Math.max(0, dMaxAll * dMaxAll - h * h)) - hipOff[1];
+      cap = Math.min(cap, yMax + k * CAP_SLACK);
+    }
+  }
   for (const foot of ['L', 'R']) {
     const F = feetSt[foot]; if (!F || !F.stance) continue;
     const hipOff = qrot(rot, foot === 'L' ? dims.hipOff : [-dims.hipOff[0], dims.hipOff[1], dims.hipOff[2]]);
@@ -364,7 +381,7 @@ function rootAt(plan, t) {
     st[foot] = F;
   }
   const xz = [P.p[0], 0, P.p[2]];
-  xz[1] = pelvisHeight(plan, t, xz, rot, st);
+  xz[1] = pelvisHeight(plan, t, xz, rot, st, ph);
   // (from the posture it stood in: eased over the first moments)
   const u0 = smooth((t - plan.t0) / Math.max(0.05, (plan.falls[0].tTO - plan.t0) * 0.9));
   const root = plan.from.pelvis ? lerp(plan.from.pelvis, xz, u0) : xz;
@@ -440,6 +457,13 @@ function swingEnds(plan, foot, f) {
   const e0 = sub(before.ankle, swingFK(plan, foot, plan.beta, A.root, A.rot, A.yaw, f.amp));
   const e1 = sub(landAnkle, swingFK(plan, foot, 1, B.root, B.rot, B.yaw, f.amp));
   return { e0, e1, p0: before.pitch / D2R };
+}
+// a swing's lift-off ankle (where the stance left it) and its landing ankle (heel first on the footfall), kept on the swing
+function landing(plan, foot, f) {
+  if (f.capEnds) return f.capEnds;
+  const before = gaitStanceAt(plan, foot, f.tTO - 1e-4), dims = plan.dims, fy = f.yaw, ff = fwdOf(fy), heel = sub(f.pos, scale(ff, dims.heelBack)); heel[1] = plan.ground(heel[0], heel[2]);
+  const p1 = Math.max(0, pitchCurve(plan, 0, f.amp));
+  return (f.capEnds = { liftAnkle: before.ankle, landAnkle: add(heel, qrot(yawQ(fy), qrot(qaxis([1, 0, 0], -p1 * D2R), [0, dims.ankleH, dims.heelBack]))) });
 }
 function gaitStanceAt(plan, foot, t) { const ph = footPhase(plan, foot, t); return stanceFoot(plan, foot, { ...ph, stance: true }, plan.from.feet[foot]); }
 

@@ -680,6 +680,13 @@ shot never serve from those, through a link either).
   (fine stripes and checks a pixel or two wide, at a shirt's hips and the top of the trousers): the folds and whiskers
   now fade where their phase runs over 1.5 to 3 times faster across the surface than one wave a wavelength (from the
   pixel's derivatives in the rest space; a limb's own triangles never do).
+- `character/gait`: a walk's hips come down into each landing. Each swinging leg's reach from where the hips will be at its
+  lift-off and its landing now limits their height over the first and the last `CAP_EASE` of the swing, from `CAP_SLACK`
+  above it to none (`landing`): counted only once the landing foot stood, it took the hips down 4-5 cm in that frame.
+- `character/motion`: loading a roasting fork, it is swung out to where it is held and back about the hand that holds it
+  (the hand's own way blended), not about its middle, 40 cm off the hand: the hand was asked to swing round the middle,
+  and the fork's ends swept up to a metre in a frame.
+
 - `character/tailor`: on a coarse garment mesh, seams no longer show as straight-edged patches of ridge, groove and
   stitching across its panels. A per-vertex seam field interpolated over triangles centimetres across changed sign inside
   them wherever two neighbouring vertices had different nearest seams (and at the edge of a seam's reach), drawing seams

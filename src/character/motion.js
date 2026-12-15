@@ -965,8 +965,13 @@ export function createPerformer(rig, { actor = 'actor', actions, ground = () => 
         const dir = normalize(add(scale(fwd, 0.8), add(scale(right, -sg * 0.12), [0, 0.15, 0])));
         // (turned from how it was held when the loading began, by the least turn that points it so: its roll in the hand kept)
         const out_ = { pos: sub(G, scale(dir, at1)), rot: qmul(qbetween(qrot(seg.forkFrom.rot, [0, 1, 0]), dir), seg.forkFrom.rot) };
-        const forkAt = u < 0.18 ? lerpPose(seg.forkFrom, out_, ease(u, 0.02, 0.18)) : u < 0.8 ? out_ : lerpPose(out_, pmul(frame.restHand[fh], seg.forkBase), ease(u, 0.8, 1));
-        out[fh] = { ...pmul(forkAt, pinv(regrip.offset)), w: 1, grip, gripW: 1, regrip };
+        // (the hand going from where it held the fork to where it holds it out, and back to rest, the fork turning about the
+        // hand that holds it as it slides up the shaft and down again: blended about its middle, 40 cm from the hand, the
+        // hand was asked to swing round it, and the drawn fork's ends swept up to a metre in a frame)
+        const handOut = pmul(out_, pinv(slid)), handFrom = pmul(seg.forkFrom, pinv(seg.forkBase));
+        const handAt = u < 0.18 ? lerpPose(handFrom, handOut, ease(u, 0.02, 0.18)) : u < 0.8 ? handOut : lerpPose(handOut, frame.restHand[fh], ease(u, 0.8, 1));
+        const forkAt = pmul(handAt, regrip.offset);
+        out[fh] = { ...handAt, w: 1, grip, gripW: 1, regrip };
         // (the food: from where it lies, to just off the tines, then pushed on)
         // (by its +Y half: the end that goes on last, which the hand pushes)
         const g = gripFor(lh, fo, { at: (fo.length ?? 0.14) * 0.3 });

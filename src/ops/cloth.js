@@ -41,7 +41,7 @@ export function clothWork(points, triangles, { steps, substeps, holds, ties, box
 }
 
 const cloth = {
-  name: 'cloth', version: 2, category: 'simulate',
+  name: 'cloth', version: 3, category: 'simulate',
   summary: 'Cloth (awnings, tarps, banners, flags, laundry): a mesh held along its edges and against bending (XPBD), pushed by the wind across each triangle, pinned or tied to anchors that break past their strength, stopped by the ground, and filling with rain that runs downhill and pours off a free edge once it drops below the pool. Outputs the mesh where it ended (water per point) and optionally its frames.',
   inputs: { min: 1, max: 2, doc: "The cloth (polygons; a point attribute 'pin' > 0 holds a point still), then an optional ground (its first height field)." },
   settings: {

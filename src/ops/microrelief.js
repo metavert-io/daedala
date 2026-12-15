@@ -1,7 +1,7 @@
 // microrelief: the centimetre-to-decimetre relief of ground people use, added to a height field (src/ground/relief.js):
 // swells, coppice mounds trailing downwind, hollows, rills, and flat sites where things were set down.
 import { microRelief, reliefMaps, RELIEF_LIMITS } from '../ground/relief.js';
-import { overLimit } from '../geo/limits.js';
+import { plannedFits, plannedWork } from '../geo/limits.js';
 import { fail } from '../errors.js';
 import { pickField } from './code.js';
 import * as SH from './shapes.js';
@@ -52,6 +52,16 @@ const microrelief = {
     'On a site the layer is left exactly as it was: set things down there at the field\'s own height.',
   ],
   cook(ctx, [src], s) {
+    // (the output: the input copied, with the relief's layers added to its field (five with maps), held to the node's
+    // limits before it is copied)
+    {
+      const [, f0] = pickField(ctx, src, s.field), cells = f0.dims[0] * f0.dims[1];
+      let held = 0;
+      for (const t of [src.points, src.verts, src.prims]) for (const a of t.map.values()) held += a.data.length;
+      for (const f of src.fields.values()) { if (!f.layers.size) held += f.count ?? 0; for (const d of f.layers.values()) held += d.length; }
+      const adds = s.maps ? ['sand', 'rill', 'crust', 'trample', 'settled'].filter(l => !f0.layers.has(l)).length : 0;
+      plannedFits(ctx.limits, { values: held + adds * cells }, `microrelief (the input's ${held} values and ${adds} layers of ${f0.dims[0]} x ${f0.dims[1]} cells)`);
+    }
     const g = src.clone();
     const [name, f] = pickField(ctx, g, s.field);
     if (!f.layers.has(s.layer)) ctx.fail('missing_layer', `microrelief: field '${name}' has no layer '${s.layer}'.`, { hint: `Layers: ${[...f.layers.keys()].join(', ')}.` });
@@ -61,9 +71,9 @@ const microrelief = {
       swells: s.swells, mounds: s.mounds, hollows: s.hollows, rills: { ...s.rills, downhill: fallen ? () => Math.atan2(fx, -fz) * 180 / Math.PI : null },
     });
     const [nx, nz] = f.dims, dx = f.dx, [ox, , oz] = f.origin;
-    // (the work: every cell against every feature; refused past RELIEF_LIMITS.work)
-    const work = nx * nz * (1 + relief.mounds.length + relief.hollows.length + relief.rills.length + s.sites.length);
-    if (work > RELIEF_LIMITS.work) overLimit(`microrelief: ${nx} x ${nz} cells against ${relief.mounds.length + relief.hollows.length + relief.rills.length} features is about ${work.toExponential(2)} evaluations, more than RELIEF_LIMITS.work (${RELIEF_LIMITS.work})`, 'Use a coarser field, a smaller area or fewer features.');
+    // (the work: every cell against every feature, held to WORK_LIMITS.microrelief before the loop)
+    const nf = relief.mounds.length + relief.hollows.length + relief.rills.length;
+    plannedWork(ctx.limits, 'microrelief', nx * nz * (1 + nf + s.sites.length), { where: 'microrelief', product: `evaluations (${nx} x ${nz} cells x (1 + ${nf} features + ${s.sites.length} sites))`, ask: 'Use a coarser field, a smaller area or fewer features' });
     const H = f.layer(s.layer);
     let siteChange = 0, lo = Infinity, hi = -Infinity;
     for (let k = 0; k < nz; k++) for (let i = 0; i < nx; i++) {

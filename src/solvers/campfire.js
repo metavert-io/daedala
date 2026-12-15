@@ -320,7 +320,9 @@ export function createCampfire(o = {}) {
   }
   // where a ball of radius r over (x, z) comes to rest on the solids (the highest of their surface under it, each point of
   // it a ball's height lower the further it is from the middle), -Infinity where there are none
-  const DISC = [[0, 0], ...[0.5, 0.95].flatMap(k => Array.from({ length: 8 }, (_, i) => [k * Math.cos(i * Math.PI / 4), k * Math.sin(i * Math.PI / 4)]))];
+  // (the middle, then eight round at half the radius and eight near its edge)
+  const DISC = [[0, 0]];
+  for (const k of [0.5, 0.95]) for (let i = 0; i < 8; i++) DISC.push([k * Math.cos(i * Math.PI / 4), k * Math.sin(i * Math.PI / 4)]);
   function solidRest(x, z, r) {
     if (!solidTop) return -Infinity;
     let best = -Infinity;

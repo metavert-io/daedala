@@ -33,7 +33,7 @@ import { fail } from '../errors.js';
 import { overLimit } from '../geo/limits.js';
 import { seeded, smooth, segmentDistance, draw, ringDistance, finite, point, drawn, ring, list } from './common.js';
 
-export const RELIEF_LIMITS = Object.freeze({ features: 4096, tries: 1 << 20, sites: 4096, routes: 4096, extent: 1e5, texels: 1 << 24, work: 2 ** 32 });
+export const RELIEF_LIMITS = Object.freeze({ features: 4096, tries: 1 << 20, sites: 4096, routes: 4096, extent: 1e5, texels: 1 << 24 });
 
 // ---------------------------------------------------------------------------------------------------- gradient noise
 const GX = [1, -1, 1, -1, 1.414, -1.414, 0, 0], GZ = [1, 1, -1, -1, 0, 0, 1.414, -1.414];

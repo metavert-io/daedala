@@ -254,7 +254,8 @@ may change the stable interface described in the README, and a patch version (0.
   rill floor, crust, trampled and leaf-litter maps a material reads; `braidedBed` a dry wash's bed of bars and low-water
   threads; `gradientNoise`; an `exposure` map of crests and hollows for a density. `test/physics/microrelief.ts` holds the
   sites flat and the mounds' sand in their lee. The op's routes, swells, mounds, hollows and rills are held to their
-  shapes (the keys each takes and their ranges), as every op's object settings are.
+  shapes (the keys each takes and their ranges), as every op's object settings are; its output is held to the node's
+  limits before the field is copied, and its work (cells x features and sites) to `WORK_LIMITS.microrelief`.
 - `daedala/nodes/litter`: `scatterLitter`, what lies loose near the camera as instanced meshes: pebbles (sunk by their
   size, coloured from a stone palette), twigs and bark chips, placed by a function, a density (`keep`), exclusions and
   sources (`aroundSources`: under shrubs, blown downwind; `annulus`), from one seeded draw; pebbles' `jitter` of

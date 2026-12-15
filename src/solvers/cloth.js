@@ -8,7 +8,8 @@
 // createCloth({ P: Float32Array (xyz per point), tris: Int32Array, density (kg/m^2), pinned: Uint8Array (per point),
 // ties: [{ point, anchor: [x, y, z], length, strength (N; 0: unbreakable) }], stretch (compliance, m/N), bend (compliance),
 // damping (1/s), drag (aerodynamic coefficient: N per m^2 per (m/s)^2 of wind across the face), gravity,
-// ground: (x, z) => height, boxes: [{ min: [x, y, z], max: [x, y, z] }] (obstacles), contact (P, prev, h, mass, pinned) => void (solids of
+// tension (0..0.3: the rest lengths shortened by this share, so a sheet pinned where it was laid out pulls taut between
+// its holds: a tent's fly, a sail, a drum), ground: (x, z) => height, boxes: [{ min: [x, y, z], max: [x, y, z] }] (obstacles), contact (P, prev, h, mass, pinned) => void (solids of
 // the caller's own, called each substep after the constraints: it moves points out of them), thickness (m), friction (0..1), rain (kg per m^2 per s landing), flow (how fast water runs, 1/s),
 // capacity (kg of water per m^2 a point holds before it runs off a free edge), crest (m: how wide the water pours over an
 // edge that drops below the pool's level) })
@@ -19,7 +20,7 @@ export function createCloth(o) {
   const n = o.P.length / 3, tris = Int32Array.from(o.tris), nt = tris.length / 3;
   const P = Float64Array.from(o.P), V = new Float64Array(n * 3), prev = new Float64Array(n * 3);
   const g = o.gravity ?? 9.81, damping = o.damping ?? 0.5, dragK = o.drag ?? 0.6, thick = o.thickness ?? 0.01, friction = o.friction ?? 0.5;
-  const aStretch = o.stretch ?? 0, aBend = o.bend ?? 1e-3, density = o.density ?? 0.3;
+  const aStretch = o.stretch ?? 0, aBend = o.bend ?? 1e-3, density = o.density ?? 0.3, pre = 1 - Math.min(0.3, Math.max(0, o.tension ?? 0));
   // the points' share of the cloth's area (for mass, rain and the air) and which edges are free (on one triangle only)
   const area = new Float64Array(n), edgeCount = new Map(), key = (a, b) => a < b ? a * n + b : b * n + a;
   const triArea = t => { const [a, b, c] = [tris[t * 3], tris[t * 3 + 1], tris[t * 3 + 2]]; const e1 = [0, 1, 2].map(k => P[b * 3 + k] - P[a * 3 + k]), e2 = [0, 1, 2].map(k => P[c * 3 + k] - P[a * 3 + k]); return Math.hypot(e1[1] * e2[2] - e1[2] * e2[1], e1[2] * e2[0] - e1[0] * e2[2], e1[0] * e2[1] - e1[1] * e2[0]) / 2; };
@@ -34,11 +35,11 @@ export function createCloth(o) {
   // constraints: [a, b, rest, compliance, kind (0 along an edge, 1 bending across one)]
   const C = [];
   for (const e of edgeCount.values()) {
-    C.push([e.a, e.b, dist(e.a, e.b), aStretch, 0]);
+    C.push([e.a, e.b, dist(e.a, e.b) * pre, aStretch, 0]);
     if (e.tris.length === 1) { edge[e.a] = 1; edge[e.b] = 1; }
     if (e.tris.length === 2) {   // bending: the two points across the shared edge
       const far = e.tris.map(t => [tris[t * 3], tris[t * 3 + 1], tris[t * 3 + 2]].find(v => v !== e.a && v !== e.b));
-      C.push([far[0], far[1], dist(far[0], far[1]), aBend, 1]);
+      C.push([far[0], far[1], dist(far[0], far[1]) * pre, aBend, 1]);
     }
   }
   function dist(a, b) { return Math.hypot(P[a * 3] - P[b * 3], P[a * 3 + 1] - P[b * 3 + 1], P[a * 3 + 2] - P[b * 3 + 2]); }

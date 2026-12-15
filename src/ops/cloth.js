@@ -50,6 +50,7 @@ const cloth = {
     substeps: { type: 'int', default: 16, min: 1, max: 1000 },
     density: { type: 'number', default: 0.25, min: 1e-4, doc: 'kg/m^2 (canvas 0.3 to 0.5, plastic sheet 0.1).' },
     stretch: { type: 'number', default: 0, min: 0, doc: 'Compliance along the edges (m/N); 0: as stiff as the steps allow.' },
+    tension: { type: 'number', default: 0, min: 0, max: 0.3, doc: "Pre-tension: the cloth's rest lengths shortened by this share, so a sheet pinned where it was laid out pulls taut between its holds (a tent's fly over its poles, a sail, a drum skin): flat panels, crisp creases from the pins, a little sag only where it is free. 0.01 to 0.04 for a pitched fly." },
     bend: { type: 'number', default: 0.01, min: 0, doc: 'Compliance against bending: larger folds more easily.' },
     damping: { type: 'number', default: 0.5, min: 0, doc: 'Per second.' },
     drag: { type: 'number', default: 0.6, min: 0, doc: 'How hard the air pushes across the cloth: N per m^2 per (m/s)^2 of wind across the face (about half the air density times a drag coefficient).' },
@@ -94,7 +95,7 @@ const cloth = {
     const pinned = pin ? ctx.alloc(Uint8Array, pin.length, "the cloth's pinned points") : null;
     if (pin) for (let i = 0; i < pin.length; i++) pinned[i] = pin[i] > 0 ? 1 : 0;
     const sim = createCloth({ P, tris, density: s.density, pinned, ties: s.ties.map(t => ({ point: nearest(t.at), anchor: t.anchor, length: t.length, strength: t.strength })),
-      stretch: s.stretch, bend: s.bend, damping: s.damping, drag: s.drag, ground, boxes: s.obstacles, thickness: s.thickness, rain: s.rain / 3600, capacity: s.capacity });
+      stretch: s.stretch, tension: s.tension, bend: s.bend, damping: s.damping, drag: s.drag, ground, boxes: s.obstacles, thickness: s.thickness, rain: s.rain / 3600, capacity: s.capacity });
     const base = s.wind, gust = s.gust;
     const wind = (base[0] || base[1] || base[2]) ? (x, y, z, t) => { const f = 1 + gust * (Math.sin(t * 1.3 + x * 0.2) * 0.6 + Math.sin(t * 3.1 + z * 0.37) * 0.4); return [base[0] * f, base[1] * f, base[2] * f]; } : null;
     const frames = [];

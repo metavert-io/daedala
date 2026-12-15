@@ -108,12 +108,13 @@ export const WORK_LIMITS = Object.freeze({
   glacier: 1.2e10,          // glacier: cell steps, its time steps x max(cells, 1,024), every run's (counted as they go)
   settle: 2 ** 35,          // settle: its tries (eight, and one a sphere placed) and looks in its hash (one a cell, one a sphere in it) (counted as they go)
   bake: 2 ** 36,            // bake: samples, the triangles' boxes + cells x (16,384 + 2 x triangles in an atlas) + texels x (channels + 8 + 6 an occlusion look)
-  campfire: 2 ** 35,        // campfire: segment pairs, steps x (segments^2 + 64 x segments + 1,024 + wind and blow rows) for the most its fuel makes, + 40 a pair each time its view factors are made (counted as they are)
+  campfire: 2 ** 35,        // campfire: segment pairs, steps x (segments^2 + 64 x segments + 1,024 + wind and blow rows) for the most its fuel makes, + 40 a pair each time its view factors are made, + a falling piece's samples squared each time it is laid on solids (counted as they are)
   gravel: 2 ** 33,          // streambed's gravel: stones looked at round each stone as the stones are moved apart, and nine cells each (counted a round at a time)
   roofs: 2 ** 34,           // facade's roofs: corners looked at in their ear clipping, a pass over the corners and each corner tested inside an ear (counted as they go)
   succession: 2 ** 34,      // succession: patch steps, years x (patches x (species + 16 + species^2 / 8) + 8 a plant + each flying species' seed rain transforms)
   corridor: 2 ** 33,        // seracs' corridors: lane segments, every segment of every lane for each place tested against them (sites, blocks' corners) (counted as they go)
   rimeRays: 2 ** 29,        // rime: ray casts, points x occluders, and four a triangle put in a ray tree
+  microrelief: 2 ** 32,     // microrelief: evaluations, each placement try x (1 + routes + sites + features placed) (nine of them a rill's), the field's cells x (1 + mounds, hollows and rills + 2 x sites), 1,764 a mound for its tail, and the maps' boxes' cells (the trampled ground's x (sites + routes)) (counted as they go)
 });
 // The most the cook's own limits.work may multiply them by
 export const WORK_CEILING = 64;

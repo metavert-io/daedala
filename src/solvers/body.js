@@ -10,7 +10,11 @@
 //
 // buildBody({ parts: [{ bone: index, kind: 'cone' | 'ellipsoid', a, b, r0, r1 (cone: ends and radii) | c, radii, axes
 //   (ellipsoid: centre, radii [x, y, z], optional 3 orthonormal axes), tag (any number: what part this is, e.g. a hoof) }],
-//   cell: metres (default 0.012), blend: metres (default 0.02), skinBlend: metres (default 0.035) })
+//   cell: metres (default 0.012), blend: metres (default 0.02), skinBlend: metres (default 0.035),
+//   cuts: [shapes as parts, without bone] (optional: carved out of the skin after the blend, sharply: a mouth's slit, an
+//   eye's socket, nostrils; the walls they leave are part of the skin, each vertex on one tagged with the cut's own `tag`
+//   or else `cutTag`, if either is given; a cut's `soft` (metres) rounds the edge it leaves over about that width, as a
+//   lip's edge is round, instead of a sharp one the grid would show as steps) })
 // -> { positions, normals (Float32Array xyz), indices (Uint32Array), skinIndex (Uint16Array x4), skinWeight (Float32Array
 //      x4), tag (Float32Array: the tag of the part nearest each vertex), count, field(x, y, z), parts }
 // sdRoundCone, sdEllipsoid: the shapes' signed distances (exact for the cone, a close bound for the ellipsoid).
@@ -40,9 +44,19 @@ function partBox(p) {
   const R = Math.max(p.r0, p.r1); return [[0, 1, 2].map(i => Math.min(p.a[i], p.b[i]) - R), [0, 1, 2].map(i => Math.max(p.a[i], p.b[i]) + R)];
 }
 
-export function buildBody({ parts, cell = 0.012, blend = 0.02, skinBlend = 0.035 }) {
+export function buildBody({ parts, cell = 0.012, blend = 0.02, skinBlend = 0.035, cuts = [], cutTag = null }) {
   if (!parts?.length) throw new Error('buildBody: no parts');
   const K = blend, margin = 6 * K + cell * 2;
+  // what the cuts carve: the blend's value raised to minus the nearest cut's distance where that is higher (by a smooth
+  // maximum over the cut's `soft` width, if it has one)
+  const smax = (a, b, k) => { const h = Math.max(k - Math.abs(a - b), 0) / k; return Math.max(a, b) + h * h * k * 0.25; };
+  const carve = (x, y, z, f) => {
+    if (!cuts.length) return f;
+    const p = [x, y, z]; let g = f;
+    for (const k of cuts) { const c = -partDist(p, k); g = k.soft > 0 ? smax(g, c, k.soft) : Math.max(g, c); }
+    return g;
+  };
+  const cutAt = (x, y, z) => { let c = Infinity; for (const k of cuts) c = Math.min(c, partDist([x, y, z], k)); return c; };
   // the grid round everything
   const lo = [Infinity, Infinity, Infinity], hi = [-Infinity, -Infinity, -Infinity];
   const boxes = parts.map(p => { const b = partBox(p); for (let i = 0; i < 3; i++) { lo[i] = Math.min(lo[i], b[0][i] - margin); hi[i] = Math.max(hi[i], b[1][i] + margin); } return b; });
@@ -61,7 +75,9 @@ export function buildBody({ parts, cell = 0.012, blend = 0.02, skinBlend = 0.035
     }
   });
   const F = new Float32Array(N); for (let c = 0; c < N; c++) F[c] = S[c] > 0 ? -K * Math.log(S[c]) : margin * 4;
-  const field = (x, y, z) => { let s = 0; for (const p of parts) { const d = partDist([x, y, z], p); if (d < margin) s += Math.exp(-d / K); } return s > 0 ? -K * Math.log(s) : margin * 4; };
+  if (cuts.length) for (let k = 0; k < nz; k++) for (let j = 0; j < ny; j++) for (let i = 0; i < nx; i++) { const c = (k * ny + j) * nx + i; if (F[c] < cell * 2) F[c] = carve(lo[0] + i * cell, lo[1] + j * cell, lo[2] + k * cell, F[c]); }
+  const blendAt = (x, y, z) => { let s = 0; for (const p of parts) { const d = partDist([x, y, z], p); if (d < margin) s += Math.exp(-d / K); } return s > 0 ? -K * Math.log(s) : margin * 4; };
+  const field = (x, y, z) => carve(x, y, z, blendAt(x, y, z));
   const at = (i, j, k) => F[(k * ny + j) * nx + i];
 
   // ---- surface nets: a vertex per cell the surface crosses
@@ -110,6 +126,12 @@ export function buildBody({ parts, cell = 0.012, blend = 0.02, skinBlend = 0.035
     top.forEach(([b, w], s) => { skinIndex[q * 4 + s] = b; skinWeight[q * 4 + s] = w / sum; });
     if (!top.length) { skinIndex[q * 4] = parts[0].bone; skinWeight[q * 4] = 1; }
     tag[q] = bt;
+    // (a wall a cut left: the cut's own tag, or cutTag)
+    if (cuts.length) {
+      let near = null, nd = Infinity;
+      for (const k of cuts) { const d = Math.abs(partDist([x, y, z], k)); if (d < nd) { nd = d; near = k; } }
+      if (nd < cell * 0.75) { const tg = near.tag ?? cutTag; if (tg !== null && tg !== undefined) tag[q] = tg; }
+    }
   }
   return { positions, normals, indices: Uint32Array.from(I), skinIndex, skinWeight, tag, count, field, parts };
 }

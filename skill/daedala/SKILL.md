@@ -69,7 +69,9 @@ with `daedala guide 5`). This skill is the short version; where they differ, the
 - **Cloth:** `cloth` takes a polygon sheet (`pin` > 0 holds points), `ties` to anchors with a `strength` (N) that break,
   `wind` with `gust`, a ground, and `rain` (mm/h) that pools where the cloth faces up and pours off a free edge once that edge
   drops below the pool (detail.cloth.spilled). Pages import `daedala/solvers/cloth` (plain JS) and read `spills` each step.
-  Keep sheets coarse (a few hundred points); long-range tethers keep wet cloth from stretching. `obstacles` (boxes) keep it out
+  Keep sheets coarse (a few hundred points); long-range tethers keep wet cloth from stretching. `tension` (0.01 to 0.04)
+  shortens the rest lengths so a sheet pinned where it was laid out pulls taut (a pitched fly, a sail): without it a pinned
+  sheet only sags. `obstacles` (boxes) keep it out
   of signs, poles and crates.
   `createCloth({ ..., reactions: true })` gives `reactions`, the force the cloth pulls each pinned point with (its weight and
   the wind on it included), and `setPin(i, [x, y, z])` moves a pinned point (a sail's mast, a curtain's ring); the sheet
@@ -395,14 +397,153 @@ with `daedala guide 5`). This skill is the short version; where they differ, the
   walk { path }, turn { facing }, crouch, kneel { knee }, sit { at, facing }, stand, pick { pieces | prop, hand 'L' |
   'R' | 'both', hold 'one-hand' (gathered into the left hand) | 'armful' | 'two-hands' }, place { piece, hand, pose }
   (released at 72% of the action; a piece carried in that hand is turned in the fingers to its setting grip on the
-  way, and `info.holds`' offset changes with it, so record each hold's offset per frame or as a blend), give | take
+  way, and `info.holds`' offset changes with it, so record each hold's offset per frame or as a blend; the last of the
+  way in it pivots in the fingers about the grip until it lies exactly as it is let go: `info.hands[h].target.settle`
+  gives that stage's window (`u0`, `u1` of the action), a second blend for a page to replay; every change of hold, a
+  place's turn, a pick's slide down a fork, an eat's slide up it and back, carries its `u0`, `u1`: record them as stages
+  and blend them in turn), give | take
   { item } (to: 'dog': held out low at `extra.meet`), strike, shield { point }, blow { point }, stretch (both arms up over the head and down), look-at. Bake with
   `character/clip` (`clipRecorder`, `finish({ tolerance })`, `packClip`; pages `unpackClip` + `createSampler`: any time,
   any order, so a page can jump). A planted foot whose target cannot be kept is the usual sign of a posture asking too
-  much: kneel nearer, or give the reach a hip hinge. Dogs: `character/dog` (`dogSkeleton`, `dogParts` for `buildBody`,
-  `dogJoints({ posture, look, pant, wag, t })`, `poseFromJoints`). Shading: `daedala/nodes/human` (`skinMaterial`,
+  much: kneel nearer, or give the reach a hip hinge. Dogs: `character/dog`: `dogSkeleton(proportions)` (`DOG_PROPORTIONS`:
+  height, length, legs, girth, bone, chest, head, muzzle, skull, muzzleWidth, muzzleDepth, stop, neck `{ length, carriage, girth
+  }`, eyes `{ angle }`, ears `{ length, width, type: 'erect' | 'semi' | 'drop', fold }`, tail `{ length, girth, carriage, curl }`;
+  or a breed: `dogBreed('german-shepherd' | 'labrador' | 'border-collie' | 'husky' | { mix: { name: weight } }, overrides)` ->
+  `{ proportions, hair, coat, tip, targets }`, and check a dog you change with `dogMeasure(body)` against `targets`; pass the
+  breed's `tip` to `dogFur`, as it tips some of a mask's hairs lighter by where they grow), `dogBody(skeleton,
+  { coat: (p, n, tag) => rgb })` (the pattern is the caller's, on the reference dog's points; `dogSkinColor(tag)` for the
+  bare parts, `coatNoise` for ragged edges), `dogFur(body, { count, tip })`, `createDogMotion(rig)`. Animals that walk on
+  four legs: `character/quadruped` `createQuadruped(rig, spec)` (roles, gaits `{ offsets, duty(v), freq(v), lift }`,
+  postures, transitions and their order, habits; a dog's in `dogMotionSpec`): `plan([{ t, kind: 'sit' | 'stand' | 'lie',
+  at, facing, mood }, { t, kind: 'visit', to, arrive, leave }, { t, kind: 'go', to }, { kind: 'lie', circle: 1, doze: true
+  }], { ground, seed })` once, then `pose(plan, t, { attention: t => [{ point, weight }], events: [{ t, point }] })` -> `{
+  pose, feet, face, breath, state }` at any time in any order; `footfalls` for checks. Measure planted feet on the rig's
+  own fk (what is drawn), not on the targets. Fur on any skinned creature: `daedala/nodes/fur` `furRoots(pieces, { count,
+  groom (maps per vertex or a field), color, tip, clump })` then `furStrands({ data, skeleton })` (one draw; `setCount`
+  for the level of detail, `U.pixel` from the camera each frame); the skin under it `furBaseMaterial()` with the grooming
+  in the geometry's `tangent`. Locks (clump) are what make a coat read as hair; strands as wide as a few real hairs.
+  Strands take no shadow maps by default (`shadows: false`) and a fast hair model (`shading: 'fast'`): that keeps a coat
+  near a millisecond close up; give `setCount` a count that goes with the square of the creature's size on screen. A dog's
+  face: `face.smile` from `pose` draws the mouth's corners back (move the `lipL`/`lipR` bones back by it in the page), and
+  slide the `tongue` bone out by `face.tongue`. Cuts in `buildBody` may each carry a `tag` (nostrils as nose) and a `soft` width that rounds the edge
+  they leave (lips: a sharp cut not square to the grid shows as steps). A dog's head: its lips' line is `lipLineY(z)`, its
+  ears' outline `EAR_SHAPE` (width, tip radius, wrap, fold); draw the `lipEdge` and `mouthBack` pieces with the other small
+  parts, and spread the tongue's front bones across (scale x) as it lolls, more at the tip. Draw the `flewsL`/`flewsR`
+  pieces (the upper lips over the lower; their outsides grow hair) with them too. The tongue is a flat blade
+  (`TONGUE_SHAPE`), bent by `spec.tongueLoll` and swung by `habits.tongueSway`; slide its bone out along itself by about
+  7 cm times `face.tongue` and thin its front bones (scale z by 1 / sqrt of the spread). Each piece's `thin` (0..1) is how
+  thin the tissue is: give it to a translucency term (three's `MeshSSSNodeMaterial`'s `thicknessColorNode`) for the
+  tongue's edges and the ears. Short hair needs many strands: a muzzle's 2-7 mm hair takes ~100 strands per cm2 to cover
+  its skin (dogGroom gives it the density), and `furBaseMaterial({ streaks })` draws the coat's grain on the skin between
+  them. The `muzzle` proportion changes the muzzle only, ahead of the stop. `buildBody`'s smooth union bulges where shapes
+  overlap (about blend x ln of how many): measure the surface it makes rather than reading it off the shapes' radii. Shading: `daedala/nodes/human` (`skinMaterial`,
   `clothMaterial({ looks: [{ look: 'canvas' | 'flannel' | 'denim' | 'leather' | 'felt' | 'twill', tint, pattern }],
   garment, uvScale })`, `hairMaterial`, `eyeMaterial`, `cardMaterial`, `teethMaterial`).
+- **Bodies that move like people (gait, chairs, idle life, self-collision, heat):** the performer does these itself;
+  the parts are reusable. Walking (`character/gait`): `planGait(path, from, t0, t1, dims, { seed, ground })` lays steps by
+  the walk ratio (a short first step after the weight shifts onto the standing foot, a closing step), `gaitAt(plan, t)`
+  rolls each planted foot heel-flat-ball-toes without sliding, swings the other along the published hip/knee curves
+  (`GAIT_NORMS`, `norm(name, phase)`: Perry, Winter, Kadaba), sets the pelvis's height from the standing knee's curve
+  and its tilt, drop and turn, the thorax against it, the arms with the opposite leg. Measure a walk as a gait lab
+  does: `gaitAngles(rig, world, rootRot)` per frame, `compareGait(strides)` -> r, RMS, peaks per joint (expect r > 0.9).
+  Chairs (`character/seat`): a `sit` with `{ at, facing, armrest: { out, up, fwd } }` and a `stand` out of it run
+  Schenkman's phases (feet drawn back and bottom forward in the last second seated, nose over toes, seat-off at 34%,
+  hips and knees extending together; sitting: two steps back, a reach for the armrests, the seat taken at 72%); seated
+  hands rest along the chair's arms. Sitting down is slower than standing up (2-3 s to settled): followed by a seated
+  action (a wait, `rotate-stick`, `eat`), the seat is taken at the end of the sit's window and the settling back runs
+  1.1 s into that action (`sitTiming`), so give a sit 1.5 s and the action after it the rest. A hand holding something
+  keeps it and stays off the armrests; a long one held by its handle (a roasting fork, `hold: 'stick'`) is carried pointing
+  ahead and up, never trailing on the ground. Squatting to set a thing down low, the trunk leans no further than a squat lift
+  (`squatTrunk(h)`: 42 degrees for hands 29 cm up, 61 at 5 cm) and the hips drop instead; the head bows at most 45
+  degrees, the eyes doing the rest. Looks turn by angle round the front of the body (a look swapped from behind to ahead
+  no longer bows the head on the way); the hat fidget takes the brim's edge from beside the head, the head levelled, the
+  hand up beside the face at the brim, palm in, the finger and thumb closing as it comes onto it. A
+  hand-over (`give`/`take` with `extra.meet`) is held by its two near ends, each hand from its own side; seated, pass
+  `extra.makeWay` (0..1) to draw the feet back while someone walks past in front.
+  Balance: a state with `balanceW` keeps the centre of mass (`character/collide`
+  `massCentre`, Winter's segments) 3 cm inside the support, anticipating a foot's lift, rate-limited. Idle life
+  (`character/idle`, used for every wait over 6 s): `breathAt(t, seed)` (12-16 a minute, the chest and shoulders rise),
+  `swayAt`, `idlePlan(t0, t1, seed, { posture, warmth })` + `idleAt` (shifts, leaning in with the elbows on the knees,
+  hands to the fire, rubbed, clasped, the hat, a scratch, ankles crossed; standing, the weight from one foot to the other
+  again and again), all functions of
+  t; pass `idle: { warmthAt(t), fire }` to the performer. Self-collision: `bodyCapsules(rig, { fit: { positions,
+  skinIndex, skinWeight } })` (a trunk of two side-by-side capsules for its oval section, limbs, head; fitted to the
+  clothed mesh; `extra` for what is worn and hair: a brim's ring, a crown, a ponytail hanging (`hang`) or laid to
+  another bone (`b: { bone, at }`)) passed as `capsules` keeps hand targets out of the body and turns elbows and knees
+  clear, smoothly frame to frame; the head turns first and gives way to the hands, the arms (as their own solve puts
+  them) and the legs, and the trunk straightens or turns off a hand or working arm its bowed head would be on, so the
+  head and the elbows never pull against each other; changing posture, resting and carrying hands go from one
+  posture's place to the other's with the body. Check a baked clip with `clipPenetration(rig, capsules,
+  sampler.sample, { limit, allow })` (every frame and half frame; `allow` for soft folds like the belly on the thighs;
+  `overLimit` counts pairs, one per pair per sample). Fit with `sections: true` so the limbs are measured by direction
+  where an arm meets a leg (`radiusToward`, `pairDepth`): a thigh's bone runs well behind its middle, so a round capsule
+  about it misses its front by several centimetres and a hand resting there sinks in; the performer then keeps resting
+  hands and forearms on the legs' real surface. Heat (`character/hazard`): `hazardGrid` over a baked
+  field (e.g. kW/m^2), passed as `hazard: { at, hot, limit, rest, centre, reach }`: pieces placed into the hot zone are
+  held by the far end (`farEndGrip`), brought in low from outside, let go from where the hand is under the limit
+  (`safeRelease`) before tPlace and tossed the rest of the way: a free flight (`tossArc(from, to, T)`: gravity alone, a
+  steady turn), the gentlest lob that is clear, the hand swinging through the release with the piece's speed over the ground.
+  The performer's `seg.rel` carries `{ pose, T, tRel, v0, arc }`; draw the flight with `tossArc` from where the piece
+  left the hand to its place (the same function the performer chose it with), the hand snatched back; resting hands
+  and bundles kept back from it. Standing, the toss is let go
+  from a standing reach at about hip height; `mode(piece)` `'drop'` sets a piece down by hand where the heat allows;
+  give `clear(piece, pose, t)` (is the piece clear of what is already in the fire there?) and tosses and drops are let go
+  clear of it, a straight way in preferred, and `peak` (the brief heat a hand may take) for drops let go straight over
+  their place. Several sticks taken in one grab are drawn together in the hand (`target.regrips`: a stage each); a piece
+  taken in both hands is taken from above, each wrist out on its own side. `skewer { prop, food }` loads a roasting fork:
+  its hand slides up the shaft, the other takes the food from where it lies and pushes it onto the tines (give the food
+  an object with a pose). A thing to be put away rather than set down (a matchbox after the match) goes in
+  `stow: [{ item, t }]`: the hand takes it to the front trouser pocket (on the thigh's front) and the hold ends at t (otherwise it stays in the hand
+  for good and is carried as that hand's bundle). Sticks taken one by one from a bundle in the other hand are held out
+  to the taking hand and pushed out of the bundle first; tosses also try release points beside the line to the thrower
+  and prefer launches of 40 degrees or less; kneeling or squatting they are also let go from higher up (the chest), so a
+  near-upright piece in a teepee comes down over the others on an easy lob instead of nearly straight up from the knee
+  (if the heat allows, setting it down by hand, `mode` `'drop'`, is better still). The hands keep to a person's pace on
+  their own (a reach no faster than 2.4 m/s about the pelvis), rests and fidgets stay within the arm's reach, a hand
+  braced on the ground comes off it over a while, and `stow` puts a thing into the pocket's mouth on the thigh's front; food eaten leaves the hand with the last bite; a figure
+  with a `group: 'hair'` capsule hanging down its back scratches the side of its head. Give the motion `capsules` and it
+  also keeps the limbs clear halfway between frames, as a clip's playback blends them. Check exposure with
+  `exposure(samples, { peak, peakFor, sustained, window })` (peak, longest over the peak, the windowed average, the
+  thermal dose). Keep where a person kneels sensible yourself: close only while a fire is small.
+- **Faces and clothes close up (0.5 to 1 m):** `skinMaterial({ map, face, age, male })` with `face` from
+  `character/face`'s `faceLandmarks(skeleton.bones, restPositions, isBody)`: pores, age-scaled forehead lines, crow's
+  feet and nasolabial folds as relief, warm nose/cheeks/ears, darker under the eyes, lips, a dark mouth inside, wet lid
+  rims and tear ducts, an oily T-zone as a clear-coat lobe. `eyeMaterial({ map, irises: [{ c, r }] })` (limbal ring, iris
+  fibres) plus `corneaMaterial()` on the eye mesh's cornea faces (additive: only the catchlight and reflections);
+  `cardMaterial({ role: 'brows' | 'lashes' })` blends hair cards; `hairMaterial({ strands })`; `tongueMaterial`.
+  Expressions: `character/face` `faceAt(t, seed, cues)` (blinks, squints, smiles, brows, speech shapes, yawns, chewing as
+  seeded functions of time), `applyFace(rig, pose, controls)` (jaw, lids as bones), `unitWeights(controls)` (weights of
+  MakeHuman's CC0 expression-unit targets as morphs), `faceFromBones(rig, quats, t, seed, cues)` (a played clip's jaw and
+  lids, with the morph-only controls added: a page needs no extra track). Clothes: `clothMaterial` options `seams`
+  (a [seam distance, along, hem distance] attribute: raised seams, rows of stitches in the look's thread, folded hems,
+  dark cut edges), `wrinkles: { attr, act: uniformArray(9) }` (folds where elbows, knees, hips, shoulders and the waist
+  bend, set each frame from the joints), `body` + `wear` + `dust` + `knees` (denim fades and whiskers, sun-faded canvas,
+  hem and boot dust), `details` (pockets, flaps with their shadow, buttons, snaps, rivets, belt loops, a placket, a
+  fly, placed in rest space), `inside` (both faces, the inside darker). `bumpNormal(height, baseNormal)` turns any
+  height in metres into a normal.
+- **People at 0.3 to 0.5 m (skin, hands, hair, headwear, real seams):** `skinMaterial({ ..., subsurface: true })` switches
+  to light scattered by colour (red wraps furthest and ignores the pores, transmitted through thin parts by their `thin`),
+  pores as pits that dull the highlight, and a second sharper specular lobe where oily (forehead, nose) or wet (lips);
+  add `freckles` (0..1), `marks: [{ at, r, kind: 'mole' | 'spot' }]` (rest-space points on the skin), `beard: { amount,
+  length, colour }` (with `face`: hairs and their shadow over the jaw, chin, upper lip, cheeks below their line, under the
+  jaw, in front of the ears; the same every frame) and `hands: attribute('hand', 'vec4')` from `character/skinmap`'s
+  `handCoords(skeleton.bones, restPositions, normals)` (nails with lunulae and free edges, knuckle and palm creases,
+  tendons and veins on the backs, redder tips and palms). `debug: 'beard' | 'hands' | 'pores' | 'regions'` shows a mask.
+  `eyeMaterial({ irises, sclera: true })`: a warm grey white darker toward its edges, with vessels. Hair: grow cards with
+  `character/hair` (`strandAtlas()` for their texture, `hairCards(scalp, { where, flow, length, width })`, `ponytail({ path
+  })` with its tie), give the mesh their `tangents` (as the 'tangent' attribute) and `along`, and draw them twice:
+  `hairMaterial({ map, tangents: true, along, alphaTest: 0.72 })` then the same with `soft: true` (blended edges, no
+  sorting); a ponytail hangs by turning its cards each frame on the CPU with `turnCards(rest, along, out, { pivot: tie,
+  axis, angle, sway })` in the bind space (positions, then normals and tangents with no pivot), before skinning carries
+  them with their bone; keep its spring seek-safe (reset on a jump in time). Headwear: `character/headwear` `headBand(positions, { eyeL, eyeR, front, back })` then `capMesh(band)`
+  (six puffed panels, eyelets as `details`, a button, a stitched bill, the opening over its strap) or `hatMesh(band, {
+  crease, dents, pinch, brim })` (felt crown, band, bound brim, sweatband, a `stain` line), all on the head bone; push hair
+  under it with `mesh.inside(p)`. Seams: `character/tailor` lines (`lineAlong` a limb's side, `lineAround` the trunk,
+  `lineThrough` points on the front, back or top) into `seamField(...)`, then `clothMaterial({ seams: attribute('seam',
+  'vec4'), seamStyle: 'designed' })`: stitches only where the garment has seams, per look `thread`, `rowGap`, `hem`,
+  `edgeRows`; `body.hipX`/`crotchY` add denim's whiskers and honeycombs; `stain: { attr, amount }` for sweat at a band;
+  `{ look: 'felt', matted: true }` for fur felt; `shadowOffset: 0.006` on a hat or cap (no self-shadow blotches where
+  the sun grazes a brim) and a little `shadowLift` for thin felt.
 - **Buildings close up:** `daedala/city` `detailBuildings(mb)` after `buildBuildings(list, { mb: new MeshBuilder({ record: true,
   centredU: true, face: true }) })`: every wall with real openings (reveals, glass set back, frames and glazing bars by period,
   doors with steps, shopfronts with fascias, cornices, quoins, timber framing, balconies) and roofs with ridges, gutters,
@@ -470,7 +611,9 @@ with `daedala guide 5`). This skill is the short version; where they differ, the
   pieces' poses (falls, breaks), events (catch, break, fall, merge, sparks, pops) and the fire as a whole (heat release,
   flame height and lean, smoke rate and colour, lumens and colour temperature, the bed); `fire.heatAt(p)` for anything held
   near the fire, `roastHotdog` for food, `fire.lay(pieces)` for a fire tended as it burns. Lay sticks while the kindling
-  blazes, splits once the sticks do, logs on a bed of coals: a big piece on a small fire smothers it.
+  blazes, splits once the sticks do, logs on a bed of coals: a big piece on a small fire smothers it. Give it the ring's
+  stones as `solids: (x, z) => y` (the height of their top there, -Infinity off them: a heightfield sampled from the
+  stones as drawn) so a broken piece that falls toward them rests against them and not inside them.
 - **Fire in a town:** `daedala/solvers/urbanfire` spreads fire building to building over a graph of footprints (`poly`,
   `height`, `storeys`, `wall`: timber | board | brick | stone | metal | concrete | glass, `roof`: thatch | shingle | tile |
   slate | metal | flat, `use`, `sprinklers`): `createUrbanFire({ buildings, wind: { speed, toward: [x, z] }, seed })`, then
@@ -485,6 +628,14 @@ with `daedala guide 5`). This skill is the short version; where they differ, the
   (0..1, in `daedala/solvers/lightning`) keeps it under the cloud's centre so the tallest thing under the cell is struck. Polylines with `width` (1 on the main channel), `main`, `order`
   and `time` (when the leader got there); `count` bolts at once gives where they struck in `detail.lightning`. Pages use
   `daedala/solvers/lightning`: `createLightning({ cloud, groundAt, conductors, bounds, seed })`, `thunderDelay(m)`.
+- **The sun's shadow close up:** one directional shadow map over a whole scene is centimetres a texel: brims, faces,
+  hands and stones show its steps, and its depth bias lifts small things' shadows off the ground. `daedala/nodes/sunshadow`'s
+  `sunShadows(sun, { camera, splits: [5], mapSize: 4096, base: { bias: 0.5, slopeBias: 1, normalBias: 1 } })` ->
+  a node for `sun.shadow.shadowNode`: fine maps over the first metres of the view (one per split, in metres of depth) over
+  the light's own map, which the page keeps placing and sizing as before. Each extra map is one more shadow pass, costed
+  mostly by the draws that cast into it (objects with `frustumCulled = false` are drawn in every pass), so start with one;
+  `active: c => ...` skips a map with nothing under it (a camera high above the ground); `debug: true` tints each map's
+  share. Bias, slope bias and normal offset are in each map's own texels, so they need no retuning when the splits change.
 - **Dusk and twilight:** `daedala/nodes/twilight`'s `createTwilight({ units })` -> `{ U, skyAt(dirNode), update(sunDir) }`
   carries daedala/nodes/sky's Preetham day on through twilight to night: the zenith's light after measured values (about
   400 cd/m^2 at sunset, 8 at civil dusk, 0.035 at nautical, 4e-4 at astronomical; `zenithLuminance(depression)`), the glow
@@ -777,6 +928,30 @@ Use these instead of guessing what happened:
   rows and hedges over the pixel; `noise4` (one texture sample, four noises, mip-filtered with distance) instead of ALU
   noise for colour variation. Many materials in one shader: put them in array textures (`layer`), WebGPU allows 16
   textures and 16 samplers and 8 storage buffers a stage.
+- **Ground close up, with real relief:** `daedala/nodes/ground`'s `pavedGround` over a mesh in world space: make the stone
+  tile (`daedala/ground/stones`' `stoneTile`, about a second at 1024: in a worker) and the marks map
+  (`daedala/ground/marks`: `createMarks`, then `walk` each path the people take, `crouch`/`kneel`/`paw`/`dent`/`drag`/
+  `fire`...; depth by `weight` through Bekker's sinkage, or a `depth`; `time: true` with `when(t)` and timed walks
+  (`t0`, `t1`) keeps when each cell was marked: pass `timeTexture(bake.time, ...)` and the story time as `marks.time` and
+  `marks.now` and prints appear as they are made, seekably) off the main thread, then give `pavedGround` your
+  `density` (`stoneDensity`: a base, noises at several scales, masks that thin it: sand, paths, ash), `sand` colour and
+  `finish`. It costs about 1 to 1.5 ms at a close view (`uniforms.enabled` 0 turns it off); drive `uniforms.lightDir` (or
+  `lightPoint` and `pointLight` 1 for a fire at night) each frame. A random mark turned by the map's own draws keeps the map
+  the same every run. `daedala/ground/relief`'s `microRelief` (or the `microrelief` op) gives the ground its swells, coppice
+  mounds, hollows and rills, flat on the sites where things stand, and `reliefMaps` the sand, rill, crust and trample maps
+  the density and colour read; `daedala/nodes/litter`'s `scatterLitter` puts pebbles, twigs and chips near the camera as
+  meshes (they cast shadows a texture cannot). Drawn settings in these are [least, spread] (least + spread x a draw).
+  Stones that read as flat dark discs sprinkled evenly: give `stoneTile` `profile: 'dome'` (angular: a high `round`,
+  `facets: 1`, high `wear`; `rounded` for the water-worn share) with `bury`, a thin `lip` only `from` 1.5 cm, `occlusion`
+  (and `stones.occlusion` in `pavedGround`), `paletteFrom(the sand's colour)` with a `coat` of varnish on about a third
+  rather than black stones, `jitter`, a wider `radius` range with `grit` below it (`follow: 0.85`, or a thinned stone
+  leaves a ring of grit), a light `cluster`, a `rim` of 4 or more texels and `shadow.bias` (about 1 mm) in
+  `pavedGround` (a stone's steep foot otherwise stipples under the march and its shadow); then thin by the ground in `density` (reliefMaps' `exposure`: more on
+  crests, fewer in hollows) and keep a third on trodden ground, pressed flush, bare only in the lanes. Bigger clasts as
+  `scatterLitter` meshes (`pebbleGeometry` with `cuts`). A band where the relief ends, a few metres out: give
+  `pavedGround` `distant` (`ripples: true` carries the march's own ripples on, `undulate` a few millimetres of hummocks
+  where the ground is sand; the ripples' and stones' shadows carry on too). Keep the undulation to millimetres: at a low
+  sun a centimetre blotches the whole ground.
 - **Rivers and lakes:** `daedala/nodes/water`: `flowNormal` carries a `rippleTexture` downstream (two-phase flow map,
   contrast kept through the cycle; a layer's `stretch` gives a river's streaks; fade fine layers with distance by giving a
   node weight), `sceneViewZ` gives the path through the water for `createMedium({ type: 'river' })`'s `beam`/`body`, and
@@ -820,7 +995,9 @@ The solvers are browser-safe subpaths: `daedala/solvers/swe` (shallow water), `d
 
 - **Baked animation (VAT) instead of a live simulation:** the `vat` op takes any result with frames of a fixed mesh (cloth or
   rigid with `bakeFps`, code that returns frames) and bakes a vertex animation texture: `kind` 'soft' (each point's offset
-  from rest and its normal per frame; `format` 'u16' over their box, 'half', 'u8' for small sway) or 'rigid' (each piece's
+  from rest and its normal per frame; `format` 'u16' over their box, 'half', 'u8' for small sway; `normals: 'oct16'` keeps
+  the normals at 16 + 16 bits in a second texel: use it for cloth that moves a little under a light, where 8-bit normals band
+  and a page would fall back to the rest pose's) or 'rigid' (each piece's
   pivot and rotation per frame, fitted to its points: debris, fractured pieces, falling limbs; 'auto' picks). `loop`:
   'loop' (bake whole cycles), 'clamp' (a crash), 'pingpong'. `detail.vat.error.max` is the playback's distance from the
   source: assert on it. `writeVat(result, 'web/public/vat/x')`; the page: `const vat = await loadVat('vat/x.json')`, then

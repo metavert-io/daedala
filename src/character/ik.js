@@ -6,8 +6,8 @@
 // solveLimb(rig, pose, side, 'arm' | 'leg', { pos, rot, pole }) -> { error (m), reach (0..1) }: puts the hand's (or
 //   the ankle's) head at pos, its rotation at rot (if given), the elbow or knee toward the pole (a direction).
 //   Modifies pose.d.
-// lookAt(rig, pose, point, { weight, eyes }) spreads the turn over the neck and the head (each within its limits) and
-//   turns the eyes for the rest.
+// lookAt(rig, pose, point, { weight, eyes, eyePoint }) spreads the turn over the neck and the head (each within its limits)
+//   and turns the eyes for the rest (or to eyePoint: the eyes leading the head).
 // setChain(rig, pose, bones, { flex, abd, twist }) spreads a bend over a chain (the spine), each bone within its limits.
 // solveDLS(x, residuals(x) -> number[], { iters, lambda, lo, hi, step }) -> x: damped least squares with a numerical
 //   Jacobian, for a few parameters.
@@ -138,13 +138,13 @@ export function setChain(rig, pose, bones, { flex = 0, abd = 0, twist = 0 }, wei
 
 // look at a point: the turn spread over the neck and the head (each within its limits, in passes so what one cannot take
 // the others do), then the eyes for the rest. `weight` 0..1 blends from the pose as it is.
-export function lookAt(rig, pose, point, { weight = 1, eyes = true, passes = 3 } = {}) {
-  const R = rig.roles, h = R.head; if (h < 0 || weight <= 0) return;
+export function lookAt(rig, pose, point, { weight = 1, eyes = true, passes = 3, eyePoint = null } = {}) {
+  const R = rig.roles, h = R.head; if (h < 0 || (weight <= 0 && !eyePoint)) return;
   const world = fk(rig, pose);
   const faceLocal = qrot(qconj(rig.bones[h].restRot), rig.forward);
   const chain = [...R.neck, h].filter(i => i >= 0), share = chain.map((_, k) => (k === chain.length - 1 ? 0.45 : 0.55 / (chain.length - 1)));
   const eyeMid = () => (R.eye.L >= 0 && R.eye.R >= 0 ? scale(add(world.pos[R.eye.L], world.pos[R.eye.R]), 0.5) : world.pos[h]);
-  for (let p = 0; p < passes; p++) chain.forEach((i, k) => {
+  if (weight > 0) for (let p = 0; p < passes; p++) chain.forEach((i, k) => {
     const face = qrot(world.rot[h], faceLocal), want = normalize(sub(point, eyeMid()));
     const full = qbetween(face, want), a = 2 * Math.acos(clamp(full[3], -1, 1));
     if (a < 1e-5) return;
@@ -156,8 +156,9 @@ export function lookAt(rig, pose, point, { weight = 1, eyes = true, passes = 3 }
   if (eyes) for (const s of ['L', 'R']) {
     const e = R.eye[s]; if (e < 0) continue;
     const Fe = parentFrame(rig, world, pose, e);
-    // the eye's gaze is its bone's +Y; the rotation that takes the rest gaze to the point, in the eye's rest frame
-    const restGaze = qrot(Fe, [0, 1, 0]), want = normalize(sub(point, world.pos[e]));
+    // the eye's gaze is its bone's +Y; the rotation that takes the rest gaze to the point, in the eye's rest frame (the
+    // eyes may lead the head: eyePoint)
+    const restGaze = qrot(Fe, [0, 1, 0]), want = normalize(sub(eyePoint ?? point, world.pos[e]));
     const q = qnorm(qmul(qconj(Fe), qmul(qbetween(restGaze, want), Fe)));
     pose.d[e] = limitJoint(rig, e, q);
     refresh(rig, pose, world, e);
@@ -174,13 +175,30 @@ export function solveDLS(x0, residuals, { iters = 12, lambda = 1e-3, lo = null, 
     // (J^T J + lambda I) dx = -J^T r
     const A = Array.from({ length: n }, () => new Float64Array(n)), g = new Float64Array(n);
     for (let a = 0; a < n; a++) { for (let b = 0; b < n; b++) { let s = 0; for (let k = 0; k < m; k++) s += Jm[k][a] * Jm[k][b]; A[a][b] = s + (a === b ? lambda : 0); } let s = 0; for (let k = 0; k < m; k++) s += Jm[k][a] * r[k]; g[a] = -s; }
-    const dx = gauss(A, g);
+    // (a variable the step would take past its bound is held at the bound and the step solved again for the rest:
+    // clamping the whole step afterwards leaves it no longer downhill, every step is refused and the solve stalls)
+    const dx = boundedStep(A, g, x, lo, hi);
     const xn = clampX(x.map((v, i) => v + dx[i])), rn = residuals(xn);
     const e0 = r.reduce((s, v) => s + v * v, 0), e1 = rn.reduce((s, v) => s + v * v, 0);
     if (e1 < e0) { x = xn; r = rn; lambda *= 0.5; } else lambda *= 4;
     if (e1 < 1e-10) break;
   }
   return x;
+}
+function boundedStep(A, g, x, lo, hi) {
+  const n = g.length, held = new Map();
+  for (let pass = 0; pass <= n; pass++) {
+    const free = [...Array(n).keys()].filter(i => !held.has(i));
+    const Af = free.map(a => free.map(b => A[a][b])), gf = free.map(a => { let s = g[a]; for (const [i, d] of held) s -= A[a][i] * d; return s; });
+    const df = free.length ? gauss(Af, gf) : [], dx = new Array(n).fill(0);
+    free.forEach((a, k) => { dx[a] = df[k]; }); for (const [i, d] of held) dx[i] = d;
+    let more = false;
+    for (const i of free) {
+      if (hi && x[i] + dx[i] > hi[i]) { held.set(i, hi[i] - x[i]); more = true; } else if (lo && x[i] + dx[i] < lo[i]) { held.set(i, lo[i] - x[i]); more = true; }
+    }
+    if (!more) return dx;
+  }
+  return g.map(() => 0);
 }
 function gauss(A, b) {
   const n = b.length, M = A.map((row, i) => [...row, b[i]]);

@@ -59,6 +59,7 @@ const ALLOWED = {
   'src/ops/load.js': { why: "the output's float copies, attributes and topology, the model file's own counts held to GLTF_LIMITS first; mul is 16 numbers; reserved: the model file and its buffer files as they are read (kept whole, or a megabyte at a time for the cache key) and a data: URI's buffer as it is decoded, counted with ctx.reserve before each is made (the accessors' numbers, the placed and joined copies and the weld's arrays through ctx.alloc)", typed: 6, array: 1, buffer: 3, reserved: 3 },
   'src/ops/index.js': { why: "fixed: one entry an edition of Daedala (LATEST_EDITION), for an op's description", array: 1 },
   'src/ops/medium.js': { why: 'fixed: three lookup layers of 256 x 3; the lookup\'s field fixed at 256 x 3', from: 1, layer: 1 },
+  'src/ops/microrelief.js': { why: "the relief's layers on the field (sand, rill, crust, trample, settled: one a cell each), after plannedFits for the input's values and those layers (reliefMaps' feature map, RGBA bytes a cell, made in ground/relief.js, is counted with ctx.reserve first, held to RELIEF_LIMITS.texels, before the input is copied)", layer: 2 },
   'src/ops/modify.js': { why: "merge's attributes and topology after plannedFits for every input's points, prims, vertices, values and characters; subset's topology and its copies of the points, vertices and prims kept (at most the input's own; noise's displacements, normal's normals, blast's flags, subset's numbers and lists, smooth's neighbours and places through ctx.alloc and ctx.reserve)", typed: 3, dynamic: 1, from: 3, array: 1, select: 3 },
   'src/ops/moss.js': { why: 'copies of plain arrays held to GEO_LIMITS.builder as each piece is added and before shoots are laid out; the leaf tables fixed', typed: 2, from: 5, array: 2 },
   'src/ops/pattern.js': { why: "the atlas field of the pattern's W x W texels (its two layers the solver's read-back, reserved first)", layer: 1 },
@@ -86,7 +87,7 @@ const ALLOWED = {
   'src/ops/weather.js': { why: "the shared job counter, 4 bytes; the atlas field and its five layers, after plannedFits for the atlas as the shelves pack it; reserved: the rivulets' results (a list, one a wall) and a wall's wet texels sorted for its scale (the largest wall's, once), counted with ctx.reserve (the openings' flags and the points' atlas places through ctx.alloc; the rivulets' grids, the copies each worker thread is sent, the counter and the openings and edges found through ctx.reserve)", from: 1, array: 1, buffer: 1, layer: 2, reserved: 2 },
 
   // ------------------------------------------------------------------ solvers: their op counts or reserves them first
-  'src/solvers/campfire.js': { why: 'held by CAMPFIRE_LIMITS: 4,096 segments, the pieces with what breaks off them, the records checked before they are kept; blackbodyTable and runCampfire are pages\' and tests\'', typed: 5, from: 5, array: 2 },
+  'src/solvers/campfire.js': { why: 'held by CAMPFIRE_LIMITS: 4,096 segments, the pieces with what breaks off them, the records checked before they are kept, restLine\'s order of a falling piece\'s samples (at most CAMPFIRE_LIMITS.length / 3 mm + 8: 1,675); blackbodyTable and runCampfire are pages\' and tests\'', typed: 5, from: 5, array: 3 },
   'src/solvers/caustics.js': { why: 'ops/caustics.js reserves every buffer, the arrays three.js keeps of them, the light texture and both read-backs (causticsMemory) before it makes one; the means are one a depth (at most 64)', typed: 5, gpu: 6, texture: 1 },
   'src/solvers/climate.js': { why: "ops/climate.js reserves the padded transform, rate, rain, temperature and biomes (climateArrays) before climate() runs; fft2's two rows are one side of the grid", typed: 8 },
   'src/solvers/combustion.js': { why: "ops/combustion.js reserves every buffer (on the GPU and in the array three.js keeps of it), the ground, the read-backs and the profile before it makes one; the emitters are 64; the 3D texture and lights() are pages'", typed: 5, from: 1, array: 7, gpu: 2, texture: 1 },
@@ -242,7 +243,7 @@ const COUNTING = {
   bake: 'fits alloc', cache: 'alloc', curves: 'fits alloc', desert: 'alloc', fracture: 'alloc reserve', impostor: 'fits alloc reserve',
   instance: 'fits alloc', leaf: 'alloc', load: 'alloc reserve', modify: 'fits alloc reserve', sources: 'fits alloc reserve', trees: 'fits alloc reserve', facade: 'alloc',
   crag: 'fits alloc reserve', machine: 'fits alloc reserve',
-  rime: 'fits reserve work',
+  rime: 'fits reserve work', microrelief: 'fits reserve work',
 };
 const CALL ={ fits: 'plannedFits', alloc: 'ctx.alloc', reserve: 'ctx.reserve', work: 'plannedWork' };
 test('the ops that count what they hold still call plannedFits, ctx.alloc and ctx.reserve as they did (in their code, not a comment)', () => {

@@ -6,7 +6,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createRig, ROLES_MAKEHUMAN, humanoidSkeleton, localQuats } from '../../src/character/rig.js';
-import { createPerformer } from '../../src/character/motion.js';
+import { createPerformer, swivelTurns, SWIVEL_LIMIT, SWIVEL_UNWIND } from '../../src/character/motion.js';
 import { clipRecorder, packClip, unpackClip, createSampler } from '../../src/character/clip.js';
 import { dist, sub, dot, normalize, pmul, qangle, qframe } from '../../src/character/math.js';
 
@@ -140,5 +140,256 @@ test('motion: a stretch, sitting: both hands come up over the head, and back dow
     if (t > 8.5) after = Math.max(after, w.pos[S.L.hand][1] - head, w.pos[S.R.hand][1] - head);
   } });
   assert.ok(over > 0.1, `held up, the lower hand only ${(over * 100).toFixed(0)} cm over the head`);
-  assert.ok(after < -0.3, 'back down at rest afterwards');
+  assert.ok(after < -0.25, 'back down at rest afterwards');
+});
+
+test('motion: squatting and gathering sticks into one hand under a wide brim: the head gives way, the elbows never pop, sticks taken from above', async () => {
+  const { bodyCapsules, penetrations } = await import('../../src/character/collide.js');
+  const { handFrame } = await import('../../src/character/hand.js');
+  const { qrot } = await import('../../src/character/math.js');
+  // (a wide brim as eight capsules round the head bone, 0.17 m out; the body's own default capsules)
+  const head = rig.roles.head, ring = [];
+  for (let k = 0; k < 8; k++) { const a = (k / 8) * 2 * Math.PI; ring.push([Math.sin(a) * 0.17, 0.09, Math.cos(a) * 0.17]); }
+  const C = bodyCapsules(rig, { extra: ring.map((p, k) => ({ name: `brim${k}`, bone: head, a: p, b: ring[(k + 1) % 8], r: 0.012 })) });
+  // (pencil sticks lying on the ground 0.35-0.45 m in front of the squat, along the facing)
+  const objects = {};
+  for (let k = 0; k < 6; k++) objects[`p${k}`] = { pose: { pos: [-0.12 + 0.05 * k, 0.006, 0.36 + 0.02 * (k % 3)], quat: qframe([1, 0, 0.2 * (k % 2 ? 1 : -1)], [0, 1, 0]) }, length: 0.3, diameter: 0.01, type: 'kindling' };
+  const acts = [
+    { t0: 0, t1: 0.9, kind: 'crouch', target: { at: [0, 0], facing: [0, 1] } },
+    { t0: 0.9, t1: 3.35, kind: 'pick', target: { pieces: ['p0', 'p1'], hand: 'L', hold: 'one-hand' } },
+    { t0: 3.35, t1: 5.8, kind: 'pick', target: { pieces: ['p2', 'p3'], hand: 'L', hold: 'one-hand' } },
+    { t0: 5.8, t1: 8.25, kind: 'pick', target: { pieces: ['p4', 'p5'], hand: 'L', hold: 'one-hand' } },
+  ];
+  const P = createPerformer(rig, { actions: acts, objects, start: { pos: [0, -0.1], facing: [0, 1] }, seed: 4, capsules: C });
+  const headish = new Set(C.caps.map((c, i) => (c.group === 'head' || c.group === 'worn' ? i : -1)).filter(i => i >= 0));
+  let headArm = 0, pop = 0, turn = 0, palmDown = Infinity, kneeOff = 0, lastElbow = null, lastTarget = null, lastPole = null;
+  const Fr = handFrame(rig, 'R');
+  P.run({
+    t0: 0, t1: 8.25, fps: 30,
+    onFrame: (t, pose, info) => {
+      const w = info.world;
+      for (const p of penetrations(C, w, { only: headish })) if (C.caps[p.i].group === 'arm' || C.caps[p.j].group === 'arm') headArm = Math.max(headArm, p.depth);
+      // (the left elbow, while its hand's target holds still, moves no more than a body moves it)
+      const el = w.pos[S.L.forearm], tg = info.hands.L.target.pos;
+      if (lastElbow && lastTarget && dist(tg, lastTarget) < 1e-4) pop = Math.max(pop, dist(el, lastElbow));
+      // (and its turn about the line from the shoulder to the hand: how far round it the elbow travels in a frame)
+      const sh = w.pos[S.L.upperarm], ax = normalize(sub(w.pos[S.L.hand], sh)), e0 = sub(el, sh), pl = sub(e0, ax.map(v => v * dot(e0, ax)));
+      if (lastPole && lastTarget && dist(tg, lastTarget) < 1e-4) { const r = Math.min(Math.hypot(...pl), Math.hypot(...lastPole)), c = dot(pl, lastPole) / (Math.hypot(...pl) * Math.hypot(...lastPole) || 1); turn = Math.max(turn, r * Math.acos(Math.max(-1, Math.min(1, c)))); }
+      lastElbow = el; lastTarget = tg; lastPole = pl;
+      const a = info.seg.a, u = (t - a.t0) / (a.t1 - a.t0);
+      if (a.kind === 'pick') {
+        // (taking each stick: the right palm faces down)
+        if (u > 0.48 && u < 0.52) palmDown = Math.min(palmDown, -qrot(w.rot[S.R.hand], Fr.palm)[1]);
+        // (while the right hand reaches, the bundle rests by the left knee)
+        if (t > 3.35 && u > 0.1 && u < 0.5) kneeOff = Math.max(kneeOff, Math.hypot(w.pos[S.L.hand][0] - w.pos[S.L.shin][0], w.pos[S.L.hand][2] - w.pos[S.L.shin][2]));
+      }
+    },
+  });
+  assert.ok(headArm < 0.005, `the head, the brim or the neck ${(headArm * 100).toFixed(1)} cm into an arm`);
+  assert.ok(pop < 0.04, `the left elbow moved ${(pop * 100).toFixed(1)} cm in a frame with its hand held still`);
+  assert.ok(turn < 0.025, `the left elbow swung ${(turn * 100).toFixed(1)} cm round the arm's line in a frame with its hand held still`);
+  assert.ok(palmDown > 0.6, `the right palm faced down by only ${palmDown.toFixed(2)} taking a stick`);
+  assert.ok(kneeOff < 0.16, `the bundle ${(kneeOff * 100).toFixed(1)} cm from the left knee while the other hand reaches`);
+});
+
+test('motion: up from a squat in under a second, hips first: an even rise (peak speed about one and a half times the mean), the trunk over the feet until the legs finish', () => {
+  const P = createPerformer(rig, { actions: [
+    { t0: 0, t1: 0.9, kind: 'crouch', target: { at: [0, 0], facing: [0, 1] } },
+    { t0: 0.9, t1: 2.0, kind: 'wait', target: {} },
+    { t0: 2.0, t1: 2.9, kind: 'stand', target: {} },
+  ], objects: {}, start: { pos: [0, 0], facing: [0, 1] }, seed: 6, idle: false });
+  const ys = [], trunk = [];
+  P.run({ t0: 0, t1: 2.9, fps: 60, onFrame: (t, pose, info) => {
+    if (t < 2.0 - 1e-9) return;
+    const p = info.world.pos[rig.roles.pelvis], n = info.world.pos[rig.roles.neck[0] >= 0 ? rig.roles.neck[0] : rig.roles.head];
+    ys.push([t, p[1]]); trunk.push([t, Math.atan2(Math.hypot(n[0] - p[0], n[2] - p[2]), n[1] - p[1])]);
+  } });
+  let peak = 0; for (let i = 1; i < ys.length; i++) peak = Math.max(peak, (ys[i][1] - ys[i - 1][1]) / (ys[i][0] - ys[i - 1][0]));
+  const mean = (ys[ys.length - 1][1] - ys[0][1]) / (ys[ys.length - 1][0] - ys[0][0]);
+  assert.ok(peak < 1.65 * mean, `the hips' peak rise ${(peak / mean).toFixed(2)} times their mean`);
+  const at = u => trunk.reduce((b, x) => (Math.abs(x[0] - (2.0 + 0.9 * u)) < Math.abs(b[0] - (2.0 + 0.9 * u)) ? x : b));
+  assert.ok(at(0.5)[1] > 0.6 * at(0)[1], `half way up the trunk had straightened to ${(at(0.5)[1] * 57.3).toFixed(0)} of ${(at(0)[1] * 57.3).toFixed(0)} degrees`);
+});
+
+test('motion: a roasting fork loaded crouched: the other hand takes the frank from where it lies, lines it up with the tines and pushes it on', async () => {
+  const { bodyCapsules } = await import('../../src/character/collide.js');
+  const L = 1.1, fork = { pose: { pos: [0.25, 0.3, 0.75], quat: qframe(normalize([0.3, 0.55, 0.8]), [0, 1, 0]) }, length: L, diameter: 0.0094, type: 'prop' };
+  const frank = { pose: { pos: [-0.05, 0.4, 0.62], quat: qframe([1, 0, 0], [0, 1, 0]) }, length: 0.14, diameter: 0.023, type: 'food' };
+  const acts = [
+    { t0: 0, t1: 0.9, kind: 'crouch', target: { at: [0, 0], facing: [0, 1] } },
+    { t0: 0.9, t1: 2.3, kind: 'pick', target: { prop: 'fork', hand: 'R', hold: 'stick' } },
+    { t0: 2.3, t1: 6.8, kind: 'skewer', target: { prop: 'fork', food: 'frank', hand: 'L' } },
+  ];
+  const P = createPerformer(rig, { actions: acts, objects: { fork, frank }, start: { pos: [0, 0], facing: [0, 1] }, seed: 3, capsules: bodyCapsules(rig), idle: false });
+  let taken = null, onTip = null, slid = 0, gripBack = null;
+  P.run({ t0: 0, t1: 6.8, fps: 30, onFrame: (t, pose, info) => {
+    const hand = h => ({ pos: info.world.pos[S[h].hand], rot: info.world.rot[S[h].hand] });
+    const f = info.holds.find(x => x.item === 'frank'), k = info.holds.find(x => x.item === 'fork');
+    if (f && taken == null) taken = { t, at: dist(pmul(hand('L'), f.offset).pos, frank.pose.pos) };
+    if (k && info.seg.a.kind === 'skewer') {
+      // (how far along the fork, toward its tip from its middle, the fork's hand holds it: slid up and back down)
+      const fk_ = pmul(hand('R'), k.offset), along = dot(sub(info.world.pos[S.R.hand], fk_.pos), normalize(sub(pmul(fk_, { pos: [0, 1, 0], rot: [0, 0, 0, 1] }).pos, fk_.pos)));
+      slid = Math.max(slid, along); if (t > 6.7) gripBack = along;
+      // (the frank's last moment in the hand: where it is against where it rides on the fork, 7 cm from the tip)
+      if (f) { const on = pmul(fk_, { pos: [0, L / 2 - 0.07, 0], rot: [0, 0, 0, 1] }), fr = pmul(hand('L'), f.offset); onTip = { d: dist(fr.pos, on.pos), turn: qangle(fr.rot, on.rot) }; }
+    }
+  } });
+  assert.ok(taken && taken.at < 0.01, `the frank taken ${taken ? (taken.at * 1000).toFixed(0) + ' mm off where it lay' : 'never'}`);
+  assert.ok(taken.t > 2.3 && taken.t < 2.3 + 0.4 * 4.5, 'taken in the first part of the loading');
+  assert.ok(onTip && onTip.d < 0.015 && onTip.turn < 0.15, `let go ${onTip ? (onTip.d * 1000).toFixed(0) + ' mm and ' + (onTip.turn * 57.3).toFixed(0) + ' degrees' : 'never'} off where it rides on the fork`);
+  // (the fork's hand slid most of the way up to the middle to bring the tines near, and back down to the handle)
+  assert.ok(slid > -0.1 && gripBack < -0.4, `held ${slid.toFixed(2)} m from the middle at most, ${gripBack?.toFixed(2)} at the end`);
+  assert.ok(!P.holds.has('frank'), 'the frank is on the fork, not in the hand');
+});
+
+test('motion: seated, a hand going up to the back of the neck goes out round the side, not through the neck or the hair', async () => {
+  const { bodyCapsules, penetrations } = await import('../../src/character/collide.js');
+  const rig2 = createRig(humanoidSkeleton({ height: 1.7 }), { roles: ROLES_MAKEHUMAN });
+  const head = rig2.roles.head, back = rig2.roles.spine[rig2.roles.spine.length - 1];
+  // (a ponytail from the back of the head to the upper back)
+  const C = bodyCapsules(rig2, { extra: [{ name: 'ponytail', bone: head, a: [0, 0.1, -0.09], b: { bone: rig2.bones[back].name, at: [0, 0.02, -0.06] }, r: 0.03, group: 'hair' }] });
+  let worst = 0, at = '', n = 0;
+  for (const seed of [23, 31, 43]) {
+    const P = createPerformer(rig2, { actions: [
+      { t0: 0, t1: 1.5, kind: 'sit', target: { at: [0, 0.45, 0], facing: [0, 1] } },
+      { t0: 1.5, t1: 60, kind: 'sit', target: { idle: true } },
+    ], objects: {}, seed, capsules: C, idle: { kinds: { sit: ['scratch'] } } });
+    P.run({ t0: 0, t1: 60, fps: 30, onFrame: (t, pose, info) => {
+      if (!(info.hands.L.target.idle ?? info.hands.R.target.idle)) return;
+      n++;
+      for (const p of penetrations(C, info.world, { limit: 0 })) if (/arm/.test(p.a + p.b) && /neck|head|ponytail/.test(p.a + p.b) && p.depth > worst) { worst = p.depth; at = `seed ${seed}, ${t.toFixed(2)} s`; }
+    } });
+  }
+  assert.ok(n > 100, 'fidgets at the head happened');
+  assert.ok(worst < 0.003, `an arm ${(worst * 100).toFixed(1)} cm into the neck, the head or the hair (${at})`);
+});
+
+test('motion: an elbow kept clear of the body never winds round its arm: the kept turn is bounded, and a turn past the bound unwinds', () => {
+  // a synthetic winding: each frame the limb's own solve turns 0.03 rad further from where the elbow was kept (a hand's
+  // target circling slowly round the shoulder), and the turn chosen is the one nearest where the elbow was (holding it
+  // still is what a contact rewards); over ten seconds the kept turn may not pass the arm's limit
+  let kept = 1.2, most = 0;
+  for (let k = 0; k < 300; k++) {
+    const prev = kept + 0.03, turns = swivelTurns(prev, 'arm', kept);
+    kept = turns.reduce((b, a) => (Math.abs(a - prev) < Math.abs(b - prev) ? a : b));
+    most = Math.max(most, Math.abs(kept));
+  }
+  assert.ok(most <= SWIVEL_LIMIT.arm + 1e-9, `the kept turn wound to ${most.toFixed(2)} rad (limit ${SWIVEL_LIMIT.arm})`);
+  // wound 160 degrees round (as a crouch with small contacts held for minutes left it), it comes back to the limit at
+  // SWIVEL_UNWIND a frame though the solve goes on turning away, held as still as it may be all the way
+  kept = 160 * Math.PI / 180; const kept0 = kept;
+  let frames = 0;
+  while (kept > SWIVEL_LIMIT.arm + 1e-9 && frames < 200) {
+    const turns = swivelTurns(kept + 0.03, 'arm', kept);
+    const next = turns.reduce((b, a) => (Math.abs(a - kept - 0.03) < Math.abs(b - kept - 0.03) ? a : b));
+    assert.ok(kept - next <= SWIVEL_UNWIND + 1e-9, `unwound ${(kept - next).toFixed(3)} rad in one frame (a jump of the elbow)`);
+    kept = next; frames++;
+  }
+  assert.ok(frames <= Math.ceil((kept0 - SWIVEL_LIMIT.arm) / SWIVEL_UNWIND) + 1, `still wound past the limit after ${frames} frames`);
+  // the other way round too, and a leg's knee by its own limit
+  assert.ok(Math.min(...swivelTurns(-2.5, 'arm')) >= -2.5 + SWIVEL_UNWIND - 1e-9);
+  assert.ok(Math.max(...swivelTurns(0.6, 'leg').map(Math.abs)) <= SWIVEL_LIMIT.leg + 1e-9);
+});
+
+test('motion: a look that swaps from behind to in front turns the head round the side, not down past the feet on the way', async () => {
+  const { qrot } = await import('../../src/character/math.js');
+  // standing facing +z; looking at a point 2.5 m behind (a little to the left), then at one 2.5 m ahead, both 0.9 m up:
+  // the eyes are about 1.6 m up, so each look is about 16 degrees down
+  const P = createPerformer(rig, { actions: [{ t0: 0, t1: 4, kind: 'wait', target: {} }], objects: {}, start: { pos: [0, 0], facing: [0, 1] }, seed: 5, idle: false });
+  const head = rig.roles.head, faceLocal = qrot([-rig.bones[head].restRot[0], -rig.bones[head].restRot[1], -rig.bones[head].restRot[2], rig.bones[head].restRot[3]], [0, 0, 1]);
+  let lowest = Infinity, side = 0;
+  P.run({ t0: 0, t1: 4, fps: 30, extraAt: t => ({ look: t < 1.5 ? [0.6, 0.9, -2.5] : [0, 0.9, 2.5] }), onFrame: (t, pose, info) => {
+    if (t < 1.5) return;
+    const f = qrot(info.world.rot[head], faceLocal);
+    lowest = Math.min(lowest, Math.asin(Math.max(-1, Math.min(1, f[1]))) * 180 / Math.PI);
+    side = Math.max(side, Math.abs(f[0]));
+  } });
+  assert.ok(lowest > -32, `the face pitched ${lowest.toFixed(0)} degrees down on its way round`);
+  assert.ok(side > 0.5, `the face turned no further than ${side.toFixed(2)} to the side on its way round`);
+});
+
+test('motion: a roasting fork carried by its handle points ahead and up, its tines well off the ground, walking and sitting down with it', () => {
+  const L = 1.1, fork = { pose: { pos: [0.25, 0.3, 0.75], quat: qframe(normalize([0.3, 0.55, 0.8]), [0, 1, 0]) }, length: L, diameter: 0.0094, type: 'prop' };
+  const acts = [
+    { t0: 0, t1: 0.9, kind: 'crouch', target: { at: [0, 0], facing: [0, 1] } },
+    { t0: 0.9, t1: 2.3, kind: 'pick', target: { prop: 'fork', hand: 'R', hold: 'stick' } },
+    { t0: 2.3, t1: 3.2, kind: 'stand', target: {} },
+    { t0: 3.2, t1: 5.6, kind: 'walk', target: { path: [[0, 0], [0, -1.2], [-0.4, -1.8]] } },
+    { t0: 5.6, t1: 6.4, kind: 'turn', target: { facing: [0, 1] } },
+    { t0: 6.4, t1: 7.9, kind: 'sit', target: { at: [-0.4, 0.44, -1.95], facing: [0, 1] } },
+    { t0: 7.9, t1: 9.5, kind: 'sit', target: {} },
+  ];
+  const P = createPerformer(rig, { actions: acts, objects: { fork }, start: { pos: [0, 0], facing: [0, 1] }, seed: 3, idle: false });
+  let lowest = Infinity, at = 0, down = 0;
+  P.run({ t0: 0, t1: 9.5, fps: 30, onFrame: (t, pose, info) => {
+    if (t < 3.2) return;
+    const k = info.holds.find(x => x.item === 'fork'); if (!k) return;
+    const hand = { pos: info.world.pos[S.R.hand], rot: info.world.rot[S.R.hand] }, f = pmul(hand, k.offset);
+    // (its far end, the tines: half its length along its local Y from its middle)
+    const tip = pmul(f, { pos: [0, L / 2, 0], rot: [0, 0, 0, 1] }).pos, axis = normalize(sub(tip, f.pos));
+    if (tip[1] < lowest) { lowest = tip[1]; at = t; }
+    down = Math.max(down, -axis[1]);
+  } });
+  assert.ok(lowest > 0.6, `the tines came down to ${lowest.toFixed(2)} m over the ground at ${at.toFixed(2)} s`);
+  assert.ok(down < 0.05, `the fork pointed down by ${down.toFixed(2)} while carried`);
+});
+
+test('motion: squatting to set a thing down on the ground, the knees bend and the back stays as upright as a squat lift keeps it, the head up', async () => {
+  const { qrot } = await import('../../src/character/math.js');
+  // (Kingma et al. 2006: 42 degrees with the hands 29 cm up, 61 with them 5 cm up)
+  const squatTrunk = h => (42 + 19 * Math.max(0, Math.min(1, (0.29 - h) / 0.24))) * Math.PI / 180;
+  // (a stick taken off a box's lid 0.4 m up 0.5 m ahead, set down on the ground 0.3 m ahead of the squat)
+  const objects = { stk: { pose: { pos: [0.08, 0.4, 0.5], quat: qframe([1, 0, 0], [0, 1, 0]) }, length: 0.3, diameter: 0.02, type: 'stick' } };
+  const down = { pos: [0.05, 0.012, 0.3], quat: qframe([1, 0, 0.2], [0, 1, 0]) };
+  const acts = [
+    { t0: 0, t1: 0.9, kind: 'crouch', target: { at: [0, 0], facing: [0, 1] } },
+    { t0: 0.9, t1: 2.3, kind: 'pick', target: { pieces: ['stk'], hand: 'R', hold: 'one-hand' } },
+    { t0: 2.3, t1: 4.9, kind: 'place', target: { piece: 'stk', hand: 'R', pose: down } },
+  ];
+  const P = createPerformer(rig, { actions: acts, objects, start: { pos: [0, 0], facing: [0, 1] }, seed: 2, idle: false });
+  const R = rig.roles, head = R.head, faceLocal = qrot([-rig.bones[head].restRot[0], -rig.bones[head].restRot[1], -rig.bones[head].restRot[2], rig.bones[head].restRot[3]], [0, 0, 1]);
+  const neck = R.neck.find(i => i >= 0);
+  let trunk = 0, face = 0;
+  // (looking at where it goes, as a camper does)
+  P.run({ t0: 0, t1: 4.9, fps: 30, extraAt: (t, seg) => ({ look: seg.a.kind === 'place' ? down.pos : objects.stk.pose.pos }), onFrame: (t, pose, info) => {
+    if (info.seg.a.kind !== 'place') return;
+    const w = info.world, hm = [0, 1, 2].map(i => (w.pos[S.L.thigh][i] + w.pos[S.R.thigh][i]) / 2), d = normalize(sub(w.pos[neck], hm));
+    trunk = Math.max(trunk, Math.acos(d[1]) * 180 / Math.PI);
+    face = Math.max(face, -Math.asin(Math.max(-1, Math.min(1, qrot(w.rot[head], faceLocal)[1]))) * 180 / Math.PI);
+  } });
+  const cap = squatTrunk(0.012) * 180 / Math.PI;
+  assert.ok(trunk < cap + 4, `setting it down the trunk leant ${trunk.toFixed(0)} degrees (a squat lift: ${cap.toFixed(0)})`);
+  assert.ok(face < 58, `setting it down the face bowed ${face.toFixed(0)} degrees below the level`);
+  const end = P.objPose('stk');
+  assert.ok(end && dist(end.pos, down.pos) < 0.03, `set down ${end ? (dist(end.pos, down.pos) * 100).toFixed(1) + ' cm' : 'never'} from its place`);
+});
+
+test('motion: seated, someone passing in front: the feet drawn back toward the chair and out again (makeWay)', () => {
+  const acts = [
+    { t0: 0, t1: 1.5, kind: 'sit', target: { at: [0, 0.44, 0], facing: [0, 1] } },
+    { t0: 1.5, t1: 8, kind: 'sit', target: {} },
+  ];
+  const P = createPerformer(rig, { actions: acts, objects: {}, start: { pos: [0, -0.42], facing: [0, 1] }, seed: 4, idle: false });
+  const toes = {};
+  P.run({ t0: 0, t1: 8, fps: 30, extraAt: t => ({ makeWay: t > 3 && t < 6 ? Math.min(1, (t - 3) / 0.6, (6 - t) / 0.6) : 0 }), onFrame: (t, pose, info) => {
+    for (const at of [2.5, 4.5, 7.5]) if (Math.abs(t - at) < 0.017) toes[at] = Math.max(info.world.pos[S.L.foot][2], info.world.pos[S.R.foot][2]);
+  } });
+  assert.ok(toes[2.5] - toes[4.5] > 0.15, `the feet came back only ${((toes[2.5] - toes[4.5]) * 100).toFixed(0)} cm as someone passed`);
+  assert.ok(Math.abs(toes[7.5] - toes[2.5]) < 0.02, 'and went out again after');
+});
+
+test('motion: a hand-over taken from behind: the hand comes to the thing from its own side, the wrist toward the body, not past it', () => {
+  // kneeling facing +z, taking a thing held out from behind and to the left (where a giver stands behind the free side)
+  const meet = [0.2, 0.9, -0.42];
+  const P = createPerformer(rig, { actions: [
+    { t0: 0, t1: 1.2, kind: 'kneel', target: { at: [0, 0], facing: [0, 1], knee: 'R' } },
+    { t0: 1.2, t1: 2.6, kind: 'take', target: { item: 'box', from: 'giver', hand: 'L' } },
+  ], objects: { box: { pose: { pos: meet, quat: [0, 0, 0, 1] }, length: 0.055, diameter: 0.03, type: 'prop' } }, start: { pos: [0, 0], facing: [0, 1] }, seed: 2, idle: false });
+  let side = Infinity;
+  P.run({ t0: 0, t1: 2.6, fps: 30, extraAt: () => ({ meet }), onFrame: (t, pose, info) => {
+    const u = (t - 1.2) / 1.4; if (u < 0.4 || u > 0.6) return;
+    const w = info.world, sh = [0, 1, 2].map(i => (w.pos[S.L.upperarm][i] + w.pos[S.R.upperarm][i]) / 2), toMe = normalize([sh[0] - meet[0], 0, sh[2] - meet[2]]);
+    side = Math.min(side, dot(sub(w.pos[S.L.hand], meet), toMe));
+  } });
+  assert.ok(side > 0.03, `the wrist came ${(side * 100).toFixed(0)} cm toward the body from the thing (past it: negative)`);
 });

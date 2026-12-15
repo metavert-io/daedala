@@ -43,11 +43,16 @@
 //
 // createCampfire({ fuel: [{ id, type: tinder|kindling|stick|split|log, length, diameter, tPlace, pose: { pos, quat } }],
 //   ignition: { t, point }, blow: [[t0, t1, point]], wind: (t) => [vx, vz] (m/s at 2 m) | [vx, vz], groundAt: (x, z) => y,
-//   ring: { centre, innerRadius }, ambient: 300, seed: 0, dt: 0.1, exposure?: { flux (kW/m^2), flames: false },
+//   ring: { centre, innerRadius }, solids?: (x, z) => y, ambient: 300, seed: 0, dt: 0.1, exposure?: { flux (kW/m^2), flames: false },
 //   burner?: { hrr (kW), diameter (m), at: [x, y, z], until (s) }, bed?: { mass (kg of coals), T }, work?: an op's count of
 //   its work (geo/limits.js workCounter: told 40 a pair of segments each time the view factors are worked out; a page passes none) })
 // -> { step(), advance(t), lay(pieces) (more fuel while it burns), t, pieces, segments (S), state, bed, events (since the last step), series(), heatAt(p),
 //   sources(), snapshot() }. runCampfire(options, { until, every }) runs it and records frames (see its own note).
+// solids: fixed things the wood can fall against but not into (the ring's stones, a rock), as the height of their top
+// surface at (x, z), -Infinity where there are none. A piece that falls rests on them (a ball of the piece's radius along
+// its axis, out to its ends, clear of their surface), slid back toward the fire's middle where it would have to rise or
+// stand too steep to lie there; without solids, or where they are not under a falling piece, the falls are as before.
+// restLine(us, ys) -> { c, m } | null: the lowest line a piece can lie along over the heights ys at us (below).
 import { rng } from '../rand.js';
 import { loopGuard } from '../geo/limits.js';
 
@@ -72,6 +77,90 @@ export const WOOD_TYPES = Object.freeze({
 export const CAMPFIRE_LIMITS = Object.freeze({ pieces: 256, length: 5, diameter: 1, bundleSegments: 16, time: 1e6, dt: [1e-3, 1], recorded: 1 << 24, steps: 1 << 23 });
 
 /** Throws unless f is a piece a fire can lay: a known type, a length and diameter within CAMPFIRE_LIMITS, a pose. */
+/**
+ * The lowest line through two of the points (us[i], ys[i]) that every point lies under (within 1e-6), its slope at most
+ * 0.9 either way: { c (its height at u = 0), m (its slope) }, or null for none. Of lines equally low, the first pair in
+ * order (i < j) wins. Every pair is a candidate, as it always was (each pair's c and m worked out the same way, and a pair
+ * whose c is no lower than the best so far skipped, as it could not win); whether a candidate is above every point is
+ * read from the upper hull of the points (its envelope F(m) = max (y - 1e-6 - m u) over the hull's corners): a candidate
+ * a corner rises over fails at that corner exactly as it would in a pass over every point, one clear of the corners by
+ * a margin above every rounding the reading can make passes, and only one within that margin is checked point by point.
+ * So the line is the one the plain search over every pair and point (cubic in the points: a 5 m stick on a solid takes
+ * some 1,700) finds, to the bit, in about the square of the points. tally (optional): its `looks` counts the points
+ * looked at.
+ */
+export function restLine(us, ys, tally = null) {
+  const N = us.length;
+  // (each pair's line as the plain search works it out; and that search, which every case the hull cannot read goes to)
+  const lineOf = (i, j) => { const m = (ys[j] - ys[i]) / (us[j] - us[i]); return { m, c: ys[i] - m * us[i] }; };
+  const under = (c, m, k) => !(c + m * us[k] < ys[k] - 1e-6);
+  const plain = () => {
+    let best = null;
+    for (let i = 0; i < N; i++) for (let j = i + 1; j < N; j++) {
+      if (Math.abs(us[j] - us[i]) < 1e-9) continue;
+      const { m, c } = lineOf(i, j);
+      if (Math.abs(m) > 0.9) continue;
+      let ok = true; for (let k = 0; k < N; k++) if (!under(c, m, k)) { ok = false; break; }
+      if (ok && (!best || c < best.c)) best = { c, m };
+    }
+    return best;
+  };
+  // (every number the reading below forms is a difference of two of these, a product of a slope with one, or a sum of two
+  // such, each at most twice the largest in size: past an eighth of the largest double they could overflow, Infinity -
+  // Infinity, so such points, and any not finite, go to the plain search)
+  const BIG = Number.MAX_VALUE / 8;
+  let scale = 1;
+  for (let k = 0; k < N; k++) { if (!(Math.abs(us[k]) <= BIG && Math.abs(ys[k]) <= BIG)) return plain(); scale = Math.max(scale, 1 + Math.abs(us[k]) + Math.abs(ys[k])); }
+  // the upper hull of (u, y - 1e-6) left to right (of points at one u, the highest), each edge's slope kept beside it: a
+  // corner goes while the edge from it to the new point does not fall below the edge before it, so the slopes fall strictly
+  // by construction (one definition for the hull and its slopes: the corner found for a slope is the one it reads)
+  const yp = k => ys[k] - 1e-6;
+  const order = Array.from({ length: N }, (_, k) => k).sort((a, b) => us[a] - us[b] || ys[b] - ys[a]);
+  const hull = [], slope = [];
+  for (const k of order) {
+    const H0 = hull.length;
+    if (H0 && us[hull[H0 - 1]] === us[k]) continue;
+    let sk = H0 ? (yp(k) - yp(hull[H0 - 1])) / (us[k] - us[hull[H0 - 1]]) : 0;
+    while (hull.length >= 2 && !(sk < slope[slope.length - 1])) {
+      hull.pop(); slope.pop();
+      sk = (yp(k) - yp(hull[hull.length - 1])) / (us[k] - us[hull[hull.length - 1]]);
+    }
+    if (hull.length) slope.push(sk);
+    hull.push(k);
+  }
+  const H = hull.length;
+  for (let t = 0; t < slope.length; t++) if (!Number.isFinite(slope[t]) || (t && !(slope[t] < slope[t - 1]))) return plain();
+  // how far any point stands over the hull's edges, as read here (a corner dropped is under the edge that replaced it but
+  // for rounding, and those roundings can add up along a run of near-straight corners): the margin takes it in
+  let over = 0;
+  if (H >= 2) for (let q = 0, t = 0; q < N; q++) {
+    const k = order[q];
+    while (t < H - 2 && us[hull[t + 1]] <= us[k]) t++;
+    const a = hull[t], e = yp(k) - (yp(a) + slope[t] * (us[k] - us[a]));
+    if (e > over) over = e;
+  }
+  // (the margin: what points stand over the edges, and far more than the rounding of the slopes, the corners' values, the
+  // edges' heights and a candidate's own check can add, some 60 units in the last place of the scale)
+  const margin = Math.max(1e-12 * scale, over + 256 * Number.EPSILON * scale);
+  // (the corner a line of slope m first touches from above: the first whose edge on to the right falls at m or more)
+  const corner = m => { let lo = 0, hi = H - 1; while (lo < hi) { const mid = (lo + hi) >> 1; if (slope[mid] <= m) hi = mid; else lo = mid + 1; } return lo; };
+  let best = null;
+  for (let i = 0; i < N; i++) for (let j = i + 1; j < N; j++) {
+    if (Math.abs(us[j] - us[i]) < 1e-9) continue;
+    const { m, c } = lineOf(i, j);
+    if (Math.abs(m) > 0.9) continue;
+    if (best && !(c < best.c)) continue;
+    const v = corner(m);
+    let ok = true, top = -Infinity;
+    for (let t = Math.max(0, v - 1); t <= Math.min(H - 1, v + 1); t++) { const k = hull[t]; if (!under(c, m, k)) { ok = false; break; } top = Math.max(top, yp(k) - m * us[k]); }
+    if (tally) tally.looks += 3;
+    if (!ok) continue;
+    if (!(c - top >= margin)) { if (tally) tally.looks += N; for (let k = 0; k < N; k++) if (!under(c, m, k)) { ok = false; break; } }
+    if (ok) best = { c, m };
+  }
+  return best;
+}
+
 export function checkPiece(f, where = 'fuel') {
   const L = CAMPFIRE_LIMITS, bad = msg => { throw new Error(`campfire: ${where}: ${msg}`); };
   if (!f || typeof f !== 'object') bad('not a piece');
@@ -184,6 +273,8 @@ export function createCampfire(o = {}) {
   const P = { ...CAMPFIRE, ...(o.constants ?? {}) };
   const Ta = o.ambient ?? P.ambient, eps = P.emissivity, dt = o.dt ?? 0.1;
   const groundAt = o.groundAt ?? (() => 0);
+  if (o.solids != null && typeof o.solids !== 'function') throw new Error('campfire: solids must be a function (x, z) => the top of the solids there, or -Infinity');
+  const solidTop = o.solids ?? null;
   const ringC = o.ring?.centre ?? [0, 0, 0], ringR = o.ring?.innerRadius ?? 0.45;
   const windFn = typeof o.wind === 'function' ? o.wind : (() => o.wind ?? [0, 0]);
   const rand = rng(o.seed ?? 0);
@@ -312,6 +403,17 @@ export function createCampfire(o = {}) {
     const g = groundAt(x, z), r = Math.hypot(x - bed.x, z - bed.z);
     return g + (bed.h > 0 && r < bed.R ? bed.h * (1 - (r / bed.R) ** 2) : 0);
   }
+  // where a ball of radius r over (x, z) comes to rest on the solids (the highest of their surface under it, each point of
+  // it a ball's height lower the further it is from the middle), -Infinity where there are none
+  // (the middle, then eight round at half the radius and eight near its edge)
+  const DISC = [[0, 0]];
+  for (const k of [0.5, 0.95]) for (let i = 0; i < 8; i++) DISC.push([k * Math.cos(i * Math.PI / 4), k * Math.sin(i * Math.PI / 4)]);
+  function solidRest(x, z, r) {
+    if (!solidTop) return -Infinity;
+    let best = -Infinity;
+    for (const [fx, fz] of DISC) { const h = solidTop(x + fx * r, z + fz * r); if (Number.isFinite(h)) best = Math.max(best, h + r * Math.sqrt(Math.max(0, 1 - fx * fx - fz * fz))); }
+    return best;
+  }
   // the ends of a piece's axis, and its radius for contacts
   function ends(p) {
     const axis = qrot(p.quat, [0, 1, 0]), h = (p.y1 - p.y0) / 2;
@@ -342,6 +444,8 @@ export function createCampfire(o = {}) {
       if (d < rp + rq + 0.02 && pb[1] < pa[1] + 0.7 * (rp + rq)) out.push({ piece: q.index, s });
     }
     for (const [k, e] of [[0, a0], [1, a1]]) if (e[1] - rp < bedTop(e[0], e[2]) + 0.025) out.push({ piece: -1, s: k });
+    // (resting on a solid, anywhere along it)
+    if (solidTop) for (let k = 0; k <= 4; k++) { const s = k / 4, e = [a0[0] + (a1[0] - a0[0]) * s, a0[1] + (a1[1] - a0[1]) * s, a0[2] + (a1[2] - a0[2]) * s]; if (e[1] < solidRest(e[0], e[2], rp) + 0.025) out.push({ piece: -1, s }); }
     return out;
   }
   // stable while it rests on something either side of its middle (or lies on the ground or bed along its length)
@@ -362,32 +466,47 @@ export function createCampfire(o = {}) {
     hx /= hl; hz /= hl;
     const pull = p.settles ? 0 : 0.08 + 0.1 * rand();   // (a piece that falls the first time falls inward a little)
     p.settles++; p.rested = true;
-    const cx = p.pos[0] + (bed.x - p.pos[0]) * pull, cz = p.pos[2] + (bed.z - p.pos[2]) * pull;
-    const K = 7, xs = [], ys = [];
     const below = p.pos[1] + 0.01;   // (it falls: it lands only on what is below its middle)
-    for (let k = 0; k < K; k++) {
-      const u = (k / (K - 1) - 0.5) * L * 0.92, x = cx + hx * u, z = cz + hz * u;
-      let top = bedTop(x, z);
-      for (const q of pieces) {
-        if (q === p || q.died !== Infinity || q.index === p.parent) continue;
-        const [b0, b1] = ends(q), rq = pieceRadius(q);
-        // the highest point of q's capsule over (x, z), if q passes under it
-        const dx = b1[0] - b0[0], dz = b1[2] - b0[2], l2 = dx * dx + dz * dz;
-        const s = l2 > 1e-9 ? clamp(((x - b0[0]) * dx + (z - b0[2]) * dz) / l2, 0, 1) : 0;
-        const px = b0[0] + dx * s, pz = b0[2] + dz * s, py = b0[1] + (b1[1] - b0[1]) * s, hd = Math.hypot(x - px, z - pz);
-        if (hd < rq && py + rq < below) top = Math.max(top, py + Math.sqrt(rq * rq - hd * hd));
+    // (where it can lie with its middle at (cx, cz): the heights its axis must clear along it, and the lowest line over them)
+    const lineAt = (cx, cz) => {
+      const K = 7, xs = [], ys = [];
+      let onSolid = false;
+      for (let k = 0; k < K; k++) {
+        const u = (k / (K - 1) - 0.5) * L * 0.92, x = cx + hx * u, z = cz + hz * u;
+        let top = bedTop(x, z);
+        for (const q of pieces) {
+          if (q === p || q.died !== Infinity || q.index === p.parent) continue;
+          const [b0, b1] = ends(q), rq = pieceRadius(q);
+          // the highest point of q's capsule over (x, z), if q passes under it
+          const dx = b1[0] - b0[0], dz = b1[2] - b0[2], l2 = dx * dx + dz * dz;
+          const s = l2 > 1e-9 ? clamp(((x - b0[0]) * dx + (z - b0[2]) * dz) / l2, 0, 1) : 0;
+          const px = b0[0] + dx * s, pz = b0[2] + dz * s, py = b0[1] + (b1[1] - b0[1]) * s, hd = Math.hypot(x - px, z - pz);
+          if (hd < rq && py + rq < below) top = Math.max(top, py + Math.sqrt(rq * rq - hd * hd));
+        }
+        const sr = solidRest(x, z, rp);
+        if (sr > top + rp) onSolid = true;
+        xs.push(u); ys.push(Math.max(top + rp, sr));
       }
-      xs.push(u); ys.push(top + rp);
+      // (on the solids, finely along it and out to its very ends, so it clears their edges between the samples above)
+      if (solidTop) {
+        const du = Math.max(0.003, rp * 0.5), n = Math.ceil(L / du);
+        for (let k = 0; k <= n; k++) { const u = -L / 2 + L * k / n, x = cx + hx * u, z = cz + hz * u, sr = solidRest(x, z, rp); if (sr > bedTop(x, z) + rp) { onSolid = true; xs.push(u); ys.push(sr); } }
+      }
+      // the lowest line above every (u, y) that passes over u = 0 (the upper hull's edge spanning the middle), its slope held
+      // (an op's count told every pair of samples, on the solids: the samples squared)
+      if (o.work && solidTop) o.work.add(xs.length * xs.length);
+      return { best: restLine(xs, ys), ys, onSolid };
+    };
+    let cx = p.pos[0] + (bed.x - p.pos[0]) * pull, cz = p.pos[2] + (bed.z - p.pos[2]) * pull;
+    let fit = lineAt(cx, cz);
+    // (against a solid it would have to rise, or lie steeper than it can: it slides back toward the fire's middle, a
+    // centimetre at a time, until it can lie there)
+    if (fit.onSolid) {
+      const tx = bed.x - cx, tz = bed.z - cz, tl = Math.hypot(tx, tz) || 1;
+      for (let k = 1; k <= 25 && (!fit.best || fit.best.c > p.pos[1] + 1e-3); k++) { const nx = cx + tx / tl * 0.01, nz = cz + tz / tl * 0.01; if (Math.hypot(bed.x - nx, bed.z - nz) < 0.01) break; cx = nx; cz = nz; fit = lineAt(cx, cz); }
     }
-    // the lowest line above every (u, y) that passes over u = 0 (the upper hull's edge spanning the middle), its slope held
-    let best = null;
-    for (let i = 0; i < K; i++) for (let j = i + 1; j < K; j++) {
-      const m = (ys[j] - ys[i]) / (xs[j] - xs[i]), c = ys[i] - m * xs[i];
-      if (Math.abs(m) > 0.9) continue;
-      let ok = true; for (let k = 0; k < K; k++) if (c + m * xs[k] < ys[k] - 1e-6) { ok = false; break; }
-      if (ok && (!best || c < best.c)) best = { c, m };
-    }
-    if (!best) { const top = Math.max(...ys); best = { c: top, m: 0 }; }
+    let best = fit.best;
+    if (!best) { const top = Math.max(...fit.ys); best = { c: top, m: 0 }; }
     const dir = norm([hx, best.m, hz]);
     const newPos = [cx, Math.min(best.c, p.pos[1]), cz];   // (a fall never lifts a piece)
     // keep its roll about its own axis (a split stays a split) by turning its old axis onto the new one

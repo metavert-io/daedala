@@ -55,7 +55,7 @@ const rime = {
     const K = (1000 * (15e-6) ** 2 * s.windSpeed) / (9 * 1.7e-5 * s.size), E = Math.max(0, Math.min(1, K / (K + 0.5)) - 0.05);
     // The height fields are cut to where a ray can reach: every ray starts at a point (2 cm out along its normal) and runs
     // `distance` upwind, level, so it stays within the starts' bounds grown by the distance; and two cells more each way, so
-    // every triangle a ray may meet is kept (fieldGrid rounds to cells; a ray from a start that is not a number meets nothing)
+    // every triangle a ray may meet is kept (fieldGrid rounds to cells; a start that is not a number casts no ray)
     const box = [Infinity, Infinity, Infinity, -Infinity, -Infinity, -Infinity];
     for (let i = 0; i < n; i++) for (let c = 0; c < 3; c++) { const o = P[i * 3 + c] + N[i * 3 + c] * 0.02; if (o < box[c]) box[c] = o; if (o > box[3 + c]) box[3 + c] = o; }
     const near = f => { const m = s.distance + 2 * f.dx; return [box[0] - m, box[1] - m, box[2] - m, box[3] + m, box[4] + m, box[5] + m]; };
@@ -87,8 +87,11 @@ const rime = {
     for (let i = 0; i < n; i++) {
       const nx = N[i * 3], ny = N[i * 3 + 1], nz = N[i * 3 + 2], facing = -(nx * wx + nz * wz);
       dir[i * 3] = -wx; dir[i * 3 + 1] = 0; dir[i * 3 + 2] = -wz;
-      if (facing <= -0.2) continue;   // (the lee side: a little on edges round it, none behind)
+      // (the lee side: a little on edges round it, none behind; and none where the normal is not a number (a mesh scaled
+      // flat) or the ray would start from no place: it casts no ray)
+      if (!(facing > -0.2)) continue;
       const ox = P[i * 3] + nx * 0.02, oy = P[i * 3 + 1] + ny * 0.02, oz = P[i * 3 + 2] + nz * 0.02;
+      if (!(Number.isFinite(ox) && Number.isFinite(oy) && Number.isFinite(oz))) continue;
       let open = true; for (const q of occ) if (rayBVH(q.bvh, ox, oy, oz, -wx * s.distance, 0, -wz * s.distance, 0, 1, null, 0, hit) >= 0) { open = false; break; }
       if (!open) continue;
       const t = rate * s.hours * 3600 * Math.max(0.05, facing) / s.density;

@@ -154,6 +154,7 @@
     "./character/skinmap": "./src/character/skinmap.js",
     "./character/tailor": "./src/character/tailor.js",
     "./character/dog": "./src/character/dog.js",
+    "./character/quadruped": "./src/character/quadruped.js",
     "./nodes/human": "./src/nodes/human.js",
     "./nodes/fur": "./src/nodes/fur.js"
   },

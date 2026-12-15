@@ -1,6 +1,6 @@
-# Daedala: Pages: WebGPU, ground, water, grass, sky, impostors, VAT and checking a page
+# Daedala: Pages: WebGPU, surfaces, ground, water, grass, sky, impostors, VAT and checking a page
 
-What is in here: three.js WebGPU performance, nodes/ground, nodes/water, nodes/grass, nodes/sky, twilight, stars, sun shadows, impostors, forests, VAT, perf, collide/walk/pick, the camera path, daedala shot. Read SKILL.md first; `daedala describe <op>` and `daedala catalog <name>` give the
+What is in here: three.js WebGPU performance, nodes/surface, nodes/ground, nodes/water, nodes/grass, nodes/sky, twilight, stars, sun shadows, impostors, forests, VAT, perf, collide/walk/pick, the camera path, daedala shot. Read SKILL.md first; `daedala describe <op>` and `daedala catalog <name>` give the
 settings and functions in full.
 
 - **A tour's camera path:** `daedala/solvers/path`: `makePath({ keys: [[t, eye, look], ...], clearance, relax })` makes a
@@ -88,6 +88,18 @@ settings and functions in full.
   rows and hedges over the pixel; `noise4` (one texture sample, four noises, mip-filtered with distance) instead of ALU
   noise for colour variation. Many materials in one shader: put them in array textures (`layer`), WebGPU allows 16
   textures and 16 samplers and 8 storage buffers a stage.
+- **Relief and textures on any surface, with no UVs:** `daedala/nodes/surface`. `surfaceBump(height, { scale })` as a
+  material's `normalNode` turns any height in metres (noise, a texture read, a mix) into the normal by Mikkelsen's
+  surface gradient: metric, with no UVs or tangents, right on mirrored meshes, and on a double-sided material's back
+  faces the front's relief (`faces: 'both'` raises it toward the eye on either side). Use it instead of three's
+  `bumpMap`, which takes a height's change across a pixel for its slope (bumping harder further off) and finds nothing
+  in a procedural height. Several heights: add their `surfaceGradient`s and `perturbNormal` the sum (exact), or pass one
+  bump as the next one's `normal`. It takes screen derivatives, so call it outside `If` and `Loop`; inside them pass `dh`
+  and `dp` taken before, or give `perturbNormal` a slope worked out another way. `triplanarSample(tex, { scale,
+  sharpness, space: 'world' | 'object' })` reads a texture along three axes blended by the normal (each face the right
+  way round; `level` inside loops and compute shaders, `grad: [dFdx(P), dFdy(P)]` inside branches); for a triplanar
+  height's relief use `perturbNormal(triplanarGradient(tex, { height: t => t.r }), { scale: depth })`, not a bump of
+  `triplanarSample(...).r` (the blend's own change on a curved surface shows as false slopes along the seams).
 - **Ground close up, with real relief:** `daedala/nodes/ground`'s `pavedGround` over a mesh in world space: make the stone
   tile (`daedala/ground/stones`' `stoneTile`, about a second at 1024: in a worker) and the marks map
   (`daedala/ground/marks`: `createMarks`, then `walk` each path the people take, `crouch`/`kneel`/`paw`/`dent`/`drag`/

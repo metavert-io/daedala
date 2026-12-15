@@ -1,6 +1,6 @@
 {
   "name": "daedala",
-  "version": "0.1.1",
+  "version": "0.1.2",
   "private": true,
   "description": "Procedural 3D and physics simulation for three.js and WebGPU, built for AI agents to drive: scenes as TypeScript graphs, typed ops with JSON schemas, GPU solvers that run headless in Node and live in the browser, a content-addressed cache and checks inside the graph.",
   "keywords": [

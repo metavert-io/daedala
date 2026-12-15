@@ -6,6 +6,22 @@ may change the stable interface described in the README, and a patch version (0.
 
 ## [Unreleased]
 
+## [0.1.2] - 2026-12-14
+
+**Upgrading from 0.1.1:** `daedala init` and `init --manifest` show what they will write and run, then ask; scripts pass
+`--yes` (with no terminal and no `--yes`, nothing is written), and the console's API wants `confirm: true` for them (409
+`needs_confirm` otherwise). `daedala project add` only registers a project (`daedala project trust` trusts it), and
+`daedala plugin trust` shows the plugin's review (its files, what it contributes, what changed) and asks before it
+writes. An op whose settings ask for more work than its budget (`WORK_LIMITS`), or more memory than its node's account,
+fails with `over_limit`; the budgets are at least ten times the largest real scenes, and the one raise is a script's
+`cook(g, { limits: { work: N } })`, at most 64 (`WORK_CEILING`). `export` and `load` refuse a path outside the scene's
+project (`outside_project`; through MCP, `outside_root`). Cache keys change (Daedala's code is part of every key), so
+each scene cooks once more; `daedala cache --prune --stale` removes what 0.1.1 made. Projects stay at edition 1 unless
+their `daedala.json` sets `"edition"`; `daedala init` writes the newest (2), and
+`daedala project edition --set 2 --dry-run` lists what moving would change. A liquid takes at most 64 jets and 256
+fills. MPM sand now settles to its packed density, and `fracture` cuts meshes that left slivers into fewer, cleaner
+triangles, so scenes using them come out differently. SECURITY.md's "Upgrading from an earlier build" has the rest.
+
 ### Added
 
 - `machine`: a chain-reaction machine run from start to end on Rapier. Bodies of simple shapes and named materials;
@@ -923,6 +939,7 @@ version runs; browsers sign in once more (old sessions have no key, and `/login?
 - Tested on macOS on Apple Silicon. Linux and Windows run the CPU parts; the GPU solvers need a WebGPU adapter through
   Dawn and are untested there. `daedala doctor` explains what is missing and what to do.
 
-[Unreleased]: https://github.com/metavert-io/daedala/compare/v0.1.1...HEAD
+[Unreleased]: https://github.com/metavert-io/daedala/compare/v0.1.2...HEAD
+[0.1.2]: https://github.com/metavert-io/daedala/releases/tag/v0.1.2
 [0.1.1]: https://github.com/metavert-io/daedala/releases/tag/v0.1.1
 [0.1.0]: https://github.com/metavert-io/daedala/releases/tag/v0.1.0

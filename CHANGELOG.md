@@ -300,6 +300,17 @@ shot never serve from those, through a link either).
   `--out <dir>` writes the folder there.
 - `daedala doctor`: no GPU adapter on an Apple Silicon Mac says that a sandbox (an agent's sandboxed terminal, a container)
   or a virtual machine most likely keeps the process from Metal.
+- `daedala/nodes/surface`: shading helpers for any surface. `surfaceBump(height, { scale, space, normal, faces })` turns a
+  height in metres (noise, a texture read, anything) into a normal with no UVs or tangents, by Mikkelsen's surface
+  gradient from the screen derivatives of the position and the height: metric (a ramp's slope tilts the normal by its
+  angle from any distance), in view or world space, the same on a mirrored mesh, with a back face showing the front's
+  relief (`faces: 'front'`) or its own (`'both'`), and never a NaN where the derivatives degenerate.
+  `surfaceGradient` gives the gradient itself (gradients add; with `dh` and `dp` given it takes no derivatives, for
+  branches and loops), `perturbNormal` tilts a normal by one (any control flow, a 3-D gradient projected onto the
+  surface). `triplanarSample(tex, { scale, sharpness, space, position, normal, level, grad })` reads a texture along three
+  world or object axes blended by the normal (weights that sum to one, every face the right way round, an explicit
+  `level` for loops and compute or `grad` for branches), `triplanarWeights` the weights, and `triplanarGradient` a
+  triplanar height's surface gradient, each plane's own blended so the blend adds no false slope.
 
 ### Changed
 

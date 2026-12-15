@@ -508,6 +508,10 @@
     "./nodes/fur": {
       "types": "./types/modules.d.ts",
       "default": "./src/nodes/fur.js"
+    },
+    "./nodes/surface": {
+      "types": "./types/modules.d.ts",
+      "default": "./src/nodes/surface.js"
     }
   },
   "files": [

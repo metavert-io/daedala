@@ -185,9 +185,13 @@ settings and functions in full.
   (six puffed panels, eyelets as `details`, a button, a stitched bill, the opening over its strap) or `hatMesh(band, {
   crease, dents, pinch, brim })` (felt crown, band, bound brim, sweatband, a `stain` line), all on the head bone; push hair
   under it with `mesh.inside(p)`. Seams: `character/tailor` lines (`lineAlong` a limb's side, `lineAround` the trunk,
-  `lineThrough` points on the front, back or top) into `seamField(...)`, then `clothMaterial({ seams: attribute('seam',
-  'vec4'), seamStyle: 'designed' })`: stitches only where the garment has seams, per look `thread`, `rowGap`, `hem`,
-  `edgeRows`; `body.hipX`/`crotchY` add denim's whiskers and honeycombs; `stain: { attr, amount }` for sweat at a band;
+  `lineThrough` points on the front, back or top; pass `index`, the triangles, so each point is on the surface: on a
+  coarse mesh the vertex lookup jumps) into `seamField(...)`, then `clothMaterial({ seams: attribute('seam', 'vec4'),
+  seamStyle: 'designed' })`: stitches only where the garment has seams, per look `thread`, `rowGap`, `hem`, `edgeRows`.
+  On a garment of triangles centimetres across, also bake `seamMap({ positions, normals, uvs, index }, { size, lines,
+  borders })` (uvs as sampled, v down; `borders(vertex)` the rows for uv-island borders that are seams, null for none;
+  pixels of 1.5 mm or less), write it lossless, load it without colour space and pass `seamMap: { map, seam, edge, below,
+  texel }`: the per-vertex field alone crosses zero inside triangles and draws seams as patches; `body.hipX`/`crotchY` add denim's whiskers and honeycombs; `stain: { attr, amount }` for sweat at a band;
   `{ look: 'felt', matted: true }` for fur felt; `shadowOffset: 0.006` on a hat or cap (no self-shadow blotches where
   the sun grazes a brim) and a little `shadowLift` for thin felt.
 - **Buildings close up:** `daedala/city` `detailBuildings(mb)` after `buildBuildings(list, { mb: new MeshBuilder({ record: true,

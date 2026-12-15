@@ -84,3 +84,16 @@ test('close up: scattered skin with hands, beard and marks; strand-lit hair with
   assert.ok(cloth.normalNode && cloth.colorNode && cloth.roughnessNode && cloth.receivedShadowPositionNode);
   assert.ok(!clothMaterial({ looks: [{ look: 'felt' }] }).receivedShadowPositionNode);
 });
+
+test('cloth reads its seams and edges at the pixel from a seam map when given one', () => {
+  const tex = new Texture(), sm = new Texture();
+  // (is this texture read anywhere in the node graph)
+  const reads = (node, t) => { const seen = new Set(), walk = n => { if (!n || seen.has(n)) return false; seen.add(n); if (n.isTextureNode && n.value === t) return true; return (n.getChildren?.() ?? []).some(walk); }; return walk(node); };
+  const opts = { map: tex, normalMap: tex, uvScale: 2.5, seams: attribute('seam', 'vec4'), seamStyle: 'designed', wear: 0.8, looks: [{ look: 'canvas' }] };
+  const withMap = clothMaterial({ ...opts, seamMap: { map: sm, seam: 0.02, edge: 0.032, below: 0.004, texel: 0.0013 } });
+  assert.ok(reads(withMap.colorNode, sm) && reads(withMap.normalNode, sm), 'the colour and the relief from the map');
+  const without = clothMaterial(opts);
+  assert.ok(!reads(without.colorNode, sm) && !reads(without.normalNode, sm) && without.colorNode && without.normalNode);
+  // (the map is for designed seams; without seams it is not read)
+  assert.ok(!reads(clothMaterial({ map: tex, seamMap: { map: sm }, looks: [{ look: 'canvas' }] }).colorNode, sm));
+});

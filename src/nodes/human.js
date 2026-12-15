@@ -403,6 +403,10 @@ const THREAD = { denim: [[0.62, 0.44, 0.2], 2], canvas: [[0.42, 0.3, 0.18], 2], 
 //     stitching, flaps with a shadow under them, buttons, snaps and rivets, belt loops, a shirt's placket of buttons, a
 //     fly's curved stitching
 //   inside: the garment's inside drawn too (both faces), darker: a cuff or an open collar shows its lining
+//   seamMap: { map, seam, edge, below, texel } from character/tailor's seamMap (the texture and its ranges): with
+//     seamStyle 'designed', the distances to the seams and the open edges read at the pixel from the map (the `seams`
+//     node still gives how far along, the rows and the rim strip): seams drawn only where they are, however coarse the
+//     garment's triangles
 //   seamStyle: 'designed': `seams` is a vec4 node from character/tailor's seamField ([signed distance to a real seam, along
 //     it, distance to the nearest open edge (-1 on a rim strip), its rows]): a seam is a fine groove, its allowance a
 //     low ridge on its stitched side, its rows of topstitching (on that side, or each side) thin dashes of thread. Each
@@ -419,7 +423,7 @@ const THREAD = { denim: [[0.62, 0.44, 0.2], 2], canvas: [[0.42, 0.3, 0.18], 2], 
 //   shadowOffset (m): shadows looked up that far out along the surface's normal (thin, curved things such as a hat's
 //     brim otherwise shadow themselves in blotches where the light grazes them); shadowLift 0..1: light that thin cloth
 //     lets through into its shadows (a felt brim's), which also softens a coarse shadow map's steps on it
-export function clothMaterial({ map = null, normalMap = null, aoMap = null, looks = [{ look: 'canvas' }], garment = null, uvScale = 2, seams = null, wrinkles = null, body = null, wear = 0, dust = 0, knees = 0, details = null, inside = false, seamStyle = null, stain = null, ao = null, shadowOffset = 0, shadowLift = 0 } = {}) {
+export function clothMaterial({ map = null, normalMap = null, aoMap = null, looks = [{ look: 'canvas' }], garment = null, uvScale = 2, seams = null, seamMap = null, wrinkles = null, body = null, wear = 0, dust = 0, knees = 0, details = null, inside = false, seamStyle = null, stain = null, ao = null, shadowOffset = 0, shadowLift = 0 } = {}) {
   const m = new MeshPhysicalNodeMaterial();
   if (inside) m.side = DoubleSide;
   const uvn = uv();
@@ -495,7 +499,18 @@ export function clothMaterial({ map = null, normalMap = null, aoMap = null, look
   if (aoMap) col = col.mul(texture(aoMap, uvn).r.mul(0.6).add(0.4));
   // seams, stitches, hems and the cut edges
   if (seams && seamStyle === 'designed') {
-    const sd = seams.x, arc = seams.y, ed = seams.z, rowsN = seams.w, rimS = step(ed, -0.5), edgeOn = step(-0.5, ed);
+    let sd = seams.x, ed = seams.z;
+    const arc = seams.y, rowsN = seams.w, rimS = step(seams.z, -0.5);
+    if (seamMap) {
+      // (the seam's and the open edge's distances at the pixel, from character/tailor's seamMap; where its signed distance
+      // crosses zero between two seams' sides, well short of its unsigned one, it is not a seam: the unsigned one is used)
+      const f = texture(seamMap.map, uvn), S = seamMap.seam ?? 0.02, E = seamMap.edge ?? 0.032, E0 = seamMap.below ?? 0.004;
+      const r = f.r.mul(2).sub(1).mul(S), un = f.g.mul(S);
+      const tol = max(float((seamMap.texel ?? 0.0015) * 1.5), fwidth(uvn).length().mul(uvScale));
+      sd = select(abs(r).add(tol).lessThan(un), un, r);
+      ed = select(rimS.greaterThan(0.5), float(-1), f.b.mul(E + E0).sub(E0));
+    }
+    const edgeOn = step(-0.5, ed);
     const nr = abs(rowsN), both = step(rowsN, -0.5), side = select(both.greaterThan(0.5), abs(sd), sd);
     const tw = perLook(L => float((L.threadWidth ?? (L.look === 'denim' ? 0.0004 : 0.00045)) / 2)), sl = perLook(L => float(L.stitch ?? (L.look === 'denim' ? 0.0034 : 0.003)));
     const g1 = perLook(L => float(L.rowGap?.[0] ?? (L.look === 'denim' ? 0.0042 : 0.004))), g2 = perLook(L => float(L.rowGap?.[1] ?? (L.look === 'denim' ? 0.0105 : 0.0095)));

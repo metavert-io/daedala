@@ -22,6 +22,15 @@ shot never serve from those, through a link either).
 - `character/tailor`: the seams a garment really has (`lineAlong` a limb's side, `lineAround` the trunk, `lineThrough`
   points on the front, back or top, `smoothLine`) and the per-vertex field a material stitches from (`seamField`: signed
   distance, how far along, the edge distance, rows on one side or each).
+- `character/tailor`: `seamMap`, a garment's seams and open edges drawn into a texture over its uv layout (signed and
+  unsigned distance to the nearest seam, distance to its own island's open edges), so a material draws seams at the pixel
+  instead of from values at the vertices: designed lines measured across the surface and only on faces turned the same
+  way, the uv islands' borders stitched on one side (an island meeting itself too), a mesh split where its uvs are not
+  no seam, each island's field carried on outward so a filtered lookup at its edge is exact. `lineAlong`, `lineAround`
+  and `lineThrough` take `index` (the triangles): each point exactly where the surface is met, not the nearest vertices.
+- `nodes/human`: `clothMaterial` option `seamMap` (from `character/tailor`'s `seamMap`): with `seamStyle: 'designed'`,
+  the seams' and the open edges' distances read at the pixel; where the signed distance crosses zero between two seams'
+  sides, far from both, no seam is drawn.
 - `character/headwear`: a band fitted round a head (`headBand`), a six-panel cap (`capMesh`: puffed panels, eyelets, a
   covered button, a curved bill with rows of stitching, the opening over its strap) and a wide-brimmed felt hat
   (`hatMesh`: crown creased, dented and pinched, a band, a bound brim curled at the sides, a sweatband, the stain line),
@@ -575,6 +584,12 @@ shot never serve from those, through a link either).
 
 ### Fixed
 
+- `character/tailor`: on a coarse garment mesh, seams no longer show as straight-edged patches of ridge, groove and
+  stitching across its panels. A per-vertex seam field interpolated over triangles centimetres across changed sign inside
+  them wherever two neighbouring vertices had different nearest seams (and at the edge of a seam's reach), drawing seams
+  that are not there; `seamMap` draws them at the pixel. Lines through points on the top (`lineThrough`) no longer jump
+  to another part of the mesh where no vertex lies within `radius` of a sample (a shoulder seam dropped to the trunk's
+  side): with `index` each sample is put on the triangles.
 - `character/face`: `faceFromBones` no longer opens a jaw that is a bone a second time. Its mouth shapes went to the `open`
   control, whose MakeHuman unit (mouth-open) drops the jaw in the mesh by about 35 mm at full weight: drawn over the
   baked jaw, a syllable gaped 30-45 mm and a yawn 60-67 mm, past what a jaw opens. With a jaw bone the lips now part with

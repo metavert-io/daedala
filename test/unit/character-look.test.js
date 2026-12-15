@@ -4,7 +4,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { handCoords, HAND_OFF } from '../../src/character/skinmap.js';
-import { lineAlong, lineAround, lineThrough, seamField, smoothLine } from '../../src/character/tailor.js';
+import { lineAlong, lineAround, lineThrough, seamField, seamMap, smoothLine } from '../../src/character/tailor.js';
 import { headBand, capMesh, hatMesh } from '../../src/character/headwear.js';
 import { strandAtlas, hairCards, ponytail, mulberry, turnCards } from '../../src/character/hair.js';
 
@@ -95,6 +95,106 @@ test('designed seams: lines on the surface, signed distances, how far along, row
   const e = seamField(positions, normals, [], { edge: new Float32Array(positions.length / 3).fill(0.007) });
   assert.ok(Math.abs(e[2] - 0.007) < 1e-6);
   assert.deepEqual(smoothLine([[0, 0, 0], [1, 1, 0], [2, 0, 0]], 1)[1], [1, 0.5, 0]);
+});
+
+// a coarse leg: a cylinder of radius 7 cm round x = 0.1 from y 0.1 to 0.9 in 8 facets round (one facing +x) and 5 rings
+// (20 cm apart), its triangles given: a garment's triangles are centimetres across
+function coarseLeg() {
+  const P = [], N = [], I = [], R = 8, H = 5;
+  for (let i = 0; i < H; i++) for (let j = 0; j < R; j++) { const b = (j + 0.5) / R * Math.PI * 2, y = 0.1 + i / (H - 1) * 0.8; P.push(0.1 + 0.07 * Math.cos(b), y, 0.07 * Math.sin(b)); N.push(Math.cos(b), 0, Math.sin(b)); }
+  for (let i = 0; i < H - 1; i++) for (let j = 0; j < R; j++) { const a = i * R + j, b = i * R + (j + 1) % R, c = a + R, d = b + R; I.push(a, c, b, b, c, d); }
+  return { positions: Float32Array.from(P), normals: Float32Array.from(N), index: Uint32Array.from(I) };
+}
+
+test('designed seams on a coarse mesh: with its triangles, every sample on the surface (not the nearest vertices)', () => {
+  const { positions, index } = coarseLeg(), facet = 0.07 * Math.cos(Math.PI / 8);
+  // (the outer seam: out from the axis along +x, on the facets between the vertices 20 cm apart)
+  const outer = lineAlong(positions, { axis: [[0.1, 0.9, 0], [0.1, 0.1, 0]], dir: [1, 0, 0], index, samples: 32 });
+  assert.equal(outer.length, 33);
+  assert.ok(outer.every(p => Math.abs(p[0] - 0.1 - facet) < 1e-6 && Math.abs(p[2]) < 1e-6), 'each on the facet in front of the axis');
+  const ring = lineAround(positions, { at: [0.1, 0.42, 0], axis: [0, 1, 0], index, samples: 24 });
+  assert.equal(ring.length, 24);
+  // (smoothed: a little inside the facets' corners)
+  assert.ok(ring.every(p => { const r = Math.hypot(p[0] - 0.1, p[2]); return r <= 0.07 + 1e-6 && r >= facet - 0.002 && Math.abs(p[1] - 0.42) < 1e-6; }), 'round its facets at its height');
+  // (a shoulder: a coarse cylinder lying along x at 1.4 m; under it, at the same x and z, a wall's vertices: the top
+  // seam stays on the top, where the vertices' radius would find only the wall's at 1.1 m between the shoulder's rings)
+  const P = [], I = [];
+  for (let i = 0; i < 3; i++) for (let j = 0; j < 8; j++) { const b = j / 8 * Math.PI * 2; P.push(0.05 + i * 0.06, 1.4 + 0.05 * Math.cos(b), 0.05 * Math.sin(b)); }
+  for (let i = 0; i < 2; i++) for (let j = 0; j < 8; j++) { const a = i * 8 + j, b = i * 8 + (j + 1) % 8; I.push(a, b, a + 8, b, b + 8, a + 8); }
+  const w0 = P.length / 3;
+  for (let i = 0; i <= 12; i++) for (let k = 0; k < 2; k++) P.push(0.05 + i * 0.01, 1.1 - k * 0.1, 0.0);
+  for (let i = 0; i < 12; i++) { const a = w0 + i * 2; I.push(a, a + 1, a + 2, a + 1, a + 3, a + 2); }
+  const pos = Float32Array.from(P), idx = Uint32Array.from(I);
+  const top = lineThrough(pos, { points: [[0.06, 0.0], [0.16, 0.0]], side: 'top', index: idx, samples: 20 });
+  assert.ok(top.length > 15 && top.every(p => p[1] > 1.44 && p[1] <= 1.45 + 1e-6), `on the shoulder's top: ${Math.min(...top.map(p => p[1])).toFixed(3)}`);
+});
+
+// quads in the plane z = 0 (normal +z) or z = -0.01 (normal -z), each its own vertices; uvs from a rectangle
+function quadGrid(x0, x1, y0, y1, { z = 0, nz = 1, uv: [u0, v0, u1, v1], nx = 4, ny = 4 }) {
+  const P = [], N = [], U = [], I = [];
+  for (let j = 0; j <= ny; j++) for (let i = 0; i <= nx; i++) { const s = i / nx, t = j / ny; P.push(x0 + (x1 - x0) * s, y0 + (y1 - y0) * t, z); N.push(0, 0, nz); U.push(u0 + (u1 - u0) * s, v0 + (v1 - v0) * t); }
+  for (let j = 0; j < ny; j++) for (let i = 0; i < nx; i++) { const a = j * (nx + 1) + i, b = a + 1, c = a + nx + 1, d = c + 1; if (nz > 0) I.push(a, b, c, b, d, c); else I.push(a, c, b, b, c, d); }
+  return { P, N, U, I };
+}
+function joinGrids(list) {
+  const P = [], N = [], U = [], I = [];
+  for (const g of list) { const o = P.length / 3; P.push(...g.P); N.push(...g.N); U.push(...g.U); I.push(...g.I.map(i => i + o)); }
+  return { positions: Float32Array.from(P), normals: Float32Array.from(N), uvs: Float32Array.from(U), index: Uint32Array.from(I) };
+}
+// a texel's decoded values: signed and unsigned seam distance, edge distance (m)
+const at = (m, u, v) => { const x = Math.min(m.width - 1, Math.floor(u * m.width)), y = Math.min(m.height - 1, Math.floor(v * m.height)), o = (y * m.width + x) * 4;
+  return { r: (m.data[o] / 255 * 2 - 1) * m.seam, g: m.data[o + 1] / 255 * m.seam, b: m.data[o + 2] / 255 * (m.edge + m.below) - m.below }; };
+
+test('a seam map: island borders stitched on one side, a mesh split where its uvs are not is no seam, open edges per island', () => {
+  // (two panels 10 cm square meeting at x = 0.1, each its own uv island; the left one split down x = 0.05 with the same
+  // uvs either side, as asset meshes are)
+  const L1 = quadGrid(0, 0.05, 0, 0.1, { uv: [0.05, 0.1, 0.25, 0.5], nx: 2 }), L2 = quadGrid(0.05, 0.1, 0, 0.1, { uv: [0.25, 0.1, 0.45, 0.5], nx: 2 });
+  const R = quadGrid(0.1, 0.2, 0, 0.1, { uv: [0.55, 0.1, 0.95, 0.5] });
+  const mesh = joinGrids([L1, L2, R]);
+  const m = seamMap(mesh, { size: 256, borders: () => 2 });
+  assert.equal(m.overlap, 0); assert.ok(m.covered > 0 && m.texel > 0.0009 && m.texel < 0.0011, `texel ${m.texel}`);
+  // (the left panel's side is stitched (+), the right's plain (-); each a distance to x = 0.1)
+  const l = at(m, 0.45 - 0.02, 0.3), r = at(m, 0.55 + 0.02, 0.3);
+  assert.ok(l.r > 0 && Math.abs(l.r - 0.005) < 0.0008 && Math.abs(l.g - l.r) < 0.0005, `left ${l.r}`);
+  assert.ok(r.r < 0 && Math.abs(r.r + 0.005) < 0.0008, `right ${r.r}`);
+  // (the split at x = 0.05 with one uv either side: no seam there)
+  const mid = at(m, 0.25, 0.3); assert.ok(mid.g > m.seam * 0.99, `no seam at the split: ${mid.g}`);
+  // (open edges: the panels' outer edges, each measured on its own island; the top edge 2 cm above)
+  const e = at(m, 0.15, 0.1 + 0.4 * 0.8); assert.ok(Math.abs(e.b - 0.02) < 0.0008, `edge ${e.b}`);
+  // (round each island its field carries on outward: the border's distance negative there, so a lookup there is exact)
+  const out = at(m, 0.45 + 0.004, 0.3); assert.ok(out.r < 0, 'past the left panel: negative');
+});
+
+test('a seam map: an island meeting itself is stitched on one side only, not pixel by pixel', () => {
+  // (a tube of radius 5 cm along y, its uvs cut open along x = +r: the cut is a seam between the island and itself)
+  const P = [], N = [], U = [], I = [], R = 16, H = 5;
+  for (let i = 0; i < H; i++) for (let j = 0; j <= R; j++) { const b = j / R * Math.PI * 2; P.push(0.05 * Math.cos(b), i * 0.05, 0.05 * Math.sin(b)); N.push(Math.cos(b), 0, Math.sin(b)); U.push(0.1 + 0.8 * j / R, 0.1 + 0.8 * i / (H - 1)); }
+  for (let i = 0; i < H - 1; i++) for (let j = 0; j < R; j++) { const a = i * (R + 1) + j, b = a + 1, c = a + R + 1, d = c + 1; I.push(a, c, b, b, c, d); }
+  const m = seamMap({ positions: Float32Array.from(P), normals: Float32Array.from(N), uvs: Float32Array.from(U), index: Uint32Array.from(I) }, { size: 256, borders: () => 1 });
+  // (along the cut, on each side, every pixel 4 mm in has the same sign; the two sides opposite)
+  const du = 0.004 / (2 * Math.PI * 0.05) * 0.8, signs = [0.1 + du, 0.9 - du].map(u => new Set(Array.from({ length: 20 }, (_, k) => Math.sign(at(m, u, 0.15 + k * 0.035).r))));
+  assert.ok(signs.every(s => s.size === 1), 'one sign along each side');
+  assert.notEqual([...signs[0]][0], [...signs[1]][0]);
+});
+
+test('a seam map: designed lines measured across the surface, their sides meeting between two lines flagged, not reaching the far face', () => {
+  // (a plate 20 x 10 cm facing +z, and its back 1 cm under it facing -z; two lines up the front 2 cm apart: between them
+  // the first's minus side meets the second's plus side)
+  const front = quadGrid(0, 0.2, 0, 0.1, { uv: [0.05, 0.05, 0.95, 0.45], nx: 8, ny: 4 }), back = quadGrid(0, 0.2, 0, 0.1, { z: -0.01, nz: -1, uv: [0.05, 0.55, 0.95, 0.95], nx: 8, ny: 4 });
+  const mesh = joinGrids([front, back]), nF = front.P.length / 3;
+  const keep = i => i < nF;
+  // (a line slightly off the surface (1.5 mm over it) still reads 0 at it: the distance is the one across the surface)
+  const lineA = { points: [[0.09, 0.0, 0.0015], [0.09, 0.1, 0.0015]], rows: 1, keep }, lineB = { points: [[0.11, 0.0, 0], [0.11, 0.1, 0]], rows: 1, keep };
+  const m = seamMap(mesh, { size: 512, lines: [lineA, lineB] });
+  const uOf = x => 0.05 + x / 0.2 * 0.9;
+  const onA = at(m, uOf(0.09), 0.25); assert.ok(Math.abs(onA.r) < 0.0004, `on the line: ${onA.r}`);
+  const nearA = at(m, uOf(0.085), 0.25); assert.ok(Math.abs(Math.abs(nearA.r) - 0.005) < 0.0006 && Math.abs(nearA.g - Math.abs(nearA.r)) < 0.0005);
+  // (half way between them: the signed distance changes sign there though both lines are 1 cm off; the unsigned says so)
+  const x1 = at(m, uOf(0.0995), 0.25), x2 = at(m, uOf(0.1005), 0.25);
+  assert.ok(Math.sign(x1.r) !== Math.sign(x2.r), 'the sides meet between the lines');
+  assert.ok(x1.g > 0.009 && x2.g > 0.009, 'but neither is near a seam');
+  // (the back, 1 cm under the line, faces away from it: no seam there)
+  const bk = at(m, uOf(0.09), 0.75); assert.ok(bk.g > m.seam * 0.99, `the back: ${bk.g}`);
 });
 
 // a head: an ellipsoid of skin 15 cm wide, 20 cm deep, 22 cm tall, centred at (0, 1.75, 0.05)

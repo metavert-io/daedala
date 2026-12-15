@@ -23,7 +23,7 @@
 //   the hand goes back to what it was doing over STOW_OUT.
 import { add, sub, scale, dot, cross, normalize, length, dist, lerp, clamp, smooth, smoother, qid, qmul, qconj, qnorm, qrot, qaxis, qslerp, qbetween, qbasis, yawQ, reject, pmul, pinv, qangle } from './math.js';
 import { fk, restPose, fromAngles, limitJoint, tailOf, localQuats, jointAngles } from './rig.js';
-import { solveLimb, setChain, lookAt, solveDLS } from './ik.js';
+import { solveLimb, setChain, lookAt, solveDLS, setTwist } from './ik.js';
 import { gripOffset, gripPose, applyGrip, handFrame, turnInPalm } from './hand.js';
 import { planGait, gaitAt } from './gait.js';
 import * as Seat from './seat.js';
@@ -58,6 +58,38 @@ const SEATED_AFTER = new Set(['wait', 'look-at', 'rotate-stick', 'eat']);
 // hand's target circles slowly the kept turn grew with it; left free, an elbow kept clear of small contacts through minutes
 // of crouching wound round 160 degrees and came up beside the neck
 export const SWIVEL_LIMIT = { arm: 1.6, leg: 0.6 }, SWIVEL_UNWIND = 0.02, SWIVEL_STEP = 0.2;
+// a forearm's (shin's) twist kept on its side from frame to frame: `mem` ({} to start, kept by the caller per limb),
+// `asked` the twist (rad) a target asks this frame (daedala/character/ik solveLimb's twistAsked), `t` the time (s); the
+// twist asked is followed round past half a turn (never wrapped), held to the limit (`limit`, rad) on the side it is on
+// until it asks `hold` past half a turn, then taken over to the other side in `T` + `perRad` per radian s, its speed
+// bell-shaped, following the asked twist there as it goes. -> { twist (rad) }
+export function twistOnSide(mem, asked, t, { hold = 10 * Math.PI / 180, T = 0.25, perRad = 0.05, limit = 85 * Math.PI / 180 } = {}) {
+  const wrap = x => Math.atan2(Math.sin(x), Math.cos(x)), lim = x => clamp(x, -limit, limit);
+  const fresh = !(t - mem.t > 0 && t - mem.t < 0.1);
+  mem.u = fresh ? asked : mem.u + wrap(asked - mem.u);
+  if (fresh) { mem.k = 0; mem.go = null; }
+  mem.t = t;
+  // (the side: the whole turns taken off the twist followed round)
+  let rep = mem.u - 2 * Math.PI * mem.k;
+  if (Math.abs(rep) > Math.PI + hold) {
+    const from = mem.go ? mem.out : lim(rep);
+    mem.k += Math.sign(rep); rep = mem.u - 2 * Math.PI * mem.k;
+    mem.go = { t0: t, from, T: T + perRad * Math.abs(lim(rep) - from) };
+  }
+  let out = lim(rep);
+  if (mem.go) { const v = clamp((t - mem.go.t0) / mem.go.T, 0, 1); if (v >= 1) mem.go = null; else { const s = v * v * v * (10 - 15 * v + 6 * v * v); out = mem.go.from + (out - mem.go.from) * s; } }
+  mem.out = out;
+  return { twist: out };
+}
+
+// the least turn about a held thing's own axis (rad, in 24ths of a turn) that keeps the forearm's twist `asked(turn)`
+// (rad) asks within `limit`; where none does, the one that asks the least past it
+export function rollWithin(asked, limit) {
+  let best = { phi: 0, c: Infinity };
+  for (let k = -12; k < 12; k++) { const phi = k * Math.PI / 12, c = Math.max(0, Math.abs(asked(phi)) - limit) * 4 + Math.abs(phi) * 0.1; if (c < best.c) best = { phi, c }; }
+  return best.phi;
+}
+
 // the turns tried for a limb this frame, from the turn it has from this frame's own solve where the elbow was (`prev`,
 // rad) and the turn chosen last frame (`last`, from that frame's solve): easing back toward none, a little either side, at
 // most SWIVEL_STEP from `prev`, and never past its limit; a turn past the limit comes back to it at SWIVEL_UNWIND a frame
@@ -218,6 +250,23 @@ const SWING_OUT = 0.07;
 const BOTH_SPREAD = [0.24, 0.5];
 // squatting, a prop put back comes down onto where it rests from this high over it and this far out to its hand's side (m)
 const PROP_ABOVE = [0.3, 0.1];
+// a forearm's twist kept on its side (twistOnSide): a target asking the twist past the limit stays on this side until
+// it asks `hold` (rad) past half a turn, so that the other side is the nearer by twice that; then it goes over, in
+// `T` s at least, its speed bell-shaped (`perRad` s more for each radian it goes)
+export const TWIST_SIDE = { hold: 10 * Math.PI / 180, T: 0.25, perRad: 0.05 };
+const TWIST_LIMIT = 85 * Math.PI / 180;
+// (a hand kept on its side that way is turned this much further into the body than the turn over at once would: it
+// goes over at once, m)
+const TWIST_CLEAR = 0.002;
+// (and a hand working with the other, this near it (m), goes over at once: turned over slowly it swept through the other)
+const TWIST_NEAR = 0.2;
+// warming the hands at a fire, the palms turned this far out to their sides from square to it (as a part of the way to it)
+const WARM_TURN = 0.5;
+// into or out of a chair, a hand turns from as it was onto the chair's way over this long (s)
+const SEAT_TURN_FROM = 0.3;
+// a roasting fork being loaded is turned about its shaft so the forearm holding it out is twisted no further than this
+// (rad), if it can be, and by the least turn that does
+const FORK_TWIST = 60 * Math.PI / 180;
 
 const D2R = Math.PI / 180;
 const hash = (n) => { let x = Math.sin(n * 127.1 + 311.7) * 43758.5453; return x - Math.floor(x); };
@@ -964,7 +1013,15 @@ export function createPerformer(rig, { actor = 'actor', actions, ground = () => 
         const G = add(frame.state.pelvis, add(scale(fwd, 0.34), add(scale(right, sg * 0.16), [0, 0.24, 0])));
         const dir = normalize(add(scale(fwd, 0.8), add(scale(right, -sg * 0.12), [0, 0.15, 0])));
         // (turned from how it was held when the loading began, by the least turn that points it so: its roll in the hand kept)
-        const out_ = { pos: sub(G, scale(dir, at1)), rot: qmul(qbetween(qrot(seg.forkFrom.rot, [0, 1, 0]), dir), seg.forkFrom.rot) };
+        const out0 = { pos: sub(G, scale(dir, at1)), rot: qmul(qbetween(qrot(seg.forkFrom.rot, [0, 1, 0]), dir), seg.forkFrom.rot) };
+        // (and turned about its shaft, once, by the least that keeps the twist the hand's forearm needs to hold it so inside
+        // FORK_TWIST: a fork looks much the same turned, and a forearm asked past its twist's range rolls over)
+        if (seg.forkRoll == null && frame.pose) {
+          const pole = normalize(add([0, -1, 0], scale(right, sg * 0.9)));
+          const asked = phi => { const hand = pmul({ pos: out0.pos, rot: qmul(qaxis(dir, phi), out0.rot) }, pinv(slid)), trial = { root: { pos: frame.pose.root.pos.slice(), rot: frame.pose.root.rot.slice() }, d: frame.pose.d.map(q => q.slice()) }; return armTo(trial, fh, hand, pole, fk(rig, trial), 0).twistAsked ?? 0; };
+          seg.forkRoll = rollWithin(asked, FORK_TWIST);
+        }
+        const out_ = seg.forkRoll ? { ...out0, rot: qmul(qaxis(dir, seg.forkRoll), out0.rot) } : out0;
         // (the hand going from where it held the fork to where it holds it out, and back to rest, the fork turning about the
         // hand that holds it as it slides up the shaft and down again: blended about its middle, 40 cm from the hand, the
         // hand was asked to swing round it, and the drawn fork's ends swept up to a metre in a frame)
@@ -1075,7 +1132,11 @@ export function createPerformer(rig, { actor = 'actor', actions, ground = () => 
     for (const h of ['L', 'R']) {
       if ([...holds.values()].some(v => v.hand === h)) continue;
       const H = Seat.hands(sg.chair, kind, u, h, frame, { useArms: sg.useArms, above: thighTop(h, frame), timing: kind === 'sit' ? sg.timing : null });
-      if (H) out[h] = { pos: H.pos, rot: qslerp(frame.restHand[h].rot, gripRot(h, frame, sg.useArms), H.w), w: 1, grip: gripPose(rig, h, { kind: sg.useArms ? 'power' : 'relaxed', radius: 0.012 }), gripW: H.w, noReach: true, pole: sg.useArms ? null : elbowsOut(h, frame) };
+      // (turned from as the hand was when the action began onto the chair's way, over SEAT_TURN_FROM s: taken at once, a
+      // hand that had just held something out turned over in a frame)
+      const st = sg.handStart?.[h], k = st && sg.startedAt != null ? smooth(clamp((frame.t - sg.startedAt) / SEAT_TURN_FROM, 0, 1)) : 1;
+      const turned = H ? qslerp(frame.restHand[h].rot, gripRot(h, frame, sg.useArms), H.w) : null;
+      if (H) out[h] = { pos: H.pos, rot: k < 1 ? qslerp(st.rot, turned, k) : turned, w: 1, grip: gripPose(rig, h, { kind: sg.useArms ? 'power' : 'relaxed', radius: 0.012 }), gripW: H.w, noReach: true, pole: sg.useArms ? null : elbowsOut(h, frame) };
     }
   }
 
@@ -1402,6 +1463,7 @@ export function createPerformer(rig, { actor = 'actor', actions, ground = () => 
     return best;
   }
   const preciseTurn = { L: { ang: 0, t: -Infinity }, R: { ang: 0, t: -Infinity } };
+  const twistMem = { L: {}, R: {} };
 
   // ---------------------------------------------------------------------------------------------- self-collision
   const CAPS = capsules, limbIds = {};
@@ -1595,6 +1657,9 @@ export function createPerformer(rig, { actor = 'actor', actions, ground = () => 
         for (const ang of angles) {
           const d = pose.d.slice(), wv = { pos: world.pos.slice(), rot: world.rot.slice() };
           const r = solveLimb(rig, { root: pose.root, d }, h, kind, { pos: Tp.pos, rot: Tp.rot, pole: qrot(qaxis(axis, ang), pole0) }, wv);
+          // (the forearm's twist kept on the side the arm's own solve kept it (twistOnSide), moved by what this turn asks)
+          const tm = kind === 'arm' ? twistMem[h] : null;
+          if (tm?.out != null && tm.t === tNow && tm.asked != null && r.twistAsked != null && Tp.rot) r.world = setTwist(rig, { root: pose.root, d }, h, 'arm', clamp(tm.out + angDiff(r.twistAsked, tm.asked), -TWIST_LIMIT, TWIST_LIMIT), Tp.rot, r.world);
           const pn = deeper(limbPen(ids, r.world), midOf({ root: pose.root, d })), cost = Math.max(0, pn.depth - SWIVEL_SLACK) * 20 + Math.abs(ang) * 0.004 + Math.abs(ang - prev) * swing + r.error * 5;
           if (!best || cost < best.cost) best = { d, world: r.world, pen: pn, cost, ang };
           if (pn.depth < 0.0015 && r.error < 0.005 && ang === angles[0]) break;
@@ -1765,7 +1830,9 @@ export function createPerformer(rig, { actor = 'actor', actions, ground = () => 
         const toF = normalize([fire[0] - s.pelvis[0], 0, fire[2] - s.pelvis[2]]);
         const p = add(add(frame.chest, scale(toF, 0.42)), add([0, -0.3 + 0.02 * Math.sin(t * 0.9 + sg), 0], scale(r, sg * (0.13 + 0.02 * Math.sin(t * 0.7)))));
         const tw = 0.25 * Math.sin(t * 0.8 + (h === 'L' ? 0 : 2));
-        return out(p, handRot(h, normalize(add([0, 1, 0], scale(toF, 0.35 + 0.2 * tw))), scale(toF, -1), frame), open, 0.8);
+        // (the palms turned WARM_TURN of the way out to the sides: square to the fire, a forearm was asked for half a turn,
+        // and as the hand turned now and then it rolled over and back)
+        return out(p, handRot(h, normalize(add([0, 1, 0], scale(toF, 0.35 + 0.2 * tw))), normalize(add(scale(toF, -1), scale(r, sg * WARM_TURN))), frame), open, 0.8);
       }
       case 'rub': {
         // palms together in front of the chest, rubbed along the fingers three times a second
@@ -2173,6 +2240,24 @@ export function createPerformer(rig, { actor = 'actor', actions, ground = () => 
       const r = armTo(pose, h, T, T.pole ? normalize(lerp(pole0, T.pole, clamp(T.w ?? 1, 0, 1))) : pole0, world, T.precise ? 4 : 0, preciseTurn[h], t);
       if (r.d) for (let i = 0; i < r.d.length; i++) pose.d[i] = r.d[i];
       world = r.world;
+      // (the forearm's twist kept on the side it was on (twistOnSide): a target turned past the twist's limit no longer
+      // rolls the forearm over to the other side of it in a frame)
+      // (unless kept there the hand would be turned into the body or the head where going over at once it is not, or it is
+      // working by the other, or holds a long prop or loads a fork (beside another, whose hands it cannot see): then it goes
+      // over at once, as it did. A long fork turned over slowly swept its tines through a quarter of a metre)
+      if (T.rot && r.twistAsked != null) {
+        const m = twistMem[h], tw = twistOnSide(m, r.twistAsked, t, TWIST_SIDE), ti = R.sides[h].forearmTwist;
+        m.asked = r.twistAsked;
+        const raw = ti >= 0 ? jointAngles(rig, ti, pose.d[ti]).twist : tw.twist;
+        if (ti >= 0 && Math.abs(angDiff(raw, tw.twist)) > 1e-6) {
+          const d = pose.d.slice(), wk = setTwist(rig, { root: pose.root, d }, h, 'arm', tw.twist, T.rot, { pos: world.pos.slice(), rot: world.rot.slice() });
+          const into = w => (CAPS ? Math.max(0, limbPen(limbIds['arm' + h], w).depth) : 0), kept = into(wk);
+          const other = world.pos[R.sides[h === 'L' ? 'R' : 'L'].hand], near = dist(other, world.pos[R.sides[h].hand]) < TWIST_NEAR;
+          const prop = seg.a.kind === 'skewer' || [...holds.entries()].some(([id, v]) => v.hand === h && objects[id]?.type === 'prop');
+          if (near || prop || kept > Math.max(into(world) + TWIST_CLEAR, TWIST_CLEAR)) { m.k = Math.round(m.u / (2 * Math.PI)); m.go = null; m.out = raw; }
+          else { for (let i = 0; i < d.length; i++) pose.d[i] = d[i]; world = wk; }
+        }
+      }
       if (T.grip) applyGrip(rig, pose, h, T.grip, T.gripW ?? 1);
       handsInfo[h] = { target: T, error: r.error };
     }

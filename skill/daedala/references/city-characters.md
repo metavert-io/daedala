@@ -32,7 +32,9 @@ settings and functions in full.
   `fitSkeleton`, `parseWeights`, `parseProxy` + `fitProxy` + `proxyWeights` for clothes, hair, eyes, brows, teeth;
   `renderMesh` for the GPU; check each asset's licence line) or `humanoidSkeleton({ height })`; then
   `createRig(skeleton, { roles: ROLES_MAKEHUMAN })` (`fk`, `localQuats` for three.js bones, `limitJoint`). Pose it with
-  `character/ik` (`solveLimb(rig, pose, 'L', 'arm', { pos, rot, pole })` is exact within the limits; `lookAt`) and
+  `character/ik` (`solveLimb(rig, pose, 'L', 'arm', { pos, rot, pole })` is exact within the limits and reports the
+  forearm's `twistAsked`; keep a twist on its side from frame to frame with `character/motion`'s `twistOnSide` and
+  `setTwist`, or the forearm turns over in a frame where a target asks past half a turn; `lookAt`) and
   `character/hand` (`gripOffset` is where a thing sits in the hand: hand target = thing's pose x offset^-1;
   `gripPose` closes the fingers until they touch). For a whole performance, `character/motion`'s
   `createPerformer(rig, { actions: [{ t0, t1, kind, target }], objects, ground, start })` and `run({ t0, t1, fps,

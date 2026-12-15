@@ -42,7 +42,7 @@ test('the MCP server lists its tools and answers a call', async () => {
   child.kill();
   const by = Object.fromEntries(replies.map(r => [r.id, r]));
   assert.equal(by[1].result.serverInfo.name, 'daedala');
-  assert.deepEqual(by[2].result.tools.map(t => t.name), ['daedala_find', 'daedala_describe', 'daedala_run']);
+  assert.deepEqual(by[2].result.tools.map(t => t.name), ['daedala_find', 'daedala_describe', 'daedala_catalog', 'daedala_inspect', 'daedala_render', 'daedala_test', 'daedala_run']);
   assert.equal(by[3].result.isError, false); assert.match(by[3].result.content[0].text, /slack/);
   assert.equal(by[4].error.code, -32601);
 });

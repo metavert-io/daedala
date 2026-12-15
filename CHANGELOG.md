@@ -278,6 +278,8 @@ may change the stable interface described in the README, and a patch version (0.
   in turn.
 - `character/gait`: no planned step longer than four fifths of the leg (`STEP_MAX`); a slow walk over a long window takes
   more steps instead (a short walker's long step at a slow cadence left the trailing leg short of its pushing-off foot).
+  A walk longer than forty of those steps (about 30 m for a 1.75 m figure) takes as many as it needs, up to
+  `GAIT_STEPS` (16,384); one longer is refused by name.
 - `character/seat`: sitting down, the body turns round with the feet as they step back (a little with the first, the rest
   with the second), staying over the foot it stands on.
 - `character/motion`, bundles and tosses: kneeling, a bundle in one hand is held lying forward with its loose ends out in

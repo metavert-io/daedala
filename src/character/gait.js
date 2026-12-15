@@ -25,6 +25,7 @@
 //   compareGait(cycles) -> { hip, knee, ankle: { r, rmse, peaks } }      a walk's mean curves against the norms
 import { add, sub, scale, dot, cross, normalize, length, dist, lerp, clamp, smooth, smoother, qmul, qaxis, qrot, yawQ, qnorm, qconj } from './math.js';
 import { fk, restPose } from './rig.js';
+import { fail } from '../errors.js';
 
 const D2R = Math.PI / 180;
 const hash = (n) => { const x = Math.sin(n * 127.1 + 311.7) * 43758.5453; return x - Math.floor(x); };
@@ -71,6 +72,8 @@ const lerpAng = (a, b, t) => a + angDiff(b, a) * t;
 export const STEP_MAX = 0.82;
 // the least room across the heading between one footfall and the next (m)
 export const FOOT_GAP = 0.07;
+// the most steps one walk plans (16,384 of the longest step: some ten kilometres)
+export const GAIT_STEPS = 1 << 14;
 export function walkRatio(dims) { return 0.0068 * dims.leg / 0.92; }
 export function stepAt(dims, speed) { const C = Math.sqrt(Math.max(0.05, speed) * 60 / walkRatio(dims)); return { cadence: C, step: walkRatio(dims) * C, time: 60 / C }; }
 
@@ -106,16 +109,25 @@ export function planGait(path0, from, t0, t1, dims, { seed = 1, ground = () => 0
   const WR = walkRatio(dims), tAPA = 0.3, settle = 0.3;
   const prof = n => (n === 1 ? [1] : n === 2 ? [0.72, 1] : [0.68, 0.92, ...Array(n - 3).fill(1), 0.85]);
   let best = null;
-  for (let n = 1; n <= 40; n++) {
+  const consider = n => {
     const m = prof(n), sum = m.reduce((a, b) => a + b, 0), l = L / sum;
     // (no step longer than about four fifths of the leg: a longer one at a slow cadence leaves the trailing leg short of
     // its foot as it pushes off)
-    if (l > dims.leg * STEP_MAX) continue;
+    if (l > dims.leg * STEP_MAX) return;
     const tau = clamp(60 * WR / Math.max(0.05, l), 0.42, 1.05), beta = 0.62, ds = (2 * beta - 1) * tau, sw = 2 * (1 - beta) * tau;
     const pred = tAPA + sw * m[0] ** 0.3 + tau * Math.max(0, n - 1) + ds + sw * 0.8 + settle;
     const cost = Math.abs(Math.log(pred / D)) + (l < 0.22 * dims.leg ? 2 : 0);
     if (!best || cost < best.cost) best = { n, l, tau, pred, cost };
+  };
+  for (let n = 1; n <= 40; n++) consider(n);
+  // (a walk longer than forty of the longest steps: forty more counts from the fewest that fit (n - 0.55 steps' worth for
+  // n of three or more); looked at only when none of the first forty fit, so a walk they fit is planned as before)
+  if (!best) {
+    const nMin = Math.max(41, Math.ceil(L / (dims.leg * STEP_MAX) + 0.55));
+    if (!(nMin <= GAIT_STEPS)) fail('setting_range', `planGait: a walk of ${L.toFixed(1)} m takes more than GAIT_STEPS (${GAIT_STEPS}) steps of at most ${(dims.leg * STEP_MAX).toFixed(2)} m`, { hint: 'Split it into walks of a few kilometres at most.' });
+    for (let n = nMin; n <= Math.min(GAIT_STEPS, nMin + 40); n++) consider(n);
   }
+  if (!best) fail('setting_value', `planGait: no steps fit a walk of ${L} m for a leg of ${dims.leg} m`);
   const n = best.n, mult = prof(n).map((v, k) => (k > 0 && k < n - 1 ? v * (1 + 0.06 * (hash(seed * 31 + k) - 0.5)) : v));
   const sumM = mult.reduce((a, b) => a + b, 0), lens = mult.map(v => v * L / sumM);
   const k_ = D / best.pred;                        // the whole walk's timing stretched to its window

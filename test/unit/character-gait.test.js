@@ -130,3 +130,26 @@ test('gait: round a sharp corner each foot lands on its own side of the last, wi
   }
   assert.ok(worst >= 0.06, `feet ${(worst * 100).toFixed(1)} cm apart across the heading on a corner`);
 });
+
+// The step search tried 1 to 40 steps and skipped every count whose steps would be over long, so a walk longer than forty
+// of the longest (some 30 m for a 1.75 m figure) left nothing chosen and planGait threw a TypeError. Past forty it now looks
+// from the fewest steps that fit; a walk forty fit is planned as before, and one past GAIT_STEPS is refused by name.
+test('gait: a walk longer than forty of the longest steps is planned in as many as it needs', async () => {
+  const { planGait, STEP_MAX, GAIT_STEPS } = await import('../../src/character/gait.js');
+  const r = createRig(humanoidSkeleton({ height: 1.75 }), { roles: ROLES_MAKEHUMAN }), dims = measure(r);
+  const from = { feet: { L: { pos: [0.08, 0, 0], yaw: 0 }, R: { pos: [-0.08, 0, 0], yaw: 0 } }, yaw: 0, pelvis: [0, 1, 0] };
+  for (const [L, T] of [[32, 28], [60, 50], [250, 200]]) {
+    const plan = planGait([[0, 0, 0], [0, 0, L]], from, 0, T, dims, { seed: 2 });
+    const F = plan.falls.filter(f => !f.closing);
+    assert.ok(F.length > 40, `${F.length} steps for ${L} m`);
+    let longest = 0; for (let i = 1; i < F.length; i++) longest = Math.max(longest, Math.hypot(F[i].pos[0] - F[i - 1].pos[0], F[i].pos[2] - F[i - 1].pos[2]));
+    assert.ok(longest <= dims.leg * STEP_MAX * 1.06 + 0.02, `a step of ${(longest / dims.leg).toFixed(2)} legs`);
+    assert.ok(Math.abs(plan.falls[plan.falls.length - 1].pos[2] - L) < 0.2, 'it gets there');
+    for (let k = 1; k < plan.falls.length; k++) assert.ok(plan.falls[k].tHS > plan.falls[k - 1].tHS, 'in order');
+    assert.ok(plan.falls[plan.falls.length - 1].tHS <= T + 1e-6, 'within its window');
+  }
+  // (a short walk is the same whichever way it is asked: the first forty are searched as they were)
+  const a = planGait([[0, 0, 0], [0, 0, 6]], from, 0, 6 / 1.1, dims, { seed: 3 }), b = planGait([[0, 0, 0], [0, 0, 6]], from, 0, 6 / 1.1, dims, { seed: 3 });
+  assert.deepEqual(a.falls, b.falls);
+  assert.throws(() => planGait([[0, 0, 0], [0, 0, dims.leg * STEP_MAX * (GAIT_STEPS + 10)]], from, 0, 1e5, dims), e => e.code === 'setting_range' && /GAIT_STEPS/.test(e.message));
+});

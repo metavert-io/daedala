@@ -91,7 +91,9 @@ Daedala runs on your machine with your permissions. Its security model, in plain
   a branch. Every path a call names is checked where it really is, and the command then runs on that checked path, not on
   the text the call gave (so a link or a `..` in it cannot lead the command anywhere the check did not see); a path that
   names a file to write (`--out`) must be inside the root, never the root itself, and must name a file (not end in `/`,
-  `.` or `..`). The call's command line is read once, the way the command will read it, and run exactly as checked: each
+  `.` or `..`). The typed tools (`daedala_catalog`, `daedala_inspect`, `daedala_render`, `daedala_test`) check every argument's
+  type, range and length before anything runs, from the limits the command line holds to (a render's pixels within
+  `RENDER_LIMITS`), and take no argument they do not name. The call's command line is read once, the way the command will read it, and run exactly as checked: each
   checked path goes back at the word it came from. A plugin's command (`plugin run`) gets its own options and words as
   given, read the same one way: its `--out`, `--dir` and `--daedala` are checked as paths (its `--out` may not be a link,
   which the command could write through); what else it takes as a path, and what its code then does with the file system
@@ -171,6 +173,13 @@ same as running commands as you, so it is locked down by default:
   trusted projects share that
   one origin, so a page could read another trusted project's page that the same browser has opened; projects you have
   not trusted never get there.
+- **A page shot.** `daedala shot` runs only a trusted project's page (the console runs it as a job, after its trust
+  check; MCP does not run it). A built page is served for the shot alone on 127.0.0.1, at a port the system picks and under
+  a path no one can guess, by the same page-file code as the page address (real paths inside dist or the page's public
+  folder, no dot files, no links out, each file sent from the descriptor opened where it was checked), GET and HEAD only,
+  and stopped once the picture is taken; the served address and its secret are never shown. A running page's address must
+  be http or https. The browser is driven over a pipe (no debugging port), in a profile made for the shot and removed
+  after; the picture is written inside the project by an exclusive temporary file and a rename, never through a link.
 - **Server mode is opt-in.** `--listen 0.0.0.0` (or one of the machine's addresses) lets other machines reach it. Over
   plain HTTP the console warns that sessions can be read on the network: put an HTTPS reverse proxy in front (Caddy,
   nginx, a tunnel, a private network's own HTTPS) and give its address with `--public-url` (and `--public-view-url` for

@@ -40,11 +40,55 @@ query their other inputs: the nearest point on a curve, inside an outline, ray h
 ## Commands
 
 `find`, `describe`, `graph`, `cook`, `inspect`, `render`, `test`, `doctor`, `init`, `demo`, `skill`, `plugin`, `mcp`, `console`,
-`catalog`, `guide`, `view`, `build-page`, and for projects `project`, `bake`, `log`, `cache`, `history`, `outputs`, `params`, `profile`. Every command takes `--json` and then prints one JSON object
+`catalog`, `guide`, `view`, `build-page`, `shot`, and for projects `project`, `bake`, `log`, `cache`, `history`, `outputs`, `params`, `profile`. Every command takes `--json` and then prints one JSON object
 (`{ "ok": true, ... }` or `{ "ok": false, "error": { ... } }`); `daedala --help` lists them with their options.
 
 `render --checker 16` draws a checker texture through the uv attribute, to judge an unwrap by eye. The hard-surface ops'
 benchmarks (`node test/bench/heavy/hardsurface.bench.js`) run on their own, outside `npm test`.
+
+`render` takes one node or several (`a,b`: drawn together, each in a tint of its own; false colour by `--color` where a node
+has the attribute, on one scale for all) and, besides `--view`, `--color`, `--frame`, `--checker` and `--size`: `--cam
+x,y,z,tx,ty,tz` (a camera of its own, looking from the first point at the second) with `--fov` (5 to 150 degrees, 35);
+`--clip 'y<2.5'` (an axis, `<`, `<=`, `>` or `>=`, a number: every triangle, line and cell cut at that plane and the side
+named kept, the camera framing what is kept); `--frames 0,15,30,45` (up to 16 recorded frames tiled into one picture,
+framed alike); `--wireframe` (the edges over the faces), `--normals` (faces coloured by their world normal: x red, y green,
+z blue), `--axes` (the world's axes and a 1 m grid); `--audit-hit` (a machine's deepest interpenetration in
+`detail.machine.penetration`, seen from close by at the point the audit measured it, at the frame of its time when a node
+drawn records frames; its pair, depth, time and what the picture shows come back as `auditHit`); `--force` (cook again).
+Every option is checked before anything cooks, and the picture is held to `RENDER_LIMITS` (`src/geo/limits.js`: at most
+8192 x 8192 pixels, 16 frames, 8 nodes, and 2^26 pixels drawn in all, width x height x frames x nodes) before the GPU is
+asked for anything (`over_limit`); a render gives back what it made on the GPU once its pixels are read. Its default file
+says how it was drawn (`out/<nodes>-<view|cam|audit>[-<color>][-checker][-f<n>][-strip][-clip][-wire][-normals][-axes].png`),
+so one kind of picture never writes over another. `inspect --by <prim attribute>` adds each group's prims, corners and
+box (`part`: by the parts' names from `load`; at most 1,024 groups listed, `count` says how many); `--force` cooks again.
+
+`daedala shot [project]` takes a picture of a trusted project's page in a headless browser: its built page (page.dist,
+served for the shot alone on 127.0.0.1, at a port the system picks and under a path no one can guess, through the
+console's own page-file code: dist's files and a bake's data, real paths inside the project, no dot files, no links out),
+or a running one (`--url`, else page.preview, page.dev or page.url, the first that is not empty: http or https only, and it
+must answer within 5 s, else `page_not_running`). It waits until the page says it is ready (`window.__daedalaReady = true`;
+`false` before its load event to be waited on, `{ error }` when it cannot start: `page_failed`, the picture kept), or for
+`--ready <css selector>`, or for its load event when it says neither; then `--wait <ms>` more (1000 for a page that says
+nothing, 100 for one that does), the whole wait bounded by `--timeout <ms>` (30 s, `not_ready`). `--size 1280x720`,
+`--query 'shot&t=4'` (added to the page's address), `--out out/page-shot.png` (a .png inside the project, never through a
+link; an old picture there is removed first, so a failed shot leaves none), `--fail-on-error` (`page_errors`). The result
+lists the page's errors (console.error and assert, uncaught exceptions, failed loads) and warnings, at most 50 of each. The
+browser is Playwright's Chromium when Playwright is installed (playwright-core or playwright: Daedala depends on neither and
+never downloads a browser), else Chrome or Chromium (`CHROME_PATH`, the usual places, Playwright's browser cache) driven
+over the DevTools protocol through a pipe, in a profile made for the shot and removed after. The built-in examples' pages
+say when they are ready. In the console it runs as a job, after the project's trust check; it is not available through MCP.
+
+`daedala skill` says where the agent skill is (`skill/daedala`: a short `SKILL.md` and its topic references in
+`references/`) and where each agent keeps its skills: `--target claude` (`~/.claude/skills/daedala`), `agy`
+(`~/.gemini/antigravity-cli/skills/daedala`), `gemini` (`~/.gemini/skills/daedala`) or `cursor` (`~/.cursor/skills/daedala`),
+with how to give it the MCP server; `--target <t> --out <dir>` writes the skill's folder there (never through a link).
+
+`daedala mcp` serves `daedala_find`, `daedala_describe`, `daedala_catalog`, `daedala_inspect`, `daedala_render`,
+`daedala_test` and `daedala_run`. The typed tools take named arguments, each checked for its type, range and length
+before anything runs, against the limits the command line holds to (`RENDER_RANGES` in `src/render/render.js`,
+`RENDER_LIMITS`, node and attribute names as the graph takes them, `set` at most 256 params of at most 65,536 characters
+each as JSON); a wrong value is refused with `usage` (a render past `RENDER_LIMITS.pixels`, `over_limit`), and every path
+is then held to the server's root as `daedala_run`'s are.
 
 ## Projects
 
@@ -160,7 +204,10 @@ body's piece meshes and for `draw` in `machine.json`).
 
 `daedala catalog [words]` lists everything Daedala can do: ops, the solvers and nodes pages import, page modules,
 commands, plugins and presets. Each comes with what it does and how to use it from a scene, a page, the command line and
-MCP (`--kind`, `--category`; `daedala catalog <name>` for one in full). `daedala guide` prints the guide
+MCP (`--kind`, `--category`; `daedala catalog <name>` for one in full). A page module's entry lists its exports with each
+function's parameters (`details.signatures`), read from its text (`src/cli/signatures.js`), the same reading
+`types/modules.d.ts` is generated from: every subpath's `types` condition in package.json, so a page that imports only
+`daedala/solvers/cloth` is typed (its exports named exactly, typed loosely). `daedala guide` prints the guide
 ([guide.md](guide.md)), for people and agents alike.
 
 ## In a page
@@ -192,6 +239,15 @@ frame, and the cloth's and ropes' points; `loadTracks(url)`, then `pose`, `apply
 scrubbed forwards or back), and `daedala/solvers/machine` runs a machine live on Rapier. `daedala/director` is a camera
 director for a baked run: shots per stage (cut, track, orbit, push, crane, wide), slow motion as a playback-time map
 (`timeline.simAt`/`realAt`), a closing reveal; `at(r)` is pure in playback time, and `frameShot` fits points in view.
+A machine body's draw pieces may come from one of its inputs (`drawFrom`: an input, 2 onward for models and cooked nodes, or
+`{ input, by, only, pivot, collide, look }`): the input's polygons where they are, put in the body's frame, a piece a group
+of its prims (`by`: `mat`, else `part`, else one piece; `only` the groups taken), the body placed by a glTF empty of that
+model (`pivot`, from `detail.load.empties`) when it gives no pose of its own. What making them holds is counted on the
+node's account first, their work on `machineShapes`, and each piece is held to `MACHINE_LIMITS` as a written one is.
+`daedala/pieces` gives pages and scripts the same: `geoToDrawPieces(geo, { by, only, frame, collide, ... })` and
+`emptiesOf(geo)` (also exported from `daedala`). `load` keeps a glTF's material names (prim `mat`, `detail.load.materials`),
+its empty nodes (`detail.load.empties`: name, position, quaternion, scale and extras, at most `GLTF_LIMITS.extras`
+characters of extras in all) and, with `weld`, a corner's own uv and normal where they differ from its welded point's.
 `daedala/solvers/machine-drawn` is one source of shape for a machine: a body's `draw` pieces (box, roundBox, sphere,
 cylinder, capsule, cone, torus, tube, lathe, extrude, mesh) give the page its geometry (`drawnGeometry`) and the machine its
 colliders (`drawnColliders`: primitives exactly, rings and tubes as capsules, lathes as boxes sector by sector, meshes as

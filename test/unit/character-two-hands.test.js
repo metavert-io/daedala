@@ -1,0 +1,48 @@
+// Characters (motion): a piece too big for one hand (a log, a split) picked up in both hands. Squatting, each hand takes
+// its own end; as it comes up the grips go over to the ones it is carried by, and it is carried in both, laid level
+// across in front of the belly, the hands under it on their own sides, palms up; neither hand lets go of it.
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { createRig, ROLES_MAKEHUMAN, humanoidSkeleton } from '../../src/character/rig.js';
+import { createPerformer } from '../../src/character/motion.js';
+import { bodyCapsules } from '../../src/character/collide.js';
+import { handFrame } from '../../src/character/hand.js';
+import { add, sub, dot, scale, qrot, qmul, qframe, length } from '../../src/character/math.js';
+
+const rig = createRig(humanoidSkeleton({ height: 1.75 }), { roles: ROLES_MAKEHUMAN });
+const S = rig.roles.sides, F = { L: handFrame(rig, 'L'), R: handFrame(rig, 'R') };
+const fwdOf = yaw => [Math.sin(yaw), 0, Math.cos(yaw)], rightOf = yaw => [-Math.cos(yaw), 0, Math.sin(yaw)];
+const palmOf = (w, h) => add(w.pos[S[h].hand], qrot(w.rot[S[h].hand], [0, 0.06, 0]));
+const toSeg = (p, a, b) => { const ab = sub(b, a), u = Math.max(0, Math.min(1, dot(sub(p, a), ab) / dot(ab, ab))); return length(sub(p, add(a, scale(ab, u)))); };
+
+test('motion: a log lifted in both hands is carried level across in front, each hand under its own end', () => {
+  const D = 0.12, L = 0.45;
+  const log = { pose: { pos: [0.02, D / 2, 0.42], quat: qframe([1, 0, 0.1], [0, 1, 0]) }, length: L, diameter: D, type: 'log' };
+  const acts = [
+    { t0: 0, t1: 0.9, kind: 'crouch', target: { at: [0, 0], facing: [0, 1] } },
+    { t0: 0.9, t1: 2.8, kind: 'pick', target: { pieces: ['log'], hand: 'both', hold: 'two-hands' } },
+    { t0: 2.8, t1: 4.4, kind: 'stand', target: { from: 'crouch' } },
+    { t0: 4.4, t1: 6, kind: 'wait', target: {} },
+  ];
+  const P = createPerformer(rig, { actions: acts, objects: { log }, start: { pos: [0, 0], facing: [0, 1] }, seed: 5, capsules: bodyCapsules(rig) });
+  let n = 0, gap = 0, palmUp = 1, tilt = 0, along = 0, aheadMin = 1, aheadMax = 0, crossed = 0;
+  P.run({ t0: 0, t1: 6, fps: 30, onFrame: (t, pose, info) => {
+    if (t < 4.6) return;
+    const w = info.world, H = info.holds.find(x => x.item === 'log');
+    assert.ok(H, `the log was let go of at ${t.toFixed(2)} s`);
+    n++;
+    const hr = w.rot[S[H.hand].hand], c = add(w.pos[S[H.hand].hand], qrot(hr, H.offset.pos)), ax = qrot(qmul(hr, H.offset.rot), [0, 1, 0]);
+    const a = add(c, scale(ax, -L / 2)), b = add(c, scale(ax, L / 2)), fwd = fwdOf(info.state.yaw), right = rightOf(info.state.yaw);
+    for (const h of ['L', 'R']) { gap = Math.max(gap, toSeg(palmOf(w, h), a, b) - D / 2); palmUp = Math.min(palmUp, qrot(w.rot[S[h].hand], F[h].palm)[1]); }
+    tilt = Math.max(tilt, Math.abs(ax[1])); along = Math.max(along, Math.abs(dot(ax, fwd)));
+    const ahead = dot(sub(c, w.pos[rig.roles.pelvis]), fwd); aheadMin = Math.min(aheadMin, ahead); aheadMax = Math.max(aheadMax, ahead);
+    if (dot(sub(w.pos[S.R.hand], w.pos[S.L.hand]), right) < 0) crossed++;
+  } });
+  assert.ok(n > 30);
+  // (hung from one hand and let go of by the other, it hung at the side, the free hand 35 cm from it)
+  assert.ok(gap < 0.08, `a palm ${(gap * 100).toFixed(0)} cm from the log`);
+  assert.ok(palmUp > 0.3, `a palm turned ${palmUp.toFixed(2)} up: not under the log`);
+  assert.ok(tilt < 0.3 && along < 0.3, `the log ${tilt.toFixed(2)} on end, ${along.toFixed(2)} pointing ahead: not level across`);
+  assert.ok(aheadMin > 0.15 && aheadMax < 0.5, `the log ${aheadMin.toFixed(2)}-${aheadMax.toFixed(2)} m in front of the pelvis`);
+  assert.equal(crossed, 0, 'the arms crossed under the log');
+});

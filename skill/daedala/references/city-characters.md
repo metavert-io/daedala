@@ -40,7 +40,8 @@ settings and functions in full.
   `createPerformer(rig, { actions: [{ t0, t1, kind, target }], objects, ground, start })` and `run({ t0, t1, fps,
   onFrame(t, pose, info) })` (info.holds: item, hand, offset: an item's pose is the hand bone's pose x offset). Kinds:
   walk { path }, turn { facing }, crouch, kneel { knee }, sit { at, facing }, stand, pick { pieces | prop, hand 'L' |
-  'R' | 'both', hold 'one-hand' (gathered into the left hand) | 'armful' | 'two-hands' }, place { piece, hand, pose }
+  'R' | 'both', hold 'one-hand' (gathered into the left hand) | 'armful' | 'two-hands' (a piece over `TWO_HAND_DIAMETER`
+  across: taken by its ends, carried level across in front, palms up under it) }, place { piece, hand, pose }
   (released at 72% of the action; a piece carried in that hand is turned in the fingers to its setting grip on the
   way, and `info.holds`' offset changes with it, so record each hold's offset per frame or as a blend; the last of the
   way in it pivots in the fingers about the grip until it lies exactly as it is let go: `info.hands[h].target.settle`

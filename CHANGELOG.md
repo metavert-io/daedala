@@ -58,8 +58,9 @@ may change the stable interface described in the README, and a patch version (0.
   along the piece first and then turning under it; it is carried level across close in front of the belly, the hands no
   more than `TWO_SPREAD` from its middle so the elbows stay in (lower and past the
   knees squatting or kneeling, and never further below the shoulders than the arms reach as the body gets up), both
-  hands under its ends, palms up, its turn about its length and each grip chosen once for the piece so both hands are as
-  easy as they can be. It hung from one hand at the side, the other hand let go of it, and a grip taken a little off
+  hands under its ends, palms up, its turn about its length and each grip chosen once for the piece by trying both arms
+  as the solver takes them, so it is carried level and the hands at one height (chosen for ease alone, a hand asked past
+  what its forearm takes left the piece 30-45 degrees on end). It hung from one hand at the side, the other hand let go of it, and a grip taken a little off
   held it on end.
 - `character/motion`: a hand at rest no longer shivers. A resting hand's place inside the body was pushed out, eased
   back into it the next frame and pushed out again, several millimetres back and forth six times a second. Seated, a
@@ -68,9 +69,10 @@ may change the stable interface described in the README, and a patch version (0.
   it touches. A hand at work, or on its way, goes on to its mark as before. Seated and leaning in with the elbows on the
   thighs, the hands are `LEAN_UP` 0.216 m over the knees (0.176): as the lean began, the upper arm came down into the
   thigh; scratching a knee, the wrist is `SCRATCH_KNEE` 9.5 cm over the knee joint (7.5), not down in the thigh.
-- `character/motion`: going down into a squat or onto a knee at an adult's pace (`SQUAT_HAND_FROM` s or more), a free
-  hand goes to the front of the thigh by the knee and takes some of the weight on the way (not getting up: the trunk
-  bent over to reach the thigh and the arm came against the belly).
+- `character/motion`: going down into a squat or onto a knee at an adult's pace (`SQUAT_HAND_FROM` s or more), or
+  getting up again, a free hand goes to the front of the thigh by the knee and takes some of the weight on the way;
+  getting up it pushes there without the trunk bending further to reach it, the elbow out to the side, and first the
+  weight goes forward over the feet (`RISE_SHIFT` of the time, the hips `RISE_FWD` forward) before the hips rise.
 - `character/motion`: blowing on a fire, the head is kept `BLOW_DIST` back from the point it blows at, low and over to
   the side of the knee that is down (`BLOW_SIDE`, `BLOW_UP`), not bowed over the fire with a hat's brim over the
   flames; the hands are braced further out for it, or on top of the raised knee and the front of the thigh that is

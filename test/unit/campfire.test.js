@@ -234,3 +234,23 @@ test('restLine: near-duplicate samples, straight runs, extreme slopes and scales
   assert.equal(cases, 7000);
   assert.deepEqual(bad, [], `${bad.length} of ${cases} differ: ${JSON.stringify(bad.slice(0, 5))}`);
 });
+
+test('a breath from a mouth: the fire burns on as under a steady stream; each out-breath heats the glowing char it reaches, more downstream of where it strikes, and leans the flames away', () => {
+  // two sticks glowing over a small burner (the ring elsewhere): one downstream of the point blown at, one beside it
+  const stick = (id, pos, axis) => ({ id, type: 'stick', length: 0.15, diameter: 0.02, tPlace: 0, pose: lying(pos, axis) });
+  const mk = mouth => createCampfire({ fuel: [stick('on', [0.05, 0.03, 0], 'z'), stick('off', [0, 0.03, 0.07], 'x')], burner: { hrr: 6, diameter: 0.2, at: [0, 0, 0] }, ring: { centre: [5, 0, 5], innerRadius: 0.45 },
+    blow: [[200, 204, [0, 0.03, 0], 2, ...(mouth ? [mouth] : [])]] });
+  const a = mk([-0.3, 0.1, 0]), b = mk(null);
+  const seg = (f, id, at) => { const p = f.pieces.find(q => q.id === id); let best = -1, bd = Infinity; for (const s of p.segs) { const d = Math.hypot(f.F.cx[s] - at[0], f.F.cz[s] - at[2]); if (d < bd) { bd = d; best = s; } } return best; };
+  a.advance(200.6); b.advance(200.6);
+  const inBlow = a.series().blow;
+  a.advance(202.6); b.advance(202.6);
+  const sOn = seg(a, 'on', [0.05, 0, 0]), sOff = seg(a, 'off', [0, 0, 0.07]);
+  assert.ok(a.F.mdotOx[sOn] > 0, 'the stick glows (its char burns)');
+  assert.equal(inBlow, 0, 'no jet in the in-breath');
+  assert.ok(a.F.dTb[sOn] > 20, `an out-breath heats the char it reaches (at its height): ${a.F.dTb[sOn].toFixed(1)} K`);
+  assert.ok(a.F.dTb[sOn] > a.F.dTb[sOff], `downstream of where it strikes more than beside: ${a.F.dTb[sOn].toFixed(1)} vs ${a.F.dTb[sOff].toFixed(1)} K`);
+  assert.ok(a.series().blow > 0.5 && a.series().blowDir[0] > 0.9, 'its jet reaches the fire from the mouth, running +x');
+  // (the fire's own course is the steady stream's: the breaths add their response on top)
+  assert.deepEqual(Array.from(a.F.Ts.subarray(0, a.S)), Array.from(b.F.Ts.subarray(0, b.S)));
+});

@@ -42,7 +42,7 @@
 // pop where water and resin boil out of heating wood and fly when pieces are laid on or fall.
 //
 // createCampfire({ fuel: [{ id, type: tinder|kindling|stick|split|log, length, diameter, tPlace, pose: { pos, quat } }],
-//   ignition: { t, point }, blow: [[t0, t1, point]], wind: (t) => [vx, vz] (m/s at 2 m) | [vx, vz], groundAt: (x, z) => y,
+//   ignition: { t, point }, blow: [[t0, t1, point, speed?, mouth?]] (with a mouth: a breath's jet from it, see below), wind: (t) => [vx, vz] (m/s at 2 m) | [vx, vz], groundAt: (x, z) => y,
 //   ring: { centre, innerRadius }, solids?: (x, z) => y, ambient: 300, seed: 0, dt: 0.1, exposure?: { flux (kW/m^2), flames: false },
 //   burner?: { hrr (kW), diameter (m), at: [x, y, z], until (s) }, bed?: { mass (kg of coals), T }, work?: an op's count of
 //   its work (geo/limits.js workCounter: told 40 a pair of segments each time the view factors are worked out; a page passes none) })
@@ -292,7 +292,7 @@ export function createCampfire(o = {}) {
   let cap = 64, S = 0;
   const F = {};
   const fields = ['cx', 'cy', 'cz', 'ax', 'ay', 'az', 'len', 'r0', 'r', 'rv', 'kP', 'rho', 'mV0', 'mV', 'mC', 'mAsh', 'mWs', 'mWc', 'Ts', 'Tc',
-    'mdotV', 'mdotOx', 'evap', 'Q', 'flame', 'flaming', 'open', 'Fbed', 'gasT', 'gasV', 'kind', 'piece', 'alive', 'f', 'mB', 'Tg', 'fibre',
+    'mdotV', 'mdotOx', 'evap', 'dTb', 'Q', 'flame', 'flaming', 'open', 'Fbed', 'gasT', 'gasV', 'kind', 'piece', 'alive', 'f', 'mB', 'Tg', 'fibre',
     'packing', 'resin', 'ashFrac', 'y0', 'y1', 'qin', 'smoke', 'steam', 'pop', 'mW0', 'lean', 'qPieces', 'qGas', 'qConv', 'tq'];
   for (const k of fields) F[k] = new Float64Array(cap);
   const grow = () => { cap *= 2; for (const k of fields) { const a = new Float64Array(cap); a.set(F[k]); F[k] = a; } };
@@ -303,10 +303,39 @@ export function createCampfire(o = {}) {
   const bed = { mC: 0, mV: 0, mdotV: 0, Qflame: 0, mAsh: 0, T: Ta, x: ringC[0], z: ringC[2], R: 0.1, h: 0, y: groundAt(ringC[0], ringC[2]), mdotOx: 0, Q: 0, Qgas: 0, open: 1, fromPieces: 0 };
   if (o.bed) { bed.mC = o.bed.mass ?? 0; bed.T = o.bed.T ?? 1100; bed.mAsh = o.bed.ash ?? 0; }   // (a bed of coals to start on)
   const totals = { energy: 0, energyFlame: 0, energyGlow: 0, volatiles: 0, volatilesBurned: 0, charBurned: 0, dryLost: 0, smoke: 0, steam: 0, water: 0 };
-  const glob = { Q: 0, Qflame: 0, Qglow: 0, D: 0.1, tilt: 0, lean: [0, 1, 0], phi: 1, yO2: 1, base: 0, height: 0, flameTop: 0, draft: 0, air: 0, wind: [0, 0], U: 0, Tin: Ta, porosity: 1, structure: { x: ringC[0], z: ringC[2], R: 0.1, H: 0, y: 0 } };
+  const glob = { Q: 0, Qflame: 0, Qglow: 0, D: 0.1, tilt: 0, blow: 0, blowDir: [0, 0], lean: [0, 1, 0], phi: 1, yO2: 1, base: 0, height: 0, flameTop: 0, draft: 0, air: 0, wind: [0, 0], U: 0, Tin: Ta, porosity: 1, structure: { x: ringC[0], z: ringC[2], R: 0.1, H: 0, y: 0 } };
   let srcs = [], match = null;
   const ign = o.ignition ? { t: o.ignition.t, point: o.ignition.point, until: o.ignition.t + (o.ignition.burn ?? 9), Q: o.ignition.hrr ?? 0.06 } : null;
-  const blows = (o.blow ?? []).map(b => ({ t0: b[0], t1: b[1], at: b[2] ?? o.ignition?.point ?? [0, 0, 0], speed: b[3] ?? 2 }));
+  // someone blowing on the fire: [t0, t1, at, speed, mouth]: a stream of `speed` (2 m/s) within 15 cm of `at` that fans
+  // the fuel (more air past it). With a mouth, each [t0, t1] is a breath: an in-breath (no flow, the first 38 %), then an
+  // out-breath that rises at once and tails off; its jet strikes the fuel at `at` and spreads over it as a wall jet does,
+  // some 15 cm round, more on the side it runs toward (by its horizontal share), keeping the stream's speed on average. The
+  // fire's course follows that average (when things catch is not a matter of which half-second a breath falls in); each
+  // breath's own quick response is worked out on top and recorded, not fed back: the extra air at the char's surface
+  // speeds its oxidation (diffusion-limited, as the square root of the air's speed), which heats the surface until
+  // radiation and convection carry the extra away (dTb, K, at the out-breath's height); its momentum leans the flames away
+  // from the mouth (series blow: its speed at the fire, blowDir: its way); and each out-breath lifts sparks.
+  const breathOf = (b, t) => {
+    if (!b.from) return 1;
+    const u = (t - b.t0) / Math.max(b.t1 - b.t0, 1e-3);
+    if (u < 0.38 || u > 1) return 0;
+    const v = (u - 0.38) / 0.62;
+    return Math.min(1, v / 0.12) * (1 - 0.55 * v);
+  };
+  let EBAR = 0; for (let k = 0; k < 2000; k++) EBAR += breathOf({ t0: 0, t1: 1, from: true }, (k + 0.5) / 2000) / 2000;
+  const blows = (o.blow ?? []).map(b => {
+    const at = b[2] ?? o.ignition?.point ?? [0, 0, 0], from = Array.isArray(b[4]) ? b[4] : null;
+    const d = from ? [at[0] - from[0], at[1] - from[1], at[2] - from[2]] : [0, 0, 0], L = Math.hypot(d[0], d[1], d[2]) || 1, hl = Math.hypot(d[0], d[2]) / L;
+    return { t0: b[0], t1: b[1], at, speed: b[3] ?? 2, from, dir: [d[0] / L, d[1] / L, d[2] / L], hl, sparked: false };
+  });
+  const jetAt = (b, t, x, y, z) => {
+    const e = breathOf(b, t);
+    if (e <= 0) return 0;
+    const dx = x - b.at[0], dz = z - b.at[2], g = Math.exp(-((Math.hypot(dx, y - b.at[1], dz) / 0.15) ** 2));
+    if (!b.from) return b.speed * g;
+    const rl = Math.hypot(dx, dz), hx = b.hl > 1e-3 ? (dx * b.dir[0] + dz * b.dir[2]) / (rl || 1) / Math.hypot(b.dir[0], b.dir[2]) : 0;
+    return b.speed / EBAR * e * g * (1 + 0.5 * b.hl * (rl > 1e-4 ? hx : 0));
+  };
   const burner0 = o.burner ?? null;
   let burner = null;
 
@@ -630,9 +659,20 @@ export function createCampfire(o = {}) {
     const tilt = flameTilt(Math.max(glob.Qflame, 0.05), glob.D, U * (glob.Qflame > 0 ? 0.8 : 1));   // (the structure shelters its own flames a little)
     glob.tilt = tilt;
     glob.lean = U > 1e-3 ? norm([Math.sin(tilt) * wv[0] / (U / P.shelter), Math.cos(tilt), Math.sin(tilt) * wv[1] / (U / P.shelter)]) : [0, 1, 0];
-    // blowing on the tinder
-    let blowAt = null, blowV = 0;
-    for (const b of blows) if (t >= b.t0 && t <= b.t1) { blowAt = b.at; blowV = b.speed; }
+    // blowing on the tinder: the breath now; its jet at the fire leans the flames away from the mouth, and each out-breath
+    // lifts sparks from what glows there
+    let blowB = null;
+    for (const b of blows) if (t >= b.t0 && t <= b.t1) blowB = b;
+    glob.blow = 0;
+    if (blowB && blowB.from) {
+      const uf = jetAt(blowB, t, blowB.at[0], blowB.at[1] + 0.03, blowB.at[2]), hx = blowB.dir[0], hz = blowB.dir[2], hl = Math.hypot(hx, hz) || 1, k = 1.4 * uf / (uf + 1.2);
+      glob.blow = uf; glob.blowDir = [hx / hl, hz / hl]; void k;
+      if (uf > 0.3 && !blowB.sparked) {
+        blowB.sparked = true;
+        let hot = 0; for (let i = 0; i < S; i++) if (F.alive[i] && Math.hypot(F.cx[i] - blowB.at[0], F.cz[i] - blowB.at[2]) < 0.12) hot = Math.max(hot, clamp((F.Ts[i] - 700) / 400, 0, 1));
+        if (hot > 0.05) emit({ kind: 'sparks', piece: -1, at: [...blowB.at], n: Math.round(4 + 18 * hot), speed: 0.8 + 0.5 * uf });
+      }
+    }
     match = ign && t >= ign.t && t <= ign.until ? ign : null;
     burner = burner0 && t >= (burner0.from ?? -Infinity) && t < (burner0.until ?? Infinity) ? burner0 : null;
     if (match && match.seg === undefined) {
@@ -653,8 +693,10 @@ export function createCampfire(o = {}) {
       let V = Math.max(g.V, 0.25) + U * (0.4 + 0.6 * F.open[i]) + glob.draft * (1 - F.open[i] * 0.5);
       let pilot = false, dTg = g.dT;
       if (match && i === match.seg) { pilot = true; dTg = Math.max(dTg, 900); }
-      let blow = 0;
-      if (blowAt) { const d = Math.hypot(x - blowAt[0], y - blowAt[1], z - blowAt[2]); blow = blowV * Math.exp(-((d / 0.15) ** 2)); V += blow; }
+      // (the stream: its average; a breath's own response is worked out below, after the step)
+      const blow = blowB ? blowB.speed * Math.exp(-((Math.hypot(x - blowB.at[0], y - blowB.at[1], z - blowB.at[2]) / 0.15) ** 2)) : 0;
+      V += blow;
+      const oxi = ox;
       if (exposure) { dTg = 0; V = 0.3; }
       // (the fire's merged flame zone wraps a thin stick all round, but bathes only the half of a thick piece that faces into
       // the fire; its own and its neighbours' flames lick all round it)
@@ -685,9 +727,18 @@ export function createCampfire(o = {}) {
       const hc = hCylinder(V, kind === 2 ? 2 * F.fibre[i] : Dh, F.Ts[i], Tg);
       F.qConv[i] = hc * (Tg - F.Ts[i]);
 
-      if (kind === 2) stepBundle(i, h, Tg, hc, qin, pilot, dTg, ox, blow);
-      else if (kind === 1) stepThin(i, h, Tg, hc, qin, ox, V);
-      else stepThick(i, h, Tg, hc, qin, ox, V);
+      if (kind === 2) stepBundle(i, h, Tg, hc, qin, pilot, dTg, oxi, blow);
+      else if (kind === 1) stepThin(i, h, Tg, hc, qin, oxi, V);
+      else stepThick(i, h, Tg, hc, qin, oxi, V);
+      // a breath's quick response at its height (recorded, not fed back): the jet's air past the char speeds its oxidation as
+      // the square root of the air's speed; the surface heats until radiation and convection carry the extra heat away
+      F.dTb[i] = 0;
+      if (blowB && blowB.from && F.alive[i] && F.mdotOx[i] > 0) {
+        const tp = blowB.t0 + (0.38 + 0.62 * 0.12) * (blowB.t1 - blowB.t0), u = jetAt(blowB, tp, x, y, z);
+        const area = Math.max(F.kP[i] * 2 * Math.PI * Math.max(F.r[i], 1e-4) * F.len[i], 1e-6), qox = F.mdotOx[i] * P.dHc / area;
+        const Ts = F.Ts[i], extra = qox * (Math.sqrt((V + u) / Math.max(V, 0.05)) - 1);
+        F.dTb[i] = clamp(extra / (4 * eps * SIGMA * Ts * Ts * Ts + hc), 0, 400);
+      }
 
       // flaming: pyrolysis gas above the critical flux with a pilot (held down to the extinction flux)
       const area = Math.max(F.kP[i] * 2 * Math.PI * F.r[i] * F.len[i], 1e-6);
@@ -1143,7 +1194,7 @@ export function createCampfire(o = {}) {
     const lm = flameLm + glowLm;
     const colourTemp = lm > 0 ? (flameLm * Tsoot * 1.2 + glowT) / lm : 1000;
     return {
-      t, hrr: glob.Q, hrrFlame: glob.Qflame, hrrGlow: glob.Qglow, flameHeight: glob.height, flameTop: glob.flameTop, flameBase: glob.base, tilt: glob.tilt, lean: [...glob.lean], D: glob.D,
+      t, hrr: glob.Q, hrrFlame: glob.Qflame, hrrGlow: glob.Qglow, flameHeight: glob.height, flameTop: glob.flameTop, flameBase: glob.base, tilt: glob.tilt, lean: [...glob.lean], D: glob.D, blow: glob.blow, blowDir: [...glob.blowDir],
       flameTemp: Tsoot, colourTemp, light: { lumens: lm, flameLumens: flameLm, glowLumens: glowLm, watts: flameW + glowW }, flicker: { freq: puffing(glob.D), amp: clamp(0.12 + 0.2 * clamp(glob.Qflame / 30, 0, 1), 0, 0.35) * (glob.Qflame > 0.2 ? 1 : 0.3) },
       smoke: { rate: sm.tar + sm.steam + sm.soot, tar: sm.tar, steam: sm.steam, soot: sm.soot, rgb, opacity: clamp((sm.tar + sm.steam * 0.6 + sm.soot * 6) / 0.002, 0, 1) },
       air: { phi: glob.phi, draft: glob.draft, porosity: glob.porosity, kgPerS: glob.air }, wind: glob.U,
@@ -1214,7 +1265,7 @@ export function createCampfire(o = {}) {
 // runCampfire(options, { until, every }): the fire from options.t0 (default 0) to `until` s, recorded every `every` s (0.5):
 // -> { frames, every, t0, segments: { count, piece, y0, y1, r0, kind }, pieces (with poses, born, died, parent),
 //   seg: { Ts, Tc, char (char depth over the radius), mass (share of dry mass left), r (outer radius / first), flame (m),
-//   Q (kW), ash (0..1), wet (share of water left) } as Float32Array frames x S, series (per frame), events, totals, lights }
+//   Q (kW), ash (0..1), wet (share of water left), dTb (K: a breath's quick heating of the char, at its height) } as Float32Array frames x S, series (per frame), events, totals, lights }
 export function runCampfire(o, { until = 1500, every = 0.5, onFrame } = {}) {
   const fire = createCampfire(o);
   if (!(Number.isFinite(every) && every > 0)) throw new Error(`runCampfire: every must be a positive number of seconds, got ${every}`);
@@ -1223,7 +1274,7 @@ export function runCampfire(o, { until = 1500, every = 0.5, onFrame } = {}) {
   // (what the frames hold: at most CAMPFIRE_LIMITS.recorded values per field)
   if (frames > CAMPFIRE_LIMITS.recorded / 64) throw new Error(`runCampfire: ${frames} frames is more than CAMPFIRE_LIMITS allows (every ${every} s from ${t0} to ${until} s)`);
   const rec = { every, t0, frames, series: [], lights: [], fields: {} };
-  const keys = ['Ts', 'Tc', 'char', 'mass', 'r', 'flame', 'Q', 'ash', 'wet', 'open'];
+  const keys = ['Ts', 'Tc', 'char', 'mass', 'r', 'flame', 'Q', 'ash', 'wet', 'open', 'dTb'];
   let cap = 0, cols = 0;
   const store = {};
   const ensure = S => {
@@ -1250,6 +1301,7 @@ export function runCampfire(o, { until = 1500, every = 0.5, onFrame } = {}) {
       store.ash[o2] = alive ? clamp(F.mAsh[s] / (90 * A * 0.0006), 0, 1) : 0;
       store.wet[o2] = F.mW0[s] > 0 ? (F.mWs[s] + F.mWc[s]) / F.mW0[s] : 0;
       store.open[o2] = F.open[s];
+      store.dTb[o2] = F.alive[s] ? F.dTb[s] : 0;
     }
     rec.series.push(fire.series());
     rec.lights.push(fire.lightPoints());

@@ -65,8 +65,9 @@ may change the stable interface described in the README, and a patch version (0.
   it touches. A hand at work, or on its way, goes on to its mark as before. Seated and leaning in with the elbows on the
   thighs, the hands are `LEAN_UP` 0.216 m over the knees (0.176): as the lean began, the upper arm came down into the
   thigh; scratching a knee, the wrist is `SCRATCH_KNEE` 9.5 cm over the knee joint (7.5), not down in the thigh.
-- `character/motion`: going down into a squat or onto a knee, or up again, at an adult's pace (`SQUAT_HAND_FROM` s or
-  more), a free hand goes to the front of the thigh by the knee and takes some of the weight on the way.
+- `character/motion`: going down into a squat or onto a knee at an adult's pace (`SQUAT_HAND_FROM` s or more), a free
+  hand goes to the front of the thigh by the knee and takes some of the weight on the way (not getting up: the trunk
+  bent over to reach the thigh and the arm came against the belly).
 - `character/motion`: blowing on a fire, the head is kept `BLOW_DIST` back from the point it blows at, low and over to
   the side of the knee that is down (`BLOW_SIDE`, `BLOW_UP`), not bowed over the fire with a hat's brim over the
   flames; the hands are braced further out for it, or on top of the raised knee and the front of the thigh that is

@@ -212,7 +212,7 @@ const TWO_LOW_FWD = 0.2, TWO_LOW_UP = 0.14;
 // a piece held in both hands, standing: its middle this far in front of the shoulders' line and below it (shares of the
 // arm's length): the forearms forward from bent elbows, the piece close in front of the belly, the hands at its ends in
 // easy reach
-const TWO_CARRY = [0.35, 0.45];
+const TWO_CARRY = [0.3, 0.5];
 // (low down, its middle this far past the knees and over them (m): the hands under it out past them too, the forearms
 // over the thighs, not down between or along them)
 const TWO_LOW_MID = [0.26, 0.16];
@@ -232,7 +232,7 @@ const TWO_UNDER_W = 20;
 // 7.6 cm across (Edgren, Radwin & Irwin 2004, Human Factors 46:244-251, 2.5 to 7.6 cm), grip force falling as the
 // diameter grows past the hand's own span; a log (10-13 cm) or a split (15-19 cm) is lifted and carried in both hands
 export const TWO_HAND_DIAMETER = 0.076;
-// going down into a squat or onto a knee, or up again, this slowly or slower (s), a free hand goes to the thigh by the knee
+// going down into a squat or onto a knee this slowly or slower (s), a free hand goes to the thigh by the knee
 export const SQUAT_HAND_FROM = 1.5;
 // blowing on a fire, the head this far back from the point it blows at, across the ground (m): a hat's brim (about 0.2 m)
 // clear of a young flame's column; a blow through pursed lips still arrives there (a round jet's speed falls off as about
@@ -993,10 +993,12 @@ export function createPerformer(rig, { actor = 'actor', actions, ground = () => 
         break;
       }
       case 'sit': case 'stand': case 'crouch': case 'kneel': {
-        // (down onto a knee or into a squat, or up again, at an adult's pace (SQUAT_HAND_FROM s or more): a free hand to the
-        // front of the thigh, by the knee, taking some of the weight on the way, there and gone again with the movement;
-        // on the side of the knee that stays up (kneeling), else the right)
-        const squat = (a.kind === 'stand' && (T.from === 'crouch' || T.from === 'kneel')) || a.kind === 'crouch' || a.kind === 'kneel';
+        // (down onto a knee or into a squat at an adult's pace (SQUAT_HAND_FROM s or more): a free hand to the front of the
+        // thigh, by the knee, taking some of the weight on the way, there and gone again with the movement; on the side of
+        // the knee that stays up (kneeling), else the right)
+        // (going down only: getting up with a hand on the thigh, the trunk bent over it to reach and the arm against the belly,
+        // the shirt rode up over the jeans)
+        const squat = a.kind === 'crouch' || a.kind === 'kneel';
         if (squat && a.t1 - a.t0 >= SQUAT_HAND_FROM && frame.state.feet) {
           const kd = frame.state.kneeDown?.side ?? (T.knee ?? null), h = kd === 'R' ? 'L' : 'R';
           if (![...holds.values()].some(v => v.hand === h) && ![...twoHands.values()].some(v => v.hand === h) && !out[h]) {

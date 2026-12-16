@@ -346,6 +346,8 @@ shot never serve from those, through a link either).
   world or object axes blended by the normal (weights that sum to one, every face the right way round, an explicit
   `level` for loops and compute or `grad` for branches), `triplanarWeights` the weights, and `triplanarGradient` a
   triplanar height's surface gradient, each plane's own blended so the blend adds no false slope.
+- `daedala/solvers/hull` is exported, as 0.1.2's notes said it was: `convexHullFaces`, `hullPlanes`, `hullDistance` and
+  `HULL_LIMITS`, the hull of a set of points measured from its own planes.
 
 ### Changed
 

@@ -409,6 +409,10 @@
       "types": "./types/modules.d.ts",
       "default": "./src/solvers/machine-limits.js"
     },
+    "./solvers/hull": {
+      "types": "./types/modules.d.ts",
+      "default": "./src/solvers/hull.js"
+    },
     "./tracks": {
       "types": "./types/modules.d.ts",
       "default": "./src/tracks/player.js"

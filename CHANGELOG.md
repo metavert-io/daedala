@@ -6,6 +6,8 @@ may change the stable interface described in the README, and a patch version (0.
 
 ## [Unreleased]
 
+## [0.1.3] - 2026-12-16
+
 **Upgrading from 0.1.2:** a project trusted here whose `daedala.json` gives `page.preview` or `page.url` shows as
 changed once and runs nothing until it is trusted again (`daedala project trust <dir>` shows the addresses): a page shot
 and a thumbnail from the page open those addresses, so they are now part of what is trusted. `daedala init --manifest`
@@ -1673,7 +1675,8 @@ version runs; browsers sign in once more (old sessions have no key, and `/login?
 - Tested on macOS on Apple Silicon. Linux and Windows run the CPU parts; the GPU solvers need a WebGPU adapter through
   Dawn and are untested there. `daedala doctor` explains what is missing and what to do.
 
-[Unreleased]: https://github.com/metavert-io/daedala/compare/v0.1.2...HEAD
+[Unreleased]: https://github.com/metavert-io/daedala/compare/v0.1.3...HEAD
+[0.1.3]: https://github.com/metavert-io/daedala/releases/tag/v0.1.3
 [0.1.2]: https://github.com/metavert-io/daedala/releases/tag/v0.1.2
 [0.1.1]: https://github.com/metavert-io/daedala/releases/tag/v0.1.1
 [0.1.0]: https://github.com/metavert-io/daedala/releases/tag/v0.1.0

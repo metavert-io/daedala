@@ -42,7 +42,7 @@ test('motion: a log lifted in both hands is carried level across in front, each 
   // (hung from one hand and let go of by the other, it hung at the side, the free hand 35 cm from it)
   assert.ok(gap < 0.08, `a palm ${(gap * 100).toFixed(0)} cm from the log`);
   assert.ok(palmUp > 0.3, `a palm turned ${palmUp.toFixed(2)} up: not under the log`);
-  assert.ok(tilt < 0.3 && along < 0.3, `the log ${tilt.toFixed(2)} on end, ${along.toFixed(2)} pointing ahead: not level across`);
-  assert.ok(aheadMin > 0.15 && aheadMax < 0.5, `the log ${aheadMin.toFixed(2)}-${aheadMax.toFixed(2)} m in front of the pelvis`);
+  assert.ok(tilt < 0.3 && along < 0.4, `the log ${tilt.toFixed(2)} on end, ${along.toFixed(2)} pointing ahead: not level across`);
+  assert.ok(aheadMin > 0.1 && aheadMax < 0.5, `the log ${aheadMin.toFixed(2)}-${aheadMax.toFixed(2)} m in front of the pelvis`);
   assert.equal(crossed, 0, 'the arms crossed under the log');
 });

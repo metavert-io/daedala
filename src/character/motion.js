@@ -52,8 +52,10 @@ const CLEAR_PUSH = 0.04;
 // (deeper than CLEAR_HOLD) costs CLEAR_BACK a radian
 const CLEAR_EASE = 0.9, CLEAR_HOLD = 0.0005, CLEAR_GAP = 0.006, CLEAR_BACK = 0.5, CLEAR_STEPS = [0.98], CLEAR_STILL = 0.01;
 // seated, leaning in with the elbows on the thighs, the hands this high over the knees' middle (m; at 0.17 a forearm came
-// down 1.5 cm into its thigh)
-const LEAN_UP = 0.176;
+// down 1.5 cm into its thigh, and at 0.18 the upper arm came down into it as the lean began)
+const LEAN_UP = 0.216;
+// seated, scratching the knee, the wrist this far over the knee joint (m)
+const SCRATCH_KNEE = 0.095;
 // seated with the ankles crossed, the legs out no further than this short of their full reach (m)
 const ANKLES_SPARE = 0.03;
 // what may follow sitting down with the body staying as it sat (the settling back runs on into it)
@@ -210,7 +212,7 @@ const TWO_LOW_FWD = 0.2, TWO_LOW_UP = 0.14;
 // a piece held in both hands, standing: its middle this far in front of the shoulders' line and below it (shares of the
 // arm's length): the forearms forward from bent elbows, the piece close in front of the belly, the hands at its ends in
 // easy reach
-const TWO_CARRY = [0.45, 0.45];
+const TWO_CARRY = [0.35, 0.45];
 // (low down, its middle this far past the knees and over them (m): the hands under it out past them too, the forearms
 // over the thighs, not down between or along them)
 const TWO_LOW_MID = [0.26, 0.16];
@@ -219,6 +221,9 @@ const TWO_REACH = 0.6;
 // (each hand carries it this far in from its end (m), its grip going over to that from as it took the piece over this
 // share of the lift)
 const TWO_END = 0.06, TWO_REGRIP = [0.55, 0.85];
+// (and the hands no further than this from its middle (m), a long log held nearer its middle: out at its ends, the elbows
+// stood out at the sides, into someone passing)
+const TWO_SPREAD = 0.15;
 // (and is taken this far in from its ends (m): the hands apart, the arms still inside the knees squatting)
 const TWO_TAKE = 0.1;
 // (a hand over the piece rather than under it costs this much a metre against a radian of turn)
@@ -595,7 +600,7 @@ export function createPerformer(rig, { actor = 'actor', actions, ground = () => 
           if (T.hand === 'both' && seg.bothSide == null) { const axp = qrot(p.rot, [0, 1, 0]); seg.bothSide = dot(axp, right) >= 0 ? 1 : -1; }
           // (a piece lifted in both is taken towards its ends, TWO_TAKE in from them: taken near the middle, the hands came
           // up from it side by side and into each other as they went out to where they carry it)
-          const along = lift2 ? (h === 'R' ? 1 : -1) * (seg.bothSide ?? 1) * Math.max((o.length ?? 0.4) * spread, (o.length ?? 0.4) / 2 - TWO_TAKE) : T.hand === 'both' ? (h === 'R' ? 1 : -1) * (seg.bothSide ?? 1) * (o.length ?? 0.4) * spread : T.hold === 'stick' ? -(o.length ?? 0.9) / 2 + 0.09 : 0;
+          const along = lift2 ? (h === 'R' ? 1 : -1) * (seg.bothSide ?? 1) * Math.min(TWO_SPREAD, Math.max((o.length ?? 0.4) * spread, (o.length ?? 0.4) / 2 - TWO_TAKE)) : T.hand === 'both' ? (h === 'R' ? 1 : -1) * (seg.bothSide ?? 1) * (o.length ?? 0.4) * spread : T.hold === 'stick' ? -(o.length ?? 0.9) / 2 + 0.09 : 0;
           if (T.hold === 'stick' && seg.takeAt == null) {
             const ax = qrot(p.rot, [0, 1, 0]), sh = frame.shoulder[h], lo = along, hi = 0.05;
             // (the reach measured from a point a little in front of the shoulder and below it: where a crouching hand
@@ -1275,7 +1280,7 @@ export function createPerformer(rig, { actor = 'actor', actions, ground = () => 
     if (!A || !B) return null;
     if (!seg.carry2) {
       // (each at the end it took the piece by: the right hand the end that lay to the right, as the pick chose them)
-      const end = Math.max(0.02, (o.length ?? 0.4) / 2 - TWO_END), at = hh => (hh === 'R' ? 1 : -1) * (seg.bothSide ?? 1) * end;
+      const end = Math.max(0.02, Math.min(TWO_SPREAD, (o.length ?? 0.4) / 2 - TWO_END)), at = hh => (hh === 'R' ? 1 : -1) * (seg.bothSide ?? 1) * end;
       // (each grip either way along the piece (`flip`: the piece turned end for end in the hand, the hand where it was on
       // it), and the other hand's turn about it, chosen with the piece's own turn: both hands as easy as they can be.
       // Taken the same way along it, one hand held it with the thumb toward the middle and could not be palm up)
@@ -2056,7 +2061,8 @@ export function createPerformer(rig, { actor = 'actor', actions, ground = () => 
         // (the target is the wrist: the fingers reach the nape or the temple from a hand's length off it)
         if (v === 0) { const nape = add(W.pos[R.head], add(scale(f, -0.08), [0, -0.02, 0])); p = add(nape, add(scale(r, sg * 0.1), [0, 0.04 + osc, 0])); rot = handRot(h, normalize(add(scale(r, -sg), [0, 0.3, 0])), scale(f, 1), frame); pole = normalize(add(scale(r, sg), [0, 0.8, 0])); }
         else if (v === 1) { p = add(add(W.pos[R.head], scale(f, 0.04)), add(scale(r, sg * 0.14), [0, -0.09 + osc, 0])); rot = handRot(h, normalize(add(scale(r, -sg * 0.3), [0, 1, 0])), scale(r, -sg), frame); pole = normalize(add(scale(r, sg), [0, -0.3, 0])); }
-        else if (s.kind === 'sit') { p = add(W.pos[S[h].shin], [osc, 0.075, 0]); rot = handRot(h, normalize(add(f, [0, -0.5, 0])), [0, -1, 0], frame); }
+        // (seated, the knee: the wrist SCRATCH_KNEE over the knee joint; at 7.5 cm the hand came down into the thigh)
+        else if (s.kind === 'sit') { p = add(W.pos[S[h].shin], [osc, SCRATCH_KNEE, 0]); rot = handRot(h, normalize(add(f, [0, -0.5, 0])), [0, -1, 0], frame); }
         // (standing: the outside of the thigh on the hand's own side, a little below the hip)
         else { p = add(overThigh(h, W, 0.3, 0.03, scale(r, sg)), [0, osc, 0]); rot = handRot(h, normalize(add(scale(r, -sg), [0, -0.6, 0])), f, frame); }
         return { ...out(v === 0 || v === 1 ? round(p) : p, rot, gripPose(rig, h, { kind: 'power', radius: 0.03 + 0.012 * Math.sin(t * 2 * Math.PI * 4.5) }), 0.7), pole };

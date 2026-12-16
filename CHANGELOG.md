@@ -52,7 +52,8 @@ may change the stable interface described in the README, and a patch version (0.
 - `character/motion`: a piece too big for one hand (`hold: 'two-hands'`: a log, a split; over 7.6 cm across, the widest
   a power grip takes, Edgren, Radwin & Irwin 2004) is lifted and carried in both hands. Each hand takes its own end
   (taken end for end, still at its own end); as the piece comes up, each grip goes over to the one it is carried by, out
-  along the piece first and then turning under it; it is carried level across in front of the belly (lower and past the
+  along the piece first and then turning under it; it is carried level across close in front of the belly, the hands no
+  more than `TWO_SPREAD` from its middle so the elbows stay in (lower and past the
   knees squatting or kneeling, and never further below the shoulders than the arms reach as the body gets up), both
   hands under its ends, palms up, its turn about its length and each grip chosen once for the piece so both hands are as
   easy as they can be. It hung from one hand at the side, the other hand let go of it, and a grip taken a little off
@@ -61,7 +62,9 @@ may change the stable interface described in the README, and a patch version (0.
   back into it the next frame and pushed out again, several millimetres back and forth six times a second. Seated, a
   hand at rest (idle or relaxed, its place still or moving slowly) is now eased back slowly and only as far as it stays
   `CLEAR_GAP` clear of the body, and an elbow's turn back into contact costs `CLEAR_BACK` a radian, so it settles where
-  it touches. A hand at work, or on its way, goes on to its mark as before.
+  it touches. A hand at work, or on its way, goes on to its mark as before. Seated and leaning in with the elbows on the
+  thighs, the hands are `LEAN_UP` 0.216 m over the knees (0.176): as the lean began, the upper arm came down into the
+  thigh; scratching a knee, the wrist is `SCRATCH_KNEE` 9.5 cm over the knee joint (7.5), not down in the thigh.
 - `character/motion`: going down into a squat or onto a knee, or up again, at an adult's pace (`SQUAT_HAND_FROM` s or
   more), a free hand goes to the front of the thigh by the knee and takes some of the weight on the way.
 - `character/motion`: blowing on a fire, the head is kept `BLOW_DIST` back from the point it blows at, low and over to

@@ -6,6 +6,28 @@ may change the stable interface described in the README, and a patch version (0.
 
 ## [Unreleased]
 
+### Added
+
+- `nodes/human`: skin's optics as functions and constants: `skinScatter(theta, k)` (the light scattered under skin of
+  curvature k (1/mm), pre-integrated from skin's diffusion profile round a ring of that radius), `preintegratedSkin()` (its
+  table by N.L and curvature), `skinCurvature(positions, normals, index)` (a mesh's curvature per vertex, 1/m),
+  `SKIN_PROFILE` (the six Gaussians, by colour), `SKIN_SPECULAR` (the face's measured roughness and strength by region),
+  `SKIN_IOR` (1.4: Fresnel 0.028), `SKIN_SIGMA_TR` (the measured transport by colour, 1/mm). `skinMaterial` options
+  `curvature` (a per-vertex node, 1/m; else estimated from the pixel's derivatives), `skinType` (1..6: melanin fades the
+  blood's flush, `skinFlush(skinType, blood)`; none given keeps the flush as drawn), `blood`, `vellus` (the fine hairs' sheen at grazing angles, by region).
+
+### Changed
+
+- `nodes/human`: close-up skin (`subsurface: true` or `hands`) is drawn from measurements. Its diffuse is pre-integrated
+  over the surface's curvature (Lambert's energy, moved past the terminator by colour, red furthest, more round a tighter
+  curve) instead of a wrap by colour, which returned 1.75 times Lambert's light in red on a lit sphere and drew the same
+  wide orange band at every terminator. Its specular has Fresnel 0.028 at normal incidence, the roughness and strength
+  measured by face region, two lobes (1.3 and 0.75 times the measured roughness, the sharper one's share of the
+  reflectance 0.15, more where oily or wet; its f90 that share, not 1), dimmed in pores, lines and creases and widened
+  where they are finer than a pixel. Light comes through thin parts by the measured transport, from behind only, and not
+  round the mouth or the eyes. `subsurface.wrap` is gone: `subsurface.radius` scales the profile. Far skin (neither
+  option) is unchanged.
+
 ## [0.1.3] - 2026-12-16
 
 **Upgrading from 0.1.2:** a project trusted here whose `daedala.json` gives `page.preview` or `page.url` shows as

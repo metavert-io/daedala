@@ -325,7 +325,7 @@ declare module "daedala/character/motion" {
   export const ROAST_REGRIP: any;
   /** the least turn about a held thing's own axis (rad, in 24ths of a turn) that keeps the forearm's twist `asked(turn)` (rad) asks within `limit`; where none does, the one that asks the least past it */
   export function rollWithin(asked: any, limit: any): any;
-  /** going down into a squat or onto a knee, or up again, this slowly or slower (s), a free hand goes to the thigh by the knee */
+  /** going down into a squat or onto a knee this slowly or slower (s), a free hand goes to the thigh by the knee */
   export const SQUAT_HAND_FROM: any;
   /** squatting to reach low (Kingma, Faber, Bakker and van Dieen 2006, Phys Ther 86:1091, fig. 4: a 20 kg box lifted in a squat with the back as upright as one can, between the feet: the trunk 42 degrees from vertical with the hands starting 29 cm up, 61 with them 5 cm up): the trunk's limit by the hands' height over the ground (rad), what each radian past it costs against 5 a metre the hand misses by, setting a thing down (SQUAT_KINDS) under SQUAT_LOW (m); how much lower (m) the hips may go than the squat's own, and how far below the level (rad) the head bows over what it looks at */
   export function squatTrunk(h: any): any;

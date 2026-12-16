@@ -1,6 +1,6 @@
 {
   "name": "daedala",
-  "version": "0.1.2",
+  "version": "0.1.3",
   "private": true,
   "description": "Procedural 3D and physics simulation for three.js and WebGPU, built for AI agents to drive: scenes as TypeScript graphs, typed ops with JSON schemas, GPU solvers that run headless in Node and live in the browser, a content-addressed cache and checks inside the graph.",
   "keywords": [
@@ -408,6 +408,10 @@
     "./solvers/machine-limits": {
       "types": "./types/modules.d.ts",
       "default": "./src/solvers/machine-limits.js"
+    },
+    "./solvers/hull": {
+      "types": "./types/modules.d.ts",
+      "default": "./src/solvers/hull.js"
     },
     "./tracks": {
       "types": "./types/modules.d.ts",

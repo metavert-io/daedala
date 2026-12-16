@@ -265,6 +265,10 @@ counted before or as the work is done; what it holds is in its node's account. P
 with `over_limit`, but the audit stops where it is instead (`penetration.stopped`, not ok) and the run is kept; a script
 raises every budget with `cook(graph, { limits: { work: N } })` (at most 64). The audit tries only parts side by side
 along one axis (a sweep), and makes a shape's surface points without making all of them first.
+`daedala/solvers/hull` is how the machine measures a hull, since Rapier's own point projection goes wrong for some small
+flat ones: `convexHullFaces(points, work)` (three's quickhull, its faces wound outward; at most `HULL_LIMITS.points`
+points), `hullPlanes(points, work)` (the hull as outward planes, coplanar faces merged) and `hullDistance(planes, p)`
+(`{ d, n }`: the signed distance, negative inside, exact inside and over a face, and the outward normal).
 `daedala/solvers/mpm-bodies` gives the material point method moving solids (rounded boxes) that take the push of the sand
 they stop; given the cell size (`createMpmColliders({ dx, margin })`, and `collide: col.collide` passed to `createMPM`),
 walls may be as thin as they are drawn, each particle kept on its own side of every body. `createMPM({ friction: { sand } })`

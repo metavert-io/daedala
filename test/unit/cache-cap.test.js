@@ -70,20 +70,28 @@ test('over the cap, the least recently used entries go until it fits; what was u
 });
 
 test('a cook that writes keeps its project under the cap from daedala.json; `daedala cache` shows the cap', async () => {
+  // The cap alone must take both old entries (either is over 5k), and the stale-engine prune after a cook is off: entries
+  // with no engine are stale when they are older than the newest change to Daedala's src, so with it on the test passed
+  // on a fresh checkout whatever the cap did, and on a checkout more than three hours old the cap left one (7k held the
+  // second entry and the small one the cook wrote).
   const h = 3.6e6;
   const c = fakeCache([['e'.repeat(64), 6000, 4 * h], ['f'.repeat(64), 6000, 3 * h]]);
-  writeFileSync(join(c.root, 'daedala.json'), JSON.stringify({ name: 'captest', cache: { maxSize: '7k' } }));
+  writeFileSync(join(c.root, 'daedala.json'), JSON.stringify({ name: 'captest', cache: { maxSize: '5k' } }));
   mkdirSync(join(c.root, 'scenes'));
   writeFileSync(join(c.root, 'scenes', 's.ts'), "import { graph } from 'daedala';\nexport default graph('s', g => { g.box('b', { size: [1, 1.75, 1] }); });\n");
-  const prev = process.env.DAEDALA_CACHE_MAX;
+  const prev = process.env.DAEDALA_CACHE_MAX, prevAuto = process.env.DAEDALA_AUTO_PRUNE;
   delete process.env.DAEDALA_CACHE_MAX;
+  process.env.DAEDALA_AUTO_PRUNE = '0';
   try {
     await cook(await loadGraph(join(c.root, 'scenes', 's.ts')));
     assert.ok(!existsSync(join(c.dir, `${'e'.repeat(64)}.dgeo`)) && !existsSync(join(c.dir, `${'f'.repeat(64)}.dgeo`)), 'the old entries went');
     assert.equal(Object.values(readIndex(c.index).entries).filter(e => e.node === 'b').length, 1, 'what the cook wrote stays');
     const rep = (await capture(['cache', '--project', c.root])).result;
-    assert.deepEqual(rep.cap, { bytes: 7000, from: 'manifest', setting: '7k' });
+    assert.deepEqual(rep.cap, { bytes: 5000, from: 'manifest', setting: '5k' });
     process.env.DAEDALA_CACHE_MAX = 'off';
     assert.equal((await capture(['cache', '--project', c.root])).result.cap.bytes, null);
-  } finally { if (prev === undefined) delete process.env.DAEDALA_CACHE_MAX; else process.env.DAEDALA_CACHE_MAX = prev; }
+  } finally {
+    if (prev === undefined) delete process.env.DAEDALA_CACHE_MAX; else process.env.DAEDALA_CACHE_MAX = prev;
+    if (prevAuto === undefined) delete process.env.DAEDALA_AUTO_PRUNE; else process.env.DAEDALA_AUTO_PRUNE = prevAuto;
+  }
 });

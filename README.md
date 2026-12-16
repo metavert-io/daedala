@@ -136,7 +136,7 @@ Daedala is at 0.x: interfaces may change between minor versions, and the [change
 - **Experimental:** everything else the package exports, including the page modules (`daedala/solvers/*`,
   `daedala/nodes/*`, `daedala/collide`, `daedala/walk`, `daedala/pick`, `daedala/sound`, `daedala/cache`,
   `daedala/city`, `daedala/kit`, `daedala/vite`), the registry and GPU helpers, and the console's HTTP API. These may
-  change in any release. The page modules have no TypeScript types yet.
+  change in any release. The page modules' types name every export and its parameters, typed loosely (`any`).
 
 Daedala is not published to the npm registry: install it from this repository.
 

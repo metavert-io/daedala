@@ -26,6 +26,7 @@ test('SKILL.md is short, names itself, and links every topic reference (each one
   // what is new is where an agent will look for it
   assert.match(readFileSync(join(SKILL, 'references', 'mechanics-physics.md'), 'utf8'), /drawFrom/);
   assert.match(readFileSync(join(SKILL, 'references', 'page-webgpu.md'), 'utf8'), /daedala shot/);
+  assert.match(readFileSync(join(SKILL, 'references', 'page-webgpu.md'), 'utf8'), /never switch `castShadow` or `visible` at runtime[\s\S]*Warm the materials under the loading bar/);
   assert.match(readFileSync(join(SKILL, 'references', 'projects-plugins.md'), 'utf8'), /daedala_render/);
 });
 

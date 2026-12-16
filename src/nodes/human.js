@@ -106,6 +106,15 @@ export function skinCurvature(positions, normals, index) {
   return Float32Array.from(acc, (v, i) => v / m[i]);
 }
 
+// How much the blood's colour shows in the flushed parts (cheeks, nose, ears, knuckles), by skin type (Fitzpatrick 1..6):
+// melanin hides it (Tsumura et al. 2003: the two chromophores add independently in optical density; Donner & Jensen
+// 2006's melanin fractions run 0 to 0.5). Type II (and no type given) is the skin as drawn.
+//   skinFlush(skinType, blood = 1) -> a factor on the flush's strength
+export function skinFlush(skinType = null, blood = 1) {
+  const melanin = skinType == null ? 0.05 : [0.02, 0.05, 0.1, 0.18, 0.3, 0.45][Math.max(0, Math.min(5, Math.round(skinType) - 1))];
+  return blood * Math.exp(-3 * (melanin - 0.05));
+}
+
 class SkinLightingModel extends PhysicalLightingModel {
   direct({ lightDirection, lightColor, reflectedLight }, builder) {
     const m = builder.material;
@@ -241,8 +250,8 @@ const crease = (p, a, b, w) => {
 //     sparkle at a distance). The fine hairs' sheen at grazing angles.
 //   curvature: a float node, the skin's curvature (1/m) per vertex (skinCurvature from the mesh, as an attribute); else
 //     it is estimated from the pixel's derivatives
-//   skinType: 1..6 (Fitzpatrick, default 3): its melanin hides the blood's colour (the flushed cheeks, nose, ears,
-//     knuckles fainter on darker skin); blood (default 1): how much the blood shows there
+//   skinType: 1..6 (Fitzpatrick; none: the flush as drawn): its melanin hides the blood's colour (the flushed cheeks,
+//     nose, ears, knuckles fainter on darker skin than type II); blood (default 1): how much the blood shows there
 //   vellus: 0..1, the fine hairs' sheen (default 0.45 less 0.25 x male); none on the lips, the palms, the nails or
 //     where a beard is
 //   freckles 0..1: freckles over the nose and cheeks (and fainter on the forehead); marks: [{ at: [x, y, z] (rest space,
@@ -254,7 +263,7 @@ const crease = (p, a, b, w) => {
 //     and free edges, the knuckles' creases, the palm's and fingers' creases, tendons and veins over the back of the
 //     hand, redder fingertips and palms
 //   debug: 'beard' | 'hands' | 'pores' | 'regions' shows that mask in place of the skin
-export function skinMaterial({ map, tint = [1, 1, 1], stubble = 0, thin = null, roughness = 0.52, face = null, age = 0.5, male = 0.5, subsurface = false, freckles = 0, marks = null, beard = null, hands = null, curvature = null, skinType = 3, blood = 1, vellus = null, debug = null } = {}) {
+export function skinMaterial({ map, tint = [1, 1, 1], stubble = 0, thin = null, roughness = 0.52, face = null, age = 0.5, male = 0.5, subsurface = false, freckles = 0, marks = null, beard = null, hands = null, curvature = null, skinType = null, blood = 1, vellus = null, debug = null } = {}) {
   const m = new SkinNodeMaterial();
   const uvn = uv(), base = texture(map, uvn).rgb.mul(vec3(...tint));
   // pores and fine unevenness, in the body's own space (1 mm and 5 mm), fading with distance
@@ -275,10 +284,7 @@ export function skinMaterial({ map, tint = [1, 1, 1], stubble = 0, thin = null, 
   // how deep in a pore, a line or a crease, for the specular's occlusion; `mR` the face's measured roughness by region
   // (Beckmann m), `rho` its strength; `sheenAmt` the fine hairs' sheen by region)
   let cav = float(0), mR = float(SKIN_SPECULAR.body[0]), rho = float(SKIN_SPECULAR.body[1]), sheenAmt = float(1), poreFade = float(1), solid = float(1);
-  // melanin hides the blood's colour (Tsumura et al. 2003: the two chromophores add independently in optical density):
-  // the flush of the cheeks, the nose and the knuckles fainter on darker skin
-  const melanin = [0.02, 0.05, 0.1, 0.18, 0.3, 0.45][Math.max(0, Math.min(5, Math.round(skinType) - 1))];
-  const flush = blood * Math.exp(-3 * (melanin - 0.05));
+  const flush = skinFlush(skinType, blood);
   if (close) { spec = float(1); oil = float(0.15); }
   if (close) {
     // pores as pits over all the skin (finer where there is no face to place them), and the skin's fine cross-hatched

@@ -5,7 +5,7 @@
 import { test, after } from 'node:test';
 import assert from 'node:assert/strict';
 import * as TSL from 'three/tsl';
-import { skinMaterial, skinScatter, preintegratedSkin, skinCurvature, SKIN_PROFILE, SKIN_SPECULAR, SKIN_IOR, SKIN_SIGMA_TR } from '../../src/nodes/human.js';
+import { skinMaterial, skinScatter, skinFlush, preintegratedSkin, skinCurvature, SKIN_PROFILE, SKIN_SPECULAR, SKIN_IOR, SKIN_SIGMA_TR } from '../../src/nodes/human.js';
 import { getGpu, closeGpu } from '../../src/host/gpu.js';
 
 let gpu = null, gpuReason = null;
@@ -73,6 +73,9 @@ test('the measured specular by region: the nose sharpest and strongest, the refl
   assert.ok(m('forehead') < m('cheeks') && m('cheeks') < m('chin') && rho('forehead') > rho('cheeks'), 'the T-zone sharper and stronger than the cheeks and the chin');
   const f0 = ((SKIN_IOR - 1) / (SKIN_IOR + 1)) ** 2;
   assert.ok(f0 > 0.027 && f0 < 0.029, `F0 ${f0}`);
+  // (no type given keeps the skin's flush as drawn, as type II does; darker types hide it more)
+  assert.equal(skinFlush(), 1); assert.equal(skinFlush(2), 1); assert.equal(skinFlush(null, 1.2), 1.2);
+  for (let t = 2; t <= 6; t++) assert.ok(skinFlush(t) < skinFlush(t - 1), `type ${t} flushes less than ${t - 1}`);
   // (the close-up skin is set to it, with its sharper lobe, its table and its fine hairs' sheen)
   const s = skinMaterial({ subsurface: true, curvature: TSL.float(20) });
   assert.ok(s.ior === SKIN_IOR && s.scatterTable?.tex && s.curvatureNode && s.oilNode && s.oilRoughnessNode && s.sheenNode && s.f0Node);

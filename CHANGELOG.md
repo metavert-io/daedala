@@ -24,6 +24,12 @@ may change the stable interface described in the README, and a patch version (0.
   `runCampfire`'s record, at the out-breath's height), its momentum leans the flames away from the mouth (`series().blow`,
   its speed at the fire, and `blowDir`), and each out-breath lifts sparks from what glows there. Without a mouth a blow is
   what it was.
+- `character/motion`: a walk's `carryAside` (m, to the walker's right) holds a piece carried in both hands that far to
+  the side, eased in and out over `CARRY_ASIDE_EASE` s at the walk's ends: walking past someone, it is held away from
+  them, as one does.
+- `character/motion`: a performer returns `faceOf(world)` (the mouth, the face's forward, up and left as a world pose
+  has them), so a page can say where a breath goes; `TWO_HAND_DIAMETER`, `SQUAT_HAND_FROM`, `BLOW_DIST`, `BLOW_SIDE` and
+  `BLOW_UP` are exported.
 
 ### Changed
 
@@ -43,6 +49,32 @@ may change the stable interface described in the README, and a patch version (0.
   0.8 of its depth), the crown stands a little higher, the cheeks' hair is longer and stands off them out and back toward
   the ruff (no step in it where the cheek meets the back of the head), and behind the ears the coat lies closer and
   shorter than the ruff lower down. With their coats the head is now broader and deeper than the neck behind it.
+
+### Fixed
+
+- `character/motion`: a piece too big for one hand (`hold: 'two-hands'`: a log, a split; over 7.6 cm across, the widest
+  a power grip takes, Edgren, Radwin & Irwin 2004) is lifted and carried in both hands. Each hand takes its own end
+  (taken end for end, still at its own end); as the piece comes up, each grip goes over to the one it is carried by, out
+  along the piece first and then turning under it; it is carried level across close in front of the belly, the hands no
+  more than `TWO_SPREAD` from its middle so the elbows stay in (lower and past the
+  knees squatting or kneeling, and never further below the shoulders than the arms reach as the body gets up), both
+  hands under its ends, palms up, its turn about its length and each grip chosen once for the piece so both hands are as
+  easy as they can be. It hung from one hand at the side, the other hand let go of it, and a grip taken a little off
+  held it on end.
+- `character/motion`: a hand at rest no longer shivers. A resting hand's place inside the body was pushed out, eased
+  back into it the next frame and pushed out again, several millimetres back and forth six times a second. Seated, a
+  hand at rest (idle or relaxed, its place still or moving slowly) is now eased back slowly and only as far as it stays
+  `CLEAR_GAP` clear of the body, and an elbow's turn back into contact costs `CLEAR_BACK` a radian, so it settles where
+  it touches. A hand at work, or on its way, goes on to its mark as before. Seated and leaning in with the elbows on the
+  thighs, the hands are `LEAN_UP` 0.216 m over the knees (0.176): as the lean began, the upper arm came down into the
+  thigh; scratching a knee, the wrist is `SCRATCH_KNEE` 9.5 cm over the knee joint (7.5), not down in the thigh.
+- `character/motion`: going down into a squat or onto a knee at an adult's pace (`SQUAT_HAND_FROM` s or more), a free
+  hand goes to the front of the thigh by the knee and takes some of the weight on the way (not getting up: the trunk
+  bent over to reach the thigh and the arm came against the belly).
+- `character/motion`: blowing on a fire, the head is kept `BLOW_DIST` back from the point it blows at, low and over to
+  the side of the knee that is down (`BLOW_SIDE`, `BLOW_UP`), not bowed over the fire with a hat's brim over the
+  flames; the hands are braced further out for it, or on top of the raised knee and the front of the thigh that is
+  down where the ground is out of the arm's reach from there.
 
 ## [0.1.3] - 2026-12-16
 

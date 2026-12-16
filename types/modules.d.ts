@@ -302,6 +302,12 @@ declare module "daedala/character/math" {
 }
 
 declare module "daedala/character/motion" {
+  /** blowing on a fire, the head this far back from the point it blows at, across the ground (m): a hat's brim (about 0.2 m) clear of a young flame's column; a blow through pursed lips still arrives there (a round jet's speed falls off as about 6 nozzle diameters over the distance, Pope 2000, Turbulent Flows, ch. 5: a 1 cm opening, at a third of a metre, a fifth of its speed out of the mouth) */
+  export const BLOW_DIST: any;
+  /** (and over to the side of the knee that is down by BLOW_SIDE, and low, BLOW_UP over the point (m): the trunk bent and leaning down beside the raised thigh, not folded onto it and not upright over the fire; as far as a kneeling body goes) */
+  export const BLOW_SIDE: any;
+  /** (and over to the side of the knee that is down by BLOW_SIDE, and low, BLOW_UP over the point (m): the trunk bent and leaning down beside the raised thigh, not folded onto it and not upright over the fire; as far as a kneeling body goes) */
+  export const BLOW_UP: any;
   /** ---------------------------------------------------------------------------------------------- the performer */
   export function createPerformer(rig: any, options: { actor?: any; actions?: any; ground?: any; objects?: any; seed?: any; start?: any; idle?: any; capsules?: any; hazard?: any; stow?: any; [key: string]: any }): any;
   /** eating, bite by bite (each bite's cycle 0..1): the hand on its way to the mouth from EAT_RISE[0] to EAT_RISE[1] of it, at the mouth until EAT_AWAY[0] (the jaw opens as it arrives and closes on it), and drawn away by EAT_AWAY[1]. The food held with its far end (from the wrist) at the lips: that end's tip EAT_LIPS in front of the mouth's point and its line EAT_UNDER below it (a thick thing's top just under the upper lip, the lower lip coming down off it as the jaw opens), pointing out from the mouth along the face's forward, down by one of EAT_DOWN and out to the hand's side by one of EAT_SIDE for each of that (those and its turn about its own line the ones the arm reaches best, the hand and the food EAT_FACE off the face's front and EAT_WORN off what is worn on the head, the arm clear of the body, the wrist and the forearm's twist EAT_WRIST (rad) inside their limits); the last EAT_IN (m) of the way in along the food's own line */
@@ -319,6 +325,8 @@ declare module "daedala/character/motion" {
   export const ROAST_REGRIP: any;
   /** the least turn about a held thing's own axis (rad, in 24ths of a turn) that keeps the forearm's twist `asked(turn)` (rad) asks within `limit`; where none does, the one that asks the least past it */
   export function rollWithin(asked: any, limit: any): any;
+  /** going down into a squat or onto a knee this slowly or slower (s), a free hand goes to the thigh by the knee */
+  export const SQUAT_HAND_FROM: any;
   /** squatting to reach low (Kingma, Faber, Bakker and van Dieen 2006, Phys Ther 86:1091, fig. 4: a 20 kg box lifted in a squat with the back as upright as one can, between the feet: the trunk 42 degrees from vertical with the hands starting 29 cm up, 61 with them 5 cm up): the trunk's limit by the hands' height over the ground (rad), what each radian past it costs against 5 a metre the hand misses by, setting a thing down (SQUAT_KINDS) under SQUAT_LOW (m); how much lower (m) the hips may go than the squat's own, and how far below the level (rad) the head bows over what it looks at */
   export function squatTrunk(h: any): any;
   /** a seated (or standing) stretch: both hands up over the head and out to the sides, STRETCH_UP and STRETCH_OUT of the arm's length over and out from the shoulder (the elbows bent out to the sides), fisted, the palms in toward the head and back; on their way up and down bowed out STRETCH_BOW (m) further to the side at the middle, by the shoulders, never across the face. (At 0.68 over, the elbows at the shoulders' height and the forearms upright, the arms read as held up, not stretched) */
@@ -339,6 +347,8 @@ declare module "daedala/character/motion" {
   export const TWIST_SIDE: any;
   /** a forearm's (shin's) twist kept on its side from frame to frame: `mem` ({} to start, kept by the caller per limb), `asked` the twist (rad) a target asks this frame (daedala/character/ik solveLimb's twistAsked), `t` the time (s); the twist asked is followed round past half a turn (never wrapped), held to the limit (`limit`, rad) on the side it is on until it asks `hold` past half a turn, then taken over to the other side in `T` + `perRad` per radian s, its speed bell-shaped, following the asked twist there as it goes. -> { twist (rad) } */
   export function twistOnSide(mem: any, asked: any, t: any, options?: { hold?: any; T?: any; perRad?: any; limit?: any; [key: string]: any }): any;
+  /** the widest round thing one hand takes in a power grip (m across): maximal power grips are measured on cylinders up to 7.6 cm across (Edgren, Radwin & Irwin 2004, Human Factors 46:244-251, 2.5 to 7.6 cm), grip force falling as the diameter grows past the hand's own span; a log (10-13 cm) or a split (15-19 cm) is lifted and carried in both hands */
+  export const TWO_HAND_DIAMETER: any;
 }
 
 declare module "daedala/character/quadruped" {

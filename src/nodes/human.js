@@ -1,6 +1,7 @@
-// Materials for people in a page (three.js WebGPU, TSL; browser-safe): skin that glows warm where the light turns away
-// (a wrapped, red-shifted diffuse: light scattered under the skin and out again a little way off) and through thin parts
-// lit from behind (ears, fingers, the nose's wings), with pores and fine stubble; cloth by its weave (canvas duck,
+// Materials for people in a page (three.js WebGPU, TSL; browser-safe): skin whose light is scattered under it (close up:
+// pre-integrated from skin's measured diffusion profile over the surface's curvature, red reaching furthest; further off a
+// wrapped, red-shifted diffuse) and through thin parts lit from behind (ears, fingers, the nose's wings), with the measured
+// two-lobe specular by region, pores and fine stubble; cloth by its weave (canvas duck,
 // flannel in a plaid, denim, leather, felt, twill) over a garment's own folds; hair cards; eyes; brows and lashes.
 //
 //   import { skinMaterial, clothMaterial, hairMaterial, eyeMaterial, cardMaterial, teethMaterial } from 'daedala/nodes/human';
@@ -10,8 +11,10 @@
 //      so a weave or a check has its real size
 //   hairMaterial({ map, tint }), eyeMaterial({ map }), cardMaterial({ map, tint }), teethMaterial({ map })
 // SkinNodeMaterial is the material class (MeshPhysicalNodeMaterial with `wrapNode`, `scatterColorNode`,
-// `translucencyNode` and `thinNode`).
-import { MeshPhysicalNodeMaterial, PhysicalLightingModel, MeshStandardNodeMaterial, AdditiveBlending, DoubleSide } from 'three/webgpu';
+// `translucencyNode` and `thinNode`; close up `scatterTable`, `curvatureNode`, `transmitNode`, `oilNode`,
+// `oilRoughnessNode`, `f0Node`). skinScatter, preintegratedSkin, skinCurvature and the measured constants (SKIN_PROFILE,
+// SKIN_SPECULAR, SKIN_IOR, SKIN_SIGMA_TR) are below.
+import { MeshPhysicalNodeMaterial, PhysicalLightingModel, MeshStandardNodeMaterial, AdditiveBlending, DoubleSide, DataTexture, DataUtils, RGBAFormat, HalfFloatType, LinearFilter } from 'three/webgpu';
 import {
   float, vec2, vec3, vec4, uv, texture, normalView, positionViewDirection, diffuseColor, positionLocal, mix, smoothstep, clamp, fract, floor,
   abs, sin, max, min, dot, step, fwidth, attribute, select, luminance, normalize, length, cos, pow, Fn, positionView, positionGeometry,
@@ -19,27 +22,115 @@ import {
   modelViewMatrix, tangentLocal, normalWorld, positionWorld, varying,
 } from 'three/tsl';
 
+// ---- skin's measured optics
+// The diffusion profile of skin as a sum of six Gaussians (d'Eon & Luebke 2007, "Advanced Techniques for Realistic Real-Time
+// Skin Rendering", GPU Gems 3 ch. 14, after Donner & Jensen 2005's three-layer fit): [variance (mm^2), weight R, G, B]. Red
+// light travels furthest under the skin, blue least.
+export const SKIN_PROFILE = [[0.0064, [0.233, 0.455, 0.649]], [0.0484, [0.1, 0.336, 0.344]], [0.187, [0.118, 0.198, 0]],
+  [0.567, [0.113, 0.007, 0.007]], [1.99, [0.358, 0.004, 0]], [7.41, [0.078, 0, 0]]];
+// The face's specular by region (Weyrich et al. 2006, "Analysis of Human Faces using a Measurement-Based Skin Reflectance
+// Model", fig. 15: the mean over 149 faces of a Torrance-Sparrow lobe's Beckmann slope m and its strength rho). The nose is
+// sharpest and strongest (sebum, no fine wrinkles), then the eyelids and the forehead; the cheeks and the chin duller.
+// `body` (arms, neck, hands) is not in the measurement: a little rougher than the cheeks.
+export const SKIN_SPECULAR = { nose: [0.234, 0.3], eyelids: [0.263, 0.29], forehead: [0.269, 0.27], cheeks: [0.271, 0.23],
+  beard: [0.281, 0.2], lips: [0.284, 0.29], chin: [0.288, 0.23], body: [0.3, 0.22] };
+// skin's index of refraction, 1.4: a Fresnel reflectance at normal incidence of 0.028 (d'Eon & Luebke 2007)
+export const SKIN_IOR = 1.4;
+// skin's transport per colour (Weyrich et al. 2006: the cheek's measured sigma_tr, 1/mm): what comes through a thin part
+export const SKIN_SIGMA_TR = [0.557, 0.975, 1.549];
+
+// Light scattered under curved skin, pre-integrated (Penner & Borshukov 2011, "Pre-Integrated Skin Shading", GPU Pro 2):
+// the diffuse a point receives is its neighbours' cos-lit light weighted by the diffusion profile, integrated round a ring
+// of the surface's radius r = 1/curvature (arc length s, chord 2 r sin(s / 2r)), normalised by the profile's own weight.
+// Flat skin (curvature 0) is Lambert's cosine exactly; the more curved, the further each colour's light reaches past the
+// terminator (red most), and the less it fills the lit side's peak: the total over the ring stays the same.
+//   skinScatter(theta, k, profile?, scale?) -> [r, g, b]   theta: the angle from the normal to the light (rad); k: 1/mm
+//   preintegratedSkin({ angles, rows, maxCurvature, profile, scale }) -> { data (rgba Float32Array, rows x angles), angles,
+//     rows, maxCurvature }: x = N.L from -1 to 1, y = sqrt(k / maxCurvature) from 0 to 1
+//   scale: the profile's radii scaled (1 is d'Eon's; a darker skin, whose melanin absorbs more, reaches a little less far)
+export function skinScatter(theta, k, profile = SKIN_PROFILE, scale = 1) {
+  if (!(k > 0)) { const c = Math.max(0, Math.cos(theta)); return [c, c, c]; }
+  const r = 1 / k, out = [0, 0, 0], wsum = [0, 0, 0];
+  for (const [v0, w] of profile) {
+    const v = v0 * scale * scale, sg = Math.sqrt(v), L = Math.min(Math.PI * r, 8 * sg), n = 48, ds = L / n, norm = 1 / Math.sqrt(2 * Math.PI * v);
+    let A = 0, B = 0;
+    for (let j = -n; j <= n; j++) {
+      const s = j * ds, d = 2 * r * Math.sin(Math.abs(s) / (2 * r)), G = norm * Math.exp(-d * d / (2 * v)) * ds * (Math.abs(j) === n ? 0.5 : 1);
+      A += G; B += G * Math.max(0, Math.cos(theta + s / r));
+    }
+    for (let c = 0; c < 3; c++) { out[c] += w[c] * B; wsum[c] += w[c] * A; }
+  }
+  return out.map((x, c) => (wsum[c] > 0 ? x / wsum[c] : Math.max(0, Math.cos(theta))));
+}
+export function preintegratedSkin({ angles = 64, rows = 32, maxCurvature = 0.5, profile = SKIN_PROFILE, scale = 1 } = {}) {
+  const data = new Float32Array(angles * rows * 4);
+  for (let j = 0; j < rows; j++) {
+    const u = j / (rows - 1), k = u * u * maxCurvature;
+    for (let i = 0; i < angles; i++) {
+      const nl = -1 + (2 * i) / (angles - 1), D = skinScatter(Math.acos(nl), k, profile, scale), o = (j * angles + i) * 4;
+      data[o] = D[0]; data[o + 1] = D[1]; data[o + 2] = D[2]; data[o + 3] = 1;
+    }
+  }
+  return { data, angles, rows, maxCurvature };
+}
+// the table as a texture, one per profile scale (half floats: filterable on every GPU)
+const skinLuts = new Map();
+function skinLutTexture(scale = 1) {
+  const key = Math.round(scale * 100);
+  if (!skinLuts.has(key)) {
+    const T = preintegratedSkin({ scale: key / 100 }), h = new Uint16Array(T.data.length);
+    for (let i = 0; i < h.length; i++) h[i] = DataUtils.toHalfFloat(T.data[i]);
+    const t = new DataTexture(h, T.angles, T.rows, RGBAFormat, HalfFloatType);
+    t.minFilter = t.magFilter = LinearFilter; t.generateMipmaps = false; t.needsUpdate = true;
+    skinLuts.set(key, { tex: t, angles: T.angles, rows: T.rows, maxCurvature: T.maxCurvature });
+  }
+  return skinLuts.get(key);
+}
+
+// How curved the skin is at each vertex (1/m, unsigned): the mean over its edges of the normal's turn per length along
+// them, (n_i - n_j).(p_i - p_j) / |p_i - p_j|^2 (1/R on a sphere of radius R, 0 on a plane), then averaged once with its
+// neighbours. For the scattering's reach: give it to skinMaterial as a per-vertex attribute (`curvature`).
+//   skinCurvature(positions, normals, index) -> Float32Array (one per vertex)
+export function skinCurvature(positions, normals, index) {
+  const n = positions.length / 3, sum = new Float64Array(n), cnt = new Float64Array(n), P = positions, N = normals;
+  const edge = (a, b) => {
+    const dx = P[a * 3] - P[b * 3], dy = P[a * 3 + 1] - P[b * 3 + 1], dz = P[a * 3 + 2] - P[b * 3 + 2], l2 = dx * dx + dy * dy + dz * dz;
+    if (!(l2 > 1e-14)) return;
+    const k = Math.abs(((N[a * 3] - N[b * 3]) * dx + (N[a * 3 + 1] - N[b * 3 + 1]) * dy + (N[a * 3 + 2] - N[b * 3 + 2]) * dz) / l2);
+    sum[a] += k; cnt[a]++; sum[b] += k; cnt[b]++;
+  };
+  for (let t = 0; t < index.length; t += 3) { edge(index[t], index[t + 1]); edge(index[t + 1], index[t + 2]); edge(index[t + 2], index[t]); }
+  const k0 = Float64Array.from(sum, (s, i) => (cnt[i] ? s / cnt[i] : 0)), acc = Float64Array.from(k0), m = Float64Array.from(cnt, () => 1);
+  for (let t = 0; t < index.length; t += 3) for (const [a, b] of [[index[t], index[t + 1]], [index[t + 1], index[t + 2]], [index[t + 2], index[t]]]) { acc[a] += k0[b] * 0.5; m[a] += 0.5; acc[b] += k0[a] * 0.5; m[b] += 0.5; }
+  return Float32Array.from(acc, (v, i) => v / m[i]);
+}
+
 class SkinLightingModel extends PhysicalLightingModel {
   direct({ lightDirection, lightColor, reflectedLight }, builder) {
     const m = builder.material;
-    if (m.profileNode) {
-      // light scattered under the skin, by colour: red travels furthest (its light wraps past the terminator and does not
-      // see the pores, so its normal is the mesh's own), blue least (the detailed normal, little wrap). What is added here
-      // is that diffuse less the plain Lambert the physical model adds below, channel by channel
-      const L = lightDirection, Nb = normalView, Ns = normalViewGeometry, w = m.profileNode;
-      const nl = vec3(mix(Nb, Ns, 0.85).normalize().dot(L), mix(Nb, Ns, 0.4).normalize().dot(L), Nb.dot(L));
-      const wrapped = nl.add(w).div(w.add(1)).clamp();
-      reflectedLight.directDiffuse.addAssign(wrapped.sub(Nb.dot(L).clamp()).mul(lightColor).mul(diffuseColor.rgb).mul(1 / Math.PI));
+    if (m.scatterTable) {
+      // light scattered under the skin, pre-integrated over the surface's curvature, by colour. Each colour sees the skin's
+      // relief as far as it travels: red (furthest) the mesh's own normal with the pores averaged away, blue the detailed one.
+      // What is added here is that diffuse less the plain Lambert the physical model adds below (with the detailed normal)
+      const L = lightDirection, Nb = normalView, Ns = normalViewGeometry, lut = m.scatterTable, u = m.curvatureNode;
+      const at = nl => { const x = nl.mul(0.5).add(0.5).mul((lut.angles - 1) / lut.angles).add(0.5 / lut.angles), y = u.mul((lut.rows - 1) / lut.rows).add(0.5 / lut.rows); return texture(lut.tex, vec2(x, y)); };
+      const nr = mix(Nb, Ns, 0.85).normalize().dot(L), ng = mix(Nb, Ns, 0.4).normalize().dot(L), nb = Nb.dot(L);
+      const D = vec3(at(nr).r, at(ng).g, at(nb).b);
+      reflectedLight.directDiffuse.addAssign(D.sub(nb.clamp()).mul(lightColor).mul(diffuseColor.rgb).mul(1 / Math.PI));
       if (m.thinNode) {
-        // through thin parts lit from behind (ears, nostrils' wings, fingers): what survives the skin's thickness, by colour
-        const th = smoothstep(0.45, 0.95, m.thinNode), d = float(0.03).sub(th.mul(0.024)), T = exp(d.negate().div(m.transmitNode)).mul(th);
-        const back = Ns.dot(L).negate().add(0.2).div(1.2).clamp();
-        reflectedLight.directDiffuse.addAssign(T.mul(back).mul(lightColor).mul(m.translucencyNode).mul(diffuseColor.rgb.add(0.1)));
+        // through thin parts lit from behind (ears, the nose's wings, fingers): what survives the skin's thickness, by colour
+        // (diffusion's exp(-sigma_tr d), Weyrich's measured sigma_tr), lit as Jimenez et al. 2010 light it: by how far the
+        // light is behind the surface, wrapped (0.3 + L.-N)
+        const th = m.thinNode, d = mix(float(45), float(8), th).sub(smoothstep(0.96, 1, th).mul(4));
+        const T = exp(m.transmitNode.mul(d).negate()).mul(smoothstep(0.5, 0.9, th));
+        const back = Ns.dot(L).negate().add(0.3).clamp();
+        reflectedLight.directDiffuse.addAssign(T.mul(back).mul(lightColor).mul(m.translucencyNode).mul(diffuseColor.rgb));
       }
       if (m.oilNode) {
-        // a second, sharper lobe where the skin is oily (the forehead and nose) or wet (the lips)
-        const spec = BRDF_GGX({ lightDirection: L, f0: specularColor, f90: float(1), roughness: m.oilRoughnessNode });
-        reflectedLight.directSpecular.addAssign(Nb.dot(L).clamp().mul(lightColor).mul(spec).mul(m.oilNode));
+        // the second, sharper lobe of skin's specular (two lobes: Kelemen & Szirmay-Kalos 2001, d'Eon & Luebke 2007): its
+        // share of the reflectance (f0 and f90 alike), more where the skin is oily (the forehead and nose) or wet (the lips)
+        const spec = BRDF_GGX({ lightDirection: L, f0: vec3(m.oilNode.mul(m.f0Node)), f90: m.oilNode, roughness: m.oilRoughnessNode });
+        reflectedLight.directSpecular.addAssign(Nb.dot(L).clamp().mul(lightColor).mul(spec));
       }
     } else if (m.wrapNode) {
       // light scattered under the skin reaches past the terminator, reddened (wrap lighting with a scatter colour)
@@ -65,11 +156,15 @@ export class SkinNodeMaterial extends MeshPhysicalNodeMaterial {
     this.scatterColorNode = vec3(0.9, 0.3, 0.16);
     this.translucencyNode = float(0.6);
     this.thinNode = null;
-    // (the close-up model: each colour's wrap, the depths light survives through the skin by colour (m), the oily lobe)
-    this.profileNode = null;
-    this.transmitNode = vec3(0.003, 0.0011, 0.0007);
+    // (the close-up model: the pre-integrated scattering table ({ tex, angles, rows, maxCurvature }), the curvature's place
+    // in it (0..1), the transport through thin parts by colour (1/mm), the sharper lobe's share and roughness, the
+    // reflectance at normal incidence)
+    this.scatterTable = null;
+    this.curvatureNode = float(0);
+    this.transmitNode = vec3(...SKIN_SIGMA_TR);
     this.oilNode = null;
     this.oilRoughnessNode = float(0.22);
+    this.f0Node = float(((SKIN_IOR - 1) / (SKIN_IOR + 1)) ** 2);
   }
   setupLightingModel() { return new SkinLightingModel(this.useClearcoat, this.useSheen, this.useIridescence, this.useAnisotropy, this.useTransmission, this.useDispersion); }
 }
@@ -133,8 +228,22 @@ const crease = (p, a, b, w) => {
 // under the eyes; lips of their own (redder, finely and unevenly lined, a paler rim, wet); the mouth's inside dark; the
 // tear ducts pink and the lower lids' rims wet; the highlights by region (an oily forehead and nose, matte cheeks).
 // Options, each off unless given:
-//   subsurface: true (or { wrap: [r, g, b] }): light scattered under the skin by colour (red wraps furthest and ignores the
-//     pores), transmitted through thin parts by their thickness (`thin`), a second sharper specular lobe where oily
+//   subsurface: true (or { radius }: the diffusion profile's radii scaled, 1 is skin's measured): the close-up model.
+//     The diffuse pre-integrated over the surface's curvature from skin's diffusion profile (d'Eon & Luebke's six
+//     Gaussians; Penner & Borshukov's pre-integration): Lambert's energy, moved past the terminator by colour, red
+//     furthest, more round a tighter curve (the nose, the ears, the fingers), each colour seeing the relief as far as it
+//     travels (red the mesh's normal, blue the pores). Light through thin parts (`thin`) by their thickness, by colour.
+//     The specular as measured on faces (Weyrich et al. 2006): Fresnel 0.028 at normal incidence, roughness and strength
+//     by region (the nose sharpest and strongest, then the eyelids and the forehead; the cheeks and the chin duller), in
+//     two lobes (the broad one 1.3 times the measured roughness, a sharper one 0.75 times with a share of 0.15, more
+//     where oily or wet), dimmed in the pores, lines and creases, widened where they are finer than a pixel (no
+//     sparkle at a distance). The fine hairs' sheen at grazing angles.
+//   curvature: a float node, the skin's curvature (1/m) per vertex (skinCurvature from the mesh, as an attribute); else
+//     it is estimated from the pixel's derivatives
+//   skinType: 1..6 (Fitzpatrick, default 3): its melanin hides the blood's colour (the flushed cheeks, nose, ears,
+//     knuckles fainter on darker skin); blood (default 1): how much the blood shows there
+//   vellus: 0..1, the fine hairs' sheen (default 0.45 less 0.25 x male); none on the lips, the palms, the nails or
+//     where a beard is
 //   freckles 0..1: freckles over the nose and cheeks (and fainter on the forehead); marks: [{ at: [x, y, z] (rest space,
 //     on the skin), r (m), kind: 'mole' | 'spot' }]
 //   beard: { amount 0..1, length (m, the hairs' length: 0.0012 is three or four days), colour }: with `face`, a short
@@ -144,7 +253,7 @@ const crease = (p, a, b, w) => {
 //     and free edges, the knuckles' creases, the palm's and fingers' creases, tendons and veins over the back of the
 //     hand, redder fingertips and palms
 //   debug: 'beard' | 'hands' | 'pores' | 'regions' shows that mask in place of the skin
-export function skinMaterial({ map, tint = [1, 1, 1], stubble = 0, thin = null, roughness = 0.52, face = null, age = 0.5, male = 0.5, subsurface = false, freckles = 0, marks = null, beard = null, hands = null, debug = null } = {}) {
+export function skinMaterial({ map, tint = [1, 1, 1], stubble = 0, thin = null, roughness = 0.52, face = null, age = 0.5, male = 0.5, subsurface = false, freckles = 0, marks = null, beard = null, hands = null, curvature = null, skinType = 3, blood = 1, vellus = null, debug = null } = {}) {
   const m = new SkinNodeMaterial();
   const uvn = uv(), base = texture(map, uvn).rgb.mul(vec3(...tint));
   // pores and fine unevenness, in the body's own space (1 mm and 5 mm), fading with distance
@@ -161,14 +270,24 @@ export function skinMaterial({ map, tint = [1, 1, 1], stubble = 0, thin = null, 
   let rough = float(roughness).add(pores.sub(0.5).mul(0.12)).add(blotch.sub(0.5).mul(0.08));
   const g = positionGeometry, close = !!(subsurface || hands);
   let h = float(0), spec = float(0.5), oil = float(0.12), coat = float(0), dbg = null;
+  // (close up: `spec` is the specular's strength, 1 for bare skin, less in a cavity; `oil` the sharper lobe's share; `cav`
+  // how deep in a pore, a line or a crease, for the specular's occlusion; `mR` the face's measured roughness by region
+  // (Beckmann m), `rho` its strength; `sheenAmt` the fine hairs' sheen by region)
+  let cav = float(0), mR = float(SKIN_SPECULAR.body[0]), rho = float(SKIN_SPECULAR.body[1]), sheenAmt = float(1), poreFade = float(1), solid = float(1);
+  // melanin hides the blood's colour (Tsumura et al. 2003: the two chromophores add independently in optical density):
+  // the flush of the cheeks, the nose and the knuckles fainter on darker skin
+  const melanin = [0.02, 0.05, 0.1, 0.18, 0.3, 0.45][Math.max(0, Math.min(5, Math.round(skinType) - 1))];
+  const flush = blood * Math.exp(-3 * (melanin - 0.05));
+  if (close) { spec = float(1); oil = float(0.15); }
   if (close) {
     // pores as pits over all the skin (finer where there is no face to place them), and the skin's fine cross-hatched
     // grain; both dull the highlight where they are
     const cg = cellNearest(g.div(0.00072)), pit = float(1).sub(smoothstep(0.08, 0.2, cg.d)).mul(fade(float(1 / 0.00072), g));
     const grain = vnoise(g.mul(vec3(2600, 900, 2600))).add(vnoise(g.mul(vec3(900, 2600, 2600)))).sub(1).mul(fade(float(2600), g));
     h = h.sub(pit.mul(0.00004)).add(grain.mul(0.000008));
-    spec = spec.mul(float(1).sub(pit.mul(0.6)));
+    cav = max(cav, pit.mul(0.6));
     rough = rough.add(pit.mul(0.12));
+    poreFade = fade(float(1 / 0.00072), g);
     if (debug === 'pores') dbg = vec3(pit);
   }
   if (face) {
@@ -195,6 +314,10 @@ export function skinMaterial({ map, tint = [1, 1, 1], stubble = 0, thin = null, 
     const lipsUp = blob(g, [F.mouth[0], F.mouth[1] + 0.0045, F.mouth[2] - 0.002], [mw + 0.003, 0.0055, 0.012], 0.5);
     const lipsLo = blob(g, [F.mouth[0], F.mouth[1] - 0.0055, F.mouth[2] - 0.003], [mw * 0.92 + 0.002, 0.0065, 0.012], 0.5);
     const lips = max(lipsUp, lipsLo);
+    // (round the mouth the mesh is thin only because the mouth's inside lies behind it: no light comes through there)
+    // and the eyelids, with the eye and its socket behind them)
+    solid = float(1).sub(max(blob(g, [F.mouth[0], F.mouth[1] - 0.006, F.mouth[2] - 0.01], [mw + 0.025, 0.03, 0.04], 0.5),
+      max(blob(g, F.eyeL, [0.026, 0.02, 0.025], 0.6), blob(g, F.eyeR, [0.026, 0.02, 0.025], 0.6))));
     // the mouth's inside: behind the lips' front, within the mouth
     const inside = blob(g, [F.mouth[0], F.mouth[1], F.mouth[2] - 0.03], [mw * 1.05, 0.013, 0.03], 0.7).mul(smoothstep(-0.006, -0.012, g.z.sub(F.mouth[2])));
     // the tear ducts (inner corners) and the lower lids' wet rims
@@ -208,26 +331,28 @@ export function skinMaterial({ map, tint = [1, 1, 1], stubble = 0, thin = null, 
     if (close) {
       // (larger, deeper pits on the nose and the cheeks beside it, none on the lips)
       const cg2 = cellNearest(g.div(0.0009)), big = float(1).sub(smoothstep(0.1, 0.24, cg2.d)).mul(fade(float(1 / 0.0009), g)).mul(max(nose.mul(1.2), cheeks.mul(0.5)).min(1)).mul(float(1).sub(lips));
-      h = h.sub(big.mul(0.00007)); spec = spec.mul(float(1).sub(big.mul(0.5)));
+      h = h.sub(big.mul(0.00007)); cav = max(cav, big.mul(0.6));
       h = h.add(vnoise(g.mul(3500)).sub(0.5).mul(0.000015).mul(ff2));
     } else h = h.add(vnoise(g.mul(1400)).sub(0.5).mul(0.00007).mul(ff).mul(poreAmt).add(vnoise(g.mul(3500)).sub(0.5).mul(0.000025).mul(ff2)));
     // the forehead's lines: three or four shallow grooves, a little wavy
     const fy = g.y.sub(F.brow[1]).add(sin(g.x.mul(55)).mul(0.0012));
     const fl = pow(cos(fy.mul(2 * Math.PI / 0.0105)).mul(0.5).add(0.5), 6).mul(smoothstep(0.004, 0.012, fy)).mul(float(1).sub(smoothstep(0.035, 0.05, fy)));
     h = h.sub(fl.mul(forehead).mul(0.00022 * (0.25 + lines)));
+    cav = max(cav, fl.mul(forehead).mul(0.5 * Math.min(1, 0.25 + lines)));
     // crow's feet: fine lines fanning out from each eye's outer corner
     for (const s of ['L', 'R']) {
       const c = eyeOff(s), sg = s === 'L' ? 1 : -1, ox = g.x.sub(c[0] + sg * 0.021).mul(sg), oy = g.y.sub(c[1] - 0.001);
       const rho = sqrt(ox.mul(ox).add(oy.mul(oy))), th = atan(oy, ox.max(1e-4));
       const fan = pow(cos(th.mul(19).add(rho.mul(90))).mul(0.5).add(0.5), 8).mul(smoothstep(0.003, 0.007, rho)).mul(float(1).sub(smoothstep(0.016, 0.024, rho))).mul(smoothstep(-0.002, 0.004, ox));
-      h = h.sub(fan.mul(front).mul(0.00016 * lines));
+      h = h.sub(fan.mul(front).mul(0.00016 * lines)); cav = max(cav, fan.mul(front).mul(0.5 * lines));
     }
     // the folds from the nose's wings past the mouth's corners
     for (const s of ['L', 'R']) {
       const sg = s === 'L' ? 1 : -1, mc = s === 'L' ? F.mouthL : F.mouthR;
       const a = [F.nose[0] + sg * 0.017, F.nose[1] - 0.004, F.nose[2] - 0.016], b = [mc[0] + sg * 0.008, mc[1] - 0.012, mc[2] - 0.006];
       const c = crease(g, a, b, 0.0026);
-      h = h.sub(c.line.mul(smoothstep(0, 0.12, c.u)).mul(float(1).sub(smoothstep(0.85, 1, c.u))).mul(0.0006 * (0.35 + lines)));
+      const fold = c.line.mul(smoothstep(0, 0.12, c.u)).mul(float(1).sub(smoothstep(0.85, 1, c.u)));
+      h = h.sub(fold.mul(0.0006 * (0.35 + lines))); cav = max(cav, fold.mul(0.6 * Math.min(1, 0.35 + lines)));
     }
     // the lips' fine vertical lines (uneven: their spacing and depth wander), the line where they meet, the rim
     // round them a little proud and paler
@@ -240,8 +365,10 @@ export function skinMaterial({ map, tint = [1, 1, 1], stubble = 0, thin = null, 
     h = h.sub(underEye.mul(exp(g.y.sub(F.eyeL[1] - 0.0145).div(0.0016).pow(2).negate())).mul(0.00025 * (0.4 + lines)));
     // colour: warmer nose, cheeks, nostrils' wings and ears; darker and cooler under the eyes, the upper lids a little
     // darker; the lips; the mouth's inside; the ducts
-    col = mix(col, col.mul(vec3(1.1, 0.84, 0.82)), max(max(noseTip.mul(0.45), wings.mul(0.4)), max(cheeks.mul(0.28), ears.mul(0.4))));
-    col = mix(col, col.mul(vec3(1.04, 0.92, 0.9)), chin.mul(0.25));
+    col = mix(col, col.mul(vec3(1.1, 0.84, 0.82)), max(max(noseTip.mul(0.45), wings.mul(0.4)), max(cheeks.mul(0.28), ears.mul(0.4))).mul(flush));
+    col = mix(col, col.mul(vec3(1.04, 0.92, 0.9)), chin.mul(0.25 * flush));
+    // the forehead a little darker and yellower than the cheeks (Xiao et al. 2017: about 2 in b*, in every group measured)
+    col = mix(col, col.mul(vec3(0.985, 0.975, 0.93)), forehead.mul(float(1).sub(nose)).clamp(0, 1));
     col = mix(col, col.mul(vec3(0.84, 0.77, 0.8)), underEye.mul(0.4));
     if (close) col = mix(col, col.mul(vec3(0.93, 0.88, 0.89)), lids.mul(0.18));
     col = mix(col, col.mul(vec3(1.02, 0.7, 0.72)), lips.mul(male > 0.5 ? 0.45 : 0.6));
@@ -256,11 +383,17 @@ export function skinMaterial({ map, tint = [1, 1, 1], stubble = 0, thin = null, 
         const fr = float(1).sub(smoothstep(cf.id.mul(0.12).add(0.06), cf.id.mul(0.12).add(0.12), cf.d)).mul(step(float(1).sub(fz.mul(0.85)), cf.id));
         col = mix(col, col.mul(vec3(0.8, 0.66, 0.56)), fr.mul(cf.id.mul(0.5).add(0.35)).mul(fade(float(1 / 0.0032), g)));
       }
-      // the highlights by region: oily forehead and nose, a little on the chin, matte cheeks, wet lips
-      rough = rough.sub(tzone.mul(0.16)).add(cheeks.mul(0.06)).sub(lips.mul(0.18)).sub(max(rims, ducts).mul(0.35)).clamp(0.12, 0.9);
-      oil = oil.add(tzone.mul(0.32)).add(chin.mul(0.12)).sub(cheeks.mul(0.1)).add(lips.mul(0.25)).max(0).mul(float(1).sub(inside));
-      coat = lips.mul(0.3).add(max(rims, ducts).mul(0.45)).mul(float(1).sub(inside));
+      // the highlights by region, as measured (Weyrich et al. 2006): the nose sharpest and strongest, then the eyelids and the
+      // forehead, the cheeks and the chin duller; the sharper lobe's share up where sebum is (the T-zone) and on wet lips
+      const S = SKIN_SPECULAR, reg = (k, w) => { mR = mix(mR, float(S[k][0]), w); rho = mix(rho, float(S[k][1]), w); };
+      reg('cheeks', max(cheeks, max(underEye, wings).mul(0.8))); reg('chin', chin); reg('forehead', forehead); reg('eyelids', lids);
+      reg('nose', max(nose, noseTip)); reg('lips', lips);
+      oil = oil.add(tzone.mul(0.15)).add(chin.mul(0.05)).sub(cheeks.mul(0.05)).add(lips.mul(0.15)).clamp(0.05, 0.4);
+      rough = rough.sub(max(rims, ducts).mul(0.3));
+      coat = lips.mul(0.2).add(max(rims, ducts).mul(0.45)).mul(float(1).sub(inside));
       spec = spec.mul(float(1).sub(inside.mul(0.8)));
+      // fine hairs: none on the lips or inside the mouth
+      sheenAmt = sheenAmt.mul(float(1).sub(lips.mul(0.9))).mul(float(1).sub(inside));
       if (debug === 'regions') dbg = vec3(tzone, cheeks, lips);
     } else {
       // the sheen: oily T-zone, glossy lips, wet rims and ducts; drier cheeks
@@ -288,6 +421,7 @@ export function skinMaterial({ map, tint = [1, 1, 1], stubble = 0, thin = null, 
       col = mix(col, col.mul(vec3(0.8, 0.79, 0.82)), dens.mul(0.55));
       col = mix(col, bc, hairs.mul(dens).mul(0.85));
       rough = mix(rough, float(0.62), dens.mul(0.7)); oil = oil.mul(float(1).sub(dens.mul(0.8))); spec = spec.mul(float(1).sub(dens.mul(0.45)));
+      mR = mix(mR, float(SKIN_SPECULAR.beard[0]), dens); rho = mix(rho, float(SKIN_SPECULAR.beard[1]), dens); sheenAmt = sheenAmt.mul(float(1).sub(dens.mul(0.7)));
       h = h.add(hairs.mul(dens).mul(0.00003));
       if (debug === 'beard') dbg = vec3(dens, hairs.mul(dens), area);
     }
@@ -315,14 +449,15 @@ export function skinMaterial({ map, tint = [1, 1, 1], stubble = 0, thin = null, 
     const fold = exp(al.sub(nb).div(0.014).pow(2).negate()).mul(fing).mul(smoothstep(0.25, 0.5, dor)).mul(float(1).sub(smoothstep(wN.sub(0.02), wN.add(0.1), abs(ac))));
     h = h.add(nail.mul(0.00022)).sub(fold.mul(0.00018)).add(nail.mul(sin(ac.mul(60)).mul(0.000006)));
     col = col.mul(float(1).sub(fold.mul(0.12)));
-    rough = mix(rough, float(0.2), nail); coat = max(coat, nail.mul(0.35)); spec = mix(spec, float(0.6), nail);
+    rough = mix(rough, float(0.2), nail); coat = max(coat, nail.mul(0.35)); spec = mix(spec, float(close ? 1 : 0.6), nail);
+    sheenAmt = sheenAmt.mul(float(1).sub(nail));
     // the knuckles' creases on the back (at the middle and last joints, a few each, bowed), the big knuckles' bumps
     let wr = float(0);
     for (const k of [1, 2]) for (const i of [-1, 0, 1]) wr = wr.add(exp(al.sub(k + i * 0.045).add(ac.mul(ac).mul(0.05)).div(0.01).pow(2).negate()).mul(k === 1 ? 1 : 0.7));
     wr = wr.mul(fing).mul(back).mul(float(1).sub(smoothstep(0.6, 0.9, abs(ac))));
     const knuckle = exp(al.add(0.03).div(0.1).pow(2).negate()).mul(back).mul(onHand).mul(cos(ac.mul(Math.PI * 2 * 3)).mul(0.25).add(0.75));
     h = h.sub(wr.mul(0.00011)).add(knuckle.mul(0.00035));
-    col = col.mul(float(1).sub(wr.mul(0.07)));
+    col = col.mul(float(1).sub(wr.mul(0.07))); cav = max(cav, wr.mul(0.5));
     // the palm's side: the fingers' creases at their joints, the palm's own lines
     const fcr = exp(al.sub(0.07).div(0.014).pow(2).negate()).add(exp(al.sub(1.0).div(0.011).pow(2).negate())).add(exp(al.sub(1.06).div(0.009).pow(2).negate()).mul(0.7)).add(exp(al.sub(2.0).div(0.01).pow(2).negate()))
       .mul(fing).mul(palm).mul(float(1).sub(smoothstep(0.8, 1.0, abs(ac))));
@@ -331,7 +466,7 @@ export function skinMaterial({ map, tint = [1, 1, 1], stubble = 0, thin = null, 
     const lifeAc = pow(al.negate().sub(0.35).div(0.6).clamp(0, 1), 0.7).mul(0.33).add(0.02);
     const life = exp(ac.sub(lifeAc).div(0.025).pow(2).negate()).mul(smoothstep(-0.3, -0.38, al)).mul(smoothstep(-1.0, -0.9, al));
     const pcr = max(fcr, max(heart, max(head, life)).mul(body).mul(palm));
-    h = h.sub(pcr.mul(0.00022)); col = col.mul(float(1).sub(pcr.mul(0.16)));
+    h = h.sub(pcr.mul(0.00022)); col = col.mul(float(1).sub(pcr.mul(0.16))); cav = max(cav, pcr.mul(0.5));
     // the back of the hand: the tendons to the fingers (converging toward the wrist) and the veins over them
     let ten = float(0);
     for (let k = 0; k < 4; k++) ten = max(ten, exp(ac.sub(mix(float(k / 3), float(0.5), smoothstep(-0.05, -0.95, al).mul(0.5))).div(0.05).pow(2).negate()));
@@ -342,30 +477,49 @@ export function skinMaterial({ map, tint = [1, 1, 1], stubble = 0, thin = null, 
     h = h.add(ten.mul(0.00022)).add(veins.mul(0.0002));
     col = mix(col, col.mul(vec3(0.88, 0.91, 1.0)), veins.mul(0.35));
     // redder fingertips and palms (and the knuckles); palms paler; the back of the hand drier
-    col = col.mul(mix(vec3(1, 1, 1), vec3(1.07, 0.87, 0.86), smoothstep(2.25, 2.85, al).mul(fing).mul(float(1).sub(nail)).mul(0.85)));
+    col = col.mul(mix(vec3(1, 1, 1), vec3(1.07, 0.87, 0.86), smoothstep(2.25, 2.85, al).mul(fing).mul(float(1).sub(nail)).mul(0.85 * Math.min(1.2, flush))));
     col = mix(col, col.mul(vec3(1.08, 0.9, 0.87)).add(vec3(0.02, 0.012, 0.01)), palm.mul(onHand).mul(0.6));
-    col = col.mul(mix(vec3(1, 1, 1), vec3(1.05, 0.92, 0.9), knuckle.add(wr).clamp(0, 1).mul(0.5)));
+    col = col.mul(mix(vec3(1, 1, 1), vec3(1.05, 0.92, 0.9), knuckle.add(wr).clamp(0, 1).mul(0.5 * Math.min(1.2, flush))));
     rough = rough.add(back.mul(onHand).mul(0.05)).sub(palm.mul(onHand).mul(0.02));
+    // (fewer fine hairs on the palms)
+    sheenAmt = sheenAmt.mul(float(1).sub(palm.mul(onHand).mul(0.7)));
     if (debug === 'hands') dbg = vec3(fract(al.max(0)), nail.add(pcr), back.mul(onHand));
   }
   m.colorNode = vec4(dbg ?? col, 1);
   m.roughnessNode = rough;
   if (close) {
-    const w = subsurface?.wrap ?? [0.5, 0.2, 0.09];
-    m.profileNode = vec3(...w);
+    // the scattering: the pre-integrated table for the profile (scaled by subsurface.radius), the surface's curvature (the
+    // mesh's, per vertex, when given; else from the pixel's derivatives: Penner's |dN| / |dP|) as its row
+    const lut = skinLutTexture(subsurface?.radius ?? 1);
+    const kMm = curvature ? float(curvature).mul(0.001) : length(fwidth(normalViewGeometry)).div(length(fwidth(positionView)).max(1e-6)).mul(0.001);
+    m.scatterTable = lut; m.curvatureNode = sqrt(kMm.div(lut.maxCurvature).clamp(0, 1));
     m.wrapNode = null;
-    m.oilNode = oil; m.oilRoughnessNode = rough.mul(0.42).max(0.08);
-    m.specularIntensityNode = spec;
+    // the specular: two lobes round the measured roughness (sqrt(m) as three's roughness), the broad one 1.3 times it and
+    // the sharp one 0.75 times (the share `oil` of the reflectance: 0.15 on bare skin, more where oily or wet; the dual lobe
+    // of Epic's subsurface profile); Fresnel 0.028 at normal incidence, scaled by the region's measured strength and dimmed
+    // in the pores, lines and creases (specular occlusion). Where the pores and the surface's own curve are finer than a
+    // pixel, their slopes widen the lobes instead of flickering (Toksvig; Kaplanyan et al. 2016's filtered roughness)
+    const r0 = sqrt(mR).add(rough.sub(roughness)), Ns = normalViewGeometry;
+    const geo = dot(Ns.dFdx(), Ns.dFdx()).add(dot(Ns.dFdy(), Ns.dFdy())).mul(0.5).min(0.18);
+    const varA = float(1).sub(poreFade).mul(0.02).add(geo);
+    const aa = r => pow(pow(r.clamp(0.08, 1), 4).add(varA), 0.25).min(1);
+    const occ = spec.mul(float(1).sub(cav.clamp(0, 0.85))), strength = occ.mul(rho.div(0.26));
+    m.ior = SKIN_IOR;
+    m.roughnessNode = aa(r0.mul(1.3));
+    m.oilNode = strength.mul(oil); m.oilRoughnessNode = aa(r0.mul(0.75));
+    m.specularIntensityNode = strength.mul(float(1).sub(oil));
     m.clearcoatNode = coat; m.clearcoatRoughnessNode = float(0.12);
-    m.translucencyNode = float(0.45);
+    m.translucencyNode = float(1);
     m.normalNode = bumpNormal(h, normalView);
-    m.sheen = 0.04; m.sheenRoughness = 0.7; m.sheenColor?.setRGB?.(0.9, 0.75, 0.7);
+    // the fine hairs' sheen at grazing angles (vellus hair: the velvety look, Koenderink & Pont 2003), pale, by region
+    const vel = vellus ?? (0.45 - 0.25 * male);
+    m.sheenNode = vec3(0.85, 0.8, 0.76).mul(sheenAmt.mul(vel).mul(0.5)); m.sheenRoughnessNode = float(0.45);
   } else {
     if (face) { m.normalNode = bumpNormal(h, normalView); m.translucencyNode = float(0.6); }
     if (!face) m.specularIntensity = 0.5;
     m.sheen = 0.15; m.sheenRoughness = 0.6; m.sheenColor?.setRGB?.(0.9, 0.75, 0.7);
   }
-  if (thin) m.thinNode = thin;
+  if (thin) m.thinNode = close && face ? float(thin).mul(solid) : thin;
   return m;
 }
 

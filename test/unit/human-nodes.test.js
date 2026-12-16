@@ -63,13 +63,13 @@ test('close up: scattered skin with hands, beard and marks; strand-lit hair with
     mouthR: [-0.025, 1.69, 0.154], chin: [0, 1.65, 0.16], earL: [0.075, 1.73, 0.04], earR: [-0.075, 1.73, 0.04], brow: [0, 1.78, 0.145] };
   const skin = skinMaterial({ map: tex, face, age: 0.62, male: 1, subsurface: true, freckles: 0.3, marks: [{ at: [0.04, 1.7, 0.14], r: 0.0014 }, { at: [0, 1.8, 0.14], kind: 'spot' }],
     beard: { amount: 1, length: 0.0013 }, hands: attribute('hand', 'vec4'), thin: attribute('thin', 'float') });
-  // (the close-up model: its scattering by colour, its oily lobe, its relief; no wrap of the plain model)
-  assert.ok(skin.profileNode && skin.oilNode && skin.oilRoughnessNode && skin.normalNode && skin.wrapNode === null && skin.specularIntensityNode);
+  // (the close-up model: its pre-integrated scattering, its sharper lobe, its relief; no wrap of the plain model)
+  assert.ok(skin.scatterTable && skin.oilNode && skin.oilRoughnessNode && skin.normalNode && skin.wrapNode === null && skin.specularIntensityNode);
   assert.equal(skin.setupLightingModel().constructor.name, 'SkinLightingModel');
   // (hands alone switch it on too; the plain skin stays as it was)
-  assert.ok(skinMaterial({ map: tex, hands: attribute('hand', 'vec4') }).profileNode);
+  assert.ok(skinMaterial({ map: tex, hands: attribute('hand', 'vec4') }).scatterTable);
   const plain = skinMaterial({ map: tex, stubble: 0.5 });
-  assert.ok(plain.wrapNode && !plain.profileNode && !plain.normalNode && plain.specularIntensity === 0.5);
+  assert.ok(plain.wrapNode && !plain.scatterTable && !plain.normalNode && plain.specularIntensity === 0.5);
   for (const debug of ['beard', 'hands', 'pores', 'regions']) assert.ok(skinMaterial({ map: tex, face, subsurface: true, beard: { amount: 1 }, hands: attribute('hand', 'vec4'), debug }).colorNode);
   // hair lit along its strands, twice (cut out, then blended), a ponytail carried and turned to hang
   void uniform; void Matrix4; void Vector3;

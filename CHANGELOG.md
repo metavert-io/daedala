@@ -333,6 +333,10 @@ shot never serve from those, through a link either).
   physics, hard surface and glTF, nature and the alpine, cities and characters, pages, projects and plugins), every
   pattern of the old one kept. `daedala skill --target claude|agy|gemini|cursor` says where each agent keeps its skills;
   `--out <dir>` writes the folder there.
+- The skill's page reference (`references/page-webgpu.md`): never switch a light's `castShadow` or `visible` at runtime
+  (every lit material's shader is rebuilt at once, a stall of seconds on a small GPU; change `intensity`, and stop a
+  shadow with `shadow.autoUpdate`), and warm the materials under the loading bar by drawing the page's main shots once
+  with the picture hidden.
 - `daedala doctor`: no GPU adapter on an Apple Silicon Mac says that a sandbox (an agent's sandboxed terminal, a container)
   or a virtual machine most likely keeps the process from Metal.
 - `daedala/nodes/surface`: shading helpers for any surface. `surfaceBump(height, { scale, space, normal, faces })` turns a

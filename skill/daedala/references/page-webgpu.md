@@ -1,6 +1,6 @@
 # Daedala: Pages: WebGPU, surfaces, ground, water, grass, sky, impostors, VAT and checking a page
 
-What is in here: three.js WebGPU performance, nodes/surface, nodes/ground, nodes/water, nodes/grass, nodes/sky, twilight, stars, sun shadows, impostors, forests, VAT, perf, collide/walk/pick, the camera path, daedala shot. Read SKILL.md first; `daedala describe <op>` and `daedala catalog <name>` give the
+What is in here: three.js WebGPU performance (lights, warming materials), nodes/surface, nodes/ground, nodes/water, nodes/grass, nodes/sky, twilight, stars, sun shadows, impostors, forests, VAT, perf, collide/walk/pick, the camera path, daedala shot. Read SKILL.md first; `daedala describe <op>` and `daedala catalog <name>` give the
 settings and functions in full.
 
 - **A tour's camera path:** `daedala/solvers/path`: `makePath({ keys: [[t, eye, look], ...], clearance, relax })` makes a
@@ -138,6 +138,19 @@ settings and functions in full.
   interval: down a step when frames run late, probing back up when they keep time. Turn it off for screenshot and
   measuring tools. A sun shadow map need not be drawn every frame from the air: with `shadow.autoUpdate = false`, three
   reads the last map with the matrices it was drawn with, so still things keep exact shadows between redraws.
+- **Lights: never switch `castShadow` or `visible` at runtime.** three's WebGPU renderer builds every lit material for
+  the lights drawn (which lights, and whether each casts a shadow), so turning either on or off on one light (a sun's
+  shadow off at sunset, a lamp hidden) rebuilds every lit material's shader at once: half a second on a fast Mac,
+  seconds on a small GPU, and the page looks locked up. Set them once, before the first frame, and change the light's
+  `intensity` instead (0 for a light that is out); a shadow not needed for now keeps `castShadow` and stops being drawn
+  with `shadow.autoUpdate = false` (a sun that sets: `sun.shadow.autoUpdate = sunUp`). Adding or removing a light
+  rebuilds them the same way.
+- **Warm the materials under the loading bar.** three builds a material's shader the first time it is drawn, so a cut to
+  a part of the scene not seen yet (another place, a fire lit, the next beat of a tour) stalls while its materials
+  compile, up to a second. Before the loading bar goes, draw each of the page's main shots once with the picture
+  hidden (the camera at each, through the page's own render and post-processing, the canvas under the loading screen)
+  and wait for the GPU after the last; then put the camera back. The load takes longer (one page's went from 2.9 to
+  4.7 s), and the tour no longer stalls.
 
 The solvers are browser-safe subpaths: `daedala/solvers/swe` (shallow water), `daedala/solvers/smoke`,
 `daedala/solvers/cables`, `daedala/solvers/mpm`. In Vite, set `resolve.dedupe: ['three']` so they share the page's three.

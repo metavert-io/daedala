@@ -216,6 +216,8 @@ const TWO_CARRY = [0.3, 0.5];
 // (low down, its middle this far past the knees and over them (m): the hands under it out past them too, the forearms
 // over the thighs, not down between or along them)
 const TWO_LOW_MID = [0.26, 0.16];
+// (walking with it past someone, a `carryAside` on the walk comes in and goes over this long (s))
+const CARRY_ASIDE_EASE = 0.6;
 // (and never further below the shoulders' line than this share of the arm's length)
 const TWO_REACH = 0.6;
 // (each hand carries it this far in from its end (m), its grip going over to that from as it took the piece over this
@@ -1312,10 +1314,13 @@ export function createPerformer(rig, { actor = 'actor', actions, ground = () => 
   // turned and the arms crossed through each other: chosen once for the piece and kept)
   function twoHandCarry(frame, h, off, kind = frame.state.kind, other = null, id = null) {
     const fwd = fwdOf(frame.state.yaw), right = rightOf(frame.state.yaw), s_ = h === 'L' ? -1 : 1, up = [0, 1, 0];
-    const c = kind === 'kneel' || kind === 'crouch' ? add(add(kneesOf(frame), scale(fwd, TWO_LOW_MID[0])), [0, TWO_LOW_MID[1], 0]) : add(add(frame.chest, scale(fwd, TWO_CARRY[0] * dims.arm)), [0, -TWO_CARRY[1] * dims.arm, 0]);
+    const c0 = kind === 'kneel' || kind === 'crouch' ? add(add(kneesOf(frame), scale(fwd, TWO_LOW_MID[0])), [0, TWO_LOW_MID[1], 0]) : add(add(frame.chest, scale(fwd, TWO_CARRY[0] * dims.arm)), [0, -TWO_CARRY[1] * dims.arm, 0]);
     // (never further below the shoulders than the arms reach it: getting up with it, it comes up with them, not left
     // down at the knees while the body rises)
-    c[1] = Math.max(c[1], frame.chest[1] - TWO_REACH * dims.arm);
+    c0[1] = Math.max(c0[1], frame.chest[1] - TWO_REACH * dims.arm);
+    // (walking past someone, held a little to the side away from them: `carryAside` on the walk (m, to the walker's right;
+    // eased in and out over the walk's first and last CARRY_ASIDE_EASE s))
+    const c = frame.carryAside ? add(c0, scale(right, frame.carryAside)) : c0;
     // (the piece's turn about its length that brings the holding hand nearest the way it takes it most easily (easyOff): a
     // turn the forearm could not take left the hand turned as it could and the piece hanging from it on end)
     const poseOf = (k, phi) => ({ pos: c, rot: qframe(scale(right, k), add(scale(up, Math.cos(phi)), scale(fwd, Math.sin(phi)))) });
@@ -2250,6 +2255,8 @@ export function createPerformer(rig, { actor = 'actor', actions, ground = () => 
       return T;
     };
     // the hands' targets: the action's work, else carrying what they hold, else relaxed
+    // (a carry held to one side, walking past someone)
+    { const A_ = seg.a, k = A_.kind === 'walk' && A_.target?.carryAside ? smooth(Math.min(t - A_.t0, A_.t1 - t) / CARRY_ASIDE_EASE) : 0; frame.carryAside = k ? A_.target.carryAside * k : 0; }
     const work = handWork(seg, t, frame);
     const targets = {};
     for (const h of ['L', 'R']) {

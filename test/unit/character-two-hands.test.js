@@ -46,3 +46,27 @@ test('motion: a log lifted in both hands is carried level across in front, each 
   assert.ok(aheadMin > 0.1 && aheadMax < 0.5, `the log ${aheadMin.toFixed(2)}-${aheadMax.toFixed(2)} m in front of the pelvis`);
   assert.equal(crossed, 0, 'the arms crossed under the log');
 });
+
+test('motion: walking with a log in both hands, a carryAside on the walk holds it to that side, easing in and out', () => {
+  const D = 0.12, L = 0.45;
+  // (the log's middle to the walker's right of the pelvis (m), each frame of the walk's middle, with the walk's carryAside)
+  const run = aside => {
+    const log = { pose: { pos: [0.02, D / 2, 0.42], quat: qframe([1, 0, 0.1], [0, 1, 0]) }, length: L, diameter: D, type: 'log' };
+    const acts = [
+      { t0: 0, t1: 0.9, kind: 'crouch', target: { at: [0, 0], facing: [0, 1] } },
+      { t0: 0.9, t1: 2.8, kind: 'pick', target: { pieces: ['log'], hand: 'both', hold: 'two-hands' } },
+      { t0: 2.8, t1: 4.4, kind: 'stand', target: { from: 'crouch' } },
+      { t0: 4.4, t1: 8.4, kind: 'walk', target: { path: [[0, 0], [0, 3]], speed: 0.75, carry: ['log'], ...(aside ? { carryAside: aside } : {}) } },
+    ];
+    const P = createPerformer(rig, { actions: acts, objects: { log }, start: { pos: [0, 0], facing: [0, 1] }, seed: 5, capsules: bodyCapsules(rig) });
+    const side = [];
+    P.run({ t0: 0, t1: 8.4, fps: 30, onFrame: (t, pose, info) => {
+      const w = info.world, H = info.holds.find(x => x.item === 'log'); if (!H) return;
+      const c = add(w.pos[S[H.hand].hand], qrot(w.rot[S[H.hand].hand], H.offset.pos));
+      if (t > 5.6 && t < 7.2) side.push(dot(sub(c, w.pos[rig.roles.pelvis]), rightOf(info.state.yaw)));
+    } });
+    return side.reduce((a, b) => a + b, 0) / side.length;
+  };
+  const plain = run(0), aside = run(0.12);
+  assert.ok(aside - plain > 0.08, `held only ${((aside - plain) * 100).toFixed(1)} cm further to the right`);
+});

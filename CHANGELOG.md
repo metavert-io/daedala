@@ -24,6 +24,9 @@ may change the stable interface described in the README, and a patch version (0.
   `runCampfire`'s record, at the out-breath's height), its momentum leans the flames away from the mouth (`series().blow`,
   its speed at the fire, and `blowDir`), and each out-breath lifts sparks from what glows there. Without a mouth a blow is
   what it was.
+- `character/motion`: a walk's `carryAside` (m, to the walker's right) holds a piece carried in both hands that far to
+  the side, eased in and out over `CARRY_ASIDE_EASE` s at the walk's ends: walking past someone, it is held away from
+  them, as one does.
 - `character/motion`: a performer returns `faceOf(world)` (the mouth, the face's forward, up and left as a world pose
   has them), so a page can say where a breath goes; `TWO_HAND_DIAMETER`, `SQUAT_HAND_FROM`, `BLOW_DIST`, `BLOW_SIDE` and
   `BLOW_UP` are exported.

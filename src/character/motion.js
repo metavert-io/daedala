@@ -234,8 +234,11 @@ const TWO_UNDER_W = 20;
 // 7.6 cm across (Edgren, Radwin & Irwin 2004, Human Factors 46:244-251, 2.5 to 7.6 cm), grip force falling as the
 // diameter grows past the hand's own span; a log (10-13 cm) or a split (15-19 cm) is lifted and carried in both hands
 export const TWO_HAND_DIAMETER = 0.076;
-// going down into a squat or onto a knee this slowly or slower (s), a free hand goes to the thigh by the knee
+// going down into a squat or onto a knee, or up again, this slowly or slower (s), a free hand goes to the thigh by the knee
 export const SQUAT_HAND_FROM = 1.5;
+// (getting up that slowly, the weight first: this share of the time going forward over the feet (the hips RISE_FWD, m)
+// before the hips rise)
+const RISE_SHIFT = 0.22, RISE_FWD = 0.08;
 // blowing on a fire, the head this far back from the point it blows at, across the ground (m): a hat's brim (about 0.2 m)
 // clear of a young flame's column; a blow through pursed lips still arrives there (a round jet's speed falls off as about
 // 6 nozzle diameters over the distance, Pope 2000, Turbulent Flows, ch. 5: a 1 cm opening, at a third of a metre, a
@@ -539,7 +542,7 @@ export function createPerformer(rig, { actor = 'actor', actions, ground = () => 
         let base = start.base;
         if (start.kind === 'sit') base = add(start.base, scale(fwdOf(start.yaw), 0.16));
         const end = posture('stand', { base, yaw: start.yaw, dims });
-        seg.end = end; seg.at = t => transitionState(start, end, (t - a.t0) / d, dims);
+        seg.end = end; seg.at = t => transitionState(start, end, (t - a.t0) / d, dims, { slow: d >= SQUAT_HAND_FROM });
         break;
       }
       default: seg.end = start; seg.at = () => start;
@@ -995,18 +998,19 @@ export function createPerformer(rig, { actor = 'actor', actions, ground = () => 
         break;
       }
       case 'sit': case 'stand': case 'crouch': case 'kneel': {
-        // (down onto a knee or into a squat at an adult's pace (SQUAT_HAND_FROM s or more): a free hand to the front of the
-        // thigh, by the knee, taking some of the weight on the way, there and gone again with the movement; on the side of
-        // the knee that stays up (kneeling), else the right)
-        // (going down only: getting up with a hand on the thigh, the trunk bent over it to reach and the arm against the belly,
-        // the shirt rode up over the jeans)
-        const squat = a.kind === 'crouch' || a.kind === 'kneel';
+        // (down onto a knee or into a squat, or up again, at an adult's pace (SQUAT_HAND_FROM s or more): a free hand to the
+        // front of the thigh, by the knee, taking some of the weight on the way, there and gone again with the movement;
+        // on the side of the knee that stays up (kneeling), else the right)
+        // (getting up too, pushing on it, but the trunk not bent further to reach it (noReach) and the elbow out to the side
+        // (pole): bent to reach it, the arm came in against the belly and the shirt rode up over the jeans)
+        const rise = a.kind === 'stand' && (T.from === 'crouch' || T.from === 'kneel'), squat = rise || a.kind === 'crouch' || a.kind === 'kneel';
         if (squat && a.t1 - a.t0 >= SQUAT_HAND_FROM && frame.state.feet) {
           const kd = frame.state.kneeDown?.side ?? (T.knee ?? null), h = kd === 'R' ? 'L' : 'R';
           if (![...holds.values()].some(v => v.hand === h) && ![...twoHands.values()].some(v => v.hand === h) && !out[h]) {
             const w = Math.sin(Math.PI * clamp(u, 0, 1)) ** 2, p_ = overThigh(h, frame.world, 0.82, 0.015, normalize(add(fwd, [0, 1, 0])));
             const sg = h === 'L' ? -1 : 1, rest = frame.restHand[h];
-            out[h] = { pos: lerp(rest.pos, p_, w), rot: qslerp(rest.rot, handRot(h, normalize(add(fwd, [0, -0.5, 0])), normalize(add(scale(right, -sg * 0.4), [0, -1, 0])), frame), w), w: 1, grip: gripPose(rig, h, { kind: 'relaxed' }), gripW: 1, braced: w > 0.5 };
+            out[h] = { pos: lerp(rest.pos, p_, w), rot: qslerp(rest.rot, handRot(h, normalize(add(fwd, [0, -0.5, 0])), normalize(add(scale(right, -sg * 0.4), [0, -1, 0])), frame), w), w: 1, grip: gripPose(rig, h, { kind: 'relaxed' }), gripW: 1, braced: w > 0.5,
+              ...(rise ? { noReach: true, pole: normalize(add(scale(right, sg), [0, -0.4, 0])) } : {}) };
           }
         }
         if (a.kind === 'crouch' || a.kind === 'kneel') break;
@@ -1289,14 +1293,27 @@ export function createPerformer(rig, { actor = 'actor', actions, ground = () => 
       // it), and the other hand's turn about it, chosen with the piece's own turn: both hands as easy as they can be.
       // Taken the same way along it, one hand held it with the thumb toward the middle and could not be palm up)
       const gripAt = (hh, tw, flip) => { const g = gripFor(hh, o, { at: (flip ? -1 : 1) * at(hh), twist: tw, both: true }).offset; return flip ? { pos: g.pos, rot: qmul(g.rot, [1, 0, 0, 0]) } : g; };
-      let c1 = null, c2 = null, bestA = Infinity;
-      for (const fA of [false, true]) for (const fB of [false, true]) for (let k = 0; k < 16; k++) {
-        const g1 = gripAt(A.hand, 0, fA), g2 = gripAt(B.hand, k * Math.PI / 8, fB), P = twoHandCarry(frame, A.hand, g1, frame.state.kind, g2);
-        const a = easyOff(A.hand, frame, pmul(P, pinv(g1)), P.pos) + easyOff(B.hand, frame, pmul(P, pinv(g2)), P.pos);
-        if (a < bestA) { bestA = a; c1 = g1; c2 = g2; }
+      // (and the piece's turn about its length and which way along it lies, chosen by trying both arms as the solver takes
+      // them, carrying it standing (daedala/character/ik's solveLimb): the turns the wrists and forearms really take, each
+      // hand on its own side. Chosen for ease alone, a hand asked past what its forearm takes turned as it could, and the
+      // piece hung from it 30-45 degrees on end)
+      const fwd = fwdOf(frame.state.yaw), right = rightOf(frame.state.yaw), up = [0, 1, 0], c = carryCentre(frame, 'stand');
+      const tryArm = (hh, hand) => { const P_ = { root: frame.pose.root, d: frame.pose.d.slice() }, W_ = { pos: frame.world.pos.slice(), rot: frame.world.rot.slice() }; const r = solveLimb(rig, P_, hh, 'arm', { pos: hand.pos, rot: hand.rot }, W_); return qangle(r.world.rot[R.sides[hh].hand], hand.rot) + r.error * 10; };
+      const sA = A.hand === 'L' ? -1 : 1, sB = B.hand === 'L' ? -1 : 1;
+      let best = null;
+      for (const fA of [false, true]) for (const fB of [false, true]) for (let k2 = 0; k2 < 8; k2++) {
+        const g1 = gripAt(A.hand, 0, fA), g2 = gripAt(B.hand, k2 * Math.PI / 4, fB);
+        for (const kk of [1, -1]) for (let j = 0; j < 12; j++) {
+          const phi = j * Math.PI / 6, P = { pos: c, rot: qframe(scale(right, kk), add(scale(up, Math.cos(phi)), scale(fwd, Math.sin(phi)))) };
+          const h1 = pmul(P, pinv(g1)), h2 = pmul(P, pinv(g2));
+          if (dot(sub(h1.pos, c), right) * sA < 0 || dot(sub(h2.pos, c), right) * sB < 0) continue;
+          const cost = tryArm(A.hand, h1) + tryArm(B.hand, h2);
+          if (!best || cost < best.cost) best = { cost, g1, g2, k: kk, phi };
+        }
       }
-      twoWay.delete(id); twoHandCarry(frame, A.hand, c1, frame.state.kind, c2, id);
-      seg.carry2 = { hand: A.hand, m1: A.offset, m2: B.offset, c1, c2 };
+      if (!best) { best = { g1: gripAt(A.hand, 0, false), g2: gripAt(B.hand, 0, false), k: 1, phi: 0 }; }
+      twoWay.set(id, { k: best.k, phi: best.phi });
+      seg.carry2 = { hand: A.hand, m1: A.offset, m2: B.offset, c1: best.g1, c2: best.g2 };
     }
     // (out along the piece to its end first, then turning under it: turned as they went, the two hands, taken close
     // together, swept through each other)
@@ -1312,12 +1329,18 @@ export function createPerformer(rig, { actor = 'actor', actions, ground = () => 
   // (the hand's turn set first and the piece hung from it, a grip taken a little off as the hand came to it held the piece
   // on end, half way up the chest; chosen afresh each frame, the way along it went from the one to the other as the body
   // turned and the arms crossed through each other: chosen once for the piece and kept)
-  function twoHandCarry(frame, h, off, kind = frame.state.kind, other = null, id = null) {
-    const fwd = fwdOf(frame.state.yaw), right = rightOf(frame.state.yaw), s_ = h === 'L' ? -1 : 1, up = [0, 1, 0];
+  // where a piece held in both hands has its middle, in a posture (`kind`)
+  function carryCentre(frame, kind) {
+    const fwd = fwdOf(frame.state.yaw);
     const c0 = kind === 'kneel' || kind === 'crouch' ? add(add(kneesOf(frame), scale(fwd, TWO_LOW_MID[0])), [0, TWO_LOW_MID[1], 0]) : add(add(frame.chest, scale(fwd, TWO_CARRY[0] * dims.arm)), [0, -TWO_CARRY[1] * dims.arm, 0]);
     // (never further below the shoulders than the arms reach it: getting up with it, it comes up with them, not left
     // down at the knees while the body rises)
     c0[1] = Math.max(c0[1], frame.chest[1] - TWO_REACH * dims.arm);
+    return c0;
+  }
+  function twoHandCarry(frame, h, off, kind = frame.state.kind, other = null, id = null) {
+    const fwd = fwdOf(frame.state.yaw), right = rightOf(frame.state.yaw), s_ = h === 'L' ? -1 : 1, up = [0, 1, 0];
+    const c0 = carryCentre(frame, kind);
     // (walking past someone, held a little to the side away from them: `carryAside` on the walk (m, to the walker's right;
     // eased in and out over the walk's first and last CARRY_ASIDE_EASE s))
     const c = frame.carryAside ? add(c0, scale(right, frame.carryAside)) : c0;
@@ -2648,7 +2671,7 @@ function turnState(a, b, u, dims) {
 }
 // from one posture to another: the pelvis along an arc (down and back for a crouch, forward then up to stand), feet
 // that must move stepping one at a time
-function transitionState(a, b, u, dims) {
+function transitionState(a, b, u, dims, { slow = false } = {}) {
   const e = smoother(u);
   const s = blendState(a, b, e);
   // sitting down, the feet settle first and then the body lowers into the chair; getting up, the body comes forward and
@@ -2665,9 +2688,12 @@ function transitionState(a, b, u, dims) {
     // (getting up off the heels or a knee in under a second: the hips rise on an even curve (a cubic ease, its peak speed
     // half again the mean, not nearly twice), the trunk leaning on over the feet through the first half and straightening
     // as the legs finish, so the body comes up hips first rather than unfolding all at once)
-    const ev = smooth(u), lean = smooth((u - 0.3) / 0.7), bump = Math.sin(Math.PI * clamp(u / 0.6, 0, 1));
-    s.pelvis = lerp(a.pelvis, b.pelvis, ev);
-    s.pelvisPitch = a.pelvisPitch + (b.pelvisPitch - a.pelvisPitch) * lean + bump * 0.12;
+    // (getting up slowly (SQUAT_HAND_FROM s or more), the weight goes forward over the feet first, RISE_SHIFT of the way,
+    // the hips RISE_FWD forward and the trunk tipped a little, and only then do the hips rise)
+    const r0 = slow ? RISE_SHIFT : 0, ur = clamp((u - r0) / (1 - r0), 0, 1), shiftW = slow ? smooth(u / RISE_SHIFT) * (1 - smooth((u - 0.5) / 0.5)) : 0;
+    const ev = smooth(ur), lean = smooth((ur - 0.3) / 0.7), bump = Math.sin(Math.PI * clamp(ur / 0.6, 0, 1));
+    s.pelvis = add(lerp(a.pelvis, b.pelvis, ev), scale(fwdOf(a.yaw), RISE_FWD * shiftW));
+    s.pelvisPitch = a.pelvisPitch + (b.pelvisPitch - a.pelvisPitch) * lean + bump * 0.12 + shiftW * 0.1;
     s.spine.flex = a.spine.flex + (b.spine.flex - a.spine.flex) * lean + bump * 0.18;
     s.neckFlex = a.neckFlex + (b.neckFlex - a.neckFlex) * lean - bump * 0.1;
   } else { s.spine.flex += mid * 0.25; s.pelvisPitch += mid * 0.15; }

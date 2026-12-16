@@ -25,7 +25,7 @@ test('motion: a log lifted in both hands is carried level across in front, each 
     { t0: 4.4, t1: 6, kind: 'wait', target: {} },
   ];
   const P = createPerformer(rig, { actions: acts, objects: { log }, start: { pos: [0, 0], facing: [0, 1] }, seed: 5, capsules: bodyCapsules(rig) });
-  let n = 0, gap = 0, palmUp = 1, tilt = 0, along = 0, aheadMin = 1, aheadMax = 0, crossed = 0;
+  let n = 0, gap = 0, palmUp = 1, tilt = 0, along = 0, aheadMin = 1, aheadMax = 0, crossed = 0, apart = 0;
   P.run({ t0: 0, t1: 6, fps: 30, onFrame: (t, pose, info) => {
     if (t < 4.6) return;
     const w = info.world, H = info.holds.find(x => x.item === 'log');
@@ -37,12 +37,17 @@ test('motion: a log lifted in both hands is carried level across in front, each 
     tilt = Math.max(tilt, Math.abs(ax[1])); along = Math.max(along, Math.abs(dot(ax, fwd)));
     const ahead = dot(sub(c, w.pos[rig.roles.pelvis]), fwd); aheadMin = Math.min(aheadMin, ahead); aheadMax = Math.max(aheadMax, ahead);
     if (dot(sub(w.pos[S.R.hand], w.pos[S.L.hand]), right) < 0) crossed++;
+    apart = Math.max(apart, Math.abs(w.pos[S.L.hand][1] - w.pos[S.R.hand][1]));
   } });
   assert.ok(n > 30);
   // (hung from one hand and let go of by the other, it hung at the side, the free hand 35 cm from it)
   assert.ok(gap < 0.08, `a palm ${(gap * 100).toFixed(0)} cm from the log`);
   assert.ok(palmUp > 0.3, `a palm turned ${palmUp.toFixed(2)} up: not under the log`);
-  assert.ok(tilt < 0.3 && along < 0.4, `the log ${tilt.toFixed(2)} on end, ${along.toFixed(2)} pointing ahead: not level across`);
+  // (level: its long axis within 10 degrees of the horizontal (sin 10 = 0.17), the hands at one height; hung from a hand
+  // turned as far as its forearm went, it was 30-45 degrees on end)
+  assert.ok(tilt < 0.17, `the log ${(Math.asin(tilt) * 180 / Math.PI).toFixed(0)} degrees on end`);
+  assert.ok(apart < 0.015, `the hands ${(apart * 100).toFixed(1)} cm apart in height`);
+  assert.ok(along < 0.4, `the log ${along.toFixed(2)} pointing ahead: not across`);
   assert.ok(aheadMin > 0.1 && aheadMax < 0.5, `the log ${aheadMin.toFixed(2)}-${aheadMax.toFixed(2)} m in front of the pelvis`);
   assert.equal(crossed, 0, 'the arms crossed under the log');
 });

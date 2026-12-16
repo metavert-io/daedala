@@ -15,6 +15,15 @@ may change the stable interface described in the README, and a patch version (0.
   `SKIN_IOR` (1.4: Fresnel 0.028), `SKIN_SIGMA_TR` (the measured transport by colour, 1/mm). `skinMaterial` options
   `curvature` (a per-vertex node, 1/m; else estimated from the pixel's derivatives), `skinType` (1..6: melanin fades the
   blood's flush, `skinFlush(skinType, blood)`; none given keeps the flush as drawn), `blood`, `vellus` (the fine hairs' sheen at grazing angles, by region).
+- `solvers/campfire`: blowing on the fire, breath by breath. `blow` entries take a mouth after the speed: `[t0, t1, at, speed,
+  mouth]`. With a mouth each span is a breath, an in-breath and then an out-breath that rises at once and tails off, its
+  jet striking the fuel at `at` and spreading over it some 15 cm round, more on the side it runs toward. The fire's own
+  course follows the breaths' average (the steady stream of `speed` it has always had), so when things catch does not move
+  with which half-second a breath falls in; each breath's quick response is worked out on top and recorded: the char it
+  reaches heats as its oxidation, diffusion-limited, speeds with the square root of the air's speed (`dTb`, K, a new field in
+  `runCampfire`'s record, at the out-breath's height), its momentum leans the flames away from the mouth (`series().blow`,
+  its speed at the fire, and `blowDir`), and each out-breath lifts sparks from what glows there. Without a mouth a blow is
+  what it was.
 
 ### Changed
 

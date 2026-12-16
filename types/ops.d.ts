@@ -221,7 +221,7 @@ export interface CampfireSettings {
   fuel?: readonly unknown[];
   /** The match: { t (s), point: [x, y, z] }, held to the piece nearest the point for burn (9) seconds; empty: no match. Default: {}. */
   ignition?: SettingsObject;
-  /** Someone blowing on the fire: [[t0, t1, [x, y, z], speed m/s (2)], ...]. Default: []. */
+  /** Someone blowing on the fire: [[t0, t1, [x, y, z], speed m/s, mouth [x, y, z]], ...]. With a mouth, each span is a breath (in, then out) whose jet strikes the point and spreads over the fuel some 15 cm round, more downstream, keeping the speed (2 m/s) on average, and leans the flames away; without one, a steady stream within 15 cm of the point. Default: []. */
   blow?: readonly unknown[];
   /** The breeze at 2 m: [vx, vz] (m/s), or samples [[t, vx, vz], ...] interpolated in time. Default: [0,0]. */
   wind?: readonly unknown[];

@@ -190,8 +190,14 @@ settings and functions in full.
   fly, placed in rest space), `inside` (both faces, the inside darker). `bumpNormal(height, baseNormal)` turns any
   height in metres into a normal.
 - **People at 0.3 to 0.5 m (skin, hands, hair, headwear, real seams):** `skinMaterial({ ..., subsurface: true })` switches
-  to light scattered by colour (red wraps furthest and ignores the pores, transmitted through thin parts by their `thin`),
-  pores as pits that dull the highlight, and a second sharper specular lobe where oily (forehead, nose) or wet (lips);
+  to skin from measurements: its diffuse pre-integrated over the surface's curvature from skin's diffusion profile (pass
+  `curvature: attribute('curv', 'float')` from `skinCurvature(positions, normals, index)` on the rest mesh, else it is
+  estimated per pixel; interleave it with `thin` if the mesh is near WebGPU's eight vertex buffers), Lambert's energy with
+  red reaching furthest past the terminator round the nose, ears and fingers; light through thin parts by their `thin`
+  (from behind; not round the mouth or eyes); the face's specular measured by region (Fresnel 0.028, two lobes, the
+  sharper one more where oily or wet) dimmed in pores, lines and creases; `skinType` (1..6), `blood`, `vellus`.
+  A texture's colour matters as much: light skin measures near hue 51-52 degrees in CIELAB (Xiao et al. 2017), and many
+  painted skin maps are yellower; correct the tint, not the shader. Judge skin in a neutral light first;
   add `freckles` (0..1), `marks: [{ at, r, kind: 'mole' | 'spot' }]` (rest-space points on the skin), `beard: { amount,
   length, colour }` (with `face`: hairs and their shadow over the jaw, chin, upper lip, cheeks below their line, under the
   jaw, in front of the ears; the same every frame) and `hands: attribute('hand', 'vec4')` from `character/skinmap`'s

@@ -23,6 +23,7 @@ import {
 } from 'three/tsl';
 
 // ---- skin's measured optics
+
 // The diffusion profile of skin as a sum of six Gaussians (d'Eon & Luebke 2007, "Advanced Techniques for Realistic Real-Time
 // Skin Rendering", GPU Gems 3 ch. 14, after Donner & Jensen 2005's three-layer fit): [variance (mm^2), weight R, G, B]. Red
 // light travels furthest under the skin, blue least.

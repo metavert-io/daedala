@@ -39,6 +39,9 @@ with `daedala guide 5`). This skill is the short version; where they differ, the
 - Wrangles declare `reads` and `writes`; changing a read-only attribute or writing NaN is an error naming the element.
 - Simulations refuse unstable time steps and say how many substeps they need; GPU validation errors fail the op.
 - Units are metres, seconds, kilograms; y is up.
+- Skin that looks plastic is usually energy added (a wrap that returns more light than Lambert), a highlight sharper
+  than measured skin, or a map yellower than living skin: `nodes/human`'s close-up skin is pre-integrated and measured
+  (references/city-characters.md); judge it in a neutral light before the scene's.
 - Motion people watch is judged by its jerks at the rate a page draws (60 frames a second: a frame whose velocity jumps,
   a direction reversed, an angle snapped), not by its speed: a quick turn of a bell is natural. Keep a pose a function of
   the time; smooth it by averaging what it would be over the last moments (as `character/quadruped`'s look does), never

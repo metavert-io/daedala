@@ -305,6 +305,10 @@ A cache file that is itself a link is never read.
 - **A project with `page.preview` or `page.url`** asks to be trusted again once, after upgrading to 0.1.3: the
   addresses its page is opened at are now part of what is trusted (`daedala init --manifest` writes `page.preview` from
   a project's preview script).
+- **A page served from a dot folder or `node_modules`.** Since 0.1.3 a `daedala.json` whose `page.dist` or `page.entry`
+  names a dot folder or file (`.output/public`, say), `node_modules`, `.git` or `.daedala` is refused (`bad_manifest`),
+  and the console and `daedala shot` never serve a page from one, through a link either: point `page.dist` at the
+  build's output in a plain folder.
 - **An MCP root inside a project.** `daedala mcp --root <dir>` with a folder below the project's own (its `daedala.json`
   or `package.json` is above the root) no longer runs that project's scenes: give the project's folder as the root (the
   default when the server starts in the project).

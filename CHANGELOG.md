@@ -11,10 +11,18 @@ may change the stable interface described in the README, and a patch version (0.
 **Upgrading from 0.1.2:** a project trusted here whose `daedala.json` gives `page.preview` or `page.url` shows as
 changed once and runs nothing until it is trusted again (`daedala project trust <dir>` shows the addresses): a page shot
 and a thumbnail from the page open those addresses, so they are now part of what is trusted. `daedala init --manifest`
-writes `page.preview` from a project's preview script, so projects made that way are among them. A project with neither
-keeps its trust as it is. A `daedala.json` whose `page.dist` or `page.entry` names a dot folder or file (`.output/public`),
-`node_modules`, `.git` or `.daedala` is refused: point it at the build's output in a plain folder (the console and a page
-shot never serve from those, through a link either).
+writes `page.preview` from a project's preview script, so projects made that way are among them; a project with neither
+keeps its trust as it is. A `daedala.json` whose `page.dist` or `page.entry` names a dot folder or file
+(`.output/public`), `node_modules`, `.git` or `.daedala` is refused (`bad_manifest`): point it at the build's output in
+a plain folder (the console and a page shot never serve from those, through a link either). A machine has at most
+`MACHINE_LIMITS.bodies` (16,384) bodies, whatever they collide as (a body only drawn, `collide: false`, counts too): one
+with more fails when its graph is built (`setting_range`), and things that never move apart can be one body of several
+pieces. A render (`daedala render`, its MCP tools, `render()`) is held to `RENDER_LIMITS`: at most 8192 x 8192 pixels,
+16 frames and 8 nodes, and 2^26 pixels in all (width x height x frames x nodes), refused past them with `over_limit`
+before the GPU is asked for anything; `--size` takes whole pixels. Through MCP, `daedala_run`'s values are checked for
+their type, range and length before anything runs, as the command line checks them (`usage`). The page module
+`daedala/character/dog` is made again, with other functions and bones (see Changed). Cache keys change (Daedala's code
+is part of every key), so each scene cooks once more; `daedala cache --prune --stale` removes what 0.1.2 made.
 
 ### Added
 

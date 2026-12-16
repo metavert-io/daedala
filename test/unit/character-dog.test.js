@@ -235,6 +235,54 @@ test('the mouth: the lips\' line rising into the corners, the canines the longes
   assert.ok(top > 20 && bottom > 20);
 });
 
+test('the head against its neck: behind the skull the neck narrower and shallower than the head, with their coats too; the cheeks\' hair framing the face, the nape\'s lying closer than the ruff', async () => {
+  const { dogGroom } = await import('../../src/character/dog.js');
+  const B = body(), J = B.joints ?? DOG_JOINTS, HEAD = /^(head|nose|flews|lid|eye|jaw|lip|chin)/;
+  // (every vertex, or with `fur` each haired one's hair tip: its way along the skin lifted off it, its length out)
+  const points = fur => {
+    const out = [];
+    for (const p of B.pieces) {
+      if (!HEAD.test(p.name) && p.name !== 'body') continue;
+      const haired = new Uint8Array(p.count);
+      if (fur && p.hair) for (let t = 0; t < p.indices.length / 3; t++) if (p.hair[t]) for (let k = 0; k < 3; k++) haired[p.indices[t * 3 + k]] = 1;
+      for (let v = 0; v < p.count; v++) {
+        const P = [0, 1, 2].map(i => p.positions[v * 3 + i]);
+        if (!haired[v]) { out.push({ P, head: HEAD.test(p.name) }); continue; }
+        const n = [0, 1, 2].map(i => p.normals[v * 3 + i]), d = [0, 1, 2].map(i => p.groom[v * 4 + i]), L = p.groom[v * 4 + 3], a = p.lift[v];
+        const dn = d[0] * n[0] + d[1] * n[1] + d[2] * n[2], t = d.map((x, i) => x - n[i] * dn), tl = Math.hypot(...t) || 1;
+        out.push({ P: P.map((x, i) => x + (t[i] / tl * Math.cos(a) + n[i] * Math.sin(a)) * L), head: HEAD.test(p.name) });
+      }
+    }
+    return out;
+  };
+  const span = (S, f) => { let lo = Infinity, hi = -Infinity; for (const q of S) { const v = f(q.P); lo = Math.min(lo, v); hi = Math.max(hi, v); } return hi - lo; };
+  // the head across its cheekbones (front) and deep halfway from its joint to the eyes (side); the neck where a collar
+  // sits, a slice across its axis 4 cm behind the skull's joint, wide (front) and deep (across the axis, side)
+  const ax = J.head.map((v, i) => v - J.neck1[i]), al = Math.hypot(...ax), u = ax.map(v => v / al), c0 = J.head.map((v, i) => v - u[i] * 0.04);
+  const measure = S => {
+    const H = S.filter(q => q.head), C = S.filter(q => !q.head && Math.abs((q.P[0] - c0[0]) * u[0] + (q.P[1] - c0[1]) * u[1] + (q.P[2] - c0[2]) * u[2]) < 0.005);
+    const mid = (J.head[2] + J.eyeL[2]) / 2;
+    return { headW: span(H, P => P[0]), headD: span(H.filter(q => Math.abs(q.P[2] - mid) < 0.012), P => P[1]), neckW: span(C, P => P[0]), neckD: span(C, P => P[1] * u[2] - P[2] * u[1]) };
+  };
+  // (a dog's neck at the atlas is narrower than its skull across the cheekbones: a neck as wide and as deep as the head
+  // behind it, the coat over both, makes the head read small on it)
+  const skin = measure(points(false)), coat = measure(points(true));
+  assert.ok(skin.neckW < skin.headW, `the neck behind the skull ${skin.neckW.toFixed(3)} wide, the head ${skin.headW.toFixed(3)}`);
+  assert.ok(skin.neckD < 0.88 * skin.headD, `the neck behind the skull ${skin.neckD.toFixed(3)} deep, the head ${skin.headD.toFixed(3)}`);
+  assert.ok(coat.neckW < coat.headW && coat.neckD < coat.headD, `with their coats: the neck ${coat.neckW.toFixed(3)} by ${coat.neckD.toFixed(3)}, the head ${coat.headW.toFixed(3)} by ${coat.headD.toFixed(3)}`);
+  // the cheeks behind the cheekbones: longer hair standing off the skin, several times the forehead's, and no step in it
+  // from the cheek forward to the face
+  const side = [1, 0, 0], forehead = dogGroom([0, 0.765, 0.44], [0, 1, 0]), cheek = z => dogGroom([0.05, 0.7, z], side);
+  assert.ok(cheek(0.4).length > 3 * forehead.length && cheek(0.4).lift > 0.4, `the cheek's hair ${cheek(0.4).length.toFixed(4)} long, lifted ${cheek(0.4).lift.toFixed(2)}`);
+  for (const z of [0.39, 0.41, 0.43, 0.45]) {
+    const a = cheek(z - 0.0005).length, b = cheek(z + 0.0005).length;
+    assert.ok(Math.abs(a - b) < 0.1 * Math.max(a, b), `the cheek's hair continuous at ${z} (${a.toFixed(4)}, ${b.toFixed(4)})`);
+  }
+  // behind the ears the coat lies closer and shorter than the ruff lower on the neck
+  const nape = dogGroom([0, 0.65, 0.32], [0, 0.8, -0.6]), ruff = dogGroom([0.07, 0.5, 0.25], side);
+  assert.ok(nape.length < 0.75 * ruff.length && nape.lift < ruff.lift - 0.1, `the nape's hair ${nape.length.toFixed(4)} (lift ${nape.lift.toFixed(2)}), the ruff's ${ruff.length.toFixed(4)} (lift ${ruff.lift.toFixed(2)})`);
+});
+
 test('the hair round the eye parts: short and pointing away from it', async () => {
   const { dogGroom, EYE_RADIUS, LID_THICK } = await import('../../src/character/dog.js');
   const e = DOG_JOINTS.eyeL;

@@ -60,7 +60,7 @@ settings and functions in full.
   height, length, legs, girth, bone, chest, head, muzzle, skull, muzzleWidth, muzzleDepth, stop, neck `{ length, carriage, girth
   }`, eyes `{ angle }`, ears `{ length, width, type: 'erect' | 'semi' | 'drop', fold }`, tail `{ length, girth, carriage, curl }`;
   or a breed: `dogBreed('german-shepherd' | 'labrador' | 'border-collie' | 'husky' | { mix: { name: weight } }, overrides)` ->
-  `{ proportions, hair, coat, tip, targets }`, and check a dog you change with `dogMeasure(body)` against `targets`; pass the
+  `{ proportions, hair, coat, tip, targets }`, and check a dog you change with `dogMeasure(body)` against `targets` (a head that reads small is usually its neck and coat, not its skull: keep the neck behind the skull narrower and shallower than the head, coats and all, before raising `head` past the breed's target); pass the
   breed's `tip` to `dogFur`, as it tips some of a mask's hairs lighter by where they grow), `dogBody(skeleton,
   { coat: (p, n, tag) => rgb })` (the pattern is the caller's, on the reference dog's points; `dogSkinColor(tag)` for the
   bare parts, `coatNoise` for ragged edges), `dogFur(body, { count, tip })`, `createDogMotion(rig)`. Animals that walk on

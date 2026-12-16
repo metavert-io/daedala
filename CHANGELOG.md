@@ -27,6 +27,13 @@ may change the stable interface described in the README, and a patch version (0.
   where they are finer than a pixel. Light comes through thin parts by the measured transport, from behind only, and not
   round the mouth or the eyes. `subsurface.wrap` is gone: `subsurface.radius` scales the profile. Far skin (neither
   option) is unchanged.
+- `character/dog`: the head no longer reads small on its body. Its bones were already a shepherd's (the head 43% of the
+  withers, the skull about as broad as it is long, the skull and the muzzle 1:1), but the neck behind the skull was wider than
+  the head across its cheekbones (1.13 times) and as deep, and its ruff ran up to the ears while the head's hair lay flat.
+  The neck now narrows toward the head as a dog's does at the atlas (behind the skull about 0.95 of the head's width and
+  0.8 of its depth), the crown stands a little higher, the cheeks' hair is longer and stands off them out and back toward
+  the ruff (no step in it where the cheek meets the back of the head), and behind the ears the coat lies closer and
+  shorter than the ruff lower down. With their coats the head is now broader and deeper than the neck behind it.
 
 ## [0.1.3] - 2026-12-16
 

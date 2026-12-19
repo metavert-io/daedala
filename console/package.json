@@ -1,6 +1,6 @@
 {
   "name": "daedala-console",
-  "version": "0.1.3",
+  "version": "0.1.4",
   "private": true,
   "description": "The Daedala console's web app (React + TypeScript). `npm run build` writes ../dist/console, which ships with Daedala.",
   "license": "MIT",

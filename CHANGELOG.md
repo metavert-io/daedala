@@ -6,77 +6,87 @@ may change the stable interface described in the README, and a patch version (0.
 
 ## [Unreleased]
 
+## [0.1.4] - 2026-12-19
+
+**Upgrading from 0.1.3:** nothing to do. Scenes, projects and what is trusted carry over as they are (the `campfire`
+op's `blow` entries may now take a mouth; without one a blow is what it was). Cache keys change (Daedala's code is part
+of every key), so each scene cooks once more; `daedala cache --prune --stale` removes what 0.1.3 made. In a page,
+`daedala/nodes/human`'s close-up skin is drawn differently (see Changed) and `skinMaterial`'s `subsurface.wrap` is gone
+(it is ignored; `subsurface.radius` scales the diffusion profile).
+
 ### Added
 
-- `nodes/human`: skin's optics as functions and constants: `skinScatter(theta, k)` (the light scattered under skin of
-  curvature k (1/mm), pre-integrated from skin's diffusion profile round a ring of that radius), `preintegratedSkin()` (its
-  table by N.L and curvature), `skinCurvature(positions, normals, index)` (a mesh's curvature per vertex, 1/m),
-  `SKIN_PROFILE` (the six Gaussians, by colour), `SKIN_SPECULAR` (the face's measured roughness and strength by region),
-  `SKIN_IOR` (1.4: Fresnel 0.028), `SKIN_SIGMA_TR` (the measured transport by colour, 1/mm). `skinMaterial` options
-  `curvature` (a per-vertex node, 1/m; else estimated from the pixel's derivatives), `skinType` (1..6: melanin fades the
-  blood's flush, `skinFlush(skinType, blood)`; none given keeps the flush as drawn), `blood`, `vellus` (the fine hairs' sheen at grazing angles, by region).
-- `solvers/campfire`: blowing on the fire, breath by breath. `blow` entries take a mouth after the speed: `[t0, t1, at, speed,
-  mouth]`. With a mouth each span is a breath, an in-breath and then an out-breath that rises at once and tails off, its
-  jet striking the fuel at `at` and spreading over it some 15 cm round, more on the side it runs toward. The fire's own
-  course follows the breaths' average (the steady stream of `speed` it has always had), so when things catch does not move
-  with which half-second a breath falls in; each breath's quick response is worked out on top and recorded: the char it
-  reaches heats as its oxidation, diffusion-limited, speeds with the square root of the air's speed (`dTb`, K, a new field in
-  `runCampfire`'s record, at the out-breath's height), its momentum leans the flames away from the mouth (`series().blow`,
-  its speed at the fire, and `blowDir`), and each out-breath lifts sparks from what glows there. Without a mouth a blow is
-  what it was.
-- `character/motion`: a walk's `carryAside` (m, to the walker's right) holds a piece carried in both hands that far to
-  the side, eased in and out over `CARRY_ASIDE_EASE` s at the walk's ends: walking past someone, it is held away from
-  them, as one does.
-- `character/motion`: a performer returns `faceOf(world)` (the mouth, the face's forward, up and left as a world pose
-  has them), so a page can say where a breath goes; `TWO_HAND_DIAMETER`, `SQUAT_HAND_FROM`, `BLOW_DIST`, `BLOW_SIDE` and
-  `BLOW_UP` are exported.
+- `daedala/character/motion`: a walk's `carryAside` (m, to the walker's right) holds a piece carried in both hands that
+  far to the side, eased in and out over `CARRY_ASIDE_EASE` s at the walk's ends: walking past someone, it is held away
+  from them, as one does.
+- `daedala/character/motion`: a performer returns `faceOf(world)` (the mouth, the face's forward, up and left as a world
+  pose has them), so a page can say where a breath goes; `TWO_HAND_DIAMETER`, `SQUAT_HAND_FROM`, `BLOW_DIST`,
+  `BLOW_SIDE` and `BLOW_UP` are exported.
+- `daedala/solvers/campfire`: blowing on the fire, breath by breath. `blow` entries take a mouth after the speed:
+  `[t0, t1, at, speed, mouth]`. With a mouth each span is a breath, an in-breath and then an out-breath that rises at
+  once and tails off, its jet striking the fuel at `at` and spreading over it some 15 cm round, more on the side it runs
+  toward. The fire's own course follows the breaths' average (the steady stream of `speed` it has always had), so when
+  things catch does not move with which half-second a breath falls in; each breath's quick response is worked out on top
+  and recorded: the char it reaches heats as its oxidation, diffusion-limited, speeds with the square root of the air's
+  speed (`dTb`, K, a new field in `runCampfire`'s record, at the out-breath's height), its momentum leans the flames
+  away from the mouth (`series().blow`, its speed at the fire, and `blowDir`), and each out-breath lifts sparks from
+  what glows there. Without a mouth a blow is what it was.
+- `daedala/nodes/human`: skin's optics as functions and constants: `skinScatter(theta, k)` (the light scattered under
+  skin of curvature k (1/mm), pre-integrated from skin's diffusion profile round a ring of that radius),
+  `preintegratedSkin()` (its table by N.L and curvature), `skinCurvature(positions, normals, index)` (a mesh's curvature
+  per vertex, 1/m), `SKIN_PROFILE` (the six Gaussians, by colour), `SKIN_SPECULAR` (the face's measured roughness and
+  strength by region), `SKIN_IOR` (1.4: Fresnel 0.028), `SKIN_SIGMA_TR` (the measured transport by colour, 1/mm).
+  `skinMaterial` options `curvature` (a per-vertex node, 1/m; else estimated from the pixel's derivatives), `skinType`
+  (1..6: melanin fades the blood's flush, `skinFlush(skinType, blood)`; none given keeps the flush as drawn), `blood`,
+  `vellus` (the fine hairs' sheen at grazing angles, by region).
 
 ### Changed
 
-- `nodes/human`: close-up skin (`subsurface: true` or `hands`) is drawn from measurements. Its diffuse is pre-integrated
-  over the surface's curvature (Lambert's energy, moved past the terminator by colour, red furthest, more round a tighter
-  curve) instead of a wrap by colour, which returned 1.75 times Lambert's light in red on a lit sphere and drew the same
-  wide orange band at every terminator. Its specular has Fresnel 0.028 at normal incidence, the roughness and strength
-  measured by face region, two lobes (1.3 and 0.75 times the measured roughness, the sharper one's share of the
-  reflectance 0.15, more where oily or wet; its f90 that share, not 1), dimmed in pores, lines and creases and widened
-  where they are finer than a pixel. Light comes through thin parts by the measured transport, from behind only, and not
-  round the mouth or the eyes. `subsurface.wrap` is gone: `subsurface.radius` scales the profile. Far skin (neither
-  option) is unchanged.
-- `character/dog`: the head no longer reads small on its body. Its bones were already a shepherd's (the head 43% of the
-  withers, the skull about as broad as it is long, the skull and the muzzle 1:1), but the neck behind the skull was wider than
-  the head across its cheekbones (1.13 times) and as deep, and its ruff ran up to the ears while the head's hair lay flat.
-  The neck now narrows toward the head as a dog's does at the atlas (behind the skull about 0.95 of the head's width and
-  0.8 of its depth), the crown stands a little higher, the cheeks' hair is longer and stands off them out and back toward
-  the ruff (no step in it where the cheek meets the back of the head), and behind the ears the coat lies closer and
-  shorter than the ruff lower down. With their coats the head is now broader and deeper than the neck behind it.
+- `daedala/character/dog`: the head no longer reads small on its body. Its bones were already a shepherd's (the head 43%
+  of the withers, the skull about as broad as it is long, the skull and the muzzle 1:1), but the neck behind the skull
+  was wider than the head across its cheekbones (1.13 times) and as deep, and its ruff ran up to the ears while the
+  head's hair lay flat. The neck now narrows toward the head as a dog's does at the atlas (behind the skull about 0.95
+  of the head's width and 0.8 of its depth), the crown stands a little higher, the cheeks' hair is longer and stands off
+  them out and back toward the ruff (no step in it where the cheek meets the back of the head), and behind the ears the
+  coat lies closer and shorter than the ruff lower down. With their coats the head is now broader and deeper than the
+  neck behind it.
+- `daedala/nodes/human`: close-up skin (`subsurface: true` or `hands`) is drawn from measurements. Its diffuse is
+  pre-integrated over the surface's curvature (Lambert's energy, moved past the terminator by colour, red furthest, more
+  round a tighter curve) instead of a wrap by colour, which returned 1.75 times Lambert's light in red on a lit sphere
+  and drew the same wide orange band at every terminator. Its specular has Fresnel 0.028 at normal incidence, the
+  roughness and strength measured by face region, two lobes (1.3 and 0.75 times the measured roughness, the sharper
+  one's share of the reflectance 0.15, more where oily or wet; its f90 that share, not 1), dimmed in pores, lines and
+  creases and widened where they are finer than a pixel. Light comes through thin parts by the measured transport, from
+  behind only, and not round the mouth or the eyes. `subsurface.wrap` is gone: `subsurface.radius` scales the profile.
+  Far skin (neither option) is unchanged.
 
 ### Fixed
 
-- `character/motion`: a piece too big for one hand (`hold: 'two-hands'`: a log, a split; over 7.6 cm across, the widest
-  a power grip takes, Edgren, Radwin & Irwin 2004) is lifted and carried in both hands. Each hand takes its own end
-  (taken end for end, still at its own end); as the piece comes up, each grip goes over to the one it is carried by, out
-  along the piece first and then turning under it; it is carried level across close in front of the belly, the hands no
-  more than `TWO_SPREAD` from its middle so the elbows stay in (lower and past the
-  knees squatting or kneeling, and never further below the shoulders than the arms reach as the body gets up), both
-  hands under its ends, palms up, its turn about its length and each grip chosen once for the piece by trying both arms
-  as the solver takes them, so it is carried level and the hands at one height (chosen for ease alone, a hand asked past
-  what its forearm takes left the piece 30-45 degrees on end). It hung from one hand at the side, the other hand let go of it, and a grip taken a little off
-  held it on end.
-- `character/motion`: a hand at rest no longer shivers. A resting hand's place inside the body was pushed out, eased
-  back into it the next frame and pushed out again, several millimetres back and forth six times a second. Seated, a
-  hand at rest (idle or relaxed, its place still or moving slowly) is now eased back slowly and only as far as it stays
-  `CLEAR_GAP` clear of the body, and an elbow's turn back into contact costs `CLEAR_BACK` a radian, so it settles where
-  it touches. A hand at work, or on its way, goes on to its mark as before. Seated and leaning in with the elbows on the
-  thighs, the hands are `LEAN_UP` 0.216 m over the knees (0.176): as the lean began, the upper arm came down into the
-  thigh; scratching a knee, the wrist is `SCRATCH_KNEE` 9.5 cm over the knee joint (7.5), not down in the thigh.
-- `character/motion`: going down into a squat or onto a knee at an adult's pace (`SQUAT_HAND_FROM` s or more), or
-  getting up again, a free hand goes to the front of the thigh by the knee and takes some of the weight on the way;
+- `daedala/character/motion`: a piece too big for one hand (`hold: 'two-hands'`: a log, a split; over 7.6 cm across, the
+  widest a power grip takes, Edgren, Radwin & Irwin 2004) is lifted and carried in both hands. Each hand takes its own
+  end (taken end for end, still at its own end); as the piece comes up, each grip goes over to the one it is carried by,
+  out along the piece first and then turning under it; it is carried level across close in front of the belly, the hands
+  no more than `TWO_SPREAD` from its middle so the elbows stay in (lower and past the knees squatting or kneeling, and
+  never further below the shoulders than the arms reach as the body gets up), both hands under its ends, palms up, its
+  turn about its length and each grip chosen once for the piece by trying both arms as the solver takes them, so it is
+  carried level and the hands at one height (chosen for ease alone, a hand asked past what its forearm takes left the
+  piece 30-45 degrees on end). It hung from one hand at the side, the other hand let go of it, and a grip taken a little
+  off held it on end.
+- `daedala/character/motion`: a hand at rest no longer shivers. A resting hand's place inside the body was pushed out,
+  eased back into it the next frame and pushed out again, several millimetres back and forth six times a second. Seated,
+  a hand at rest (idle or relaxed, its place still or moving slowly) is now eased back slowly and only as far as it
+  stays `CLEAR_GAP` clear of the body, and an elbow's turn back into contact costs `CLEAR_BACK` a radian, so it settles
+  where it touches. A hand at work, or on its way, goes on to its mark as before. Seated and leaning in with the elbows
+  on the thighs, the hands are `LEAN_UP` 0.216 m over the knees (0.176): as the lean began, the upper arm came down into
+  the thigh; scratching a knee, the wrist is `SCRATCH_KNEE` 9.5 cm over the knee joint (7.5), not down in the thigh.
+- `daedala/character/motion`: going down into a squat or onto a knee at an adult's pace (`SQUAT_HAND_FROM` s or more),
+  or getting up again, a free hand goes to the front of the thigh by the knee and takes some of the weight on the way;
   getting up it pushes there without the trunk bending further to reach it, the elbow out to the side, and first the
   weight goes forward over the feet (`RISE_SHIFT` of the time, the hips `RISE_FWD` forward) before the hips rise.
-- `character/motion`: blowing on a fire, the head is kept `BLOW_DIST` back from the point it blows at, low and over to
-  the side of the knee that is down (`BLOW_SIDE`, `BLOW_UP`), not bowed over the fire with a hat's brim over the
-  flames; the hands are braced further out for it, or on top of the raised knee and the front of the thigh that is
-  down where the ground is out of the arm's reach from there.
+- `daedala/character/motion`: blowing on a fire, the head is kept `BLOW_DIST` back from the point it blows at, low and
+  over to the side of the knee that is down (`BLOW_SIDE`, `BLOW_UP`), not bowed over the fire with a hat's brim over the
+  flames; the hands are braced further out for it, or on top of the raised knee and the front of the thigh that is down
+  where the ground is out of the arm's reach from there.
 
 ## [0.1.3] - 2026-12-16
 
@@ -1705,7 +1715,8 @@ version runs; browsers sign in once more (old sessions have no key, and `/login?
 - Tested on macOS on Apple Silicon. Linux and Windows run the CPU parts; the GPU solvers need a WebGPU adapter through
   Dawn and are untested there. `daedala doctor` explains what is missing and what to do.
 
-[Unreleased]: https://github.com/metavert-io/daedala/compare/v0.1.3...HEAD
+[Unreleased]: https://github.com/metavert-io/daedala/compare/v0.1.4...HEAD
+[0.1.4]: https://github.com/metavert-io/daedala/releases/tag/v0.1.4
 [0.1.3]: https://github.com/metavert-io/daedala/releases/tag/v0.1.3
 [0.1.2]: https://github.com/metavert-io/daedala/releases/tag/v0.1.2
 [0.1.1]: https://github.com/metavert-io/daedala/releases/tag/v0.1.1

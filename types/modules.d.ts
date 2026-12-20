@@ -1723,6 +1723,8 @@ declare module "daedala/solvers/position-pass" {
   export function createPositionPass(R: any, world: any, o?: any): any;
   /** (how deep a point is in a part: a hull's least distance to a face, a round cuboid's exactly; 0 outside) */
   export function depthIn(P: any, x: any, y: any, z: any): any;
+  /** (how deep a point is in a part of a body of several: inside it, its faces shared with another part counted within margin, and its depth the least distance to an outer face, the body's surface: a corner on the face between two parts, 2 mm into the whole, is 2 mm deep in both, not in neither) */
+  export function depthOuter(p: any, x: any, y: any, z: any, margin?: any): any;
   export function inside(p: any, x: any, y: any, z: any): any;
   /** (the most triangles a connected piece of a mesh may have to be tried as a part: chosen, as the convexity test is triangles times corners) */
   export const MESH_PART_TRIANGLES: any;

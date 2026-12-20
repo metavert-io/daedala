@@ -16,7 +16,11 @@
 // corner crossed (outside it, or no deeper than the slop, at the poses the last pass left; inside now), so a thin piece
 // more than halfway into a thin part is not pushed out through the far side; else the face it was pushed out through
 // last time; else (a corner that has been inside since the pass first saw it) the nearest. Faces shared with another
-// part of the same body are inside it and never used. Each contact is kept as Box2D keeps one: the corner in its body's
+// part of the same body are inside it and never used: a corner is in a part when it is behind all of the part's faces
+// (a shared one within the slop), and its depth is to the nearest outer face, the body's surface; the face it crossed may
+// be any outer face of any of the body's parts (a corner struck through a thin part into the next came in through the
+// first one's face), as of the poses the last pass left or, failing that, those it found (a corner the pass's own move
+// put in came in through a face it was outside of before that move). Each contact is kept as Box2D keeps one: the corner in its body's
 // frame, the face in the other's, and its separation measured again from the bodies' poses at every iteration (Rapier
 // is not asked again). Edge against edge is not found (no corner inside): Rapier's own contacts are left to it. Which
 // bodies are near: sweep and prune along x (the boxes of each fixed body's parts, made once, and of the other bodies'
@@ -45,8 +49,9 @@
 //   moved a body's corners), corrected, moved (bodies), clamped (bodies held to maxSpeed), reversed
 //   (bodies whose correction turned back on the last one's), nearest (corners pushed out through the nearest face, no
 //   crossed or kept one: inside since first seen, no deeper than trustDepth), untrusted (corners inside since first seen
-//   and deeper than trustDepth: born inside, or struck in before the pass knew them: left to Rapier), deepest (m), most (m:
-//   the most any corner of a body moved, measured), potential (J the pass lifted bodies by), overClamp (bodies a corner of
+//   and deeper than trustDepth: born inside, or struck in before the pass knew them: left to Rapier), crossedInPass
+//   (corners the last pass's own move put in, pushed out through the face they crossed then), deepest (m), most (m: the
+//   most any corner of a body moved, measured), potential (J the pass lifted bodies by), overClamp (bodies a corner of
 //   which moved further than maxSpeed allows, past the deep part's move: never, by construction), thrown (bodies whose
 //   mechanical energy, 1/2 m v^2 + 1/2 w.I.w + m g (y - datum), rose across the pass by more than 1 % of it beyond the lift
 //   the clamp and the deep part allow, m g (maxSpeed dt + its deep move), or over the clamp: the pass never changes a
@@ -187,6 +192,18 @@ export function roundAt(p, l, out, lr) {
 
 // (how deep a point is in a part: a hull's least distance to a face, a round cuboid's exactly; 0 outside)
 export function depthIn(P, x, y, z) { let d = Infinity; for (let i = 0; i < P.length; i += 4) { const s = P[i + 3] - (P[i] * x + P[i + 1] * y + P[i + 2] * z); if (s <= 0) return 0; if (s < d) d = s; } return d; }
+// (how deep a point is in a part of a body of several: inside it, its faces shared with another part counted within
+// margin, and its depth the least distance to an outer face, the body's surface: a corner on the face between two parts,
+// 2 mm into the whole, is 2 mm deep in both, not in neither)
+export function depthOuter(p, x, y, z, margin = 0) {
+  const P = p.P, o = p.outer; if (!o) return depthIn(P, x, y, z);
+  let d = Infinity, any = false;
+  for (let i = 0, f = 0; i < P.length; i += 4, f++) {
+    const s = P[i + 3] - (P[i] * x + P[i + 1] * y + P[i + 2] * z);
+    if (o[f]) { if (s <= 0) return 0; any = true; if (s < d) d = s; } else if (s < -margin) return 0;
+  }
+  return any ? d : depthIn(P, x, y, z);
+}
 const sd0 = [0, 0, 0, 0], lr0 = [0, 0, 0];
 export const inside = (p, x, y, z) => p.round ? Math.max(0, -roundAt(p, [x, y, z], sd0, lr0)[0]) : depthIn(p.P, x, y, z);
 // parts (corner lists, or { round, t, q, h, rr }) made ready: each hull's planes and corners and which of its faces are
@@ -224,7 +241,7 @@ export function createPositionPass(R, world, o = {}) {
   // low x from pass to pass)
   let fixedNew = [], order = [];
   let nextId = 0;
-  const T = { passes: 0, contacts: 0, deep: 0, deepMost: 0, corrected: 0, moved: 0, clamped: 0, reversed: 0, nearest: 0, untrusted: 0, deepest: 0, most: 0, potential: 0, overClamp: 0, thrown: 0, thrownLiteral: 0, launched: 0, asleep: 0, ms: 0, worstStep: 0, reversals: [], throws: [], launches: [] };
+  const T = { crossedInPass: 0, passes: 0, contacts: 0, deep: 0, deepMost: 0, corrected: 0, moved: 0, clamped: 0, reversed: 0, nearest: 0, untrusted: 0, deepest: 0, most: 0, potential: 0, overClamp: 0, thrown: 0, thrownLiteral: 0, launched: 0, asleep: 0, ms: 0, worstStep: 0, reversals: [], throws: [], launches: [] };
   // add a body: its parts' planes and corners, which faces are shared with another of its parts, its radius
   function add(body, parts = null, { groups = null } = {}) {
     if (!parts) parts = partsOfBody(R, body, o.skip);
@@ -264,7 +281,7 @@ export function createPositionPass(R, world, o = {}) {
   const canPair = (a, b) => ((a.groups >>> 16) & b.groups & 0xffff) !== 0 && ((b.groups >>> 16) & a.groups & 0xffff) !== 0;
 
   function run(dt) {
-    const t0 = performance.now(), S = { contacts: 0, deep: 0, deepMost: 0, corrected: 0, moved: 0, clamped: 0, reversed: 0, nearest: 0, untrusted: 0, deepest: 0, most: 0, potential: 0, overClamp: 0, thrown: 0, thrownLiteral: 0, launched: 0, asleep: 0 }, sample = T.passes % 64 === 0;
+    const t0 = performance.now(), S = { crossedInPass: 0, contacts: 0, deep: 0, deepMost: 0, corrected: 0, moved: 0, clamped: 0, reversed: 0, nearest: 0, untrusted: 0, deepest: 0, most: 0, potential: 0, overClamp: 0, thrown: 0, thrownLiteral: 0, launched: 0, asleep: 0 }, sample = T.passes % 64 === 0;
     // the bodies this pass: poses (double), masses, which may move (awake dynamic)
     const live = [], pass = T.passes;
     for (const rec of recs.values()) {
@@ -371,34 +388,43 @@ export function createPositionPass(R, world, o = {}) {
               S.deepest = Math.max(S.deepest, d);
               continue;
             }
-            const d = depthIn(pb.P, l[0], l[1], l[2]); if (!(d > slop)) continue;
+            const d = depthOuter(pb, l[0], l[1], l[2], slop); if (!(d > slop)) continue;
             if (measure) { S.asleep = Math.max(S.asleep, d); continue; }
             // the face to push it out through: one it crossed since the last pass (outside it then, or no deeper than the
             // slop: a corner resting in the slop and struck deep in one step came in through it), else the one it went out
-            // through last time, else the nearest; never one shared with another of B's parts
-            const ck = (ai * 4096 + v / 3) * 65536 + bi, kb = A.keep.get(B.id);
-            let face = -1, fd = Infinity;
-            if (A.prevP && B.prevP) {
+            // through last time, else the nearest; never one shared with another of B's parts. Crossed: any outer face
+            // of any of B's parts (a corner struck through a thin part into the next came in through the first one's
+            // face), at the poses the last pass left or, failing that, those it found (a corner the last pass's own move
+            // put in came in through a face it was outside of before that move)
+            const ck = -1 - (ai * 4096 + v / 3), kb = A.keep.get(B.id);   // (a hull corner's key: apart from a round part's)
+            let fq = -1, face = -1, fd = Infinity;
+            const crossed = (PA, QA, PB, QB) => {
               tmp[0] = pa.V[v]; tmp[1] = pa.V[v + 1]; tmp[2] = pa.V[v + 2];
-              qrot(A.prevQ, tmp, w); w[0] += A.prevP[0] - B.prevP[0]; w[1] += A.prevP[1] - B.prevP[1]; w[2] += A.prevP[2] - B.prevP[2]; qinvrot(B.prevQ, w, lp);
-              for (let f = 0; f < pb.P.length / 4; f++) {
-                if (!pb.outer[f]) continue;
-                const was = pb.P[f * 4] * lp[0] + pb.P[f * 4 + 1] * lp[1] + pb.P[f * 4 + 2] * lp[2] - pb.P[f * 4 + 3];
-                const now = pb.P[f * 4 + 3] - (pb.P[f * 4] * l[0] + pb.P[f * 4 + 1] * l[1] + pb.P[f * 4 + 2] * l[2]);
-                if (was > -slop && now < fd) { fd = now; face = f; }
+              qrot(QA, tmp, w); w[0] += PA[0] - PB[0]; w[1] += PA[1] - PB[1]; w[2] += PA[2] - PB[2]; qinvrot(QB, w, lp);
+              for (let qi = 0; qi < B.parts.length; qi++) {
+                const pq = B.parts[qi]; if (pq.round) continue;
+                for (let f = 0; f < pq.P.length / 4; f++) {
+                  if (!pq.outer[f]) continue;
+                  const was = pq.P[f * 4] * lp[0] + pq.P[f * 4 + 1] * lp[1] + pq.P[f * 4 + 2] * lp[2] - pq.P[f * 4 + 3]; if (!(was > -slop)) continue;
+                  const now = pq.P[f * 4 + 3] - (pq.P[f * 4] * l[0] + pq.P[f * 4 + 1] * l[1] + pq.P[f * 4 + 2] * l[2]);
+                  if (now > 0 && now < fd) { fd = now; face = f; fq = qi; }
+                }
               }
-            }
-            if (face < 0 && kb && kb.has(ck)) { face = kb.get(ck); fd = pb.P[face * 4 + 3] - (pb.P[face * 4] * l[0] + pb.P[face * 4 + 1] * l[1] + pb.P[face * 4 + 2] * l[2]); }
+            };
+            if (A.prevP && B.prevP) crossed(A.prevP, A.prevQ, B.prevP, B.prevQ);
+            if (face < 0 && A.prev0P && B.prev0P && (A.prev0P !== A.prevP || B.prev0P !== B.prevP)) { crossed(A.prev0P, A.prev0Q, B.prev0P, B.prev0Q); if (face >= 0) S.crossedInPass++; }
+            if (face < 0 && kb && kb.has(ck)) { const k = kb.get(ck), pq = B.parts[k.q]; if (pq && !pq.round) { const now = pq.P[k.f * 4 + 3] - (pq.P[k.f * 4] * l[0] + pq.P[k.f * 4 + 1] * l[1] + pq.P[k.f * 4 + 2] * l[2]); if (now > 0) { fq = k.q; face = k.f; fd = now; } } }
             if (face < 0) {
               // (inside since the pass first saw it: deeper than trustDepth, born inside or struck in before the pass
               // knew it, it is not trusted and left to Rapier; shallower, out through the nearest face)
               if (d > trust) { S.untrusted++; continue; }
-              for (let f = 0; f < pb.P.length / 4; f++) { if (!pb.outer[f]) continue; const s = pb.P[f * 4 + 3] - (pb.P[f * 4] * l[0] + pb.P[f * 4 + 1] * l[1] + pb.P[f * 4 + 2] * l[2]); if (s < fd) { fd = s; face = f; } }
+              for (let f = 0; f < pb.P.length / 4; f++) { if (!pb.outer[f]) continue; const s = pb.P[f * 4 + 3] - (pb.P[f * 4] * l[0] + pb.P[f * 4 + 1] * l[1] + pb.P[f * 4 + 2] * l[2]); if (s < fd) { fd = s; face = f; fq = bi; } }
               if (face >= 0) S.nearest++;
             }
             if (face < 0) continue;
-            let m = A.keepNow.get(B.id); if (!m) A.keepNow.set(B.id, m = new Map()); m.set(ck, face);
-            C.push({ A, B, la: [pa.V[v], pa.V[v + 1], pa.V[v + 2]], n: [pb.P[face * 4], pb.P[face * 4 + 1], pb.P[face * 4 + 2]], d: pb.P[face * 4 + 3] });
+            const pf = B.parts[fq];
+            let m = A.keepNow.get(B.id); if (!m) A.keepNow.set(B.id, m = new Map()); m.set(ck, { q: fq, f: face });
+            C.push({ A, B, la: [pa.V[v], pa.V[v + 1], pa.V[v + 2]], n: [pf.P[face * 4], pf.P[face * 4 + 1], pf.P[face * 4 + 2]], d: pf.P[face * 4 + 3] });
             S.deepest = Math.max(S.deepest, fd);
           }
         }
@@ -539,16 +565,17 @@ export function createPositionPass(R, world, o = {}) {
         if (o.onMoved) o.onMoved(b, r.dx.map(x => x / K), r.q);
       } else if (r.moves) r.lastDir = null;
       r.clampedNow = false; r.im = undefined;
-      r.prevP = r.p; r.prevQ = r.q;   // (run makes new arrays each pass)
+      // (the poses the pass left, and those it found: the same unless it moved the body)
+      r.prev0P = r.p0 && r.imPass === T.passes ? r.p0 : r.p; r.prev0Q = r.q0 && r.imPass === T.passes ? r.q0 : r.q; r.prevP = r.p; r.prevQ = r.q;   // (run makes new arrays each pass)
       // (the faces kept: those of the corners inside at this pass, for the next)
       if (r.keep.size || r.keepNow.size) { r.keep = r.keepNow; r.keepNow = new Map(); }
     }
     T.passes++;
     const ms = performance.now() - t0; T.ms += ms; T.worstStep = Math.max(T.worstStep, ms);
-    for (const k of ['contacts', 'deep', 'corrected', 'moved', 'clamped', 'reversed', 'nearest', 'untrusted', 'potential', 'overClamp', 'thrown', 'thrownLiteral', 'launched']) T[k] += S[k];
+    for (const k of ['crossedInPass', 'contacts', 'deep', 'corrected', 'moved', 'clamped', 'reversed', 'nearest', 'untrusted', 'potential', 'overClamp', 'thrown', 'thrownLiteral', 'launched']) T[k] += S[k];
     T.deepest = Math.max(T.deepest, S.deepest / K); T.most = Math.max(T.most, S.most / K); T.asleep = Math.max(T.asleep, S.asleep / K); T.deepMost = Math.max(T.deepMost, S.deepMost / K);
     S.ms = ms; S.deepest /= K; S.most /= K; S.asleep /= K; S.deepMost /= K;
   }
-  const stats = () => ({ bodies: recs.size, passes: T.passes, contacts: T.contacts, corrected: T.corrected, moved: T.moved, clamped: T.clamped, reversed: T.reversed, nearest: T.nearest, untrusted: T.untrusted, deep: T.deep, deepMostMm: +(T.deepMost * 1000).toFixed(4), deepestMm: +(T.deepest * 1000).toFixed(4), mostMm: +(T.most * 1000).toFixed(5), potentialJ: +T.potential.toPrecision(4), overClamp: T.overClamp, thrown: T.thrown, thrownLiteral: T.thrownLiteral, throws: T.throws.slice(0, 10), launched: T.launched, launches: T.launches.slice(0, 10), asleepMm: +(T.asleep * 1000).toFixed(4), ms: +T.ms.toFixed(1), msPerPass: T.passes ? +(T.ms / T.passes).toFixed(4) : 0, worstMs: +T.worstStep.toFixed(3), reversals: T.reversals.slice(0, 10) });
+  const stats = () => ({ bodies: recs.size, passes: T.passes, contacts: T.contacts, crossedInPass: T.crossedInPass, corrected: T.corrected, moved: T.moved, clamped: T.clamped, reversed: T.reversed, nearest: T.nearest, untrusted: T.untrusted, deep: T.deep, deepMostMm: +(T.deepMost * 1000).toFixed(4), deepestMm: +(T.deepest * 1000).toFixed(4), mostMm: +(T.most * 1000).toFixed(5), potentialJ: +T.potential.toPrecision(4), overClamp: T.overClamp, thrown: T.thrown, thrownLiteral: T.thrownLiteral, throws: T.throws.slice(0, 10), launched: T.launched, launches: T.launches.slice(0, 10), asleepMm: +(T.asleep * 1000).toFixed(4), ms: +T.ms.toFixed(1), msPerPass: T.passes ? +(T.ms / T.passes).toFixed(4) : 0, worstMs: +T.worstStep.toFixed(3), reversals: T.reversals.slice(0, 10) });
   return { add, remove, run, stats, bodies: recs, get datum() { return datum / K; }, set datum(y) { datum = y * K; } };
 }

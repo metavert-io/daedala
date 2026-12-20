@@ -121,8 +121,27 @@ export function hullFaces(points, c = [0, 0, 0], tol = null) {
     }
     regions.push(list);
   }
+  // (an island of slivers, triangles less than T high whose own normals say nothing (three corners in a row, area 0), that
+  // borders one face only and lies in its plane, joins it: left as faces of their own, they were holes in it, its boundary
+  // more than one loop, and the hull's faces did not close; a float32 fracture piece of 225 points was so)
+  {
+    const sliver = t => { let L = 0; for (let j = 0; j < 3; j++) L = Math.max(L, P[t.v[j]].distanceTo(P[t.v[(j + 1) % 3]])); return 2 * t.area <= T * L; };
+    const thin = regions.map(list => list.every(ti => sliver(tris[ti]))), seen = new Uint8Array(regions.length);
+    const across = r => { const out = new Set(); for (const ti of regions[r]) { const t = tris[ti]; for (let j = 0; j < 3; j++) { const o = edgeTri.get(`${t.v[(j + 1) % 3]},${t.v[j]}`); if (o !== undefined && faceOf[o] !== r) out.add(faceOf[o]); } } return out; };
+    for (let r = 0; r < regions.length; r++) {
+      if (!thin[r] || seen[r]) continue;
+      // (the island: thin regions joined edge to edge; the faces round it)
+      const isle = [r], round = new Set(); seen[r] = 1;
+      for (let q = 0; q < isle.length; q++) for (const o of across(isle[q])) { if (thin[o] && !seen[o]) { seen[o] = 1; isle.push(o); } else if (!thin[o]) round.add(o); }
+      if (round.size !== 1) continue;
+      const [R] = round, s0 = tris[regions[R][0]], n = s0.n, k = n.dot(P[s0.v[0]]);
+      if (!isle.every(i => regions[i].every(ti => tris[ti].v.every(v => Math.abs(n.dot(P[v]) - k) < T)))) continue;
+      for (const i of isle) { for (const ti of regions[i]) { faceOf[ti] = R; regions[R].push(ti); } regions[i] = []; }
+    }
+  }
   // (each face's boundary: its triangles' edges whose other side is another face's, chained in order)
   const loops = regions.map((list, r) => {
+    if (!list.length) return [];
     const next = new Map();
     for (const ti of list) { const t = tris[ti]; for (let j = 0; j < t.v.length; j++) { const a = t.v[j], b = t.v[(j + 1) % t.v.length], o = edgeTri.get(`${b},${a}`); if (o === undefined || faceOf[o] !== r) next.set(a, b); } }
     const start = next.keys().next().value, loop = [];

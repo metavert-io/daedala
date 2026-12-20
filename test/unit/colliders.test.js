@@ -273,7 +273,8 @@ try { createMachine(R, { bodies: [{ name: 'beam', kind: 'fixed', shapes: [{ box:
 
 test("the rigid op at editions 1 and 2 gives a piece the builder refuses Rapier's own hull, listed; edition 3 fails it", async () => {
   // (the builder's refusal put in: mocked in a child process, refusing the cube (as wide as it is long, at any scale), the
-  // other piece not. A dense Voronoi survey at edition 1, 36 fractures of 69,000 pieces, found one piece it refuses, below)
+  // other piece not. A dense Voronoi survey at edition 1, 36 fractures of 69,000 pieces, found one piece it refused, whose
+  // hull it now closes, below, and none else)
   const { execFileSync } = await import('node:child_process'), root = new URL('../../', import.meta.url).href, { tempDir } = await import('./helpers.js');
   const script = edition => `import { mock } from 'node:test';
 const root = ${JSON.stringify(root)}, real = await import(root + 'src/solvers/colliders.js');
@@ -293,15 +294,15 @@ try {
   assert.equal(strict.code, 'bad_geometry', JSON.stringify(strict)); assert.match(strict.message, /40\.0 % of its volume off/);
 });
 
-test('a dense Voronoi fracture at edition 1 cooks: the one piece the builder refuses collides as Rapier\'s own hull of it', async () => {
-  // (a plank 2 m by 1 cm by 10 cm cut into 3,000 pieces, seed 2: piece 587, a sliver whose hull the builder does not close
-  // (an edge with one face), was an error; of the survey's 36 fractures, 69,000 pieces, the only one)
+test('a dense Voronoi fracture at edition 1 cooks with no piece refused: a float32 piece whose hull has three corners in a row closes', async () => {
+  // (a plank 2 m by 1 cm by 10 cm cut into 3,000 pieces, seed 2: piece 587's 225 float32 points make a hull with triangles
+  // of no area in one of its faces, three corners in a row; left out of the face round them they were islands in it, the
+  // hull did not close (an edge with one face), and the piece was refused: the survey's only one of 69,000)
   const { graph, cook } = await import('../../src/index.js'), { tempDir } = await import('./helpers.js');
   const r = await cook(graph('s', g => { const plank = g.box('plank', { size: [2, 0.01, 0.1], center: [0, 1, 0] }), ground = g.box('ground', { size: [10, 0.2, 10], center: [0, -0.1, 0] }); g.rigid('run', [g.fracture('cut', plank, { count: 3000, seed: 2 }), ground], { seconds: 0.02, fps: 50, substeps: 1 }); }, { edition: 1 }), { cacheDir: tempDir() });
   const d = r.values.get('run').detail.rigid;
   assert.equal(d.pieces, 3000);
-  assert.deepEqual([d.colliderFallback?.count, d.colliderFallback?.pieces], [1, [587]], JSON.stringify(d.colliderFallback));
-  assert.match(d.colliderFallback.why, /not closed/);
+  assert.equal(d.colliderFallback, undefined, JSON.stringify(d.colliderFallback));
 });
 
 test("what the builder cuts is counted: a machine's hull parts against its colliders, a prism's and a rigid piece's work", async () => {

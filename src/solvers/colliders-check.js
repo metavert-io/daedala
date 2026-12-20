@@ -163,10 +163,11 @@ function drop(R, { spec, b, s, shapes = null, nW, spot, side, cell, tipped, g, l
       M.step();
       for (const c of corners) depth = Math.max(depth, -sdf(M.toWorld('__cube', c)));
     }
-    // (at rest, under 1 cm/s: its gap to the face, the least distance of 7 x 7 points on each of its sides to the shape)
+    // (at rest, under 1 cm/s (Rapier's speed is in its units, K a metre): its gap to the face, the least distance of 7 x 7
+    // points on each of its sides to the shape)
     const e = M.body('__cube'), v = e.rb.linvel();
     let hover = null;
-    if (Math.hypot(v.x, v.y, v.z) < 0.01) {
+    if (Math.hypot(v.x, v.y, v.z) / scale < 0.01) {
       hover = Infinity;
       for (let f = 0; f < 6 && hover > 0; f++) for (let i = 0; i < 7; i++) for (let j = 0; j < 7; j++) {
         const l = [0, 0, 0]; l[f >> 1] = (f & 1 ? 1 : -1) * h; l[((f >> 1) + 1) % 3] = h * (i / 3 - 1); l[((f >> 1) + 2) % 3] = h * (j / 3 - 1);

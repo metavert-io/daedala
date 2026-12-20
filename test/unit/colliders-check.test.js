@@ -40,6 +40,16 @@ test("the drops are on the colliders the run makes: an 8-sided post left uncut (
   assert.ok(uncut.over.every(o => Math.abs(o.face[1]) === 1), `into its 8-cornered ends: ${JSON.stringify(uncut.over.map(o => o.face))}`);
 });
 
+test('at 100 units a metre a cube at rest is measured, not counted as still moving', async () => {
+  // (Rapier's speeds are in its units: at 100 a metre, 1 cm/s read as 1 m/s would leave a cube creeping at 0.1 mm/s
+  // "moving", its gap never measured: 8 of 680 drops on a 32-sided post)
+  const R = await getRapier();
+  const r = checkMachineColliders(R, { rate: 600, scale: 100, bodies: [{ name: 'post', kind: 'fixed', shapes: [{ hull: post(32, 0.03, 0.02) }] }] }, { cube: 0.008, places: 5 });
+  assert.equal(r.drops, 680);
+  assert.equal(r.moving, 0, `${r.moving} still moving`);
+  assert.equal(r.hovering.length, 0, JSON.stringify(r.hovering.slice(0, 2)));
+});
+
 test('bodies that start inside each other are found, by how far; bodies joined are not', () => {
   const box = [0.05, 0.05, 0.05];
   const spec = { bodies: [{ name: 'a', at: [0, 0, 0], shapes: [{ box }] }, { name: 'b', at: [0.095, 0, 0], shapes: [{ box }] }, { name: 'c', at: [0.3, 0, 0], shapes: [{ box }] }] };

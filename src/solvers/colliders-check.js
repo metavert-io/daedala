@@ -191,12 +191,17 @@ function triDistRaw(p, [a, b, c]) {
 // (a triangle of no area: the distance to its longest edge)
 const triDistSafe = (p, t) => { const d = triDistRaw(p, t); if (Number.isFinite(d)) return d; let best = Infinity; for (let i = 0; i < 3; i++) { const a = t[i], b = t[(i + 1) % 3], e = vsub(b, a), ee = vdot(e, e), u = ee > 0 ? Math.max(0, Math.min(1, vdot(vsub(p, a), e) / ee)) : 0; best = Math.min(best, vlen(vsub(p, vadd(a, e.map(x => x * u))))); } return best; };
 
-// Bodies that start inside each other: for every pair of bodies (one of them not fixed) not joined (spec.joined, or a
-// joint between them), how far the surface points of each one's shapes go into the other's, at the start (m). Listed over
-// tol (0.1 mm).
+// Bodies that start inside each other: for every pair of bodies (one of them not fixed) not made to touch (spec.joined,
+// a joint between them, gears and racks in mesh), how far the surface points of each one's shapes go into the other's, at
+// the start (m). Listed over tol (0.1 mm).
 export function checkBorn(spec, { tol = 1e-4, spacing = 0.003, cap = 300 } = {}) {
-  const joined = new Set(); for (const [a, b] of spec.joined ?? []) { joined.add(`${a}|${b}`); joined.add(`${b}|${a}`); }
-  for (const j of spec.joints ?? []) if (j.a && j.b) { joined.add(`${j.a}|${j.b}`); joined.add(`${j.b}|${j.a}`); }
+  // (pairs made to touch, as the run's audit leaves them out: joined ([a, b] or { a, b, why }), two bodies a joint joins,
+  // gears and racks in mesh)
+  const joined = new Set(), join = (a, b) => { joined.add(`${a}|${b}`); joined.add(`${b}|${a}`); };
+  for (const j of spec.joined ?? []) { const [a, b] = Array.isArray(j) ? j : [j.a, j.b]; join(a, b); }
+  for (const j of spec.joints ?? []) if (j.a && j.b) join(j.a, j.b);
+  for (const g of spec.gears ?? []) join(g.a, g.b);
+  for (const r of spec.racks ?? []) join(r.gear, r.rack);
   const B = (spec.bodies ?? []).map(b => {
     const p = b.at ?? [0, 0, 0], q = bodyQuat(b);
     const shapes = (b.shapes ?? []).filter(s => !s.sensor).map(s => ({ s, f: shapeSdf(s), pts: surfacePoints(s, spacing, cap).map(x => vadd(qrot(q, vadd(qrot(shapeQuat(s), x), s.at ?? [0, 0, 0])), p)) }));

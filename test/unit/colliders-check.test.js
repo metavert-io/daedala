@@ -36,6 +36,7 @@ test('bodies that start inside each other are found, by how far; bodies joined a
   assert.equal(rows.length, 1, JSON.stringify(rows));
   assert.ok(Math.abs(rows[0].depth - 0.005) < 0.001, `${rows[0].depth}`);
   assert.equal(checkBorn({ ...spec, joined: [['a', 'b']] }).length, 0);
+  assert.equal(checkBorn({ ...spec, joined: [{ a: 'b', b: 'a', why: 'a pin in its bracket' }] }).length, 0);
 });
 
 test('a collider off its drawing is found; an exact primitive is marked so; a box or a rounded box is on its drawing', () => {

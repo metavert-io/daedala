@@ -772,6 +772,13 @@ export function createMachine(R, spec, opts = {}) {
       keep?.('the run\'s hits'); hits.push(h);
     }
   }
+  // (a piece broken off is a body for the options to check and correct, and the body it left has what is left of it; once
+  // none of its solid shapes is left on it, it is no longer one: its mass, now none, its energy with it)
+  function pieceOff(e, pc, nb) {
+    X.addBody(nb, optionInfo(e, pc));
+    let solid = false; for (let c = 0; c < e.rb.numColliders(); c++) if (!e.rb.collider(c).isSensor()) solid = true;
+    if (solid) X.addBody(e.rb, optionInfo(e)); else { e.rb.recomputeMassPropertiesFromColliders(); X.removeBody(e.rb); }
+  }
   function breakPieces() {
     for (const e of bodies) {
       if (!e.pieces || !(e.spec.breakable > 0)) continue;
@@ -794,7 +801,7 @@ export function createMachine(R, spec, opts = {}) {
             return c;
           });
           pc.col = pc.cols[0]; pc.rb = nb; pc.free = true;
-          if (X.on) { X.addBody(nb, optionInfo(e, pc)); X.addBody(e.rb, optionInfo(e)); }
+          if (X.on) pieceOff(e, pc, nb);
           log('break', { body: e.name, piece: pc.name, F: +F.toPrecision(4) });
           continue;
         }
@@ -805,7 +812,7 @@ export function createMachine(R, spec, opts = {}) {
         const c = makeCollider(e.spec, { ...sh, at: [0, 0, 0], rotate: undefined, quat: undefined }, nb, [0, 0, 0]);
         colOwner.delete(pc.col.handle); world.removeCollider(pc.col, true);
         pc.col = c; pc.rb = nb; pc.free = true; colOwner.set(c.handle, ownerOf(e, e.pieces.indexOf(pc), sh, { rs: shapeRadius(sh), piece: pc }));
-        if (X.on) { X.addBody(nb, optionInfo(e, pc)); X.addBody(e.rb, optionInfo(e)); }
+        if (X.on) pieceOff(e, pc, nb);
         log('break', { body: e.name, piece: pc.name, F: +F.toPrecision(4) });
       }
     }

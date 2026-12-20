@@ -141,3 +141,14 @@ test('a body given its mass keeps that mass when a rule lets it go: one that sta
     assert.ok(C.mass.ok, JSON.stringify(C.mass));
   }
 });
+
+test('a breakable body broken into all its pieces leaves no empty body in the checks', () => {
+  // (two pieces glued with 1 N, dropped onto a floor: both break off, and the body they were is no longer a body to check)
+  for (const several of [false, true]) {
+    const shapes = several ? [{ box: [0.05, 0.02, 0.05], at: [-0.05, 0, 0], piece: 0 }, { box: [0.05, 0.02, 0.05], at: [0.05, 0, 0], piece: 1 }] : [{ box: [0.05, 0.02, 0.05], at: [-0.05, 0, 0] }, { box: [0.05, 0.02, 0.05], at: [0.05, 0, 0] }];
+    const M = createMachine(R, { checks: true, bodies: [{ name: 'floor', kind: 'fixed', at: [0, -0.05, 0], shapes: [{ box: [1, 0.05, 1] }] }, { name: 'tile', at: [0, 0.3, 0], breakable: 1, shapes }] });
+    M.run(0.6); const broke = M.events.filter(e => e.kind === 'break').length, C = M.report().options.checks; M.free();
+    assert.equal(broke, 2, `${several ? 'pieces of parts' : 'one shape a piece'}: ${broke} broke`);
+    assert.ok(C.mass.ok, JSON.stringify(C.mass));
+  }
+});

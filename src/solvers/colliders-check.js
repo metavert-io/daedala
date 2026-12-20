@@ -198,10 +198,14 @@ export function checkDrawn(spec, { drawnColliders, drawnPoints, drawnTriangles }
   const pieceFrame = pc => { const at = pc.at ?? [0, 0, 0], q = pc.quat ? qnorm(pc.quat) : pc.rotate ? qeuler(pc.rotate) : [0, 0, 0, 1]; return p => vadd(qrot(q, p), at); };
   const sdfOf = cols => { const sdfs = cols.map(c => ({ c, f: shapeSdf(c) })).filter(x => x.f); return sdfs.length ? { sdfs, d: p => Math.min(...sdfs.map(({ c, f }) => f.d(qrot(qinv(shapeQuat(c)), vsub(p, c.at ?? [0, 0, 0]))))) } : null; };
   const inOf = (pc, d) => { const toBody = pieceFrame(pc), pts = drawnPoints(pc), step = Math.max(1, Math.floor(pts.length / cap)); let inn = 0; for (let i = 0; i < pts.length; i += step) inn = Math.max(inn, d(toBody(pts[i]))); return inn; };
-  // (the colliders' surface where it bounds their union: a collider's surface point on or inside another of them, within
-  // SEAM, is inside the union, not off the drawing (two boxes filling a drawn box side by side share a face inside it))
+  // (the colliders' surface where it bounds their union: a collider's surface point inside another of them, deeper than
+  // SEAM, is inside the union; one on another's surface (within SEAM) is inside it where the two faces meet back to back
+  // (two boxes filling a drawn box side by side share a face inside it), and outside where they face the same way (two
+  // boxes the same, or two halves' tops in one plane): their normals, the distances' gradients, tell which)
   const local = (c, p) => qrot(qinv(shapeQuat(c)), vsub(p, c.at ?? [0, 0, 0]));
-  const surface = (sdfs, n) => sdfs.flatMap(({ c }, j) => surfacePoints(c, 0.002, Math.max(8, Math.floor(n / sdfs.length))).map(p => vadd(qrot(shapeQuat(c), p), c.at ?? [0, 0, 0])).filter(p => !sdfs.some(({ c: o, f }, i) => i !== j && f.d(local(o, p)) < SEAM)));
+  const normal = (c, f, p) => { const h = 1e-5, g = [0, 1, 2].map(e => { const a = p.slice(), b = p.slice(); a[e] += h; b[e] -= h; return f.d(local(c, a)) - f.d(local(c, b)); }), l = vlen(g); return l > 0 ? g.map(x => x / l) : g; };
+  const inside = (p, j, sdfs) => sdfs.some(({ c: o, f }, i) => { if (i === j) return false; const d = f.d(local(o, p)); if (d < -SEAM) return true; if (d > SEAM) return false; return vdot(normal(o, f, p), normal(sdfs[j].c, sdfs[j].f, p)) < 0; });
+  const surface = (sdfs, n) => sdfs.flatMap(({ c }, j) => surfacePoints(c, 0.002, Math.max(8, Math.floor(n / sdfs.length))).map(p => vadd(qrot(shapeQuat(c), p), c.at ?? [0, 0, 0])).filter(p => !inside(p, j, sdfs)));
   // (a point's distance to the nearest of a list of triangles; a triangle of no area, at a lathe's axis, measures nothing)
   const nearest = (p, T) => { let best = Infinity; for (const t of T) { const d = triDist(p, t); if (d < best) best = d; } return best; };
   for (const b of spec.bodies ?? []) {

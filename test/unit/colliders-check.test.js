@@ -171,3 +171,17 @@ test("an exact primitive turned another way its symmetry cannot show is still ex
   const flipped = row({ cone: [0.1, 0.05], rotate: [180, 0, 0] }, { cone: [0.1, 0.05], segments: 24 });
   assert.ok(flipped && !flipped.exact && flipped.in > 0.04, JSON.stringify(flipped));   // (48.5 mm measured)
 });
+
+test("colliders against their drawing: faces two colliders share facing the same way are outside the union, and measured", () => {
+  const tris = pc => { const g = drawnGeometry(pc), P = g.getAttribute('position').array, I = g.index ? g.index.array : null, n = I ? I.length : P.length / 3, T = []; for (let k = 0; k < n; k += 3) T.push([0, 1, 2].map(j => { const i = I ? I[k + j] : k + j; return [P[i * 3], P[i * 3 + 1], P[i * 3 + 2]]; })); return T; };
+  const fns = { drawnColliders, drawnPoints, drawnTriangles: tris };
+  const out = shapes => checkDrawn({ bodies: [{ name: 'b', kind: 'fixed', shapes, draw: [{ box: [0.05, 0.05, 0.05] }] }] }, fns, { asDrawn: false })[0]?.out ?? 0;
+  // (a box of half-extents 0.1 drawn as one of 0.05 stands 0.05 m out of it (its corners 86.6 mm); two such boxes, one on
+  // the other, the same)
+  const one = out([{ box: [0.1, 0.1, 0.1] }]), two = out([{ box: [0.1, 0.1, 0.1] }, { box: [0.1, 0.1, 0.1] }]);
+  assert.ok(one > 0.04, `one ${one}`);
+  assert.ok(Math.abs(two - one) < 1e-3, `two ${two} against one ${one}`);
+  // (two halves of a box side by side, their tops in one plane, a little apart from the drawn one: the shared face is inside)
+  const halves = out([{ box: [0.025, 0.05, 0.05], at: [0.025, 0, 0] }, { box: [0.025, 0.05, 0.05], at: [-0.025, 0, 0] }]);
+  assert.ok(halves < 1e-4, `halves ${halves}`);
+});

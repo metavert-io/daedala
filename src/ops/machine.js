@@ -151,6 +151,7 @@ const machineOp = {
     iterations: { type: 'int', default: 8, min: 1, max: 64, doc: "Rapier's solver iterations a step." },
     materials: { type: 'object', check: SH.shaped(SH.record(SH.obj({ friction: SH.num(0, 100), restitution: SH.num(0, 10), rolling: SH.num(0, 100), density: SH.num(0, 1e6) }), 256)), default: {}, doc: 'Materials of your own, added to the built-in ones (steel, iron, brass, copper, oak, pine, birch, felt, cork, rubber, ceramic, terracotta, glass, wax, paper, leather, linen): { name: { friction, restitution, rolling, density } }.' },
     bodies: list('bodies', `[{ name, kind: 'dynamic' | 'fixed' | 'kinematic', at: [x, y, z], rotate: [x, y, z] (degrees, about the world's x then y then z) | quat, material, density, mass (kg), ccd, damping: [linear, angular], sleep, canSleep, velocity, angular, gravityScale, rolling (rolling resistance coefficient), radius (rolling radius), breakable (N: its shapes are glued pieces that break off past this), float: { water }, piecesFrom (an input: its pieces become hull shapes), drawFrom (an input, or { input, by, only, pivot, collide, look }: its draw pieces are that input's polygons where they are, a piece a group of its prims by \`by\` (mat, else part, else one): a loaded model or any cooked node (daedala/pieces geoToDrawPieces); only: the groups to take; pivot: a glTF empty of that model (detail.load.empties) that places the body when it gives no at, rotate or quat; with collideAsDrawn it collides as drawn, collide 'decompose' unless said), ${SHAPES} }]`),
+    surroundings: list('surroundings', "[draw piece, ...]: the room the machine stands in (a floor, walls, a bench and its legs, a backdrop), given once: in the world's frame (each piece's at and rotate), as a body's draw pieces are (daedala/solvers/machine-drawn: box, roundBox, extrude, mesh, ...; material, look), fixed. They collide as drawn at every edition, through the collider builder (a mesh as a triangle mesh), and machine.json gives them (surroundings) for the page to draw from the same numbers: a room the page draws by itself is not there for the machine, and what falls off the bench falls through its floor. Empty: no room (a part that falls past every fixed body is reported: detail.machine.fell)."),
     joints: list('joints', "[{ name, kind: 'hinge' | 'slider' | 'ball' | 'weld' | 'spring', a, b (omit: the world), at: [x, y, z] (world, at the start), axis: [x, y, z], limits: [lo, hi] (degrees or m, from the start), motor: { speed (a hinge's in degrees a second, not radians; a slider's in m/s), force } | { target (degrees or m), stiffness, damping }, friction (N m or N in the joint), rest, stiffness, damping, to (a spring's other end) }]"),
     ropes: list('ropes', "[{ name, ends: [end, end], over: [[x, y, z], ...] (fixed pulleys it runs over), length, slack, stiffness (N/m), strength (N) }]; an end: { body, at } | { world: [x, y, z] } | { drum: body, radius, axis, wrap: 1 | -1 }. Taut only (they never push)."),
     gears: list('gears', '[{ name, a, b, ratio }]: b turns ratio times as fast as a about their hinges (negative for two wheels in mesh).'),
@@ -219,6 +220,8 @@ const machineOp = {
       shapes += b.shapes?.length ?? 0;
       for (const [j, pc] of (b.draw ?? []).entries()) { const m = checkPiece(pc, { collides: !!s.collideAsDrawn }); if (m) bad(`${who}.draw[${j}]: ${m}`, 'Fewer segments or points: what a piece draws is what it collides as, and a page draws it too.'); }
     }
+    if (!(s.surroundings.length <= MACHINE_LIMITS.pieces)) bad(`surroundings has ${s.surroundings.length} pieces, more than the ${MACHINE_LIMITS.pieces} a body may draw (MACHINE_LIMITS.pieces)`, 'Fewer, larger pieces: a wall is one box.');
+    for (const [j, pc] of s.surroundings.entries()) { const m = checkPiece(pc, { collides: true }); if (m) bad(`surroundings[${j}]: ${m}`, 'Fewer segments or points: the surroundings collide as they are drawn.'); }
     if (!(shapes <= MACHINE_LIMITS.colliders)) bad(`its bodies have ${shapes} shapes, more than the ${MACHINE_LIMITS.colliders} colliders a machine may have (MACHINE_LIMITS.colliders)`);
     if (!(hullPoints <= MACHINE_LIMITS.hullPointsTotal)) bad(`its bodies' hull shapes have ${hullPoints} points, more than the ${MACHINE_LIMITS.hullPointsTotal} a machine's hulls may have in all (MACHINE_LIMITS.hullPointsTotal)`, 'Fewer or simpler hulls: give each its corners.');
     const frames = Math.round(s.seconds * s.fps) + 1;
@@ -361,6 +364,11 @@ const machineOp = {
       const { drawFrom, rotate, ...rest } = b;
       bodies[i] = { ...rest, at, quat: q0, draw: [...(b.draw ?? []), ...pieces] };
     }
+    // (the surroundings: one fixed body that draws them, in the world's frame, made into colliders at every edition below)
+    if (s.surroundings.length) {
+      if (bodies.some(b => b.name === '__surroundings')) ctx.fail('bad_machine', "A body is named '__surroundings': that name is the surroundings'.");
+      bodies.push({ name: '__surroundings', kind: 'fixed', at: [0, 0, 0], draw: s.surroundings, surroundings: true });
+    }
     const takenFrom = new Set(bodies.map(drawInput).filter(k => k !== null));
     if (scenery?.primCount && !s.bodies.some(b => b.piecesFrom === 1) && !takenFrom.has(1)) {
       // (the scenery's points and triangles as plain lists, two values a number)
@@ -376,9 +384,10 @@ const machineOp = {
     const room = what => { if (!(colliders <= MACHINE_LIMITS.colliders)) ctx.fail('over_limit', `The machine's bodies make more than ${MACHINE_LIMITS.colliders} colliders (MACHINE_LIMITS.colliders): ${what}.`, { hint: 'Fewer or simpler pieces: fewer segments (colliderSegments), simpler profiles, or collide: false on decoration.' }); return MACHINE_LIMITS.colliders - colliders; };
     const made = (shapes, what) => { let pts = 0, mesh = 0; for (const sh of shapes) { if (sh.hull) pts += sh.hull.length / 3; if (sh.mesh) mesh += sh.mesh.vertices.length + sh.mesh.indices.length; } if (pts) hulls(pts, what); mem.reserve(16 * shapes.length + 6 * pts + 2 * mesh, `${what}: its ${shapes.length} colliders`); };
     room('their shapes');
-    const MD = s.collideAsDrawn && bodies.some(b => b.draw) ? await import('../solvers/machine-drawn.js') : null;
-    if (s.collideAsDrawn) for (let i = 0; i < bodies.length; i++) {
+    const MD = (s.collideAsDrawn && bodies.some(b => b.draw)) || s.surroundings.length ? await import('../solvers/machine-drawn.js') : null;
+    for (let i = 0; i < bodies.length; i++) {
       const b = bodies[i];
+      if (!s.collideAsDrawn && !b.surroundings) continue;
       // (a fractured body's pieces: each its own surface cut into nearly convex parts, so the hulls hug its curve and pieces
       // never overlap by a hull's bulge; the parts of one piece break off together)
       if (b.drawFromPieces) {
@@ -925,6 +934,13 @@ const machineOp = {
       outsideMax: r.keep?.length ? +(r.outside?.max ?? 0).toFixed(5) : -1, outsideFinal: r.keep?.length ? +(r.outside?.final ?? 0).toFixed(5) : -1, outsideAt: r.keep?.length ? +(r.outside?.tMax ?? 0).toFixed(4) : -1 }]));
     report.cloths = Object.fromEntries(cloths.map(c => [c.name, { points: c.n, stretch: +c.sim.stretch().toFixed(4) }]));
     report.ms = ms;
+    // (parts that fell away: below the lowest point of every fixed body, or still falling at the end: machine-audit.js fallen)
+    {
+      const { fallen, lowestFixed } = await import('../solvers/machine-audit.js'), kindOf = new Map(bodies.map(b => [b.name, b.kind ?? 'dynamic']));
+      const lowest = lowestFixed(bodies);
+      report.fell = fallen({ parts: parts.map((p, k) => ({ name: p.name, body: p.body, kind: kindOf.get(p.body) ?? 'dynamic', data: tracks[k] })), fps: fps * sub, lowest });
+      report.lowestFixed = lowest === null ? null : +lowest.toFixed(5);
+    }
     // ---- the interpenetration audit (audit): every part against every other, cloth and ropes against the parts, and the
     // particles found inside bodies during the run
     if (audit) {
@@ -977,6 +993,7 @@ const machineOp = {
         bodies: M.bodies.map(e => ({ name: e.name, kind: e.spec.kind ?? 'dynamic', material: e.mat, at: e.p0, quat: e.q0, mass: e.rb.mass(), ...(e.spec.look ? { look: e.spec.look } : {}), ...(e.spec.draw && s.collideAsDrawn !== undefined ? { draw: e.spec.draw } : {}), shapes: e.spec.shapes.map(sh => { const { hull, mesh, massGroup, ...rest } = sh; return hull ? { ...rest, hull: Array.from(hull, v => +v.toFixed(5)) } : mesh ? { ...rest, mesh: true } : rest; }) })),
         ropes: M.ropes.map((r, k) => ({ name: r.name, over: r.over, ends: r.ends.map(e => (e.kind === 'drum' ? { drum: e.body.name, radius: e.radius, axis: e.axis, wrap: e.wrap } : e.kind === 'body' ? { body: e.body.name } : { world: e.p })), cut: r.alive ? -1 : r.cutAt, ...(ropePts[k].chain ? { beads: ropePts[k].n, radius: ropePts[k].chain.radius, cutBead: ropePts[k].chain.cut, ...(r.spec.look ? { look: r.spec.look } : {}) } : {}) })),
         ...(s.collideAsDrawn !== undefined ? { contacts: { collideAsDrawn: !!s.collideAsDrawn, clothContacts: !!s.clothContacts, ropeContacts: !!s.ropeContacts, contain: !!s.contain, ccd: s.ccd ?? 'listed' } } : {}),
+        ...(s.surroundings.length ? { surroundings: s.surroundings } : {}),
         joints: M.joints.map(j => ({ name: j.name, kind: j.kind, a: j.A.name, b: j.B?.name ?? null, at: j.at, axis: j.axis })),
         stages: s.stages.map(st => ({ ...st, ...report.stages[st.name] })),
         regions: regions.map(r => ({ name: r.name, type: r.type, start: r.t0 ?? -1, stop: r.t1 ?? -1, dir: r.manifest ? `${r.type}/${r.name}` : null, dx: r.dx ?? 0.006, fill: r.fill, walls: r.walls, measures: r.measures ?? [], held: r.measuresNow })),

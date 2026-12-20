@@ -6,6 +6,31 @@ may change the stable interface described in the README, and a patch version (0.
 
 ## [Unreleased]
 
+### Added
+
+- `daedala/solvers/colliders`: one collider builder for every convex piece the machine and the rigid op hand Rapier.
+  A face of more than 4 corners is cut until none is (Rapier's contact takes 4 corners of a face: a cube resting on a
+  6- to 24-sided post sank 19-41 % of its size into it; cut, 0.06-0.10 %), a piece longer than 100 times its thickness
+  is cut across (contacts were exact to 200, wrong from 300-500), a prism that is not convex is cut into its convex
+  pieces, and each piece goes to Rapier as its own faces, checked outward and closed, Rapier's volume of it checked
+  (Rapier's own hull of a slender box lost a third of its volume, or all of it).
+- `daedala check colliders <scene> [node...] [--json]`: a cube dropped on every face of a machine's fixed colliders at
+  its own settings and a coarser step (how deep, held off at rest), its colliders against what it draws, bodies that
+  start inside each other; the settings it ran with in its result, `--prediction` to run at another prediction distance.
+- `machine` `surroundings`: the room a machine stands in, given once as draw pieces; it collides as drawn at every
+  edition and machine.json gives it to the page. `detail.machine.fell`: a part that falls past every fixed body, or is
+  still falling at the end, with when.
+- `createRigidWorld`'s `faceCut` (off): a rigid piece's faces of more than 4 corners cut so none is.
+
+### Changed
+
+- A machine's hull shapes are cut where a face has more than 4 corners or the piece is long and thin, one compound
+  collider each; a drawn `roundBox` collides as its drawn hull (Rapier's round cuboid stood outside the drawn facets);
+  a drawn `extrude` that is not convex collides as its convex pieces (its hull filled its notches). The rigid op's pieces
+  go to Rapier as their own faces. These are collider fixes, at every edition; the built-in examples' checks all pass.
+- A breakable machine body's pieces are judged by the contact force events (Rapier reads back no impulses for a compound
+  of several parts).
+
 ## [0.1.4] - 2026-12-19
 
 **Upgrading from 0.1.3:** nothing to do. Scenes, projects and what is trusted carry over as they are (the `campfire`

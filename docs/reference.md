@@ -269,6 +269,32 @@ counted before or as the work is done; what it holds is in its node's account. P
 with `over_limit`, but the audit stops where it is instead (`penetration.stopped`, not ok) and the run is kept; a script
 raises every budget with `cook(graph, { limits: { work: N } })` (at most 64). The audit tries only parts side by side
 along one axis (a sweep), and makes a shape's surface points without making all of them first.
+`daedala/solvers/colliders` is the one collider builder for every convex piece the machine and the rigid op hand Rapier
+(measured on Rapier 0.21, `COLLIDER_RULES`): a hull's faces as Rapier merges them (`rapierFaces`: faces within 0.0263 rad
+are one); a flat face of more than 4 corners cut until none is, by parallel planes, a fan of diagonals or slices round its
+middle, whichever makes fewest pieces and no sliver (`cutCorners`: Rapier's contact takes 4 corners of a face, and a cube
+resting on a 6- to 24-sided post sank 19-41 % of its size into it; the machine's hull shapes and drawn pieces are cut,
+the rigid op's pieces only with `faceCut`); a piece longer than 100 times its thickness cut across (`cutAspect`); a prism
+that is not convex (an extrusion with notches or holes) cut into its convex pieces (`prismPieces`); and each piece given
+as its own faces (a convex mesh), checked outward and closed, Rapier's volume of it checked against what it was given
+(`colliderDescs`; a compound collider when a piece is several). `colliderPieces(input, opts)` is the entry point. A drawn
+`roundBox` collides as its drawn hull, an `extrude` that is not convex as its convex pieces.
+`daedala check colliders <scene> [node...] [--json]` checks a machine's colliders as its run makes them: a cube dropped on
+every face of every fixed body's colliders, flat and tipped, at the machine's own settings and a coarser step (`--cells
+600x8,150x4`): how deep it went and whether it came to rest on the face or held off it; every body's colliders against what
+it draws (0.1 mm; a ball, capsule, cone or plain cylinder is exact, its drawing faceted); and bodies that start inside each
+other. Its JSON says the settings it ran with; `--prediction <m>` runs it at another contact prediction distance.
+A machine's `surroundings` (draw pieces in the world's frame: a floor, walls, a bench and its legs) are the room it stands
+in, given once: they collide as drawn at every edition and machine.json gives them to the page, which draws the room from
+the same numbers. A room the page draws by itself is not there for the machine (give it as `surroundings`, `scenery` or
+fixed bodies with `draw`). A part that falls past every fixed body, or is still falling at the end, is reported:
+`detail.machine.fell` (`{ part, body, why: 'below' | 'falling', t, y }`) with `detail.machine.lowestFixed`.
+Known limits of Rapier 0.21 these come from: its ray casts on hulls are converged to about 1e-3 of the coordinates' scale
+(at one unit a metre, rays down a 30 mm post were out by up to a millimetre), so no check here asks Rapier where a surface
+is (they use the pieces' own planes, or a world scaled up); its hull contacts go wrong for pieces under about 0.02 units
+(half-extent) whatever `lengthUnit` says; and it predicts contacts 0.02 `lengthUnit` ahead, which held a cube at the mouth
+of a bore narrower than that in a world whose `lengthUnit` was a metre. Rapier reads back no contact impulses for a
+compound collider of several parts (its force events are right).
 `daedala/solvers/hull` is how the machine measures a hull, since Rapier's own point projection goes wrong for some small
 flat ones: `convexHullFaces(points, work)` (three's quickhull, its faces wound outward; at most `HULL_LIMITS.points`
 points), `hullPlanes(points, work)` (the hull as outward planes, coplanar faces merged) and `hullDistance(planes, p)`

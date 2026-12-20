@@ -68,6 +68,17 @@ settings and functions in full.
   a draw piece's segments up to 2,048, a lathe's profile 512 points, 65,536 colliders in all, 16,384 boxes a region): an
   `over_limit` names the one it hit; an audit past its budget says `penetration.stopped` and fails its check. Edition 1
   (no `"edition"` in daedala.json) is Daedala 0.1's machine exactly; a nested project has its own edition.
+- **The room a machine stands in, and checking its colliders:** give the floor, walls, bench and legs as the machine's
+  `surroundings` (draw pieces in the world's frame), and draw the page's room from machine.json's `surroundings`, never as
+  page-only geometry: what the page draws by itself is not there for the machine, and what falls off the bench falls
+  through it (`detail.machine.fell` lists parts that fell past every fixed body or were still falling at the end, with
+  when). `daedala check colliders <scene> --json` drops a cube on every face of the fixed colliders at the machine's own
+  settings and a coarser step, and reports how deep it went, whether it came to rest on the face or held off it
+  (`--prediction <m>` to try another contact prediction distance), colliders off their drawing, and bodies born inside
+  each other. Colliders come from `daedala/solvers/colliders` (faces of more than 4 corners cut, long thin pieces cut
+  across, prisms with notches cut into convex pieces). Rapier's hull contacts go wrong for parts under about 0.02 units
+  across (half-extent): centimetre parts at one unit a metre are in that range. Never measure a surface with Rapier's ray
+  casts (out by about 1e-3 of the coordinates' scale): use the pieces' own planes.
 - **A replay of a quick moment:** `createDirector({ ..., options: { replays: [{ from, to, at, speed: 0.2, shot, focus }] } })`
   plays `from`..`to` again from another angle once the run reaches `at` (`at(r).replay` is its index there).
 - **A camera that follows a run:** `daedala/director`'s `createDirector({ stages: [{ name, t, done, focus: [x, y, z] |

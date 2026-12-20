@@ -279,3 +279,46 @@ function makeSweep(parts, hold = () => {}) {
     return Float64Array.from(keys).sort();
   };
 }
+
+// Parts that fell away: a moving part whose centre went below the lowest point of every fixed body (it fell past all of
+// them: nothing it is drawn on or in would hold it), and one still falling when the run ends (moving down faster than
+// FALLING over its last recorded frames). Reported, not failed: the page draws where it went, so it may be what was meant;
+// a room drawn by the page only, not in the machine, is the usual cause (give it as the machine's surroundings).
+//   fallen({ parts: [{ name, body, kind, data (7 per frame) }], fps, lowest (m: the lowest fixed point; null: none) })
+//   -> [{ part, body, why: 'below' | 'falling', t (s: when it went below, or the run's end), y (m), vy (m/s, falling) }]
+export const FALLING = 0.5;   // m/s (chosen: a free fall of 50 ms)
+export function fallen({ parts, fps, lowest = null }) {
+  const out = [];
+  for (const p of parts) {
+    if (p.kind === 'fixed') continue;
+    const d = p.data, n = d.length / 7;
+    if (n < 1) continue;
+    let below = -1;
+    if (lowest !== null) for (let f = 0; f < n; f++) if (d[f * 7 + 1] < lowest) { below = f; break; }
+    if (below >= 0) { out.push({ part: p.name, body: p.body, why: 'below', t: +(below / fps).toFixed(4), y: +d[below * 7 + 1].toFixed(5) }); continue; }
+    if (n >= 2) { const vy = (d[(n - 1) * 7 + 1] - d[(n - 2) * 7 + 1]) * fps; if (vy < -FALLING) out.push({ part: p.name, body: p.body, why: 'falling', t: +((n - 1) / fps).toFixed(4), y: +d[(n - 1) * 7 + 1].toFixed(5), vy: +vy.toFixed(4) }); }
+  }
+  return out;
+}
+// the lowest point of a machine's fixed bodies (m): their shapes' corners or surface points, placed; null with none
+export function lowestFixed(bodies) {
+  let lo = Infinity;
+  for (const b of bodies) {
+    if ((b.kind ?? 'dynamic') !== 'fixed') continue;
+    const q = b.quat ? qnormA(b.quat) : qeulerA(b.rotate ?? [0, 0, 0]), at = b.at ?? [0, 0, 0];
+    for (const s of b.shapes ?? []) {
+      if (s.sensor) continue;
+      const sq = s.quat ? qnormA(s.quat) : s.rotate ? qeulerA(s.rotate) : [0, 0, 0, 1], sa = s.at ?? [0, 0, 0];
+      // (a shape's points in its own frame, placed by its at and turn in the body, the body's in the world)
+      let pts;
+      if (s.mesh) { pts = []; for (let i = 0; i + 2 < s.mesh.vertices.length; i += 3) pts.push([s.mesh.vertices[i], s.mesh.vertices[i + 1], s.mesh.vertices[i + 2]]); }
+      else if (s.hull) { pts = []; for (let i = 0; i + 2 < s.hull.length; i += 3) pts.push([s.hull[i], s.hull[i + 1], s.hull[i + 2]]); }
+      else pts = surfacePoints(s, 0.01, 400);
+      for (const p of pts) { const r = qrot(sq, p), w = qrot(q, [r[0] + sa[0], r[1] + sa[1], r[2] + sa[2]]); lo = Math.min(lo, w[1] + at[1]); }
+    }
+  }
+  return Number.isFinite(lo) ? lo : null;
+}
+const qnormA = q => { const l = Math.hypot(...q) || 1; return q.map(x => x / l); };
+const qaxisA = (ax, a) => { const s = Math.sin(a / 2); return [ax[0] * s, ax[1] * s, ax[2] * s, Math.cos(a / 2)]; };
+const qeulerA = ([x = 0, y = 0, z = 0]) => { const D = Math.PI / 180; return qmul(qaxisA([0, 0, 1], z * D), qmul(qaxisA([0, 1, 0], y * D), qaxisA([1, 0, 0], x * D))); };

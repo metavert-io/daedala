@@ -63,11 +63,16 @@
 //   probe(p, radius, near) (the colliders a sphere at p reaches: [{ body, n, depth, at }]: cloth and ropes' contacts),
 //   ownerOf(collider) }
 // spec.joined: [[a, b] | { a, b }]: pairs of bodies made to touch, which never collide with each other.
+// spec.positionPass, fresh, keepMotion, air, checks: rigid-motion.js's options, each off unless given (position-pass.js,
+// air-drag.js, bake-checks.js); what they measured is report().options, and frame() closes a frame of the motion measured.
 // spec.pieceContacts: a breakable body's pieces, once any has broken off, are also kept out of each other and of what
 // they meet by their hulls' own planes (Rapier's contacts between small thin hulls can miss an overlap).
 // A shape may carry massGroup (a name) and its body massGroups: { name: kg }: that mass shared among the group's colliders by
 // volume (a drawn piece made into several colliders keeps the mass it was given).
 import { shapeSdf, surfacePoints } from './shape-sdf.js';
+import { createRigidOptions } from './rigid-motion.js';
+import { hullAreaVectors, DRAG_COEFFICIENTS } from './air-drag.js';
+import { convexHullFaces } from './hull.js';
 const DEG = Math.PI / 180;
 
 // ---------------------------------------------------------------- small vector and quaternion helpers ([x, y, z], [x, y, z, w])
@@ -148,10 +153,15 @@ export function createMachine(R, spec, opts = {}) {
   world.timestep = dt;
   // contact tolerances scale with the length unit: a machine's parts are centimetres, not metres
   world.lengthUnit = spec.lengthUnit ?? 0.05;
+  // (predictionDistance, m: how far apart two shapes may be and still get a contact; Rapier's own 0.02 of the length unit
+  // when not given)
+  if (spec.predictionDistance != null) world.integrationParameters.normalizedPredictionDistance = spec.predictionDistance / world.lengthUnit;
   if (spec.iterations) world.numSolverIterations = spec.iterations;
   const mats = { ...MACHINE_MATERIALS, ...(spec.materials ?? {}) };
   const matOf = name => { if (name === undefined) return mats.oak; const m = mats[name]; if (!m) fail(`No material '${name}'.`, `Materials: ${Object.keys(mats).join(', ')}; add your own in spec.materials.`); return m; };
   const queue = new R.EventQueue(true);
+  // (the options round each step, rigid-motion.js: off unless the spec asks)
+  const X = createRigidOptions(R, world, { dt, gravity: G, positionPass: spec.positionPass, fresh: spec.fresh, keepMotion: spec.keepMotion, air: spec.air, checks: spec.checks });
   const evCfg = { hit: spec.events?.hit ?? 1e-4, gap: spec.events?.gap ?? 0.05, from: spec.events?.from ?? 0.05 };
 
   // ---------------------------------------------------------------- bodies
@@ -334,6 +344,8 @@ export function createMachine(R, spec, opts = {}) {
     // (springs and motors in physical units: N m per radian and N m s per radian for a hinge, N/m and N s/m for a slider)
     const motor = m => {
       if (!m) return;
+      // (a motor that turns or holds a position does work on the bodies: the energy check does not count those steps)
+      entry.drives = m.target !== undefined || (m.speed ?? 0) !== 0;
       jt.configureMotorModel(R.MotorModel.ForceBased);
       if (m.target !== undefined) jt.configureMotorPosition(m.target * sg, m.stiffness ?? 1, m.damping ?? 0.1);
       else jt.configureMotorVelocity((m.speed ?? 0) * sg, m.factor ?? 1e3);
@@ -490,7 +502,7 @@ export function createMachine(R, spec, opts = {}) {
     fail(`A condition has nothing this machine knows: ${JSON.stringify(c)}.`, 'Conditions: at, contact, hit, inside, below, above, moved, turned, speed, angle, rope, fuse, rule, stage, measure, started, all, any, after.');
   }
   const list = x => (Array.isArray(x) ? x : [x]);
-  const setKind = (e, kind) => { e.rb.setBodyType(kind === 'dynamic' ? R.RigidBodyType.Dynamic : kind === 'fixed' ? R.RigidBodyType.Fixed : R.RigidBodyType.KinematicPositionBased, true); e.kind = kind; };
+  const setKind = (e, kind) => { e.rb.setBodyType(kind === 'dynamic' ? R.RigidBodyType.Dynamic : kind === 'fixed' ? R.RigidBodyType.Fixed : R.RigidBodyType.KinematicPositionBased, true); e.kind = kind; if (X.on) X.addBody(e.rb, optionInfo(e)); };
   // ---------------------------------------------------------------- waking what is acted on (spec.wakeOnRule)
   // A body a rule acts on (or a fuse burning through a rope it hangs on, or a coupling starting with it) wakes, and with it
   // everything attached to it through joints, motors, gears, racks and ropes: a part that only moves late in a run, asleep
@@ -741,6 +753,7 @@ export function createMachine(R, spec, opts = {}) {
             return c;
           });
           pc.col = pc.cols[0]; pc.rb = nb; pc.free = true;
+          if (X.on) { X.addBody(nb, optionInfo(e, pc)); X.addBody(e.rb, optionInfo(e)); }
           log('break', { body: e.name, piece: pc.name, F: +F.toPrecision(4) });
           continue;
         }
@@ -751,6 +764,7 @@ export function createMachine(R, spec, opts = {}) {
         const c = makeCollider(e.spec, { ...sh, at: [0, 0, 0], rotate: undefined, quat: undefined }, nb, [0, 0, 0]);
         colOwner.delete(pc.col.handle); world.removeCollider(pc.col, true);
         pc.col = c; pc.rb = nb; pc.free = true; colOwner.set(c.handle, ownerOf(e, e.pieces.indexOf(pc), sh, { rs: shapeRadius(sh), piece: pc }));
+        if (X.on) { X.addBody(nb, optionInfo(e, pc)); X.addBody(e.rb, optionInfo(e)); }
         log('break', { body: e.name, piece: pc.name, F: +F.toPrecision(4) });
       }
     }
@@ -944,14 +958,78 @@ export function createMachine(R, spec, opts = {}) {
       }
       workSteps.add(n);
     }
-    if (hooks) world.step(queue, hooks); else world.step(queue);
+    if (X.on) {
+      // (motors and springs do work on the bodies, and a kinematic body's move drives what it pushes: those steps are not
+      // counted by the energy check)
+      if (X.checks) { if (joints.some(j => j.alive && (j.drives || j.kind === 'spring'))) X.drive('joint'); if (kinematicMoves.length) X.drive('kinematic'); }
+      X.before();
+    }
+    if (stepHooks) world.step(queue, stepHooks); else world.step(queue);
     queue.drainCollisionEvents(() => {});
     step++; time = step * dt;
     detectHits(dt);
     breakPieces();
     if (spec.pieceContacts) pieceContacts();
+    if (X.on) X.after();
     trackTurns();
     updateMeasures();
+  }
+
+  // ---------------------------------------------------------------- the options' records of each body (rigid-motion.js)
+  // (a shape's points in its body's frame, enough to make its hull: a box's corners, a rounded box's corners and the
+  // points round its rounding, a ball's 64 points on its surface, a cylinder's, cone's or capsule's round in 24, a hull's
+  // and a mesh's own points; its volume, m^3: exact for each kind, a hull's from its convex hull, a mesh's none)
+  const shapeSamples = s => {
+    const P = [], ring = (r, y) => { for (let k = 0; k < 24; k++) { const a = 2 * Math.PI * k / 24; P.push([r * Math.cos(a), y, r * Math.sin(a)]); } };
+    const ball = (r, c = [0, 0, 0]) => { for (let k = 0; k < 64; k++) { const y = 1 - 2 * (k + 0.5) / 64, rr = Math.sqrt(1 - y * y), a = k * Math.PI * (3 - Math.sqrt(5)); P.push([c[0] + r * rr * Math.cos(a), c[1] + r * y, c[2] + r * rr * Math.sin(a)]); } };
+    if (s.box) for (const a of [-1, 1]) for (const b of [-1, 1]) for (const c of [-1, 1]) P.push([a * s.box[0], b * s.box[1], c * s.box[2]]);
+    else if (s.roundBox) { const [hx, hy, hz, r] = s.roundBox; for (const a of [-1, 1]) for (const b of [-1, 1]) for (const c of [-1, 1]) ball(r, [a * hx, b * hy, c * hz]); }
+    else if (s.sphere !== undefined) ball(s.sphere);
+    else if (s.cylinder) { ring(s.cylinder[1], -s.cylinder[0]); ring(s.cylinder[1], s.cylinder[0]); }
+    else if (s.cone) { ring(s.cone[1], -s.cone[0]); P.push([0, s.cone[0], 0]); }
+    else if (s.capsule) { ball(s.capsule[1], [0, -s.capsule[0], 0]); ball(s.capsule[1], [0, s.capsule[0], 0]); }
+    else { const v = s.hull ?? s.mesh?.vertices ?? []; for (let k = 0; k + 2 < v.length; k += 3) P.push([v[k], v[k + 1], v[k + 2]]); }
+    const q = s.quat ? qnorm(s.quat) : s.rotate ? qeuler(s.rotate) : [0, 0, 0, 1], at = s.at ?? [0, 0, 0];
+    return P.map(p => vadd(qrot(q, p), at));
+  };
+  const shapeVolume = s => {
+    if (s.box) return 8 * s.box[0] * s.box[1] * s.box[2];
+    if (s.roundBox) { const [x, y, z, r] = s.roundBox; return 8 * x * y * z + 8 * r * (x * y + y * z + z * x) + 2 * Math.PI * r * r * (x + y + z) + 4 / 3 * Math.PI * r ** 3; }
+    if (s.sphere !== undefined) return 4 / 3 * Math.PI * s.sphere ** 3;
+    if (s.cylinder) return 2 * Math.PI * s.cylinder[1] ** 2 * s.cylinder[0];
+    if (s.cone) return 2 / 3 * Math.PI * s.cone[1] ** 2 * s.cone[0];
+    if (s.capsule) return 2 * Math.PI * s.capsule[1] ** 2 * s.capsule[0] + 4 / 3 * Math.PI * s.capsule[1] ** 3;
+    if (s.hull) { const f = convexHullFaces(shapeSamples({ hull: s.hull })); let v6 = 0; if (f) for (const [a, b, c] of f) v6 += vdot(a, vcross(b, c)); return Math.abs(v6) / 6; }
+    return 0;
+  };
+  // (a body's record: its hull's area vectors and drag coefficient (a ball's if it is one ball), the mass its shapes'
+  // volumes, densities and masses give, as makeCollider sets them, and its farthest point from its centre of mass; a
+  // broken piece's (pc) its shapes', the whole's what it has left)
+  function optionInfo(e, pc = null) {
+    const rb = pc ? pc.rb : e.rb; if (!rb.isDynamic()) return {};
+    const b = e.spec, idx = pc ? (pc.idx ?? [e.pieces.indexOf(pc)]) : b.shapes.map((_, i) => i).filter(i => !e.pieces || !e.pieces.some(p => p.free && (p.idx ? p.idx.includes(i) : e.pieces.indexOf(p) === i)));
+    const lc = V(rb.localCom()), pts = [], groupVol = new Map(); let mass = 0, r = 0, solid = 0;
+    // (a piece broken off has its shapes about its own origin when it is one shape, at their places in the body when several)
+    const own = s => (pc && !pc.idx ? { ...s, at: [0, 0, 0], rotate: undefined, quat: undefined } : s);
+    for (const i of idx) { const s = own(b.shapes[i]); if (s.sensor || s.mesh) continue; solid++; for (const p of shapeSamples(s)) { pts.push(...p); r = Math.max(r, vlen(vsub(p, lc))); } if (s.massGroup && b.massGroups?.[s.massGroup] > 0) groupVol.set(s.massGroup, (groupVol.get(s.massGroup) ?? 0) + shapeVolume(s)); }
+    if (X.checks) {
+      for (const i of idx) {
+        const s = own(b.shapes[i]); if (s.sensor || s.mesh) continue;
+        const v = shapeVolume(s);
+        if (s.massGroup && b.massGroups?.[s.massGroup] > 0) mass += b.massGroups[s.massGroup] * v / groupVol.get(s.massGroup);
+        else if (s.mass > 0) mass += s.mass;
+        else mass += (s.density ?? b.density ?? matOf(s.material ?? b.material).density ?? 1000) * v;
+      }
+      if (b.mass > 0 && !pc && !e.pieces?.some(p => p.free)) mass = b.mass;
+    }
+    const one = idx.length === 1 && b.shapes[idx[0]].sphere !== undefined;
+    return { faces: X.on && spec.air ? hullAreaVectors(pts) : null, cd: one ? DRAG_COEFFICIENTS.ball : DRAG_COEFFICIENTS.bluff, mass: solid ? mass : 0, radius: r, name: pc ? pc.name : e.name };
+  }
+  const stepHooks = X.hooks(hooks);
+  if (X.on) {
+    let low = Infinity;
+    for (const e of bodies) { X.addBody(e.rb, optionInfo(e)); for (const c of e.cols) { const own = colOwner.get(c.handle); if (own) low = Math.min(low, c.translation().y - own.r); } }
+    if (Number.isFinite(low)) X.datum(low);
   }
 
   updateMeasures();   // (their values at the start, before any condition reads them)
@@ -986,6 +1064,7 @@ export function createMachine(R, spec, opts = {}) {
       measures: Object.fromEntries(measures.map(m => [m.name, { min: +m.min.toPrecision(6), max: +m.max.toPrecision(6), final: +m.final.toPrecision(6), tMax: +m.tMax.toFixed(4), tMin: +m.tMin.toFixed(4) }])),
       rules: Object.fromEntries(rules.map(r => [r.name, r.fired ? +firedRules.get(r.name).toFixed(4) : -1])),
       couplings: Object.fromEntries([...couplings].map(([k, c]) => [k, { start: +c.t.toFixed(4), stop: c.stopped === null ? -1 : +c.stopped.toFixed(4) }])),
+      ...(X.on ? { options: X.report() } : {}),
     };
   }
 
@@ -1010,8 +1089,9 @@ export function createMachine(R, spec, opts = {}) {
     run(seconds, onFrame = null, fps = 60) {
       const n = Math.round(seconds * rate), every = Math.max(1, Math.round(rate / fps));
       if (onFrame) onFrame(0);
-      for (let k = 1; k <= n; k++) { stepOnce(); if (onFrame && k % every === 0) onFrame(k / every); }
+      for (let k = 1; k <= n; k++) { stepOnce(); if (k % every === 0) { X.frame(); if (onFrame) onFrame(k / every); } }
     },
+    frame: () => X.frame(),
     report,
     free() { world.free(); },
   };

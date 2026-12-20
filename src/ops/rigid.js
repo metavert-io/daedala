@@ -4,6 +4,7 @@ import { getRapier } from '../host/physics.js';
 import { createRigidWorld } from '../solvers/rigid.js';
 import { plannedFits, plannedWork } from '../geo/limits.js';
 import * as SH from './shapes.js';
+import { RIGID_OPTION_SETTINGS, rigidOptions, checksReport } from './rigid-options.js';
 
 // Connected parts: points joined by polygons (union-find). Loose points are parts of their own.
 function connectedParts(g) {
@@ -21,11 +22,12 @@ function connectedParts(g) {
 // more on a hull of many points), the static colliders' triangles (128 a body step: those a body rests on), each floating
 // piece's 27 samples of the water (4, or 64 with waves to sum) and each mooring; and once, every point (its hull made),
 // every static triangle (its tree), each recorded frame's points (128 a body step) and each mooring's search for its
-// nearest point (1,024 points a body step). { units, product }
-export function rigidWork(points, pieces, statics, { steps, substeps, floaters = 0, waves = false, moorings = 0, frames = 0 }) {
-  const float = floaters * (waves ? 64 : 4), per = Math.max(pieces, 4) + points / 32 + statics / 128 + float + moorings;
+// nearest point (1,024 points a body step). With the world's options: the position pass, a body step for each body and one
+// for every 8 of its points (the corners it tries); the checks, a body step for each body. { units, product }
+export function rigidWork(points, pieces, statics, { steps, substeps, floaters = 0, waves = false, moorings = 0, frames = 0, pass = false, checks = false }) {
+  const float = floaters * (waves ? 64 : 4), per = Math.max(pieces, 4) + points / 32 + statics / 128 + float + moorings + (pass ? pieces + points / 8 : 0) + (checks ? pieces : 0);
   return { units: steps * substeps * per + points + statics + frames * points / 128 + moorings * points / 1024,
-    product: `body steps (${steps} frames x ${substeps} substeps x (${pieces} bodies${pieces < 4 ? ', counted as 4,' : ''} + ${points} points / 32 + ${statics} static triangles / 128${floaters ? ` + ${floaters} floating x ${waves ? 64 : 4}` : ''}${moorings ? ` + ${moorings} moorings` : ''}) and ${points} points' hulls, ${statics} triangles' tree${frames ? `, ${frames} frames x ${points} points / 128` : ''}${moorings ? `, ${moorings} moorings x ${points} points / 1024` : ''})` };
+    product: `body steps (${steps} frames x ${substeps} substeps x (${pieces} bodies${pieces < 4 ? ', counted as 4,' : ''} + ${points} points / 32 + ${statics} static triangles / 128${floaters ? ` + ${floaters} floating x ${waves ? 64 : 4}` : ''}${moorings ? ` + ${moorings} moorings` : ''}${pass ? ` + the position pass's ${pieces} bodies and ${points} points / 8` : ''}${checks ? ` + the checks' ${pieces} bodies` : ''}) and ${points} points' hulls, ${statics} triangles' tree${frames ? `, ${frames} frames x ${points} points / 128` : ''}${moorings ? `, ${moorings} moorings x ${points} points / 1024` : ''})` };
 }
 
 const rigid = {
@@ -53,7 +55,12 @@ const rigid = {
       check: (v, key, op, node) => { for (const k of Object.keys(v)) if (!['level', 'current', 'density', 'waves'].includes(k)) fail('setting_type', `rigid water has no '${k}' (node '${node}').`, { node, op: op.name }); return structuredClone(v); },
     },
     moorings: { type: 'array', check: SH.shaped(SH.listOf(SH.obj({ at: SH.vec(3), anchor: SH.vec(3), length: SH.num(0, 1e6) }, { required: ['at', 'anchor'] }), 4096)), default: [], doc: 'Lines that only pull: [{ at: [x, y, z] (the nearest piece point), anchor: [x, y, z], length }].' },
+    // (the world's options, rigid-options.js; and where Rapier's world is about)
+    ...RIGID_OPTION_SETTINGS,
+    origin: { type: 'enum', values: ['world', 'pieces'], doc: "Where Rapier's world is about (single precision): 'world', the world's origin (as when left out); 'pieces', the middle of the pieces' bounds, so pieces far from the world's origin move as finely as near it (a slow piece 3 km out did not move at all about the world's origin)." },
   },
+  // (the world's self-checks, when asked for, as one of the scene's checks: graph/cook.js)
+  reports: (g, s) => (s.checks ? checksReport(g.detail?.rigid?.options?.checks) : []),
   reads: ['P', '(piece)', 'N?', 'v? (starting velocity, averaged per piece)', 'density? (per piece)', '(glue attribute)'], writes: ['P', 'N', 'v', 'frames: P', 'detail.rigid'],
   example: "g.rigid('settle', [pebbles, ground], { seconds: 2.5, friction: 0.9, restitution: 0.03 })",
   pitfalls: [
@@ -101,15 +108,26 @@ const rigid = {
     let statTris = 0;
     if (statics?.primCount) for (let q = 0; q < statics.primCount; q++) if (statics.primClosed[q]) statTris += Math.max(0, statics.primStart[q + 1] - statics.primStart[q] - 2);
     const floating = s.water && Object.keys(s.water).length ? pieces.length : 0;
-    const work = rigidWork(n, pieces.length, statTris, { steps, substeps: s.substeps, floaters: floating, waves: !!(floating && s.water.waves), moorings: s.moorings.length, frames: nf });
+    const work = rigidWork(n, pieces.length, statTris, { steps, substeps: s.substeps, floaters: floating, waves: !!(floating && s.water.waves), moorings: s.moorings.length, frames: nf, pass: !!s.positionPass, checks: !!s.checks });
     plannedWork(ctx.limits, 'rigid', work.units, { where: 'rigid', product: work.product, ask: 'Fewer seconds or frames per second, fewer substeps, fewer pieces or points in them, or simpler static colliders' });
     // (a body, a collider and their bookkeeping in the physics engine for each piece: some 64 values; and its record here and
     // in the solver, its centre and the lists it is in: some 32)
     ctx.reserve(64 * pieces.length, `the pieces' bodies (${pieces.length} pieces)`);
     ctx.reserve(32 * pieces.length, `the pieces' records (${pieces.length} pieces)`);
+    // (the world's options, before it is made: the pieces' points in Rapier's units (scale); the position pass's parts, 16
+    // values a hull's point (its corners, face planes and shared faces), and the static colliders' welded corners and
+    // closed parts, 8 values a point; the air's area vectors, 6 values a hull's point; the checks' hulls and records and
+    // keepMotion's, 16 values a point and 64 a piece)
+    if (s.scale !== undefined && s.scale !== 1) ctx.reserve(3 * n, "the pieces' points in Rapier's units");
+    if (s.positionPass) { ctx.reserve(16 * n, "the position pass's parts"); if (statics?.pointCount) ctx.reserve(8 * statics.pointCount, "the position pass's static parts"); }
+    if (s.air) ctx.reserve(6 * n, "the air's area vectors");
+    if (s.checks || s.keepMotion) ctx.reserve(16 * n + 64 * pieces.length, "the checks' hulls and records");
 
     // the world (src/solvers/rigid.js, shared with pages): static colliders, then the pieces, glued as the glue attribute says
-    const world = createRigidWorld(R, { gravity: s.gravity, size, dt: 1 / (s.fps * s.substeps), friction: s.friction, restitution: s.restitution, linearDamping: s.linearDamping, angularDamping: s.angularDamping, gap: s.gap, glueStrength: s.glue && s.glueStrength > 0 ? s.glueStrength : 0 });
+    // (origin 'pieces': the middle of the pieces' bounds)
+    let origin = null;
+    if (s.origin === 'pieces') { const lo = [Infinity, Infinity, Infinity], hi = [-Infinity, -Infinity, -Infinity]; for (let i = 0; i < n; i++) for (let e = 0; e < 3; e++) { lo[e] = Math.min(lo[e], P[i * 3 + e]); hi[e] = Math.max(hi[e], P[i * 3 + e]); } origin = lo.map((x, e) => (x + hi[e]) / 2); }
+    const world = createRigidWorld(R, { gravity: s.gravity, size, dt: 1 / (s.fps * s.substeps), friction: s.friction, restitution: s.restitution, linearDamping: s.linearDamping, angularDamping: s.angularDamping, gap: s.gap, glueStrength: s.glue && s.glueStrength > 0 ? s.glueStrength : 0, ...rigidOptions(s), ...(origin ? { origin } : {}) });
     if (statics?.primCount) {
       // (the colliders' triangles, their points and corners, here and in the physics engine)
       const { tri } = triangulate(statics);
@@ -180,6 +198,7 @@ const rigid = {
     if (every) { frames.push(Float32Array.from(P)); times.push(0); }
     for (let k = 1; k <= steps; k++) {
       for (let j = 0; j < s.substeps; j++) world.step();
+      world.frame();
       if (every && k % every === 0) { const f = new Float32Array(n * 3); place(f); frames.push(f); times.push(k / s.fps); }
     }
 
@@ -189,10 +208,11 @@ const rigid = {
     const v = g.points.has('v') ? g.points.data('v', { type: 'f32', size: 3 }) : g.points.add('v', 'f32', 3).data;
     let maxSpeed = 0, asleep = 0;
     const bodies = world.bodies();
-    for (const b of bodies) { const lv = b.linvel(); maxSpeed = Math.max(maxSpeed, Math.hypot(lv.x, lv.y, lv.z)); if (b.isSleeping()) asleep++; }
+    for (const b of bodies) { const lv = b.linvel(); maxSpeed = Math.max(maxSpeed, Math.hypot(lv.x, lv.y, lv.z) / (s.scale ?? 1)); if (b.isSleeping()) asleep++; }
     pieces.forEach((p, k) => { const lv = world.velocity(k); for (const i of p.idx) { v[i * 3] = lv.x; v[i * 3 + 1] = lv.y; v[i * 3 + 2] = lv.z; } });
     if (every) { const data = new Float32Array(frames.length * n * 3); frames.forEach((f, k) => data.set(f, k * n * 3)); g.frames = { fps: s.bakeFps, times: Float32Array.from(times), attribs: new Map([['P', { size: 3, data }]]) }; }
-    g.detail.rigid = { bodies: bodies.length, pieces: pieces.length, broken: world.broken, seconds: steps / s.fps, substeps: s.substeps, size: +size.toPrecision(4), asleep, maxSpeed: +maxSpeed.toPrecision(4) };
+    const opts = world.options();
+    g.detail.rigid = { bodies: bodies.length, pieces: pieces.length, broken: world.broken, seconds: steps / s.fps, substeps: s.substeps, size: +size.toPrecision(4), asleep, maxSpeed: +maxSpeed.toPrecision(4), ...(Object.keys(opts).length ? { options: opts } : {}) };
     world.free();
     return g;
   },

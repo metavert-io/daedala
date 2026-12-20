@@ -1,0 +1,84 @@
+// bake-checks: a clean run passes all four (boxes dropped on a floor, colliding in the air on the way); a step that makes
+// energy, or momentum that comes from nowhere inside the world, is caught; a box 1/1500 as thick as it is long, whose
+// hull Rapier holds at two thirds of its volume, fails the mass check; a step driven from outside (a force on a body, a
+// moving kinematic body) is not counted against the energy; a machine reports its checks with its run.
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import R from '@dimforge/rapier3d-simd-compat';
+import { createBakeChecks } from '../../src/solvers/bake-checks.js';
+import { createRigidWorld } from '../../src/solvers/rigid.js';
+import { createMachine } from '../../src/solvers/machine.js';
+
+await R.init();
+const box = (x, y = x, z = x) => { const L = []; for (const a of [-1, 1]) for (const b of [-1, 1]) for (const c of [-1, 1]) L.push(a * x, b * y, c * z); return Float32Array.from(L); };
+const ground = W => {
+  const V = [], I = []; for (const a of [-1, 1]) for (const b of [-1, 1]) for (const d of [-1, 1]) V.push(a * 4, -0.25 + b * 0.25, d * 4);
+  for (const [a, b, c, d] of [[0, 1, 3, 2], [4, 6, 7, 5], [0, 4, 5, 1], [2, 3, 7, 6], [0, 2, 6, 4], [1, 5, 7, 3]]) I.push(a, b, c, a, c, d);
+  W.addStatic(Float32Array.from(V), Uint32Array.from(I));
+};
+
+test('a clean run passes: boxes thrown at each other collide in the air and land on the floor', () => {
+  const W = createRigidWorld(R, { gravity: 9.81, size: 0.1, dt: 1 / 480, checks: true }); ground(W);
+  W.addPieces([{ local: box(0.05), c: [-0.5, 1, 0], density: 800 }, { local: box(0.04), c: [0.5, 1.05, 0.01], density: 2600 }], { velocity: (c) => (c === -1 ? [3, 1, 0] : [-3, 1, 0]) });
+  for (let k = 0; k < 960; k++) { W.step(); if (k % 8 === 7) W.frame(); }
+  const C = W.options().checks; W.free();
+  assert.ok(C.ok, JSON.stringify(C));
+  assert.ok(C.momentum.groups > 100 && C.momentum.worstRel < 1e-5, JSON.stringify(C.momentum));
+  assert.equal(C.mass.bodies, 2); assert.ok(C.energy.steps === 960 && C.energy.drivenSteps === 0, JSON.stringify(C.energy));
+});
+
+test('a step that makes energy, or momentum from nowhere inside the world, is caught', () => {
+  const w = new R.World({ x: 0, y: -9.81, z: 0 }); w.timestep = 1 / 240;
+  const b = w.createRigidBody(R.RigidBodyDesc.dynamic().setTranslation(0, 1, 0)); w.createCollider(R.ColliderDesc.cuboid(0.05, 0.05, 0.05).setDensity(1000), b);
+  const C = createBakeChecks(R, w, { dt: 1 / 240 }); C.add(b, { mass: 1, radius: Math.sqrt(3) * 0.05 });
+  for (let k = 0; k < 10; k++) { C.before(); w.step(); C.after(); }
+  assert.ok(C.report().ok, JSON.stringify(C.report()));
+  // (as if a contact had thrown it sideways at 2 m/s within a step)
+  C.before(); w.step(); const v = b.linvel(); b.setLinvel({ x: v.x + 2, y: v.y, z: v.z }, true); C.after();
+  const r = C.report();
+  assert.equal(r.energy.ok, false); assert.ok(Math.abs(r.energy.maxExcessJ - 2) < 0.01, JSON.stringify(r.energy));
+  assert.equal(r.momentum.ok, false); assert.equal(r.momentum.over, 1);
+  // (the same kick between steps, a rule's doing, is not the steps')
+  const C2 = createBakeChecks(R, w, { dt: 1 / 240 }); C2.add(b, {});
+  C2.before(); w.step(); C2.after(); b.setLinvel({ x: 5, y: 0, z: 0 }, true); C2.before(); w.step(); C2.after();
+  assert.ok(C2.report().ok, JSON.stringify(C2.report()));
+  w.free();
+});
+
+test("a box 1/1500 as thick as it is long fails the mass check: Rapier's hull of it holds two thirds of its volume", () => {
+  const mass = asp => {
+    const W = createRigidWorld(R, { gravity: 0, size: 0.1, dt: 1 / 240, checks: true });
+    W.addPieces([{ local: box(0.5, 0.5 / asp, 0.5 / asp), c: [0, 1, 0], density: 1000 }]); W.step();
+    const m = W.options().checks.mass; W.free(); return m;
+  };
+  assert.ok(mass(100).ok && mass(1000).ok, JSON.stringify(mass(1000)));
+  const m = mass(1500); assert.equal(m.ok, false); assert.match(m.bad[0].why, /mass 0\.000296\d* kg, 0\.000444\d* kg/);
+});
+
+test("a step driven from outside is not counted against the energy: a force on a body, a kinematic body's move", () => {
+  const W = createRigidWorld(R, { gravity: 9.81, size: 0.1, dt: 1 / 240, checks: true });
+  W.addPieces([{ local: box(0.05), c: [0, 1, 0], density: 900 }]);
+  const k = W.addKinematic([{ local: box(0.1, 0.01, 0.1), c: [0, 0, 0] }])[0];
+  // (pushed up by a force (a stand-in for water) for half a second: it gains height the steps did not make by themselves)
+  const b = W.bodies().find(x => x.isDynamic());
+  for (let s = 0; s < 120; s++) { b.resetForces(true); b.addForce({ x: 0, y: 20, z: 0 }, true); W.step(); }
+  b.resetForces(true);
+  for (let s = 0; s < 60; s++) { W.moveKinematic(k, [0, 0.001 * s, 0]); W.step(); }
+  const C = W.options().checks; W.free();
+  assert.ok(C.energy.ok && C.energy.drivenSteps >= 120 + 59, JSON.stringify(C.energy));
+  assert.deepEqual(C.energy.driven.sort(), ['force', 'kinematic']);
+});
+
+test('a machine reports its checks with its run: a ball rolling off a ramp, a motor turning a wheel (driven)', () => {
+  const M = createMachine(R, { checks: true, bodies: [
+    { name: 'floor', kind: 'fixed', at: [0, -0.05, 0], shapes: [{ box: [1, 0.05, 1] }] },
+    { name: 'ramp', kind: 'fixed', at: [0, 0.1, 0], rotate: [0, 0, -20], shapes: [{ box: [0.2, 0.01, 0.1] }] },
+    { name: 'ball', at: [-0.15, 0.2, 0], material: 'steel', shapes: [{ sphere: 0.02 }] },
+    { name: 'wheel', at: [0.5, 0.2, 0], shapes: [{ cylinder: [0.01, 0.05] }], rotate: [90, 0, 0] }],
+  joints: [{ name: 'axle', kind: 'hinge', a: 'wheel', at: [0.5, 0.2, 0], axis: [0, 0, 1], motor: { speed: 90, force: 1 } }] });
+  M.run(1.5);
+  const C = M.report().options.checks; M.free();
+  assert.ok(C.ok, JSON.stringify(C));
+  assert.ok(C.energy.drivenSteps === C.energy.steps && C.energy.driven.includes('joint'), JSON.stringify(C.energy));
+  assert.equal(C.mass.bodies, 2);
+});

@@ -303,3 +303,21 @@ test("a machine's rounded box weighs its own volume, and the mass check agrees",
     assert.equal(C.mass.ok, true, `at ${scale}: ${JSON.stringify(C.mass.bad)}`);
   }
 });
+
+test("a machine's sensor weighs nothing on a body with solid shapes; a body all sensors carries its mass on them; the mass check agrees", async () => {
+  // (a 3 cm sensor ball on a 4 cm oak box added 0.0814 kg to it, given a mass or not)
+  const boxKg = 720 * 6.4e-5, ballKg = 720 * 4 / 3 * Math.PI * 0.03 ** 3;
+  const cases = [
+    ['sensor', { shapes: [{ box: [0.02, 0.02, 0.02] }, { sphere: 0.03, sensor: true }] }, boxKg],
+    ['sensor, mass given', { mass: 0.5, shapes: [{ box: [0.02, 0.02, 0.02] }, { sphere: 0.03, sensor: true }] }, 0.5],
+    ['sensor, a group', { massGroups: { g: 0.3 }, shapes: [{ box: [0.02, 0.02, 0.02], massGroup: 'g' }, { sphere: 0.03, sensor: true, massGroup: 'g' }] }, 0.3],
+    // (a body all sensors carries its mass on them, as before: their density's, or the mass given it)
+    ['all sensors', { shapes: [{ sphere: 0.03, sensor: true }] }, ballKg],
+    ['all sensors, mass given', { mass: 0.2, shapes: [{ sphere: 0.03, sensor: true }] }, 0.2],
+  ];
+  for (const scale of [1, 100]) for (const [what, body, kg] of cases) {
+    const { mass, C } = await weighed(body, scale);
+    assert.ok(Math.abs(mass - kg) < 1e-4 * kg, `${what} at ${scale}: ${mass} kg against ${kg}`);
+    assert.equal(C.mass.ok, true, `${what} at ${scale}: ${JSON.stringify(C.mass.bad)}`);
+  }
+});

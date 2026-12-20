@@ -248,6 +248,9 @@ export function createMachine(R, spec, opts = {}) {
     const v = s.hull ?? s.mesh?.vertices; let r = 0; if (v) for (let i = 0; i < v.length; i += 3) r = Math.max(r, Math.hypot(v[i], v[i + 1], v[i + 2]));
     return r;
   };
+  // (a body's shapes that carry its mass: all but its sensors, a trigger volume not being matter; a body that is all sensors
+  // carries its mass on them, as before)
+  const massive = (b, s) => !s.sensor || b.shapes.every(x => x.sensor);
   // (a rounded box's own volume: its inner box grown by the rounding, as Rapier's round cuboid is (half-extents x, y, z and
   // the radius r), whose mass Rapier takes from the inner box alone, a third of it for a cube rounded by half its size)
   const roundBoxVolume = ([x, y, z, r]) => 8 * x * y * z + 8 * r * (x * y + y * z + z * x) + 2 * Math.PI * r * r * (x + y + z) + 4 / 3 * Math.PI * r ** 3;
@@ -256,9 +259,9 @@ export function createMachine(R, spec, opts = {}) {
     const p = offset ?? s.at ?? [0, 0, 0], q = s.quat ? qnorm(s.quat) : s.rotate ? qeuler(s.rotate) : [0, 0, 0, 1];
     d.setTranslation(...p.map(kU)).setRotation(RQ(q)).setFriction(s.friction ?? b.friction ?? m.friction).setRestitution(s.restitution ?? b.restitution ?? m.restitution);
     // (a hull's mass from its exact volume: the builder's mass guard, and a rounded box's from its own; densities over K^3
-    // so masses stay in kg)
+    // so masses stay in kg. A sensor of a body with solid shapes has none)
     if (s.roundBox) d.exactVolume = roundBoxVolume(s.roundBox) * K ** 3;
-    withDensity(d, (s.density ?? b.density ?? m.density ?? 1000) / K ** 3);
+    if (massive(b, s)) withDensity(d, (s.density ?? b.density ?? m.density ?? 1000) / K ** 3); else d.setDensity(0);
     if (s.sensor) d.setSensor(true);
     else d.setActiveEvents(R.ActiveEvents.CONTACT_FORCE_EVENTS).setContactForceEventThreshold(0);
     return world.createCollider(d, rb);
@@ -298,13 +301,13 @@ export function createMachine(R, spec, opts = {}) {
     // (a drawn piece's mass shared among the colliders made from it, by volume: shapes with the same massGroup, and the
     // body's massGroups: { group: kg })
     if (b.massGroups) for (const [gname, kg] of Object.entries(b.massGroups)) {
-      const is = b.shapes.map((_, i) => i).filter(i => b.shapes[i].massGroup === gname && !entry.cols[i].isSensor() && vols[i] > 0), vol = is.reduce((a, i) => a + vols[i], 0);
+      const is = b.shapes.map((_, i) => i).filter(i => b.shapes[i].massGroup === gname && massive(b, b.shapes[i]) && vols[i] > 0), vol = is.reduce((a, i) => a + vols[i], 0);
       if (vol > 0 && kg > 0) for (const i of is) { entry.cols[i].setMass(kg * vols[i] / vol); entry.massSet.add(i); }
     }
     // (whatever kind it starts as: a body fixed or kinematic now may be let go by a rule)
     if (b.mass > 0) {
-      const vol = vols.reduce((a, v, i) => a + (entry.cols[i].isSensor() ? 0 : v), 0);
-      if (vol > 0) entry.cols.forEach((c, i) => { if (!c.isSensor() && vols[i] > 0) { c.setMass(b.mass * vols[i] / vol); entry.massSet.add(i); } });
+      const vol = vols.reduce((a, v, i) => a + (massive(b, b.shapes[i]) ? v : 0), 0);
+      if (vol > 0) entry.cols.forEach((c, i) => { if (massive(b, b.shapes[i]) && vols[i] > 0) { c.setMass(b.mass * vols[i] / vol); entry.massSet.add(i); } });
     }
     const mm = matOf(b.material);
     entry.rolling = b.rolling ?? mm.rolling ?? 0;
@@ -1129,15 +1132,15 @@ export function createMachine(R, spec, opts = {}) {
     const lc = PW(rb.localCom()), pts = []; let mass = 0, r = 0, solid = 0;
     // (a piece broken off has its shapes about its own origin when it is one shape, at their places in the body when several)
     const own = s => (pc && !pc.idx ? { ...s, at: [0, 0, 0], rotate: undefined, quat: undefined } : s);
-    for (const i of idx) { const s = own(b.shapes[i]); if (s.sensor || s.mesh) continue; solid++; for (const p of shapeSamples(s)) { pts.push(...p); r = Math.max(r, vlen(vsub(p, lc))); } }
+    for (const i of idx) { const s = own(b.shapes[i]); if (!massive(b, b.shapes[i]) || s.mesh) continue; solid++; for (const p of shapeSamples(s)) { pts.push(...p); r = Math.max(r, vlen(vsub(p, lc))); } }
     if (X.checks) {
       // (each shape's share as the body's were set: the body's mass over all its solid shapes by volume, else a group's
       // over all the group's shapes by volume, else the shape's own mass, else its density times its volume; whatever has
       // broken off since)
-      const volOf = keep => b.shapes.reduce((a, s) => a + (s.sensor || s.mesh || !keep(s) ? 0 : shapeVolume(s)), 0);
+      const volOf = keep => b.shapes.reduce((a, s) => a + (!massive(b, s) || s.mesh || !keep(s) ? 0 : shapeVolume(s)), 0);
       const all = b.mass > 0 ? volOf(() => true) : 0, groupVol = new Map();
       for (const i of idx) {
-        const s = b.shapes[i]; if (s.sensor || s.mesh) continue;
+        const s = b.shapes[i]; if (!massive(b, s) || s.mesh) continue;
         const v = shapeVolume(s), gk = s.massGroup && b.massGroups?.[s.massGroup] > 0 ? b.massGroups[s.massGroup] : 0;
         if (all > 0) mass += b.mass * v / all;
         else if (gk) { if (!groupVol.has(s.massGroup)) groupVol.set(s.massGroup, volOf(x => x.massGroup === s.massGroup)); mass += gk * v / groupVol.get(s.massGroup); }

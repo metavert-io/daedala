@@ -202,7 +202,7 @@ function extrudeColliders(p, mode, work) {
   const I = g.index ? Array.from(g.index.array) : Array.from({ length: P.length / 3 }, (_, i) => i);
   g.dispose?.();
   work?.add(P.length / 3 * SHAPE_WORK.hullPoint);
-  const pieces = prismPieces({ vertices: P, indices: I, normals: N }, [0, 0, 0], e.bevel ? {} : { outline: { axis: 2, loops } });
+  const pieces = prismPieces({ vertices: P, indices: I, normals: N }, [0, 0, 0], { ...(e.bevel ? {} : { outline: { axis: 2, loops } }), work });
   if (!pieces) return [hullOf(drawnPoints(p), work)];
   return pieces.map(({ H }) => hullOf(H.V, work));
 }

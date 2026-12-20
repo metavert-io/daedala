@@ -6,7 +6,8 @@
 // angularDamping, glueStrength (N; 0: glue never breaks), gap (m the shapes are shrunk by), faceCut (true: a piece's faces
 // of more than 4 corners cut so none is, as Rapier's contacts take 4; off: each piece one convex mesh of its own faces),
 // fallback (true: a piece the collider builder refuses collides as Rapier's own hull of it, as before the builder, and is
-// listed, fallbacks(); off: the builder's error stands), and,
+// listed, fallbacks(); off: the builder's error stands), work (a counter, { add(n) }: what making the colliders takes),
+// built(parts, points, hullPoints, piece) (told of each piece cut into several parts; it may refuse them), and,
 // each Rapier's own or off unless given (rigid-motion.js): scale (Rapier's units a metre, 1: its contacts between hulls
 // under about 0.02 of its units across go wrong, so centimetre pieces want 100), predictionDistance (m: how far apart two
 // shapes may be and still get a contact, Rapier's 0.02 of the size), origin ([x, y, z]: Rapier's world about that point,
@@ -56,7 +57,7 @@ export function createRigidWorld(R, o) {
   // (faceCut: a piece's faces of more than 4 corners cut so none is (solvers/colliders.js cutCorners), one compound of the
   // parts. Off unless asked for: on the destruction example's glued, stacked stones it made the temple fall down by itself
   // (1,430 pieces moved, 30 glue bonds broken, against 11 and none), the parts' shared faces catching what rests on them)
-  const faceCut = o.faceCut === true, fallback = o.fallback === true, fellBack = new Map();
+  const faceCut = o.faceCut === true, fallback = o.fallback === true, fellBack = new Map(), counted = new Set();
   const pieces = [], bodyOf = [], colOf = [], pieceOfHandle = new Map(), originOf = [], roped = new Set();
   // floating pieces (buoyancy and drag on sample points against a water function), and the world's clock for the water
   const floaters = [], G = o.gravity ?? 9.81, DT = o.dt ?? 1 / 240;
@@ -75,12 +76,17 @@ export function createRigidWorld(R, o) {
     let shape = null;
     // (a piece flatter than the builder takes, a few micrometres, Rapier's hull of it as before)
     // (one the builder refuses: an error, or with fallback Rapier's own hull of it, listed)
-    if (!flat) try { shape = colliderDescs(R, colliderPieces({ points: hull }, { corners: faceCut }).pieces, { place: false })[0]; } catch (e) {
+    // (what cutting it makes is counted: the work on o.work, and the parts and their points told to o.built, which may refuse
+    // them, over_limit, when they are past what the caller holds)
+    let parts = null;
+    if (!flat) try { parts = colliderPieces({ points: hull }, { corners: faceCut, work: o.work }).pieces; shape = colliderDescs(R, parts, { place: false })[0]; } catch (e) {
+      if (e?.name === 'DaedalaError') throw e;   // (a budget of the caller's, o.work, run out: not the piece's doing)
       const flatToo = e?.code !== 'over_limit' && /no convex hull/.test(e?.message);
       if (!flatToo && !fallback) { e.message = `Piece ${k}: ${e.message}`; e.piece = k; throw e; }
       if (!flatToo && !fellBack.has(k)) fellBack.set(k, { piece: k, why: String(e?.message ?? e) });
-      shape = R.ColliderDesc.convexHull(hull);
+      shape = R.ColliderDesc.convexHull(hull); parts = null;
     }
+    if (parts?.length > 1 && !counted.has(k)) { counted.add(k); o.built?.(parts.length, parts.reduce((t, H) => t + H.V.length, 0), hull.length / 3, k); }
     if (!shape) { const e = new Error(`Piece ${k}, ${hull.length / 3} points, has no convex hull: it is flat or a single point.`); e.code = 'bad_geometry'; e.piece = k; throw e; }
     withDensity(shape, p.density ?? 1000).setFriction(friction).setRestitution(restitution);
     if (offset) shape.setTranslation(offset[0], offset[1], offset[2]);

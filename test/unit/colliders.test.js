@@ -303,3 +303,24 @@ test('a dense Voronoi fracture at edition 1 cooks: the one piece the builder ref
   assert.deepEqual([d.colliderFallback?.count, d.colliderFallback?.pieces], [1, [587]], JSON.stringify(d.colliderFallback));
   assert.match(d.colliderFallback.why, /not closed/);
 });
+
+test("what the builder cuts is counted: a machine's hull parts against its colliders, a prism's and a rigid piece's work", async () => {
+  // (a machine 4 colliders short of MACHINE_LIMITS.colliders: a grid of tiny boxes, and a 32-sided post the builder cuts
+  // into more parts than the 4 it has room for)
+  const { graph, cook } = await import('../../src/index.js'), { MACHINE_LIMITS } = await import('../../src/solvers/machine-limits.js'), { tempDir } = await import('./helpers.js');
+  const N = MACHINE_LIMITS.colliders - 4, boxes = Array.from({ length: N }, (_, i) => ({ box: [0.001, 0.001, 0.001], at: [(i % 256) * 0.003, 0, Math.floor(i / 256) * 0.003] }));
+  const post = prismPoints(ngon(32, 0.03), 0.04);
+  await assert.rejects(cook(graph('t', g => g.machine('run', [], { seconds: 0.01, bodies: [{ name: 'grid', kind: 'fixed', at: [0, -1, 0], shapes: boxes }, { name: 'post', kind: 'fixed', at: [5, 0, 0], shapes: [{ hull: post }] }] }), { edition: 1 }), { cacheDir: tempDir() }),
+    e => e.code === 'over_limit' && /Body 'post' shape 0: .*room for 4 more \(MACHINE_LIMITS\.colliders\)/.test(e.message));
+  // (a prism's pieces: the corners and triangles it tests counted on the counter it is given)
+  const star = Array.from({ length: 10 }, (_, i) => { const r = i % 2 ? 0.02 : 0.05, a = Math.PI * i / 5; return [r * Math.cos(a), r * Math.sin(a)]; });
+  let w = 0; const counter = { add: n => { w += n; } };
+  assert.ok(prismPieces(extrusion([star], 0.03), [0, 0, 0], { outline: { axis: 2, loops: [star] }, work: counter }).length > 1);
+  assert.ok(w > 0, `${w} counted`);
+  // (a rigid piece cut across its length: its parts told to built, the work on the counter)
+  const R = await getRapier(), { createRigidWorld } = await import('../../src/solvers/rigid.js'), told = []; let rw = 0;
+  const W = createRigidWorld(R, { gravity: 9.81, size: 0.1, dt: 1 / 240, work: { add: n => { rw += n; } }, built: (...a) => told.push(a) });
+  const strip = []; for (const x of [-0.15, 0.15]) for (const y of [-0.0005, 0.0005]) for (const z of [-0.005, 0.005]) strip.push(x, y, z);
+  W.addPieces([{ local: Float32Array.from(strip), c: [0, 1, 0], density: 1000 }]); W.free();
+  assert.equal(told.length, 1); assert.ok(told[0][0] >= 3, `cut into ${told[0][0]}`); assert.ok(rw > 0);
+});

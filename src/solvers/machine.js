@@ -6,11 +6,13 @@
 // order, so a scene can prove its machine works. Plain JavaScript with no three.js: the machine op runs it in Node (with
 // the GPU couplings: liquid, sand and cloth) and a page can run one live (pass it the loaded Rapier module).
 //
-// createMachine(R, spec, { rate, work: { contacts, pieces, steps }, mem }) -> machine (work: counters, { add(n) }, that the
-// contacts' colliders tried and the broken pieces' pairs and corners, and the planes of the shapes they are measured
-// against, are counted on as the run goes, and each step the colliders of the bodies awake and not fixed:
-// geo/limits.js workCounter; mem: an account, { reserve(n, what) }, that what the run keeps as it
-// goes is counted on: its hits, events and loads). spec (all optional but bodies):
+// createMachine(R, spec, { rate, work: { contacts, pieces, steps, shapes }, mem, room, built }) -> machine (work: counters,
+// { add(n) }, that the contacts' colliders tried and the broken pieces' pairs and corners, and the planes of the shapes
+// they are measured against, are counted on as the run goes, each step the colliders of the bodies awake and not fixed,
+// and (shapes) the points made into hulls and the corners tried as hull shapes are cut: geo/limits.js workCounter; mem: an
+// account, { reserve(n, what) }, that what the run keeps as it goes is counted on: its hits, events and loads; room():
+// how many more colliders the machine may make, the most one hull may be cut into; built(parts, points, hullPoints, who):
+// told of each hull cut into several parts, it may refuse them (over_limit)). spec (all optional but bodies):
 //   gravity (9.81), rate (steps per second, 600), faceCut ('fixed': a fixed body's hull shapes cut where a face has more than
 //   4 corners, as Rapier's contacts take 4 (solvers/colliders.js); 'all': every body's; 'none'), materials: { name: {
 //   friction, restitution, rolling, density } } (added to
@@ -72,7 +74,7 @@
 // A shape may carry massGroup (a name) and its body massGroups: { name: kg }: that mass shared among the group's colliders by
 // volume (a drawn piece made into several colliders keeps the mass it was given).
 import { shapeSdf, surfacePoints } from './shape-sdf.js';
-import { colliderPieces, colliderDescs, withDensity } from './colliders.js';
+import { colliderPieces, colliderDescs, withDensity, COLLIDER_RULES } from './colliders.js';
 import { createRigidOptions } from './rigid-motion.js';
 import { hullAreaVectors, DRAG_COEFFICIENTS } from './air-drag.js';
 import { convexHullFaces } from './hull.js';
@@ -182,6 +184,7 @@ export function createMachine(R, spec, opts = {}) {
   const getBody = (name, what) => { const b = byName.get(name); if (!b) fail(`${what ?? 'A rule'} names a body '${name}' the machine does not have.`, `Bodies: ${[...byName.keys()].slice(0, 40).join(', ')}${byName.size > 40 ? ', ...' : ''}.`); return b; };
   const kinds = { dynamic: () => R.RigidBodyDesc.dynamic(), fixed: () => R.RigidBodyDesc.fixed(), kinematic: () => R.RigidBodyDesc.kinematicPositionBased() };
   const kU = x => x * K;   // (scale: sizes and places in Rapier's units, K a metre)
+  const counted = new WeakSet();   // (hulls whose cut parts were told to opts.built: a piece made again when it breaks is not)
   const shapeDesc = (s, bodyKind, who = 'A shape') => {
     if (s.box) return R.ColliderDesc.cuboid(...s.box.map(kU));
     if (s.roundBox) return R.ColliderDesc.roundCuboid(...s.roundBox.map(kU));
@@ -201,11 +204,15 @@ export function createMachine(R, spec, opts = {}) {
       const cut = spec.faceCut ?? 'fixed';
       // (what the builder refuses names the body and shape: over_limit as it is, anything else as bad_machine; only a hull
       // flatter than it takes is given to Rapier's own hull, as the rigid world does)
-      try { ({ pieces } = colliderPieces({ points: s.hull }, { corners: cut === 'all' || (cut === 'fixed' && bodyKind === 'fixed') })); } catch (e) {
-        if (e?.code === 'over_limit') throw Object.assign(new Error(`${who}: ${e.message}`), { code: 'over_limit', hint: e.hint });
+      // (what cutting it makes is counted as it is made: the work on opts.work.shapes, and the parts and their points told to
+      // opts.built, which may refuse them: past the machine's colliders or its memory)
+      const most = opts.room ? Math.max(1, Math.min(COLLIDER_RULES.pieces, opts.room())) : COLLIDER_RULES.pieces;
+      try { ({ pieces } = colliderPieces({ points: s.hull }, { corners: cut === 'all' || (cut === 'fixed' && bodyKind === 'fixed'), work: opts.work?.shapes, most })); } catch (e) {
+        if (e?.code === 'over_limit') throw Object.assign(new Error(`${who}: ${e.message}${most < COLLIDER_RULES.pieces ? ` The machine has room for ${most} more (MACHINE_LIMITS.colliders).` : ''}`), { code: 'over_limit', hint: e.hint });
         if (!/no convex hull/.test(e?.message ?? '')) return fail(`${who}: ${e?.message ?? e}`, e?.hint);
         const d = R.ColliderDesc.convexHull(Float32Array.from(s.hull, kU)); if (!d) fail(`${who}: a hull shape has no convex hull (flat, or fewer than four points).`); return d;
       }
+      if (pieces.length > 1 && !counted.has(s.hull)) { counted.add(s.hull); opts.built?.(pieces.length, pieces.reduce((t, H) => t + H.V.length, 0), s.hull.length / 3, who); }
       try { return colliderDescs(R, pieces, { place: false, scale: K })[0]; } catch (e) { if (e?.code !== 'bad_geometry') throw e; return fail(`${who}: ${e.message}`, e.hint); }
     }
     // (a triangle mesh in a scaled world with its internal edges fixed, as the rigid world's statics: rigid.js addStatic)

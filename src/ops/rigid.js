@@ -2,7 +2,7 @@
 import { Geometry, triangulate } from '../geo/geometry.js';
 import { getRapier } from '../host/physics.js';
 import { createRigidWorld } from '../solvers/rigid.js';
-import { plannedFits, plannedWork } from '../geo/limits.js';
+import { plannedFits, plannedWork, workCounter } from '../geo/limits.js';
 import * as SH from './shapes.js';
 import { RIGID_OPTION_SETTINGS, rigidOptions, checksReport } from './rigid-options.js';
 
@@ -129,7 +129,12 @@ const rigid = {
     // (origin 'pieces': the middle of the pieces' bounds)
     let origin = null;
     if (s.origin === 'pieces') { const lo = [Infinity, Infinity, Infinity], hi = [-Infinity, -Infinity, -Infinity]; for (let i = 0; i < n; i++) for (let e = 0; e < 3; e++) { lo[e] = Math.min(lo[e], P[i * 3 + e]); hi[e] = Math.max(hi[e], P[i * 3 + e]); } origin = lo.map((x, e) => (x + hi[e]) / 2); }
-    const world = createRigidWorld(R, { gravity: s.gravity, size, dt: 1 / (s.fps * s.substeps), friction: s.friction, restitution: s.restitution, linearDamping: s.linearDamping, angularDamping: s.angularDamping, gap: s.gap, faceCut: s.faceCut, fallback: s.strictColliders !== true, glueStrength: s.glue && s.glueStrength > 0 ? s.glueStrength : 0, ...rigidOptions(s), ...(origin ? { origin } : {}) });
+    // (a piece the collider builder cuts into several parts: what Rapier holds of them, 64 values a part and 15 a point beyond
+    // the hull's own, and the work of cutting it, WORK_LIMITS.rigidShapes)
+    const shapesWork = workCounter(ctx.limits, 'rigidShapes', { where: 'rigid: making its colliders', product: 'points made into hulls and corners tried', ask: 'Fewer pieces, or fewer points in them' });
+    let cutParts = 0;
+    const built = (parts, points, hullPoints, k) => { cutParts += parts - 1; ctx.reserve(64 * (parts - 1) + 15 * Math.max(0, points - hullPoints), `piece ${k}: its ${parts} cut parts`); };
+    const world = createRigidWorld(R, { gravity: s.gravity, size, dt: 1 / (s.fps * s.substeps), friction: s.friction, restitution: s.restitution, linearDamping: s.linearDamping, angularDamping: s.angularDamping, gap: s.gap, faceCut: s.faceCut, fallback: s.strictColliders !== true, work: shapesWork, built, glueStrength: s.glue && s.glueStrength > 0 ? s.glueStrength : 0, ...rigidOptions(s), ...(origin ? { origin } : {}) });
     if (statics?.primCount) {
       // (the colliders' triangles, their points and corners, here and in the physics engine)
       const { tri } = triangulate(statics);
@@ -221,6 +226,7 @@ const rigid = {
     const prediction = world.world.integrationParameters.normalizedPredictionDistance * world.world.lengthUnit / (s.scale ?? 1);
     const hovering = world.restingOnAir(1e-4).map(h => ({ ...h, ...(s.piece && pid ? { id: pid[pieces[h.piece].idx[0]] } : {}) }));
     // (pieces the collider builder refused, given Rapier's own hull of them: listed, by their ids where the node names them)
+    ctx.log?.(`${pieces.length} pieces, ${cutParts} parts more from cutting them, ${shapesWork.total} units making their colliders`);
     const fb = world.fallbacks(), colliderFallback = fb.length ? { count: fb.length, pieces: fb.slice(0, 100).map(f => (s.piece && pid ? pid[pieces[f.piece].idx[0]] : f.piece)), why: fb[0].why } : null;
     g.detail.rigid = { bodies: bodies.length, pieces: pieces.length, broken: world.broken, seconds: steps / s.fps, substeps: s.substeps, size: +size.toPrecision(4), asleep, maxSpeed: +maxSpeed.toPrecision(4), prediction: +prediction.toPrecision(4), hovering, ...(hovering.length ? { hoveringHint: `held off what they rest on by contacts predicted ${(prediction * 1000).toPrecision(3)} mm ahead (Rapier's 0.02 of the size unless predictionDistance is given): set predictionDistance (m) under the gaps they sit in` } : {}), ...(colliderFallback ? { colliderFallback } : {}), ...(Object.keys(opts).length ? { options: opts } : {}) };
     world.free();

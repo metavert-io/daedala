@@ -464,7 +464,10 @@ const machineOp = {
     // (`daedala check colliders`: the machine as it would run, its bodies' colliders made, handed to the check instead of run)
     if (typeof ctx.collidersOnly === 'function') { await ctx.collidersOnly(R, spec, s); return new Geometry(); }
     let M;
-    try { M = createMachine(R, spec, { rate: s.rate, work, mem }); } catch (e) { if (e.code === 'bad_machine' || e.code === 'over_limit') ctx.fail(e.code, e.message, { hint: e.hint ?? 'See `daedala describe machine` and `daedala catalog solvers/machine`.' }); throw e; }
+    // (a hull shape the collider builder cuts into several parts: each part a collider more, against
+    // MACHINE_LIMITS.colliders, and what Rapier holds of it, 64 values a part and 15 a point beyond the hull's own)
+    const built = (parts, points, hullPoints, who) => { colliders += parts - 1; room(`${who}: cut into ${parts} parts`); mem.reserve(64 * (parts - 1) + 15 * Math.max(0, points - hullPoints), `${who}: its ${parts} cut parts`); };
+    try { M = createMachine(R, spec, { rate: s.rate, work: { ...work, shapes: shapesWork }, mem, room: () => MACHINE_LIMITS.colliders - colliders + 1, built }); } catch (e) { if (e.code === 'bad_machine' || e.code === 'over_limit') ctx.fail(e.code, e.message, { hint: e.hint ?? 'See `daedala describe machine` and `daedala catalog solvers/machine`.' }); throw e; }
     ctx.log?.(`${colliders} colliders, ${M.parts.length} parts, ${hullTotal} hull points, ${shapesWork.total} units making them`);
     const fps = s.fps, every = s.rate / fps, frames = Math.round(s.seconds * fps) + 1, dtf = 1 / fps;
     // (trackFps: the parts' poses recorded sub times a frame)

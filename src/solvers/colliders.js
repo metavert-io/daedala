@@ -386,9 +386,18 @@ export function cutAspect(H, most = COLLIDER_RULES.aspect, planes = []) {
 // cut are merged where their hull stands at most mergeGap off them (the slender ones first: thinner than `slender`, 2 area
 // over longest edge^2): a cut at each corner of a fillet leaves slivers a hundredth of a millimetre thick.
 //   mesh: { vertices, indices, normals? } (normals per vertex, as drawn). opts: { outline: { axis, loops: [[[u, v], ...]] }
-//   (the outline when it is known: an extrusion's own; else found from the mesh), slender, mergeGap }
+//   (the outline when it is known: an extrusion's own; else found from the mesh), slender, mergeGap, work (a counter,
+//   { add(n) }: the points made into hulls and the corners and triangles tested counted on it) }
 //   -> null (convex, or not a prism) | [{ H (about c), planes: [{ m, d }] (its sides on a cut: m.x = d, m outward) }]
 export function prismPieces(mesh, c = [0, 0, 0], opts = {}) {
+  const prev = WORK; WORK = opts.work ?? prev;
+  try { return prismPieces1(mesh, c, opts); } finally { WORK = prev; }
+}
+// (what making a prism's pieces takes, besides the points made into hulls: each corner or edge tested against a side, and
+// each triangle against each corner between two cuts, at a 512th of a hull's point (chosen, as machine-drawn's SHAPE_WORK
+// takes a corner tried))
+const TESTED = 1 / 512;
+function prismPieces1(mesh, c, opts) {
   const P = mesh.vertices, I = mesh.indices; if (!P || !I || P.length < 18) return null;
   const pr = opts.outline ? outlineOf(opts.outline, mesh, c) : profileOf(mesh, c); if (!pr) return null;
   if (pr.loops.length === 1 && pr.loops[0].every((q, i, L) => turn(L[(i - 1 + L.length) % L.length].p, q.p, L[(i + 1) % L.length].p) > -1e-9)) return null;
@@ -401,6 +410,7 @@ export function prismPieces(mesh, c = [0, 0, 0], opts = {}) {
   return polys.map(poly => {
     // (its sides as planes along the axis, m outward (right of the side, the material on its left): m.x = d)
     const S = poly.map((q, i) => { const b = poly[(i + 1) % poly.length].p, e = [b[0] - q.p[0], b[1] - q.p[1]], l = Math.hypot(...e), m = to3(e[1] / l, -e[0] / l); return { m, d: dot(m, to3(...q.p)), cut: q.cut }; });
+    WORK?.add(((X.length + edges.size) * S.length + poly.filter((q, i) => q.cut && poly[(i - 1 + poly.length) % poly.length].cut).length * I.length / 3) * TESTED);
     // (inside: within 2 um of each wall (single-precision corners metres from the origin) and 10 um of each cut, a corner
     // so near a cut moved onto it)
     const pts = [], within = x => S.every(s => dot(s.m, x) - s.d <= (s.cut ? 1e-5 : 2e-6));
@@ -581,7 +591,8 @@ function hullOf2(Q) {
 // input: { points } (a convex piece: the hull of them) | { hull: H } | { mesh: { vertices, indices, normals? }, outline? }
 // (a prism that may not be convex: cut into its pieces; any other mesh, its hull). opts: { c (the point the pieces are
 // about, default [0, 0, 0]), aspect (COLLIDER_RULES.aspect; 0: no cut), corners (true: the 4-corner cut), slender,
-// mergeGap, most (pieces, COLLIDER_RULES.pieces), work (a counter, { add(n) }: the points made into hulls counted on it) }
+// mergeGap, most (pieces, COLLIDER_RULES.pieces), work (a counter, { add(n) }: the points made into hulls as it cuts, and a
+// prism's tests, counted on it; the hull of the points given is the caller's to count) }
 // -> { pieces: [H], report: { from: 'hull' | 'prism', pieces, cornerCuts, aspectCuts, uncut (faces of over 4 corners left
 //      as they are: cutPieces reached), curved (faces of over 4 corners Rapier makes of a curved surface's, not cut),
 //      refused (4-corner cuts tried and refused, their pieces not holding the volume cut), moved (corners moved, m), volume,
@@ -598,7 +609,10 @@ function colliderPieces1(input, opts) {
     if (pp) { base = pp.map(p => Object.assign(p.H, { planes: p.planes })); from = 'prism'; }
   }
   if (!base) {
-    const H = input.hull ?? mergedHull(hullFaces(input.points ?? input.mesh?.vertices ?? [], c));
+    // (the hull of what is given is the caller's to count, as it counts the points it gives (a machine's hullPoints); what
+    // cutting it makes is counted here)
+    const w = WORK; WORK = null;
+    let H; try { H = input.hull ?? mergedHull(hullFaces(input.points ?? input.mesh?.vertices ?? [], c)); } finally { WORK = w; }
     if (!H.V.length) throw bad('A piece has no convex hull: its points are flat, on a line, or fewer than four.');
     base = [Object.assign(H, { planes: [] })];
   }

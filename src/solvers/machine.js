@@ -973,7 +973,10 @@ export function createMachine(R, spec, opts = {}) {
     // or the next pass would find the same overlap where it was and move the piece again)
     for (let pass = 0; pass < 6; pass++) { const units = pieceUnits(); if (!units.length || !piecePass(units)) break; world.propagateModifiedBodyPositionsToColliders(); }
   }
+  // (whether a move was applied for this step: its last step too, though the move is done and gone by the step)
+  let movedNow = false;
   function updateKinematic() {
+    movedNow = kinematicMoves.length > 0;
     for (let i = kinematicMoves.length - 1; i >= 0; i--) {
       const m = kinematicMoves[i], u = Math.min(1, (time + dt - m.t0) / m.T), s = m.ease === 'linear' ? u : u * u * (3 - 2 * u);
       const q = qnorm(qmul(slerpQ([0, 0, 0, 1], m.rot, s), m.from.q));
@@ -1040,7 +1043,7 @@ export function createMachine(R, spec, opts = {}) {
     if (X.on) {
       // (motors and springs do work on the bodies, and a kinematic body's move drives what it pushes: those steps are not
       // counted by the energy check)
-      if (X.checks) { if (joints.some(j => j.alive && (j.drives || j.kind === 'spring'))) X.drive('joint'); if (kinematicMoves.length) X.drive('kinematic'); }
+      if (X.checks) { if (joints.some(j => j.alive && (j.drives || j.kind === 'spring'))) X.drive('joint'); if (movedNow) X.drive('kinematic'); }
       X.before();
     }
     if (stepHooks) world.step(queue, stepHooks); else world.step(queue);

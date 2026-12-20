@@ -190,3 +190,13 @@ test('a breakable body given its mass: after its breaks, each piece and what is 
     assert.ok(C.mass.ok, `${what}: ${JSON.stringify(C.mass)}`);
   }
 });
+
+test("a kinematic move's last step is driven: a bat moved in one step strikes a ball", () => {
+  // (a bat touching a ball, in no gravity, moved 1 mm in a single step by a rule: the step it moves in gives the ball its
+  // speed, from outside the world)
+  const M = createMachine(R, { rate: 600, gravity: 0, checks: true, bodies: [{ name: 'bat', kind: 'kinematic', at: [-0.04, 0, 0], shapes: [{ box: [0.02, 0.05, 0.05] }] }, { name: 'ball', at: [0, 0, 0], canSleep: false, shapes: [{ sphere: 0.02 }] }],
+    rules: [{ name: 'swing', when: { at: 0.01 }, do: [{ move: { body: 'bat', by: [0.001, 0, 0], seconds: 1 / 600, ease: 'linear' } }] }] });
+  M.run(0.1); const E = M.report().options.checks.energy, v = M.body('ball').rb.linvel().x; M.free();
+  assert.ok(v > 0.1, `the ball was struck: ${v} m/s`);
+  assert.ok(E.ok && E.drivenSteps === 1, JSON.stringify(E));
+});

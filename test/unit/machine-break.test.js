@@ -39,3 +39,33 @@ test('a breakable body given its mass keeps it through its breaks: the whole, a 
     assert.ok(Math.abs(m1 / m0 - 1) < 1e-5, `${what}: ${m0} kg before it broke, ${m1} kg after ${broke} breaks`);
   }
 });
+
+test("a piece broken off is its body in all but its place: damping, the motions it may make, dominance, and whether it may sleep", () => {
+  // (a tile damped 0.5 and 0.7, held at its height (y locked), turning only about y, dominance 3, slid at 2 m/s into a wall
+  // where a piece breaks off; one shape a piece, and pieces of shapes)
+  for (const grouped of [false, true]) {
+    const shapes = grouped ? [{ box: [0.05, 0.02, 0.05], at: [-0.05, 0, 0], piece: 0 }, { box: [0.05, 0.02, 0.05], at: [0.05, 0, 0], piece: 1 }] : [{ box: [0.05, 0.02, 0.05], at: [-0.05, 0, 0] }, { box: [0.05, 0.02, 0.05], at: [0.05, 0, 0] }];
+    const M = createMachine(R, { bodies: [{ name: 'wall', kind: 'fixed', at: [0.3, 0.5, 0], shapes: [{ box: [0.05, 0.5, 0.5] }] },
+      { name: 'tile', at: [0, 0.5, 0], velocity: [2, 0, 0], damping: [0.5, 0.7], translations: [true, false, true], rotations: [false, true, false], breakable: 1, shapes }] });
+    M.body('tile').rb.setDominanceGroup(3);
+    M.run(1);
+    const what = grouped ? 'pieces of shapes' : 'one shape a piece', broke = M.events.filter(e => e.kind === 'break').length;
+    const bodies = dynamicBodies(M).filter(b => b.numColliders() > 0).map(b => { const im = b.effectiveInvMass(), ii = b.effectiveWorldInvInertia(); return { ld: b.linearDamping(), ad: b.angularDamping(), dom: b.dominanceGroup(), invMassY: im.y, invInertiaXZ: [ii.m11, ii.m33], y: b.translation().y }; });
+    M.free();
+    assert.ok(broke >= 1 && bodies.length >= 2, `${what}: ${broke} broke`);
+    for (const b of bodies) {
+      const s = `${what}: ${JSON.stringify(bodies)}`;
+      assert.ok(Math.abs(b.ld - 0.5) < 1e-6 && Math.abs(b.ad - 0.7) < 1e-6 && b.dom === 3, s);
+      assert.ok(b.invMassY === 0 && b.invInertiaXZ[0] === 0 && b.invInertiaXZ[1] === 0 && Math.abs(b.y - 0.5) < 1e-4, s);
+    }
+  }
+  // (a tile that may not sleep, dropped onto a floor where both its boxes break off: after 4 s at rest neither sleeps, where a
+  // tile that may sleeps)
+  for (const canSleep of [true, false]) {
+    const M = createMachine(R, { bodies: [{ name: 'floor', kind: 'fixed', at: [0, -0.05, 0], shapes: [{ box: [1, 0.05, 1] }] },
+      { name: 'tile', at: [0, 0.3, 0], breakable: 1, canSleep, shapes: [{ box: [0.05, 0.02, 0.05], at: [-0.05, 0, 0] }, { box: [0.05, 0.02, 0.05], at: [0.05, 0, 0] }] }] });
+    M.run(4); const broke = M.events.filter(e => e.kind === 'break').length, asleep = dynamicBodies(M).filter(b => b.numColliders() > 0).map(b => b.isSleeping()); M.free();
+    assert.equal(broke, 2, `canSleep ${canSleep}: ${broke} broke`);
+    assert.deepEqual(asleep, [canSleep, canSleep], `canSleep ${canSleep}: asleep ${asleep}`);
+  }
+});

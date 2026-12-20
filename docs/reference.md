@@ -285,8 +285,9 @@ as its own faces (a convex mesh), checked outward and closed, Rapier's volume of
 `daedala check colliders <scene> [node...] [--json]` checks a machine's colliders as its run makes them: a cube dropped on
 every face of every fixed body's colliders, flat and tipped, at the machine's own settings and a coarser step (`--cells
 600x8,150x4`): how deep it went and whether it came to rest on the face or held off it; every body's colliders against what
-it draws (0.1 mm; a ball, capsule, cone or plain cylinder is exact, its drawing faceted; without collideAsDrawn, a body's
-own shapes against its drawing); and bodies that start inside each
+it draws (0.1 mm, by the surface of their union; a ball, capsule, cone or plain cylinder is exact, its drawing faceted;
+without collideAsDrawn, a body's own shapes against its drawing, a primitive exact only at the drawn one's size, place
+and turn); and bodies that start inside each
 other. Its JSON says the settings it ran with; `--prediction <m>` and `--scale <units a metre>` run it at another contact
 prediction distance or world scale (edition 3's: `--scale 100`; `--prediction 0.0005` for a machine of small parts in
 narrow gaps).

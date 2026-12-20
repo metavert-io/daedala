@@ -12,9 +12,12 @@ under Changed are bug fixes, so they apply to every project whatever its `"editi
 chain-reaction machine: a jug struck by flying shards teetered on its cradle for 2.8 s before it poured, so the pour
 came 2.5 s later (15.38 s against 12.89 s) and every later stage 2.50 to 2.54 s later with it, each still inside its
 window (32 of 32 checks pass on 0.1.4 and now). After upgrading, look at such a machine's stage times. A project keeps
-its old results until it moves the Daedala version it pins. Edition 3's defaults (`scale` 100, `air`, `checks`) apply
-only to a project that sets `"edition": 3`: `daedala init` now writes 3, and `daedala project edition --set 3 --dry-run`
-lists what moving would change.
+its old results until it moves the Daedala version it pins. Edition 3's defaults (`scale` 100, `air`, `checks`, the
+rigid op's `strictColliders`) apply only to a project that sets `"edition": 3`: `daedala init` now writes 3, and
+`daedala project edition --set 3 --dry-run` lists what moving would change. At editions 1 and 2 a rigid piece the
+collider builder refuses collides as Rapier's own hull of it, as before, and `detail.rigid.colliderFallback` lists it (a
+survey of dense Voronoi fractures, 69,000 pieces, found one); at edition 3 it is an error. A machine's breakable body
+now keeps its set mass and its gravity scale through its breaks (see Changed).
 
 ### Added
 
@@ -24,19 +27,25 @@ lists what moving would change.
   is cut across (contacts were exact to 200, wrong from 300-500), a prism that is not convex is cut into its convex
   pieces, and each piece goes to Rapier as its own faces, checked outward and closed, Rapier's volume of it checked
   (Rapier's own hull of a slender box lost a third of its volume, or all of it). Every cut's pieces must hold the volume
-  cut, to within a layer 2 um thick over them, the builder's own corner tolerance (`keepsVolume`): a 4-corner cut that does not is refused and counted
-  (`refused`), a cut across a length that does not is an error. A slice round a face's middle that would span 180
-  degrees is two: corners crowded to one side of a face lost volume from 391 of 20,000 random prisms, up to 32 %.
+  cut, to within a layer 2 um thick over them, the builder's own corner tolerance (`keepsVolume`): a 4-corner cut that
+  does not is refused and counted (`refused`), a cut across a length that does not is an error. A slice round a face's
+  middle that would span 180 degrees is two: corners crowded to one side of a face lost volume from 391 of 20,000 random
+  prisms, up to 32 %. A machine's hull the builder refuses fails the run, naming the body and shape (only a hull flatter
+  than it takes goes to Rapier's own hull). What cutting makes counts against the ops' limits: a machine's hull parts
+  against `MACHINE_LIMITS.colliders` and its memory, the work on `WORK_LIMITS.machineShapes` and, for the rigid op, the
+  new `WORK_LIMITS.rigidShapes`.
 - `daedala check colliders <scene> [node...] [--json]`: a cube dropped on every face of a machine's fixed colliders as
   its run makes them (its scale, prediction distance and `faceCut`), at its own settings and a coarser step (how deep,
-  held off the drawn surface at rest), its colliders against what it draws (a body's own shapes when it does not collide
-  as drawn), bodies that start inside each other; the settings it ran with in its result, `--prediction` to run at
-  another prediction distance.
+  held off the drawn surface at rest), its colliders against what it draws (the surface of their union; a body's own
+  shapes when it does not collide as drawn, a primitive exact only at the drawn one's size, place and turn), bodies that
+  start inside each other; the settings it ran with in its result, `--prediction` to run at another prediction
+  distance, `--places` (1 to 5) for drops towards a face's corners.
 - `machine` `surroundings`: the room a machine stands in, given once as draw pieces; it collides as drawn at every
   edition and machine.json gives it to the page once (`surroundings`; the body of its colliders, `__surroundings`, gives
   no draw). `detail.machine.fell`: a part that falls past every fixed body, or is still falling at the end, with when,
   looked at from when it was free to fall (a fixed body released by a rule, a piece broken off, nothing left holding it
-  on a joint or rope from something fixed).
+  on a joint or rope from the world or a body still fixed; a slider whose axis is not level, with no limits, motor or
+  friction, holds nothing up).
 - Bodies held up only by contacts Rapier predicted ahead (at rest, a gap to everything they rest on: the least of what
   its contacts read and a contact query's now, as a contact's distance is the one it was found at while Rapier keeps
   it, and a cube that had settled onto a box from 0.5 mm read 0.52 mm off it): listed in
@@ -44,6 +53,8 @@ lists what moving would change.
   `daedala check colliders`, which also drops a cube down every hole of a fixed body's drawn extrusion: a 2.55 mm cube was
   held 7.4 mm into a 4.85 mm bore at a prediction of 20 mm (the rigid op's for metre-sized pieces), and fell at 0.2 mm.
 - The rigid op's and `createRigidWorld`'s `faceCut` (off): a rigid piece's faces of more than 4 corners cut so none is.
+- The rigid op's `strictColliders` (edition 3: true): a piece the collider builder refuses fails the cook; left out, it
+  collides as Rapier's own hull of it and `detail.rigid.colliderFallback` lists it (`{ count, pieces, why }`).
 - Options for the rigid op's and the machine's Rapier worlds, each off unless a node (or, from edition 3, its project's
   edition: `scale` 100, `air` and `checks`) asks for it, so a scene that gives none cooks as
   it did and keeps its cache key:
@@ -83,6 +94,9 @@ lists what moving would change.
   go to Rapier as their own faces. These are collider fixes, at every edition; the built-in examples' checks all pass.
 - A breakable machine body's pieces are judged by the contact force events (Rapier reads back no impulses for a compound
   of several parts).
+- A machine's breakable body keeps the mass it is given (`mass`, `massGroups` or a shape's own `mass`) through its
+  breaks: a 5 kg tile of three boxes ended as 0.864 kg of pieces once all three broke off; now 5 kg. A piece broken off
+  keeps its body's gravity scale (it fell at 1 from a body at 0). Bug fixes, at every edition.
 
 ## [0.1.4] - 2026-12-19
 

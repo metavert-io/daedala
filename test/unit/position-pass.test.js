@@ -348,3 +348,34 @@ test('groundMargin: a light piece resting on the floor under a heavy one struck 
   assert.ok(without.light < -1e-3, `without: the light piece's bottom ${(without.light * 1000).toFixed(3)} mm`);
   assert.ok(withIt.light > -1e-5 && withIt.heavyUp > 1e-3, `with: the light piece's bottom ${(withIt.light * 1000).toFixed(4)} mm, the heavy one up ${(withIt.heavyUp * 1000).toFixed(3)} mm`);
 });
+
+test('the lift the pass reports is the potential energy it adds, m g h, at 1 and at 100 units a metre', () => {
+  for (const S of [1, 100]) {
+    const w = new R.World({ x: 0, y: -9.81 * S, z: 0 }); w.timestep = 1 / 8000; w.lengthUnit = 0.25 * S;
+    const floor = w.createRigidBody(R.RigidBodyDesc.fixed().setTranslation(0, -0.5 * S, 0)); w.createCollider(R.ColliderDesc.cuboid(5 * S, 0.5 * S, 5 * S), floor);
+    const b = w.createRigidBody(R.RigidBodyDesc.dynamic().setTranslation(0, 0.0051 * S, 0).setCanSleep(false)); w.createCollider(R.ColliderDesc.cuboid(0.01 * S, 0.005 * S, 0.01 * S).setMass(0.004), b);
+    const pass = createPositionPass(R, w, { K: S, deepDepth: 0 }); pass.add(floor); pass.add(b);
+    pass.run(1 / 8000);
+    // (struck 1 mm into the floor, then lifted back out by the pass alone, no Rapier step)
+    const t = b.translation(); b.setTranslation({ x: t.x, y: t.y - 0.0011 * S, z: t.z }, false);
+    const y0 = b.translation().y / S; for (let s = 0; s < 200; s++) pass.run(1 / 8000);
+    const lift = b.translation().y / S - y0, st = pass.stats(), want = 0.004 * 9.81 * lift;
+    assert.ok(lift > 9e-4, `${S} units a metre: lifted ${(lift * 1000).toFixed(4)} mm`);
+    assert.ok(Math.abs(st.potentialJ / want - 1) < 0.01, `${S} units a metre: the pass reports ${st.potentialJ} J for a lift of ${want} J`);
+    w.free();
+  }
+});
+
+test("a body with a gravity scale: the pass's lift counts its own weight", () => {
+  const w = new R.World({ x: 0, y: -9.81, z: 0 }); w.timestep = 1 / 8000; w.lengthUnit = 0.25;
+  const floor = w.createRigidBody(R.RigidBodyDesc.fixed().setTranslation(0, -0.5, 0)); w.createCollider(R.ColliderDesc.cuboid(5, 0.5, 5), floor);
+  const b = w.createRigidBody(R.RigidBodyDesc.dynamic().setTranslation(0, 0.0051, 0).setCanSleep(false).setGravityScale(0.25)); w.createCollider(R.ColliderDesc.cuboid(0.01, 0.005, 0.01).setMass(0.004), b);
+  const pass = createPositionPass(R, w, { deepDepth: 0 }); pass.add(floor); pass.add(b);
+  pass.run(1 / 8000);
+  const t = b.translation(); b.setTranslation({ x: t.x, y: t.y - 0.0011, z: t.z }, false);
+  const y0 = b.translation().y; for (let s = 0; s < 200; s++) pass.run(1 / 8000);
+  const want = 0.004 * 9.81 * 0.25 * (b.translation().y - y0);
+  assert.ok(Math.abs(pass.stats().potentialJ / want - 1) < 0.01, `the pass reports ${pass.stats().potentialJ} J for a lift of ${want} J`);
+  w.free();
+});
+

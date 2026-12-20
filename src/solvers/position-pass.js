@@ -55,10 +55,10 @@
 //   crossed or kept one: inside since first seen, no deeper than trustDepth), untrusted (corners inside since first seen
 //   and deeper than trustDepth: born inside, or struck in before the pass knew them: left to Rapier), crossedInPass
 //   (corners the last pass's own move put in, pushed out through the face they crossed then), deepest (m), most (m: the
-//   most any corner of a body moved, measured), potential (J the pass lifted bodies by), overClamp (bodies a corner of
+//   most any corner of a body moved, measured), potential (J the pass lifted bodies by: m g s h, s a body's gravity scale), overClamp (bodies a corner of
 //   which moved further than maxSpeed allows, past the deep part's move: never, by construction), thrown (bodies whose
-//   mechanical energy, 1/2 m v^2 + 1/2 w.I.w + m g (y - datum), rose across the pass by more than 1 % of it beyond the lift
-//   the clamp and the deep part allow, m g (maxSpeed dt + its deep move), or over the clamp: the pass never changes a
+//   mechanical energy, 1/2 m v^2 + 1/2 w.I.w + m g s (y - datum), rose across the pass by more than 1 % of it beyond the lift
+//   the clamp and the deep part allow, m g s (maxSpeed dt + its deep move), or over the clamp: the pass never changes a
 //   velocity, so only a lift past those or a turn of a spinning body can; a thin piece on the floor lifted its 25 um is
 //   3 % of its m g h, and is the pass doing its work), thrownLiteral (a rise of more than 1 % with no allowance for the
 //   lift, for comparison), launched (bodies
@@ -268,7 +268,7 @@ export function createPositionPass(R, world, o = {}) {
   function energyOf(r, q, p) {
     const f = [q[3] * r.pf[0] + q[0] * r.pf[3] + q[1] * r.pf[2] - q[2] * r.pf[1], q[3] * r.pf[1] - q[0] * r.pf[2] + q[1] * r.pf[3] + q[2] * r.pf[0], q[3] * r.pf[2] + q[0] * r.pf[1] - q[1] * r.pf[0] + q[2] * r.pf[3], q[3] * r.pf[3] - q[0] * r.pf[0] - q[1] * r.pf[1] - q[2] * r.pf[2]];
     const wl = qinvrot(f, r.w, [0, 0, 0]), c = qrot(q, r.lc, [0, 0, 0]);
-    return (0.5 * r.m * (r.v[0] ** 2 + r.v[1] ** 2 + r.v[2] ** 2) + 0.5 * (r.pI[0] * wl[0] ** 2 + r.pI[1] * wl[1] ** 2 + r.pI[2] * wl[2] ** 2) + r.m * g * K * (p[1] + c[1] - datum)) / (K * K);
+    return (0.5 * r.m * (r.v[0] ** 2 + r.v[1] ** 2 + r.v[2] ** 2) + 0.5 * (r.pI[0] * wl[0] ** 2 + r.pI[1] * wl[1] ** 2 + r.pI[2] * wl[2] ** 2) + r.m * g * (r.gs ?? 1) * K * (p[1] + c[1] - datum)) / (K * K);
   }
   // (q turned by the rotation vector th, world: exp(th) q)
   function turned(q, th) {
@@ -461,7 +461,7 @@ export function createPositionPass(R, world, o = {}) {
       r.p0 = r.p.slice(); r.q0 = r.q.slice(); r.budget = vmax * dt; r.dx = [0, 0, 0]; r.pd = null; r.qd = null; r.deep = 0;
       // (its energy before the pass, for the thrown count: kinetic, turning, and m g y)
       const v = b.linvel(), av = b.angvel(), pI = b.principalInertia(), pf = b.principalInertiaLocalFrame();
-      r.v = [v.x, v.y, v.z]; r.w = [av.x, av.y, av.z]; r.pI = [pI.x, pI.y, pI.z]; r.pf = [pf.x, pf.y, pf.z, pf.w]; r.m = b.mass();
+      r.v = [v.x, v.y, v.z]; r.w = [av.x, av.y, av.z]; r.pI = [pI.x, pI.y, pI.z]; r.pf = [pf.x, pf.y, pf.z, pf.w]; r.m = b.mass(); r.gs = b.gravityScale();
       r.E0 = energyOf(r, r.q0, r.p0);
       // (its farthest corner from its centre of mass: a turn of a moves no point more than a times it)
       let rm = 0; for (const p of r.parts) rm = Math.max(rm, Math.hypot(p.c[0] - r.lc[0], p.c[1] - r.lc[1], p.c[2] - r.lc[2]) + p.r); r.rm = rm;
@@ -566,8 +566,9 @@ export function createPositionPass(R, world, o = {}) {
         let mv = 0; const a0 = [0, 0, 0], a1 = [0, 0, 0];
         for (const p of r.parts) for (let k = 0; k < p.V.length; k += 3) { tmp[0] = p.V[k]; tmp[1] = p.V[k + 1]; tmp[2] = p.V[k + 2]; qrot(r.q0, tmp, a0); qrot(r.q, tmp, a1); mv = Math.max(mv, Math.hypot(a1[0] + r.p[0] - a0[0] - r.p0[0], a1[1] + r.p[1] - a0[1] - r.p0[1], a1[2] + r.p[2] - a0[2] - r.p0[2])); }
         S.most = Math.max(S.most, mv); const over = mv > (r.budget + r.deep) * (1 + 1e-6) + 1e-9 * K; if (over) S.overClamp++;
-        S.potential += b.mass() * g * r.dx[1] / (K * K);
-        const E1 = energyOf(r, r.q, r.p), allow = r.m * g * (r.budget + r.deep) / K;
+        // (the lift's m g h, J: dx is in Rapier's units, K a metre; the body's own gravity scale on g)
+        S.potential += b.mass() * g * r.gs * r.dx[1] / K;
+        const E1 = energyOf(r, r.q, r.p), allow = r.m * g * r.gs * (r.budget + r.deep) / K;
         if (over || E1 - r.E0 > 0.01 * Math.abs(r.E0) + allow) { S.thrown++; if (T.throws.length < 50) T.throws.push({ body: b.handle, pass: T.passes, J: +(E1 - r.E0).toPrecision(3), of: +r.E0.toPrecision(3), over }); }
         if (E1 - r.E0 > 0.01 * Math.abs(r.E0)) S.thrownLiteral++;
         r.E1 = E1;

@@ -38,6 +38,7 @@
 import * as THREE from 'three/webgpu';
 import { RoundedBoxGeometry } from 'three/addons/geometries/RoundedBoxGeometry.js';
 import { convexHullFaces, hullPlanes, hullDistance } from './hull.js';
+import { prismPieces } from './colliders.js';
 import { MACHINE_LIMITS, checkPiece } from './machine-limits.js';
 import { loopGuard, overLimit } from '../geo/limits.js';
 export { convexHullFaces, checkPiece };
@@ -142,7 +143,9 @@ export function drawnColliders(p, kind = 'dynamic', { most = MACHINE_LIMITS.coll
   const solid = () => local.push(hullOf(drawnPoints(p), work));
   switch (k) {
     case 'box': local.push({ box: p.box.slice() }); break;
-    case 'roundBox': { const [hx, hy, hz, r0] = p.roundBox, r = Math.min(r0, hx, hy, hz); local.push(r > 0 ? { roundBox: [hx - r, hy - r, hz - r, r] } : { box: [hx, hy, hz] }); break; }
+    // (a rounded box as drawn: the hull of its drawn corners. Rapier's round cuboid of the same size stands outside the drawn
+    // facets by their sagitta, 0.25-0.51 mm on a 5 mm rounding, and tipped a cube resting on it about its diagonal)
+    case 'roundBox': { const [hx, hy, hz, r0] = p.roundBox, r = Math.min(r0, hx, hy, hz); if (r > 0) solid(); else local.push({ box: [hx, hy, hz] }); break; }
     case 'sphere': if ((p.phi?.[1] ?? Math.PI * 2) >= Math.PI * 2 - 1e-6 && (p.theta?.[1] ?? Math.PI) >= Math.PI - 1e-6 && mode !== 'hull') local.push({ sphere: p.sphere }); else solid(); break;
     case 'cylinder': {
       const [hh, a, b0] = p.cylinder, b = b0 ?? a;
@@ -165,7 +168,9 @@ export function drawnColliders(p, kind = 'dynamic', { most = MACHINE_LIMITS.coll
       break;
     }
     case 'lathe': local.push(...latheColliders(p, mode, most, work)); break;
-    case 'extrude': solid(); break;
+    // (an extrusion whose outline is convex and has no holes: its hull; otherwise its convex pieces, exactly as drawn
+    // (solvers/colliders.js prismPieces): its hull would fill its notches and holes)
+    case 'extrude': local.push(...extrudeColliders(p, mode, work)); break;
     case 'mesh': {
       if (mode === 'trimesh' || (mode === 'auto' && kind === 'fixed')) local.push({ mesh: { vertices: Array.from(p.mesh.vertices), indices: Array.from(p.mesh.indices) } });
       else if (mode === 'decompose') for (const h of decomposeMesh(p.mesh.vertices, p.mesh.indices, { ...(p.decompose ?? {}), maxHulls: Math.min(p.decompose?.maxHulls ?? 8, most), work })) local.push(hullOf(h, work));
@@ -185,6 +190,21 @@ export function drawnColliders(p, kind = 'dynamic', { most = MACHINE_LIMITS.coll
     const { at: _a, quat: _q, ...shape } = s;
     return { ...shape, at: [r6(c[0] + at[0]), r6(c[1] + at[1]), r6(c[2] + at[2])], quat: qnorm(qmul(q, lq)).map(r6), ...extra };
   });
+}
+// an extrusion's colliders: its hull where its outline is convex with no holes (or collide: 'hull'), else its convex pieces
+// (prismPieces: cut at each inward corner, a hole joined to the outline, each piece the drawn solid in its polygon), each a
+// hull. A bevelled one is found from its drawing (its rings offset along their normals), a plain one from its outline.
+function extrudeColliders(p, mode, work) {
+  const e = p.extrude, loops = [e.outline, ...(e.holes ?? [])].map(l => l.map(([x, y]) => [x, y]));
+  const plain = !e.holes?.length && convex2(cleanPolygon(e.outline));
+  if (mode === 'hull' || plain) return [hullOf(drawnPoints(p), work)];
+  const g = drawnGeometry(p), P = Array.from(g.getAttribute('position').array), N = g.getAttribute('normal') ? Array.from(g.getAttribute('normal').array) : null;
+  const I = g.index ? Array.from(g.index.array) : Array.from({ length: P.length / 3 }, (_, i) => i);
+  g.dispose?.();
+  work?.add(P.length / 3 * SHAPE_WORK.hullPoint);
+  const pieces = prismPieces({ vertices: P, indices: I, normals: N }, [0, 0, 0], { ...(e.bevel ? {} : { outline: { axis: 2, loops } }), work });
+  if (!pieces) return [hullOf(drawnPoints(p), work)];
+  return pieces.map(({ H }) => hullOf(H.V, work));
 }
 // an open tube's wall (a sleeve, a can without ends): a ring of hulls, each a sector of the wall between two of its angles
 function openTube(hh, rTop, rBot, t, n) {

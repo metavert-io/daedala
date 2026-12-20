@@ -6,6 +6,121 @@ may change the stable interface described in the README, and a patch version (0.
 
 ## [Unreleased]
 
+**Upgrading from 0.1.4:** colliders now match their drawings at every edition, not only at edition 3. The collider fixes
+under Changed are bug fixes, so they apply to every project whatever its `"edition"`, and a machine whose run is chaotic
+(a chain reaction, a part balanced on an edge) can come out differently when it upgrades. Measured on a 32-stage
+chain-reaction machine: a jug struck by flying shards teetered on its cradle for 2.9 s before it poured, so the pour
+came 2.6 s later (15.49 s against 12.89 s) and every later stage 2.61 to 2.66 s later with it, each still inside its
+window (32 of 32 checks pass on 0.1.4 and now). After upgrading, look at such a machine's stage times. A project keeps
+its old results until it moves the Daedala version it pins. Edition 3's defaults (`scale` 100, `air`, `checks`, the
+rigid op's `strictColliders`) apply only to a project that sets `"edition": 3`: `daedala init` now writes 3, and
+`daedala project edition --set 3 --dry-run` lists what moving would change. At editions 1 and 2 a rigid piece the
+collider builder refuses collides as Rapier's own hull of it, as before, and `detail.rigid.colliderFallback` lists it (a
+survey of dense Voronoi fractures at edition 1, 69,000 pieces, found none); at edition 3 it is an error. A machine's
+breakable body now keeps its set mass and its gravity scale through its breaks (see Changed).
+
+### Added
+
+- `daedala/solvers/colliders`: one collider builder for every convex piece the machine and the rigid op hand Rapier.
+  A face of more than 4 corners is cut until none is (Rapier's contact takes 4 corners of a face: a cube resting on a
+  6- to 24-sided post sank 19-41 % of its size into it; cut, 0.06-0.10 %), a piece longer than 100 times its thickness
+  is cut across (contacts were exact to 200, wrong from 300-500), a prism that is not convex is cut into its convex
+  pieces, and each piece goes to Rapier as its own faces, checked outward and closed, Rapier's volume of it checked
+  (Rapier's own hull of a slender box lost a third of its volume, or all of it). Every cut's pieces must hold the volume
+  cut, to within a layer 2 um thick over them, the builder's own corner tolerance (`keepsVolume`): a 4-corner cut that
+  does not is refused and counted (`refused`), a cut across a length that does not is an error. A slice round a face's
+  middle that would span 180 degrees is two: corners crowded to one side of a face lost volume from 391 of 20,000 random
+  prisms, up to 32 %. Slivers less than 2 um high lying in a face (three corners in a row) join it, so a float32 hull
+  closes. A machine's hull the builder refuses fails the run, naming the body and shape (only a hull flatter than it
+  takes goes to Rapier's own hull). What cutting makes counts against the ops' limits, once for each shape (a piece
+  broken off is made from its parts again, nothing counted twice): a machine's hull parts against
+  `MACHINE_LIMITS.colliders` and its memory, the work on `WORK_LIMITS.machineShapes` and, for the rigid op, the new
+  `WORK_LIMITS.rigidShapes`. What a machine refuses as it runs (a rule naming a body it does not have) is its own error,
+  not a crash.
+- `daedala check colliders <scene> [node...] [--json]`: a cube dropped on every face of a machine's fixed colliders as
+  its run makes them (its scale, prediction distance and `faceCut`), at its own settings and a coarser step (how deep,
+  held off the drawn surface at rest; down a drawn bore too, sensors left out), its colliders against what it draws (the
+  surface of their union, faces they share facing the same way on it; a body's own shapes when it does not collide as
+  drawn, a primitive exact only at the drawn one's size and place, turned the same way as far as its symmetry shows),
+  bodies that start inside each other; the settings it ran with in its result, `--prediction` to run at another
+  prediction distance, `--places` (1 to 5) for drops towards a face's corners.
+- `machine` `surroundings`: the room a machine stands in, given once as draw pieces; it collides as drawn at every
+  edition and machine.json gives it to the page once (`surroundings`; the body of its colliders, `__surroundings`, gives
+  no draw). `detail.machine.fell`: a part that falls past every fixed body, or is still falling at the end, with when,
+  read from its recorded motion: it falls where nothing holds it, its vertical acceleration within a quarter of g of
+  free fall (times its gravity scale, with its own drag when the air is on) for 50 ms or more (chosen); a joint, rope,
+  motor, slider's friction, kinematic body or ramp that holds it shows in its motion, and one too weak to (friction
+  holding a tenth of a weight) does not.
+- Bodies held up only by contacts Rapier predicted ahead (at rest, a gap to everything they rest on: the least of what
+  its contacts read and a contact query's now, as a contact's distance is the one it was found at while Rapier keeps
+  it, and a cube that had settled onto a box from 0.5 mm read 0.52 mm off it): listed in
+  `detail.machine.hovering` and `detail.rigid.hovering` with the gap and the run's `prediction`, and shown by
+  `daedala check colliders`, which also drops a cube down every hole of a fixed body's drawn extrusion: a 2.55 mm cube was
+  held 7.4 mm into a 4.85 mm bore at a prediction of 20 mm (the rigid op's for metre-sized pieces), and fell at 0.2 mm.
+- The rigid op's and `createRigidWorld`'s `faceCut` (off): a rigid piece's faces of more than 4 corners cut so none is.
+- The rigid op's `strictColliders` (edition 3: true): a piece the collider builder refuses fails the cook; left out, it
+  collides as Rapier's own hull of it and `detail.rigid.colliderFallback` lists it (`{ count, pieces, why }`).
+- Options for the rigid op's and the machine's Rapier worlds, each off unless a node (or, from edition 3, its project's
+  edition: `scale` 100, `air` and `checks`) asks for it, so a scene that gives none cooks as
+  it did and keeps its cache key:
+  - `scale`: Rapier's units a metre. Its contacts between hulls under about 0.02 of its units across go wrong: a 1 cm
+    cube dropped on a 2 cm hull block fell through it in 7 of 20 placements at 1 unit a metre, none at 3 or more.
+    Positions, speeds, forces and masses read the same at any scale.
+  - `predictionDistance` (m): how far apart two shapes may be and still get a contact. Rapier's own is 0.02 of the length
+    unit (20 mm in a world sized in metres), and something narrow between two walls closer than that hovered on contacts
+    it never reached; under 0.3 mm a thin piece went through a thin wall face first, and at 0.5 mm a 1 m block dropped at
+    6.3 m/s at 240 steps a second sank 23 mm into the ground in a step (0.07 mm at Rapier's own 21 mm). Left to Rapier at every edition.
+  - `positionPass`: after each step, every body lying in another (or in a closed convex part of the static colliders) is
+    moved back out (but for pairs the world's contacts leave out, the machine's `joined`), positions only but for, with
+    `stopInto`, its speed into a fixed body it is pushed out of
+    (`daedala/solvers/position-pass`: Gauss-Seidel position correction with shock
+    propagation, Guendelman, Bridson and Fedkiw 2003; a corner deeper than `deepDepth`, 0.5 mm, comes back at once). Balls,
+    capsules, cylinders and cones are parts too. In the worlds a body moved out of something fixed also loses its speed
+    into it (`stopInto`) and one resting within 1 mm of something fixed stands on it (`groundMargin`): without them a
+    pane's shards on a floor, one pressed down by a neighbour crossing it edge to edge, sank 30 mm.
+  - `fresh`: a pair's contacts are found again once they move 1e-3 of Rapier's units, not kept while they move under 5 %
+    of the length unit.
+  - `keepMotion`: single precision's rounding of each substep's move no longer adds up (`daedala/solvers/rigid-motion`);
+    the rigid op's `origin: 'pieces'` keeps Rapier's world about the pieces.
+  - `air`: quadratic drag from each body's shadow along its motion (`daedala/solvers/air-drag`: rho 1.204 kg/m^3, cd 0.47
+    for a ball and 1.05 for any other body, Hoerner 1965).
+  - `checks`: the run checks itself (`daedala/solvers/bake-checks`): its steps never make energy (a body's height energy
+    m g h times its gravity scale), momentum is conserved in every group of bodies that touch only each other (along the
+    axes none of them is locked on), masses and inertias are ones a body can have and its shape and density give, and no
+    frame loses motion to rounding. Reported in `detail.rigid.options` / `detail.machine.options` and
+    as one of the scene's checks.
+
+### Changed
+
+- A machine's fixed bodies' hull shapes are cut where a face has more than 4 corners (`faceCut`: 'fixed'; 'all' cuts a
+  moving body's too: a pot's shards so cut, at 1 unit a metre, struck a bench 11.8 mm deep, against 3.7 mm uncut), and
+  any hull longer than 100 times its thickness is cut across, one compound collider each; a drawn `roundBox` collides as its drawn hull (Rapier's round cuboid stood outside the drawn facets);
+  a drawn `extrude` that is not convex collides as its convex pieces (its hull filled its notches). The rigid op's pieces
+  go to Rapier as their own faces. These are collider fixes, at every edition; the built-in examples' checks all pass.
+- A breakable machine body's pieces are judged by the contact force events (Rapier reads back no impulses for a compound
+  of several parts).
+- A machine's breakable body keeps the mass it is given (`mass`, `massGroups` or a shape's own `mass`) through its
+  breaks: a 5 kg tile of three boxes ended as 0.864 kg of pieces once all three broke off; now 5 kg. A set mass is spread
+  over the body's colliders by their exact volumes, not Rapier's (a 3 mm plate folded 0.012 rad beside a box of the same
+  volume held 0.4545 kg of a 1 kg body). A piece broken off keeps its body's gravity scale (it fell at 1 from a body at
+  0), damping, allowed motions, whether it may sleep and its dominance group (a damped tile turning only about y lost its
+  damping, fell 4 m and tumbled). Bug fixes, at every edition.
+- A machine's `roundBox` shape weighs its own volume, the inner box grown by its rounding (Rapier's round cuboid took
+  its mass from the inner box: an oak cube 4 cm inside rounded by 1 cm weighed 0.046 kg instead of 0.145), and a sensor
+  on a body with solid shapes weighs nothing (a 3 cm sensor ball added 0.081 kg to a 4 cm oak box); a body that is all
+  sensors carries its mass on them, a mass given it spread over them, and so do the sensors left on a breakable body
+  once its solid pieces are all off (the checks count the energy they bring in as going in). A rounded box with a
+  half-extent of 0 (a rounded plate, rod or ball) turns with its own inertia, not none (one with a radius of 0 as well
+  has no volume, and no mass, as before); with density 0 its volume shares a mass given its body; a sensor's own mass is
+  not given it on a body with solid shapes. The mass check agrees, and flags a body with a mass and no inertia. Bug
+  fixes, at every edition.
+- The liquid op's floating bodies the collider builder refuses take Rapier's own hull at every edition, listed in
+  `detail.liquid.colliderFallback` (a 40 mm floating piece 0.42 mm thick stopped an edition-1 cook as op_crashed).
+- The checks (`checks`): a piece broken off a body that is not dynamic brings its energy in; two pieces the pieces'
+  contacts push apart are weighed as one group for momentum; and an excess of energy is a share of `scaleJ`, the most
+  energy the bodies had with a body pulled up by its gravity counted by its size (two slabs, one with gravity scale -1,
+  read Rapier's own 25 uJ as 2.5e25 times the energy).
+
 ## [0.1.4] - 2026-12-19
 
 **Upgrading from 0.1.3:** nothing to do. Scenes, projects and what is trusted carry over as they are (the `campfire`

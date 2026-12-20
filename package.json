@@ -109,6 +109,22 @@
       "types": "./types/modules.d.ts",
       "default": "./src/solvers/rigid.js"
     },
+    "./solvers/position-pass": {
+      "types": "./types/modules.d.ts",
+      "default": "./src/solvers/position-pass.js"
+    },
+    "./solvers/air-drag": {
+      "types": "./types/modules.d.ts",
+      "default": "./src/solvers/air-drag.js"
+    },
+    "./solvers/rigid-motion": {
+      "types": "./types/modules.d.ts",
+      "default": "./src/solvers/rigid-motion.js"
+    },
+    "./solvers/bake-checks": {
+      "types": "./types/modules.d.ts",
+      "default": "./src/solvers/bake-checks.js"
+    },
     "./solvers/ocean": {
       "types": "./types/modules.d.ts",
       "default": "./src/solvers/ocean.js"
@@ -400,6 +416,10 @@
     "./solvers/mpm-bodies": {
       "types": "./types/modules.d.ts",
       "default": "./src/solvers/mpm-bodies.js"
+    },
+    "./solvers/colliders": {
+      "types": "./types/modules.d.ts",
+      "default": "./src/solvers/colliders.js"
     },
     "./solvers/machine-drawn": {
       "types": "./types/modules.d.ts",

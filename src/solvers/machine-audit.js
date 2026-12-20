@@ -23,6 +23,7 @@
 const qmul = (a, b) => [a[3] * b[0] + a[0] * b[3] + a[1] * b[2] - a[2] * b[1], a[3] * b[1] - a[0] * b[2] + a[1] * b[3] + a[2] * b[0], a[3] * b[2] + a[0] * b[1] - a[1] * b[0] + a[2] * b[3], a[3] * b[3] - a[0] * b[0] - a[1] * b[1] - a[2] * b[2]];
 const qrot = (q, v) => { const u = [q[0], q[1], q[2]], c = (a, b) => [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]], t = c(u, v).map(x => x * 2), w = c(u, t); return [v[0] + t[0] * q[3] + w[0], v[1] + t[1] * q[3] + w[1], v[2] + t[2] * q[3] + w[2]]; };
 import { shapeSdf, surfacePoints } from './shape-sdf.js';
+import { areaAlong } from './air-drag.js';
 import { MACHINE_LIMITS } from './machine-limits.js';
 import { overLimit, workCounter } from '../geo/limits.js';
 const DEG = Math.PI / 180;
@@ -279,3 +280,81 @@ function makeSweep(parts, hold = () => {}) {
     return Float64Array.from(keys).sort();
   };
 }
+
+// Parts that fell away, from their recorded motion: a part falls where nothing holds it, its vertical acceleration within
+// FREE_TOL of free fall (-g times its gravity scale) over a run of at least FREE_RUN; nothing it rests on, hangs from, is
+// carried or held by (a joint, a rope, a motor, a slider's friction, a kinematic body, a surface it slides or rolls down)
+// leaves it so. Such a part is reported when it went below the lowest point of every fixed body while falling so (it fell
+// past all of them: nothing it is drawn on or in would hold it), or was still falling so at the end, down faster than
+// FALLING. Reported, not failed: the page draws where it went, so it may be what was meant; a room drawn by the page only,
+// not in the machine, is the usual cause (give it as the machine's surroundings).
+// With the air on (edition 3), a part's free fall is with its drag: 1/2 rho cd A v^2 against its motion, A its shadow
+// along it (air-drag.js), so a light part falling at its terminal speed still falls.
+//   fallen({ parts: [{ name, body, data (7 per frame), gs (its gravity scale, 1), kind ('fixed': never moves), drag
+//   ({ faces, cd, rho, mass }: its air, the machine's airOf) }], fps, g (m/s^2, 9.81), lowest (m: the lowest fixed point;
+//   null: none) })
+//   -> [{ part, body, why: 'below' | 'falling', t (s: when it went below, or the run's end), from (s: when it began to fall
+//      so), y (m), vy (m/s, falling) }]
+export const FALLING = 0.5;   // m/s (chosen: a free fall of 50 ms)
+export const FREE_TOL = 0.25;   // of g: the most a falling part's vertical acceleration is off free fall (chosen: air drag
+                                // at edition 3 takes 1.4 % of g from a 1 cm steel ball at 5 m/s and 4.6 % from a 5 cm oak
+                                // cube; a ball rolling down a 30-degree ramp accelerates at 18 % of g, a block down a
+                                // frictionless 60-degree one at 75 %, a weight on a slider whose friction holds a tenth of
+                                // it at 90 %)
+export const FREE_RUN = 0.05;   // s: the least run of such frames (chosen: as FALLING's, a free fall of 50 ms)
+export function fallen({ parts, fps, g = 9.81, lowest = null }) {
+  const out = [], run = Math.max(3, Math.ceil(FREE_RUN * fps - 1e-9));
+  for (const p of parts) {
+    const gs = p.gs ?? 1, d = p.data, n = d.length / 7;
+    if (p.kind === 'fixed' || !(gs > 0) || n < run + 2) continue;
+    // (each inner frame's vertical acceleration, and whether it is free fall's)
+    const y = f => d[f * 7 + 1], free = new Uint8Array(n);
+    const dr = p.drag?.faces && p.drag.mass > 0 ? p.drag : null;
+    for (let f = 1; f + 1 < n; f++) {
+      const a = (y(f + 1) - 2 * y(f) + y(f - 1)) * fps * fps;
+      // (free fall's, with the air's drag at the part's speed and turn there)
+      let want = -g * gs;
+      if (dr) { const v = [0, 1, 2].map(e => (d[(f + 1) * 7 + e] - d[(f - 1) * 7 + e]) * fps / 2), s = Math.hypot(...v); if (s > 0) want -= 0.5 * dr.rho * dr.cd * areaAlong(dr.faces, [d[f * 7 + 3], d[f * 7 + 4], d[f * 7 + 5], d[f * 7 + 6]], v) * s * v[1] / dr.mass; }
+      free[f] = Math.abs(a - want) <= FREE_TOL * g * gs ? 1 : 0;
+    }
+    // (runs of free fall long enough: [start, end] frames)
+    const runs = [];
+    for (let f = 1; f + 1 < n;) { if (!free[f]) { f++; continue; } let e = f; while (e + 2 < n && free[e + 1]) e++; if (e - f + 1 >= run) runs.push([f, e]); f = e + 1; }
+    let hit = null;
+    if (lowest !== null) for (const [a, b] of runs) { for (let f = a; f <= b; f++) if (y(f) < lowest) { hit = { part: p.name, body: p.body, why: 'below', t: +(f / fps).toFixed(4), from: +(a / fps).toFixed(4), y: +y(f).toFixed(5) }; break; } if (hit) break; }
+    if (!hit && runs.length) {
+      const [a, b] = runs[runs.length - 1], vy = (y(n - 1) - y(n - 2)) * fps;
+      if (b === n - 2 && vy < -FALLING) hit = { part: p.name, body: p.body, why: 'falling', t: +((n - 1) / fps).toFixed(4), from: +(a / fps).toFixed(4), y: +y(n - 1).toFixed(5), vy: +vy.toFixed(4) };
+    }
+    if (hit) out.push(hit);
+  }
+  return out;
+}
+// The bodies fixed for the whole run (fixed from the start, never released by a rule: the machine's events), whose lowest
+// point the fall report measures from
+export function fixedThroughout(bodies, events = []) {
+  const released = new Set(events.filter(e => e.kind === 'release').map(e => e.body));
+  return new Set(bodies.filter(b => (b.kind ?? 'dynamic') === 'fixed' && !released.has(b.name)).map(b => b.name));
+}
+// the lowest point of a machine's fixed bodies (m): their shapes' corners or surface points, placed; null with none
+export function lowestFixed(bodies) {
+  let lo = Infinity;
+  for (const b of bodies) {
+    if ((b.kind ?? 'dynamic') !== 'fixed') continue;
+    const q = b.quat ? qnormA(b.quat) : qeulerA(b.rotate ?? [0, 0, 0]), at = b.at ?? [0, 0, 0];
+    for (const s of b.shapes ?? []) {
+      if (s.sensor) continue;
+      const sq = s.quat ? qnormA(s.quat) : s.rotate ? qeulerA(s.rotate) : [0, 0, 0, 1], sa = s.at ?? [0, 0, 0];
+      // (a shape's points in its own frame, placed by its at and turn in the body, the body's in the world)
+      let pts;
+      if (s.mesh) { pts = []; for (let i = 0; i + 2 < s.mesh.vertices.length; i += 3) pts.push([s.mesh.vertices[i], s.mesh.vertices[i + 1], s.mesh.vertices[i + 2]]); }
+      else if (s.hull) { pts = []; for (let i = 0; i + 2 < s.hull.length; i += 3) pts.push([s.hull[i], s.hull[i + 1], s.hull[i + 2]]); }
+      else pts = surfacePoints(s, 0.01, 400);
+      for (const p of pts) { const r = qrot(sq, p), w = qrot(q, [r[0] + sa[0], r[1] + sa[1], r[2] + sa[2]]); lo = Math.min(lo, w[1] + at[1]); }
+    }
+  }
+  return Number.isFinite(lo) ? lo : null;
+}
+const qnormA = q => { const l = Math.hypot(...q) || 1; return q.map(x => x / l); };
+const qaxisA = (ax, a) => { const s = Math.sin(a / 2); return [ax[0] * s, ax[1] * s, ax[2] * s, Math.cos(a / 2)]; };
+const qeulerA = ([x = 0, y = 0, z = 0]) => { const D = Math.PI / 180; return qmul(qaxisA([0, 0, 1], z * D), qmul(qaxisA([0, 1, 0], y * D), qaxisA([1, 0, 0], x * D))); };

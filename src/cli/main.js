@@ -52,6 +52,11 @@ const HELP = `daedala ${pkg.version}: procedural 3D and physics simulation for a
                                        --audit-hit (a machine's deepest interpenetration, close up); several nodes are drawn
                                        together, each tinted; --force cooks again
   daedala test <scene|folder>...       run every assert; known failures are reported, not failed
+  daedala check colliders <scene> [node...]  a machine's colliders checked: a cube dropped on every face of its fixed
+                                       bodies' colliders at its own settings and a coarser step (how deep, held off at
+                                       rest), its bodies' colliders against what they draw, bodies starting inside each
+                                       other; --cells 600x8,150x4 --prediction <m> --scale <units a metre> --cube <m>
+                                       --places 1-5 (places on a face: its middle, and towards its corners) --limit <m>
   daedala doctor                       check Node, the GPU and WebGPU; says what to do when something is missing
   daedala project list                 the registered projects (a folder that is gone is marked missing)
   daedala project add <dir>            register a project (it trusts nothing: project trust does); remove <dir|name>
@@ -348,6 +353,19 @@ async function command(args) {
       }).join('\n') + `\n${passed} passed${fixed ? ` (${fixed} marked known: remove the notes)` : ''}, ${failed} failed, ${known} known${noGpu ? `, ${noGpu} scene${noGpu > 1 ? 's' : ''} skipped for want of a GPU (\`daedala doctor\` says why)` : ''}`;
       out(args, { ok: failed === 0, passed, failed, known, fixed, ...(noGpu ? { skippedNoGpu: noGpu } : {}), results }, text);
       return failed ? 1 : 0;
+    }
+
+    case 'check': {
+      if (rest[0] !== 'colliders') throw usage('daedala check colliders <scene> [node...]: colliders is the one check (more may come)');
+      need(2, 'colliders and a scene file');
+      const num = (k, lo, hi, whole = false) => { if (args[k] === undefined) return undefined; const v = Number(args[k]); if (!(v >= lo && v <= hi) || (whole && !Number.isInteger(v))) throw usage(`--${k} needs ${whole ? 'a whole number' : 'a number'} from ${lo} to ${hi}`); return v; };
+      const cells = args.cells === undefined ? undefined : String(args.cells).split(',').map(c => { const m = /^(\d+)x(\d+)$/.exec(c.trim()); if (!m || !(+m[1] >= 30 && +m[1] <= 100000 && +m[2] >= 1 && +m[2] <= 256)) throw usage('--cells takes steps a second x solver iterations, e.g. --cells 600x8,150x4'); return { rate: +m[1], iterations: +m[2] }; });
+      const opts = { cells, prediction: num('prediction', 0, 1), scale: num('scale', 0.01, 1e4), cube: num('cube', 1e-4, 1), places: num('places', 1, 5, true), limit: num('limit', 0, 1) };
+      const g = await loadGraph(sceneTrusted(rest[1]));
+      const { checkColliders, collidersText } = await import('./check-colliders.js');
+      const r = await checkColliders(g, rest.slice(2), Object.fromEntries(Object.entries(opts).filter(([, v]) => v !== undefined)));
+      out(args, { ok: r.ok, graph: g.name, ...r }, collidersText(r));
+      return r.ok ? 0 : 1;
     }
 
     case 'doctor': {
@@ -854,7 +872,7 @@ async function command(args) {
     }
 
     default: {
-      const s = suggest(cmd, ['find', 'describe', 'graph', 'cook', 'inspect', 'render', 'test', 'doctor', 'init', 'demo', 'skill', 'mcp', 'console', 'version', 'project', 'bake', 'log', 'cache', 'history', 'outputs', 'params', 'profile', 'catalog', 'guide', 'view', 'build-page', 'shot']);
+      const s = suggest(cmd, ['find', 'describe', 'graph', 'cook', 'inspect', 'render', 'test', 'check', 'doctor', 'init', 'demo', 'skill', 'mcp', 'console', 'version', 'project', 'bake', 'log', 'cache', 'history', 'outputs', 'params', 'profile', 'catalog', 'guide', 'view', 'build-page', 'shot']);
       throw usage(`unknown command '${cmd}'${s.length ? `; did you mean ${s.join(' or ')}?` : ''}`);
     }
   }

@@ -184,6 +184,7 @@ body's piece meshes and for `draw` in `machine.json`).
 |---|---|
 | 1 | Daedala 0.1's defaults |
 | 2 | `machine`: `collideAsDrawn`, `clothContacts`, `ropeContacts`, `contain`, `wakeOnRule` true, `ccd: 'auto'`, `audit: { limit: 0.003 }` |
+| 3 | `rigid`, `machine`: `scale: 100`, `air: true`, `checks: true`; `rigid`: `strictColliders: true` |
 
 ## Environment variables
 
@@ -269,6 +270,67 @@ counted before or as the work is done; what it holds is in its node's account. P
 with `over_limit`, but the audit stops where it is instead (`penetration.stopped`, not ok) and the run is kept; a script
 raises every budget with `cook(graph, { limits: { work: N } })` (at most 64). The audit tries only parts side by side
 along one axis (a sweep), and makes a shape's surface points without making all of them first.
+`daedala/solvers/colliders` is the one collider builder for every convex piece the machine and the rigid op hand Rapier
+(measured on Rapier 0.21, `COLLIDER_RULES`): a hull's faces as Rapier merges them (`rapierFaces`: faces within 0.0263 rad
+are one); a flat face of more than 4 corners cut until none is, by parallel planes, a fan of diagonals or slices round its
+middle, whichever makes fewest pieces and no sliver, and whose pieces hold the volume cut (to within a layer 2 um thick, the builder's own corner tolerance,
+over them, `keepsVolume`; a cut that does not is refused and counted, `report.refused`; a slice is two where it would span
+180 degrees or more) (`cutCorners`: Rapier's contact takes 4 corners of a face, and a cube
+resting on a 6- to 24-sided post sank 19-41 % of its size into it; the machine cuts its fixed bodies' hull shapes and
+drawn pieces, a moving body's with `faceCut: 'all'`, and the rigid op its pieces only with `faceCut`); a piece longer than 100 times its thickness cut across (`cutAspect`, an error if its lengths do not hold its volume); a prism
+that is not convex (an extrusion with notches or holes) cut into its convex pieces (`prismPieces`); and each piece given
+as its own faces (a convex mesh), checked outward and closed, Rapier's volume of it checked against what it was given
+(`colliderDescs`; a compound collider when a piece is several; a hull's slivers, three corners in a row, join the face
+they lie in, so a float32 hull closes). `colliderPieces(input, opts)` is the entry point. A drawn
+`roundBox` collides as its drawn hull, an `extrude` that is not convex as its convex pieces. A `roundBox` shape weighs
+its whole rounded volume (Rapier's round cuboid would take the inner box's; one with a half-extent of 0, a rounded
+plate, rod or ball, its own inertia too; one with a radius of 0 as well has no volume, so no mass), and a sensor shape
+weighs nothing on a body with solid shapes (a body that is all sensors carries its mass on them, as do the sensors left
+on a breakable body once its solid pieces are all off).
+`daedala check colliders <scene> [node...] [--json]` checks a machine's colliders as its run makes them: a cube dropped on
+every face of every fixed body's colliders, flat and tipped, at the machine's own settings and a coarser step (`--cells
+600x8,150x4`): how deep it went and whether it came to rest on the face or held off it; every body's colliders against what
+it draws (0.1 mm, by the surface of their union, a face two of them share facing the same way on it; a ball, capsule,
+cone or plain cylinder is exact, its drawing faceted; without collideAsDrawn, a body's own shapes against its drawing, a
+primitive exact only at the drawn one's size and place, turned the same way as far as its symmetry shows); and bodies
+that start inside each
+other. Its JSON says the settings it ran with; `--prediction <m>` and `--scale <units a metre>` run it at another contact
+prediction distance or world scale (edition 3's: `--scale 100`; `--prediction 0.0005` for a machine of small parts in
+narrow gaps).
+A machine's `surroundings` (draw pieces in the world's frame: a floor, walls, a bench and its legs) are the room it stands
+in, given once: they collide as drawn at every edition and machine.json gives them to the page once, as `surroundings`
+(their colliders' body in `bodies`, `__surroundings`, is marked `surroundings: true` and gives no draw), and the page draws
+the room from the same numbers. A room the page draws by itself is not there for the machine (give it as `surroundings`, `scenery` or
+fixed bodies with `draw`). A part that falls past every fixed body, or is still falling at the end, is reported:
+`detail.machine.fell` (`{ part, body, why: 'below' | 'falling', t, from, y }`) with `detail.machine.lowestFixed` (of the
+bodies fixed for the whole run). It is read from each part's recorded motion: a part falls where nothing holds it, its
+vertical acceleration within a quarter of g of free fall (times its body's gravity scale) for 50 ms or more (both
+chosen); `from` is when that began. Anything that holds it (a joint, a rope, a motor a rule switched on, a slider's
+friction, a kinematic body, a surface it rolls down) shows in it and is not a fall; with the air on (edition 3) free fall
+is with the part's own drag, so a light part at its terminal speed still falls; a weight on a slider whose friction
+holds a tenth of it falls.
+Which prediction distance each world uses: Rapier's own, 0.02 of its length unit, at every edition (edition 3 changes the
+scale, not this): the machine's length unit is 0.05 m, so 1 mm; the rigid op's is its pieces' typical size (`size`, or
+their median), so 20 mm for metre-sized pieces and 0.2 mm for centimetre ones. Set `predictionDistance` (m) when something
+narrow sits between surfaces closer than that: a body at rest held up only by contacts Rapier predicted ahead, a gap to
+everything it rests on, is listed in `detail.machine.hovering` / `detail.rigid.hovering` (`{ body or piece, gap, on }`, with
+`hoveringHint` and the run's `prediction`), and `daedala check colliders` drops a cube down every hole of a fixed body's
+drawn extrusion and shows one held at its mouth (`predicted: true`; `--prediction <m>` to try a shorter one). Measured: a
+2.55 mm cube held 7.4 mm into a 4.85 mm bore at 20 mm, falling freely at 0.2 mm; under 0.3 mm a fast thin tile went
+through a thin wall at 240 to 960 steps a second, so 0.3-1 mm is the range for small parts in narrow gaps. Shorter is not
+free: at a fixed 0.5 mm a 1 m block dropped 2 m at 240 steps a second sank
+22.85 mm into the ground in a step (0.07 mm at Rapier's 20.6 mm), and a contact found at exactly that distance was kept
+stale while the body fell 2.7 mm through it (`fresh` refreshes it).
+Known limits of Rapier 0.21 these come from: its ray casts on hulls are converged to about 1e-3 of the coordinates' scale
+(at one unit a metre, rays down a 30 mm post were out by up to a millimetre), so no check here asks Rapier where a surface
+is (they use the pieces' own planes, or a world scaled up); its hull contacts go wrong for pieces under about 0.02 units
+(half-extent) whatever `lengthUnit` says; and it predicts contacts 0.02 `lengthUnit` ahead, which held a cube at the mouth
+of a bore narrower than that in a world whose `lengthUnit` was a metre. Rapier reads back no contact impulses for a
+compound collider of several parts (its force events are right). And, measured with the options: Rapier's soft contacts
+sink stacks (five 5 cm boxes, 5.78 mm: about g / (2 pi 30 Hz)^2 a contact, times the load); two thin plates crossing edge
+to edge are invisible to the position pass, which moves corners only; the energy self-check leaves out steps driven from
+outside (forces, motors, springs, kinematic moves), so a machine with a motor is not energy-checked; and at 2,000 steps a
+second with 4 iterations a corner can go about 1.8 mm in for one step before the pass runs.
 `daedala/solvers/hull` is how the machine measures a hull, since Rapier's own point projection goes wrong for some small
 flat ones: `convexHullFaces(points, work)` (three's quickhull, its faces wound outward; at most `HULL_LIMITS.points`
 points), `hullPlanes(points, work)` (the hull as outward planes, coplanar faces merged) and `hullDistance(planes, p)`
@@ -281,6 +343,24 @@ sets a material's own internal friction; a machine's sand regions take `grainFri
 density, 0.62 of packed) instead of standing as a loose foam. Every folder these write (`out`, `cache.dir`, the cache op's `dir`) stays inside the scene's project and, through
 MCP, the server's root; a region's name is one plain name. Tracks, caches and timelines from elsewhere are checked against
 `TRACKS_LIMITS`, `CACHE_LIMITS` and `TIMELINE_LIMITS` before anything is fetched, unpacked or allocated.
+
+The rigid op's and the machine's Rapier worlds take options that are off unless a node asks (or its edition gives them):
+`scale` (Rapier's units a metre), `predictionDistance` (m), `positionPass`, `fresh`, `keepMotion`, `air` and `checks`, and
+the rigid op's `origin: 'pieces'`; pages and bakes have them in `createRigidWorld(R, { ... })` and a machine's spec.
+`daedala/solvers/position-pass` (`createPositionPass(R, world, { K, slop, iterations, beta, maxSpeed, deepDepth, shock,
+trustDepth, skip })`: `add(body, parts?)`, `run(dt)`, `stats()`; `partsOfBody`, `meshParts`) moves bodies out of what they
+lie in after each step, positions only (with `stopInto`, which the worlds turn on, also a body's speed into a fixed body it
+is pushed out of), from their own convex parts (a corner's depth to the body's outer faces, pushed out
+through the face it crossed, Gauss-Seidel with shock propagation); `daedala/solvers/air-drag` is the drag law
+(`dragFactor`, `areaAlong`, `hullAreaVectors`, `prismFaces`, `terminalSpeed`, `AIR`, `DRAG_COEFFICIENTS`);
+`daedala/solvers/rigid-motion` has `originFrame`, `freshHooks`/`markFresh`, `createMotionKeeper` (keepMotion, and the motion
+lost to rounding measured frame by frame) and `createRigidOptions`, which puts them round any world's step (a body's info
+in metres and kilograms at any scale; `skipPair(a, b)`: pairs the world's own contacts leave out, which the pass leaves
+too, the machine's `joined`); `daedala/solvers/bake-checks` is `createBakeChecks` (energy, momentum, masses, motion: a
+body's height energy is m g h times its gravity scale, momentum is checked along the axes no body of a group is locked
+on, and a machine's breakable body with every piece broken off leaves them). What they found is `options` in
+`detail.rigid` and `detail.machine` (and `options()` / `report().options` live); with `checks` it is one of the scene's
+checks.
 
 No node's output may be larger than `GEO_LIMITS` (`src/geo/limits.js`: 2^24 points and prims, 2^26 vertices, 2^28
 values, counting attribute values, field layers and recorded frames, and 2^28 characters of str attributes), unless its own
@@ -347,6 +427,7 @@ budget in `WORK_LIMITS` (`src/geo/limits.js`), each in its op's own units:
 | `kernel` | kernel: point runs, max(points, 8,192) x iterations | 2^33 |
 | `cloth` | cloth: point passes, frames x (substeps x (points x (1 + boxes) + 3 x triangles + ties + tethers) + 8 x (points + triangles)), ties x points | 3 x 10^9 |
 | `rigid` | rigid: body steps, frames x substeps x (max(bodies, 4) + points / 32 + static triangles / 128 + floating x 4 or 64 + moorings), points + static triangles | 8 x 10^7 |
+| `rigidShapes` | rigid: making its pieces' colliders, points made into hulls + corners tried / 512 (the collider builder's, counted as they go) | 2^24 |
 | `sdf` | sdf: distance tests, inputs x cells x (56 x sweeps + 8) + the triangles' bands + rows + 128 a triangle, and each cell no triangle reached x triangles | 5 x 10^10 |
 | `fill` | fill: lattice steps, walks x layers x (1 + rows x (1 + sites)) | 2^31 |
 | `lightning` | lightning: site visits, its lattices set up and relaxed, and every candidate and site each leader step looks at (counted as they go) | 2^34 |

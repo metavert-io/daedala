@@ -23,6 +23,7 @@
 const qmul = (a, b) => [a[3] * b[0] + a[0] * b[3] + a[1] * b[2] - a[2] * b[1], a[3] * b[1] - a[0] * b[2] + a[1] * b[3] + a[2] * b[0], a[3] * b[2] + a[0] * b[1] - a[1] * b[0] + a[2] * b[3], a[3] * b[3] - a[0] * b[0] - a[1] * b[1] - a[2] * b[2]];
 const qrot = (q, v) => { const u = [q[0], q[1], q[2]], c = (a, b) => [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]], t = c(u, v).map(x => x * 2), w = c(u, t); return [v[0] + t[0] * q[3] + w[0], v[1] + t[1] * q[3] + w[1], v[2] + t[2] * q[3] + w[2]]; };
 import { shapeSdf, surfacePoints } from './shape-sdf.js';
+import { areaAlong } from './air-drag.js';
 import { MACHINE_LIMITS } from './machine-limits.js';
 import { overLimit, workCounter } from '../geo/limits.js';
 const DEG = Math.PI / 180;
@@ -287,8 +288,11 @@ function makeSweep(parts, hold = () => {}) {
 // past all of them: nothing it is drawn on or in would hold it), or was still falling so at the end, down faster than
 // FALLING. Reported, not failed: the page draws where it went, so it may be what was meant; a room drawn by the page only,
 // not in the machine, is the usual cause (give it as the machine's surroundings).
-//   fallen({ parts: [{ name, body, data (7 per frame), gs (its gravity scale, 1), kind ('fixed': never moves) }], fps, g
-//   (m/s^2, 9.81), lowest (m: the lowest fixed point; null: none) })
+// With the air on (edition 3), a part's free fall is with its drag: 1/2 rho cd A v^2 against its motion, A its shadow
+// along it (air-drag.js), so a light part falling at its terminal speed still falls.
+//   fallen({ parts: [{ name, body, data (7 per frame), gs (its gravity scale, 1), kind ('fixed': never moves), drag
+//   ({ faces, cd, rho, mass }: its air, the machine's airOf) }], fps, g (m/s^2, 9.81), lowest (m: the lowest fixed point;
+//   null: none) })
 //   -> [{ part, body, why: 'below' | 'falling', t (s: when it went below, or the run's end), from (s: when it began to fall
 //      so), y (m), vy (m/s, falling) }]
 export const FALLING = 0.5;   // m/s (chosen: a free fall of 50 ms)
@@ -305,7 +309,14 @@ export function fallen({ parts, fps, g = 9.81, lowest = null }) {
     if (p.kind === 'fixed' || !(gs > 0) || n < run + 2) continue;
     // (each inner frame's vertical acceleration, and whether it is free fall's)
     const y = f => d[f * 7 + 1], free = new Uint8Array(n);
-    for (let f = 1; f + 1 < n; f++) { const a = (y(f + 1) - 2 * y(f) + y(f - 1)) * fps * fps; free[f] = Math.abs(a + g * gs) <= FREE_TOL * g * gs ? 1 : 0; }
+    const dr = p.drag?.faces && p.drag.mass > 0 ? p.drag : null;
+    for (let f = 1; f + 1 < n; f++) {
+      const a = (y(f + 1) - 2 * y(f) + y(f - 1)) * fps * fps;
+      // (free fall's, with the air's drag at the part's speed and turn there)
+      let want = -g * gs;
+      if (dr) { const v = [0, 1, 2].map(e => (d[(f + 1) * 7 + e] - d[(f - 1) * 7 + e]) * fps / 2), s = Math.hypot(...v); if (s > 0) want -= 0.5 * dr.rho * dr.cd * areaAlong(dr.faces, [d[f * 7 + 3], d[f * 7 + 4], d[f * 7 + 5], d[f * 7 + 6]], v) * s * v[1] / dr.mass; }
+      free[f] = Math.abs(a - want) <= FREE_TOL * g * gs ? 1 : 0;
+    }
     // (runs of free fall long enough: [start, end] frames)
     const runs = [];
     for (let f = 1; f + 1 < n;) { if (!free[f]) { f++; continue; } let e = f; while (e + 2 < n && free[e + 1]) e++; if (e - f + 1 >= run) runs.push([f, e]); f = e + 1; }

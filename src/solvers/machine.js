@@ -76,7 +76,7 @@
 import { shapeSdf, surfacePoints } from './shape-sdf.js';
 import { colliderPieces, colliderDescs, withDensity, COLLIDER_RULES } from './colliders.js';
 import { createRigidOptions } from './rigid-motion.js';
-import { hullAreaVectors, DRAG_COEFFICIENTS } from './air-drag.js';
+import { hullAreaVectors, DRAG_COEFFICIENTS, AIR } from './air-drag.js';
 import { convexHullFaces } from './hull.js';
 const DEG = Math.PI / 180;
 
@@ -1235,6 +1235,8 @@ export function createMachine(R, spec, opts = {}) {
     body: name => getBody(name), joint: name => getJoint(name), rope: name => getRope(name),
     pose: name => pose(getBody(name)), partPose: k => parts[k].pose(), toWorld: (name, l) => toWorld(getBody(name), l), toLocal: (name, w) => toLocal(getBody(name), w),
     velAt: (name, w) => velAt(getBody(name), w), jointValue: name => jointValue(getJoint(name)), jetAt, holds, restingOnAir,
+    // (a part's air drag, with spec.air: its hull's area vectors in its frame, drag coefficient and mass (kg); null without)
+    airOf: k => { if (!(X.on && spec.air)) return null; const p = parts[k], e = getBody(p.body), pc = p.piece >= 0 && e.pieces?.[p.piece]?.free ? e.pieces[p.piece] : null, rb = pc ? pc.rb : e.rb; if (!rb.isDynamic()) return null; const info = optionInfo(e, pc); return info.faces ? { faces: info.faces, cd: spec.air?.cd ?? info.cd, rho: spec.air?.rho ?? AIR.rho, mass: rb.mass() } : null; },
     ropeLength, ropePoints: r => (r.alive ? [endPoint(r.ends[0]), ...r.over, endPoint(r.ends[1])] : null), endPoint,
     // contacts for cloth and ropes (probe: see above), and who owns a collider
     near, probe, ownerOf: col => colOwner.get(col.handle) ?? null,

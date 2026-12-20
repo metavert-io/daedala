@@ -48,8 +48,9 @@ breakable body now keeps its set mass and its gravity scale through its breaks (
   edition and machine.json gives it to the page once (`surroundings`; the body of its colliders, `__surroundings`, gives
   no draw). `detail.machine.fell`: a part that falls past every fixed body, or is still falling at the end, with when,
   read from its recorded motion: it falls where nothing holds it, its vertical acceleration within a quarter of g of
-  free fall (times its gravity scale) for 50 ms or more (chosen); a joint, rope, motor, slider's friction, kinematic
-  body or ramp that holds it shows in its motion, and one too weak to (friction holding a tenth of a weight) does not.
+  free fall (times its gravity scale, with its own drag when the air is on) for 50 ms or more (chosen); a joint, rope,
+  motor, slider's friction, kinematic body or ramp that holds it shows in its motion, and one too weak to (friction
+  holding a tenth of a weight) does not.
 - Bodies held up only by contacts Rapier predicted ahead (at rest, a gap to everything they rest on: the least of what
   its contacts read and a contact query's now, as a contact's distance is the one it was found at while Rapier keeps
   it, and a cube that had settled onto a box from 0.5 mm read 0.52 mm off it): listed in

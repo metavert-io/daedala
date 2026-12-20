@@ -302,8 +302,9 @@ fixed bodies with `draw`). A part that falls past every fixed body, or is still 
 bodies fixed for the whole run). It is read from each part's recorded motion: a part falls where nothing holds it, its
 vertical acceleration within a quarter of g of free fall (times its body's gravity scale) for 50 ms or more (both
 chosen); `from` is when that began. Anything that holds it (a joint, a rope, a motor a rule switched on, a slider's
-friction, a kinematic body, a surface it rolls down) shows in it and is not a fall; air drag at edition 3 is within the
-quarter; a weight on a slider whose friction holds a tenth of it falls.
+friction, a kinematic body, a surface it rolls down) shows in it and is not a fall; with the air on (edition 3) free fall
+is with the part's own drag, so a light part at its terminal speed still falls; a weight on a slider whose friction
+holds a tenth of it falls.
 Which prediction distance each world uses: Rapier's own, 0.02 of its length unit, at every edition (edition 3 changes the
 scale, not this): the machine's length unit is 0.05 m, so 1 mm; the rigid op's is its pieces' typical size (`size`, or
 their median), so 20 mm for metre-sized pieces and 0.2 mm for centimetre ones. Set `predictionDistance` (m) when something

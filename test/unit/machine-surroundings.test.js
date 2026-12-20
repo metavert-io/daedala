@@ -142,3 +142,11 @@ test('the fall report reads the motion: a weight on a slider whose friction hold
   const m = 0.1 ** 3 * 720, d = await run({ bodies: [bench, { ...weight, at: [1, 1, 0] }], joints: [{ ...rail, at: [1, 1, 0], friction: 0.1 * m * 9.81 }] });
   assert.equal(d.fell.length, 1, JSON.stringify(d.fell)); assert.equal(d.fell[0].part, 'weight'); assert.equal(d.fell[0].why, 'below');
 });
+
+test('the fall report reads the motion with the air: a foam cube falling at its terminal speed is still falling', async () => {
+  // (a 10 cm foam cube of 30 g dropped from 200 m with air drag, past 6.8 m/s, its terminal speed, within a second or two:
+  // its acceleration near 0, free fall's with its drag at that speed)
+  const d = await run({ seconds: 3, rate: 240, air: true, bodies: [{ name: 'foam', at: [0, 200, 0], canSleep: false, shapes: [{ box: [0.05, 0.05, 0.05], mass: 0.03 }] }], measures: [{ name: 'v', kind: 'speed', of: 'foam' }] });
+  assert.ok(Math.abs(d.measures.v.final - 6.82) < 0.1, `at ${d.measures.v.final} m/s`);
+  assert.equal(d.fell.length, 1, JSON.stringify(d.fell)); assert.equal(d.fell[0].why, 'falling'); assert.ok(d.fell[0].from < 0.05, `${d.fell[0].from}`);
+});

@@ -974,7 +974,7 @@ const machineOp = {
         return off.size ? { ...b, shapes: (b.shapes ?? []).filter((_, si) => !off.has(si)) } : b;
       });
       const lowest = lowestFixed(stay), gsOf = new Map(bodies.map(b => [b.name, b.gravityScale ?? 1]));
-      report.fell = fallen({ parts: parts.map((p, k) => ({ name: p.name, body: p.body, gs: gsOf.get(p.body) ?? 1, data: tracks[k] })), fps: fps * sub, g: s.gravity, lowest });
+      report.fell = fallen({ parts: parts.map((p, k) => ({ name: p.name, body: p.body, gs: gsOf.get(p.body) ?? 1, data: tracks[k], drag: M.airOf(k) })), fps: fps * sub, g: s.gravity, lowest });
       report.lowestFixed = lowest === null ? null : +lowest.toFixed(5);
     }
     // ---- the interpenetration audit (audit): every part against every other, cloth and ropes against the parts, and the

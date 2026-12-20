@@ -200,3 +200,28 @@ test("a kinematic move's last step is driven: a bat moved in one step strikes a 
   assert.ok(v > 0.1, `the ball was struck: ${v} m/s`);
   assert.ok(E.ok && E.drivenSteps === 1, JSON.stringify(E));
 });
+
+test("what the pieces' own contacts do to two pieces at once is not counted as the step's: two blocks shattering on a bench", () => {
+  // (two glued 2 x 2 x 2 blocks of 3 cm hull cubes dropped onto a bench and onto each other: their pieces are pushed apart
+  // in pairs, pieces Rapier may not see touching, whose momenta the checks would weigh apart)
+  const cube = (x0, y0, z0, s) => { const h = []; for (const x of [x0, x0 + s]) for (const y of [y0, y0 + s]) for (const z of [z0, z0 + s]) h.push(x, y, z); return h; };
+  const shapes = []; let i = 0;
+  for (const a of [0, 1]) for (const b of [0, 1]) for (const c of [0, 1]) shapes.push({ hull: cube(-0.03 + 0.03 * a, 0.03 * b, -0.03 + 0.03 * c, 0.03), name: `blk.${i++}` });
+  const M = createMachine(R, { rate: 600, pieceContacts: true, checks: true, bodies: [
+    { name: 'bench', kind: 'fixed', at: [0, -0.05, 0], shapes: [{ box: [0.4, 0.05, 0.4] }] },
+    { name: 'blk', at: [0, 0.25, 0], quat: [0.1, 0.2, 0.05, 0.97], breakable: 2, shapes },
+    { name: 'blk2', at: [0.02, 0.45, 0.01], quat: [-0.1, 0.3, 0.1, 0.94], velocity: [0, -1, 0], breakable: 2, shapes: shapes.map((s, k) => ({ ...s, name: `blk2.${k}` })) }] }, { rate: 600 });
+  M.run(1); const P = M.report().options.checks.momentum; M.free();
+  assert.ok(P.ok && P.groups > 0, JSON.stringify(P));
+});
+
+test("what the pieces' own contacts do to two pieces at once is not counted as the step's: two pieces of different gravity scales", () => {
+  // (a slab 4 cm square with gravity scale 1 set 1 cm into one 6 cm square with none, both breaking at the first touch: the
+  // two are pushed apart by their inverse masses, which lifts the one that has weight and lowers the one that has none)
+  const slab = w => { const h = []; for (const x of [-w, w]) for (const y of [0, 0.02]) for (const z of [-w, w]) h.push(x, y, z); return h; };
+  const M = createMachine(R, { rate: 600, pieceContacts: true, checks: true, bodies: [
+    { name: 'low', at: [0, 0, 0], gravityScale: 0, breakable: 1e-9, shapes: [{ hull: slab(0.03), name: 'low.0' }] },
+    { name: 'up', at: [0, 0.01, 0], breakable: 1e-9, shapes: [{ hull: slab(0.02), name: 'up.0' }] }] }, { rate: 600 });
+  M.run(0.05); const E = M.report().options.checks.energy; M.free();
+  assert.ok(E.ok && E.injectedJ > 0, JSON.stringify(E));
+});

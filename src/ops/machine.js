@@ -955,11 +955,20 @@ const machineOp = {
       report.prediction = +p.toPrecision(4);
       if (report.hovering.length) report.hoveringHint = `held off what they rest on by contacts predicted ${(p * 1000).toPrecision(3)} mm ahead (Rapier's 0.02 lengthUnit unless predictionDistance is given): set predictionDistance (m) under the gaps they sit in, as daedala check colliders --prediction <m> shows`;
     }
-    // (parts that fell away: below the lowest point of every fixed body, or still falling at the end: machine-audit.js fallen)
+    // (parts that fell away: below the lowest point of every fixed body, or still falling at the end, each from when it was
+    // free to fall as the run went (released by a rule, broken off its body): machine-audit.js fallen and fallFrom. The
+    // lowest point is of the bodies fixed throughout, less pieces that broke off)
     {
-      const { fallen, lowestFixed } = await import('../solvers/machine-audit.js'), kindOf = new Map(bodies.map(b => [b.name, b.kind ?? 'dynamic']));
-      const lowest = lowestFixed(bodies);
-      report.fell = fallen({ parts: parts.map((p, k) => ({ name: p.name, body: p.body, kind: kindOf.get(p.body) ?? 'dynamic', data: tracks[k] })), fps: fps * sub, lowest });
+      const { fallen, fallFrom, lowestFixed } = await import('../solvers/machine-audit.js');
+      const { from, anchors } = fallFrom({ parts, bodies, events: M.events });
+      const byName = new Map(M.bodies.map(e => [e.name, e]));
+      const stay = bodies.filter(b => anchors.has(b.name)).map(b => {
+        const e = byName.get(b.name), off = new Set();
+        (e?.pieces ?? []).forEach((pc, i) => { if (pc.free) for (const si of pc.idx ?? [i]) off.add(si); });
+        return off.size ? { ...b, shapes: (b.shapes ?? []).filter((_, si) => !off.has(si)) } : b;
+      });
+      const lowest = lowestFixed(stay);
+      report.fell = fallen({ parts: parts.map((p, k) => ({ name: p.name, body: p.body, from: from[k], data: tracks[k] })), fps: fps * sub, lowest });
       report.lowestFixed = lowest === null ? null : +lowest.toFixed(5);
     }
     // ---- the interpenetration audit (audit): every part against every other, cloth and ropes against the parts, and the

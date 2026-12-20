@@ -283,22 +283,38 @@ function makeSweep(parts, hold = () => {}) {
 // Parts that fell away: a moving part whose centre went below the lowest point of every fixed body (it fell past all of
 // them: nothing it is drawn on or in would hold it), and one still falling when the run ends (moving down faster than
 // FALLING over its last recorded frames). Reported, not failed: the page draws where it went, so it may be what was meant;
-// a room drawn by the page only, not in the machine, is the usual cause (give it as the machine's surroundings).
-//   fallen({ parts: [{ name, body, kind, data (7 per frame) }], fps, lowest (m: the lowest fixed point; null: none) })
+// a room drawn by the page only, not in the machine, is the usual cause (give it as the machine's surroundings). Each part
+// is looked at only from when it was free to fall (`from`, s: fallFrom), never while it was fixed; given no `from`, a part
+// of kind 'fixed' never is and any other from the start.
+//   fallen({ parts: [{ name, body, kind, from, data (7 per frame) }], fps, lowest (m: the lowest fixed point; null: none) })
 //   -> [{ part, body, why: 'below' | 'falling', t (s: when it went below, or the run's end), y (m), vy (m/s, falling) }]
 export const FALLING = 0.5;   // m/s (chosen: a free fall of 50 ms)
 export function fallen({ parts, fps, lowest = null }) {
   const out = [];
   for (const p of parts) {
-    if (p.kind === 'fixed') continue;
-    const d = p.data, n = d.length / 7;
-    if (n < 1) continue;
+    const from = p.from ?? (p.kind === 'fixed' ? Infinity : 0);
+    if (!(from < Infinity)) continue;
+    const d = p.data, n = d.length / 7, f0 = Math.max(0, Math.ceil(from * fps - 1e-6));
+    if (n < 1 || f0 >= n) continue;
     let below = -1;
-    if (lowest !== null) for (let f = 0; f < n; f++) if (d[f * 7 + 1] < lowest) { below = f; break; }
+    if (lowest !== null) for (let f = f0; f < n; f++) if (d[f * 7 + 1] < lowest) { below = f; break; }
     if (below >= 0) { out.push({ part: p.name, body: p.body, why: 'below', t: +(below / fps).toFixed(4), y: +d[below * 7 + 1].toFixed(5) }); continue; }
-    if (n >= 2) { const vy = (d[(n - 1) * 7 + 1] - d[(n - 2) * 7 + 1]) * fps; if (vy < -FALLING) out.push({ part: p.name, body: p.body, why: 'falling', t: +((n - 1) / fps).toFixed(4), y: +d[(n - 1) * 7 + 1].toFixed(5), vy: +vy.toFixed(4) }); }
+    if (n - 2 >= f0) { const vy = (d[(n - 1) * 7 + 1] - d[(n - 2) * 7 + 1]) * fps; if (vy < -FALLING) out.push({ part: p.name, body: p.body, why: 'falling', t: +((n - 1) / fps).toFixed(4), y: +d[(n - 1) * 7 + 1].toFixed(5), vy: +vy.toFixed(4) }); }
   }
   return out;
+}
+// When each part was free to fall (s), as the run went: a body that is not fixed, from the start, a fixed one from when a
+// rule released it (its first release), a piece from when it broke off its body if that came first.
+//   fallFrom({ parts: [{ name, body, piece (-1: the whole body) }], bodies: [{ name, kind }], events (the machine's: release,
+//   break { body, piece (name) }) }) -> { from: [s, one a part (Infinity: never)], anchors: Set (bodies fixed throughout) }
+export function fallFrom({ parts, bodies, events = [] }) {
+  const kind = new Map(bodies.map(b => [b.name, b.kind ?? 'dynamic']));
+  const first = (k, f) => { for (const e of events) if (e.kind === k && f(e)) return e.t; return Infinity; };
+  const released = new Map(bodies.map(b => [b.name, first('release', e => e.body === b.name)]));
+  const anchors = new Set(bodies.filter(b => kind.get(b.name) === 'fixed' && released.get(b.name) === Infinity).map(b => b.name));
+  const bodyFrom = name => (anchors.has(name) ? Infinity : kind.get(name) === 'fixed' ? released.get(name) : 0);
+  const from = parts.map(p => { const b = bodyFrom(p.body); if (!(p.piece >= 0)) return b; const off = first('break', e => e.body === p.body && e.piece === p.name); return Math.min(b, off); });
+  return { from, anchors };
 }
 // the lowest point of a machine's fixed bodies (m): their shapes' corners or surface points, placed; null with none
 export function lowestFixed(bodies) {

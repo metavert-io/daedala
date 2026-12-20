@@ -46,3 +46,19 @@ test('a part still falling at the end of the run is reported as falling', () => 
   assert.equal(r.length, 1); assert.equal(r[0].part, 'a'); assert.equal(r[0].why, 'falling');
   assert.ok(r[0].vy < -1.3 && r[0].vy > -1.6, `${r[0].vy}`);
 });
+
+test('a fixed body a rule releases, and a piece broken off a fixed body, are reported when they fall away', async () => {
+  // (a crate fixed 1 m up beside the bench, released at 0.1 s; a fixed shelf of two glued boards beside it, one struck
+  // off by a steel ball: each falls past the bench, the lowest point fixed for the whole run)
+  const crate = { name: 'crate', kind: 'fixed', at: [1, 1, 0], shapes: [{ box: [0.05, 0.05, 0.05] }] };
+  const released = await run({ bodies: [bench, crate], rules: [{ name: 'drop', when: { at: 0.1 }, do: [{ release: 'crate' }] }] });
+  assert.equal(released.lowestFixed, 0.38);
+  assert.equal(released.fell.length, 1, JSON.stringify(released.fell));
+  assert.equal(released.fell[0].part, 'crate');
+  // (released at 0.1 s, its bottom 0.95 m up: its centre passes 0.38 m 0.36 s later)
+  assert.ok(released.fell[0].t > 0.4 && released.fell[0].t < 0.5, `went below at ${released.fell[0].t} s`);
+  const shelf = { name: 'shelf', kind: 'fixed', at: [1, 1, 0], breakable: 5, shapes: [{ box: [0.05, 0.01, 0.05], at: [-0.05, 0, 0] }, { box: [0.05, 0.01, 0.05], at: [0.05, 0, 0] }] };
+  const steel = { name: 'steel', at: [1.05, 1.3, 0], shapes: [{ sphere: 0.03 }], material: 'steel' };
+  const broken = await run({ bodies: [bench, shelf, steel] });
+  assert.deepEqual(broken.fell.map(f => f.part).sort(), ['shelf.1', 'steel']);
+});

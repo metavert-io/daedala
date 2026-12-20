@@ -380,6 +380,25 @@ test("a body with a gravity scale: the pass's lift counts its own weight", () =>
   w.free();
 });
 
+test('a body whose gravity pulls it up is not counted thrown when the pass moves it out sideways or down', () => {
+  // (gravity scale -1: a box 1.1 mm into a wall, or into a ceiling, moved out by the pass; its m g h changes by nothing
+  // sideways and within the move's reach downward. A box with gravity scale 1 moved up out of a floor: the same)
+  for (const [gs, into] of [[-1, 'wall'], [-1, 'ceiling'], [1, 'floor']]) {
+    const w = new R.World({ x: 0, y: -9.81, z: 0 }); w.timestep = 1 / 8000; w.lengthUnit = 0.25;
+    const at = into === 'wall' ? [0.5, 0, 0] : into === 'ceiling' ? [0, 0.5, 0] : [0, -0.5, 0];
+    const fix = w.createRigidBody(R.RigidBodyDesc.fixed().setTranslation(...at)); w.createCollider(into === 'wall' ? R.ColliderDesc.cuboid(0.5, 5, 5) : R.ColliderDesc.cuboid(5, 0.5, 5), fix);
+    const start = into === 'wall' ? [-0.0101, 0, 0] : into === 'ceiling' ? [0, -0.0051, 0] : [0, 0.0051, 0];
+    const b = w.createRigidBody(R.RigidBodyDesc.dynamic().setTranslation(...start).setCanSleep(false).setGravityScale(gs)); w.createCollider(R.ColliderDesc.cuboid(0.01, 0.005, 0.01).setMass(0.004), b);
+    const pass = createPositionPass(R, w, { deepDepth: 0 }); pass.add(fix); pass.add(b);
+    pass.run(1 / 8000);
+    const t = b.translation(), d = 0.0011; b.setTranslation(into === 'wall' ? { x: t.x + d, y: t.y, z: t.z } : into === 'ceiling' ? { x: t.x, y: t.y + d, z: t.z } : { x: t.x, y: t.y - d, z: t.z }, false);
+    for (let s = 0; s < 200; s++) pass.run(1 / 8000);
+    const st = pass.stats(); w.free();
+    assert.ok(st.moved > 0, `gravity scale ${gs}, into a ${into}: moved ${st.moved}`);
+    assert.equal(st.thrown, 0, `gravity scale ${gs}, into a ${into}: ${JSON.stringify(st.throws.slice(0, 2))}`);
+  }
+});
+
 test("a machine's joined pair is not pushed apart by the pass: a pin slides into its bracket as it does without it", () => {
   // (no gravity; the pin moves at 0.1 m/s into the fixed bracket it is joined to, whose contacts with it are filtered out)
   const run = positionPass => {

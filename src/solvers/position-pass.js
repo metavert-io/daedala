@@ -59,7 +59,7 @@
 //   most any corner of a body moved, measured), potential (J the pass lifted bodies by: m g s h, s a body's gravity scale), overClamp (bodies a corner of
 //   which moved further than maxSpeed allows, past the deep part's move: never, by construction), thrown (bodies whose
 //   mechanical energy, 1/2 m v^2 + 1/2 w.I.w + m g s (y - datum), rose across the pass by more than 1 % of it beyond the lift
-//   the clamp and the deep part allow, m g s (maxSpeed dt + its deep move), or over the clamp: the pass never changes a
+//   the clamp and the deep part allow, m g |s| (maxSpeed dt + its deep move), or over the clamp: the pass never changes a
 //   velocity, so only a lift past those or a turn of a spinning body can; a thin piece on the floor lifted its 25 um is
 //   3 % of its m g h, and is the pass doing its work), thrownLiteral (a rise of more than 1 % with no allowance for the
 //   lift, for comparison), launched (bodies
@@ -569,7 +569,8 @@ export function createPositionPass(R, world, o = {}) {
         S.most = Math.max(S.most, mv); const over = mv > (r.budget + r.deep) * (1 + 1e-6) + 1e-9 * K; if (over) S.overClamp++;
         // (the lift's m g h, J: dx is in Rapier's units, K a metre; the body's own gravity scale on g)
         S.potential += b.mass() * g * r.gs * r.dx[1] / K;
-        const E1 = energyOf(r, r.q, r.p), allow = r.m * g * r.gs * (r.budget + r.deep) / K;
+        // (what the move may change its m g h by, either way: a body whose gravity pulls it up as much as one pulled down)
+        const E1 = energyOf(r, r.q, r.p), allow = r.m * g * Math.abs(r.gs) * (r.budget + r.deep) / K;
         if (over || E1 - r.E0 > 0.01 * Math.abs(r.E0) + allow) { S.thrown++; if (T.throws.length < 50) T.throws.push({ body: b.handle, pass: T.passes, J: +(E1 - r.E0).toPrecision(3), of: +r.E0.toPrecision(3), over }); }
         if (E1 - r.E0 > 0.01 * Math.abs(r.E0)) S.thrownLiteral++;
         r.E1 = E1;

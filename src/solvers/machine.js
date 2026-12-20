@@ -840,7 +840,19 @@ export function createMachine(R, spec, opts = {}) {
     X.addBody(nb, optionInfo(e, pc));
     if (!e.rb.isDynamic()) X.arrive(nb);
     let solid = false; for (let c = 0; c < e.rb.numColliders(); c++) if (!e.rb.collider(c).isSensor()) solid = true;
-    if (solid) X.addBody(e.rb, optionInfo(e)); else { e.rb.recomputeMassPropertiesFromColliders(); X.removeBody(e.rb); }
+    e.rb.recomputeMassPropertiesFromColliders();
+    if (solid || e.rb.mass() > 0) X.addBody(e.rb, optionInfo(e)); else X.removeBody(e.rb);
+  }
+  // (once none of a body's solid shapes is left on it, the sensors left carry their own mass again, as a body that is all
+  // sensors does: a shape's own mass, else its density's, so what is left falls as it did, not drifting at the speed it
+  // had with no mass and no gravity; a mass given the body went with its pieces)
+  function sensorsLeft(e) {
+    if (e.sensorsMassed) return;
+    const b = e.spec, cols = []; for (let c = 0; c < e.rb.numColliders(); c++) cols.push(e.rb.collider(c));
+    if (!cols.length || cols.some(c => !c.isSensor())) return;
+    e.sensorsMassed = true;
+    for (const c of cols) { const own = colOwner.get(c.handle), s = own && b.shapes[own.shape]; if (!s) continue; const kg = s.mass > 0 ? s.mass : (s.density ?? b.density ?? matOf(s.material ?? b.material).density ?? 1000) * shapeVolume(s); if (kg > 0) massTo(c, s, kg); }
+    e.rb.recomputeMassPropertiesFromColliders();
   }
   // (a piece broken off: a body of its own at t, q moving at v, om, as the body it was on in all else: its gravity scale,
   // damping, the motions it is allowed, whether it may sleep, its dominance; always with continuous collision, small and fast)
@@ -875,7 +887,7 @@ export function createMachine(R, spec, opts = {}) {
             return c;
           });
           pc.col = pc.cols[0]; pc.rb = nb; pc.free = true;
-          if (X.on) pieceOff(e, pc, nb);
+          sensorsLeft(e); if (X.on) pieceOff(e, pc, nb);
           log('break', { body: e.name, piece: pc.name, F: +F.toPrecision(4) });
           continue;
         }
@@ -887,7 +899,7 @@ export function createMachine(R, spec, opts = {}) {
         if (e.massSet.has(e.pieces.indexOf(pc))) massTo(c, sh, pc.col.mass());
         colOwner.delete(pc.col.handle); world.removeCollider(pc.col, true);
         pc.col = c; pc.rb = nb; pc.free = true; colOwner.set(c.handle, ownerOf(e, e.pieces.indexOf(pc), sh, { rs: shapeRadius(sh), piece: pc }));
-        if (X.on) pieceOff(e, pc, nb);
+        sensorsLeft(e); if (X.on) pieceOff(e, pc, nb);
         log('break', { body: e.name, piece: pc.name, F: +F.toPrecision(4) });
       }
     }
@@ -1152,9 +1164,11 @@ export function createMachine(R, spec, opts = {}) {
     rb.recomputeMassPropertiesFromColliders();
     const b = e.spec, idx = pc ? (pc.idx ?? [e.pieces.indexOf(pc)]) : b.shapes.map((_, i) => i).filter(i => !e.pieces || !e.pieces.some(p => p.free && (p.idx ? p.idx.includes(i) : e.pieces.indexOf(p) === i)));
     const lc = PW(rb.localCom()), pts = []; let mass = 0, r = 0, solid = 0;
+    // (what is left of a body once none of its solid shapes is: its sensors, carrying their own mass: sensorsLeft)
+    const leftover = !pc && !b.shapes.every(x => x.sensor) && idx.length > 0 && idx.every(i => b.shapes[i].sensor), counts = s => massive(b, s) || (leftover && s.sensor);
     // (a piece broken off has its shapes about its own origin when it is one shape, at their places in the body when several)
     const own = s => (pc && !pc.idx ? { ...s, at: [0, 0, 0], rotate: undefined, quat: undefined } : s);
-    for (const i of idx) { const s = own(b.shapes[i]); if (!massive(b, b.shapes[i]) || s.mesh) continue; solid++; for (const p of shapeSamples(s)) { pts.push(...p); r = Math.max(r, vlen(vsub(p, lc))); } }
+    for (const i of idx) { const s = own(b.shapes[i]); if (!counts(b.shapes[i]) || s.mesh) continue; solid++; for (const p of shapeSamples(s)) { pts.push(...p); r = Math.max(r, vlen(vsub(p, lc))); } }
     if (X.checks) {
       // (each shape's share as the body's were set: the body's mass over all its solid shapes by volume, else a group's
       // over all the group's shapes by volume, else the shape's own mass, else its density times its volume; whatever has
@@ -1162,9 +1176,10 @@ export function createMachine(R, spec, opts = {}) {
       const volOf = keep => b.shapes.reduce((a, s) => a + (!massive(b, s) || s.mesh || !keep(s) ? 0 : shapeVolume(s)), 0);
       const all = b.mass > 0 ? volOf(() => true) : 0, groupVol = new Map();
       for (const i of idx) {
-        const s = b.shapes[i]; if (!massive(b, s) || s.mesh) continue;
+        const s = b.shapes[i]; if (!counts(s) || s.mesh) continue;
         const v = shapeVolume(s), gk = s.massGroup && b.massGroups?.[s.massGroup] > 0 ? b.massGroups[s.massGroup] : 0;
-        if (all > 0) mass += b.mass * v / all;
+        if (leftover) mass += s.mass > 0 ? s.mass : (s.density ?? b.density ?? matOf(s.material ?? b.material).density ?? 1000) * v;
+        else if (all > 0) mass += b.mass * v / all;
         else if (gk) { if (!groupVol.has(s.massGroup)) groupVol.set(s.massGroup, volOf(x => x.massGroup === s.massGroup)); mass += gk * v / groupVol.get(s.massGroup); }
         else if (s.mass > 0) mass += s.mass;
         else mass += (s.density ?? b.density ?? matOf(s.material ?? b.material).density ?? 1000) * v;

@@ -322,25 +322,19 @@ test("a machine's sensor weighs nothing on a body with solid shapes; a body all 
   }
 });
 
-test("a sensor's own mass on a body with solid shapes is not given it, whatever the densities", async () => {
-  // (density 0 on the body: the sensor's own 0.2 kg was set on it, 0.7 kg in all against the 0.5 the check expects)
-  for (const body of [{ density: 0, shapes: [{ box: [0.02, 0.02, 0.02], mass: 0.5 }, { sphere: 0.03, sensor: true, mass: 0.2 }] }, { shapes: [{ box: [0.02, 0.02, 0.02], mass: 0.5 }, { sphere: 0.03, sensor: true, mass: 0.2, density: 0 }] }]) {
-    const { mass, C } = await weighed(body, 1);
-    assert.ok(Math.abs(mass - 0.5) < 1e-6, `${mass} kg`);
-    assert.equal(C.mass.ok, true, JSON.stringify(C.mass.bad));
-  }
-});
-
-test("with density 0, a mass given a body is shared by its rounded boxes' own volumes", async () => {
-  // (a 4 cm box and a 4 cm cube rounded by 1 cm, both of density 0, the body given 1 kg: Rapier's inner box made them
-  // equal, 0.5 kg each; by their volumes 6.4e-5 and 2.02e-4 m^3, 0.241 and 0.759 kg)
-  const vb = 6.4e-5, vr = 6.4e-5 + 8 * 0.01 * 3 * 4e-4 + 2 * Math.PI * 1e-4 * 0.06 + 4 / 3 * Math.PI * 1e-6;
-  for (const scale of [1, 100]) {
-    const { getRapier } = await import('../../src/host/physics.js'), Rp = await getRapier();
-    const M = createMachine(Rp, { scale, checks: true, bodies: [{ name: 'b', at: [0, 1, 0], mass: 1, shapes: [{ box: [0.02, 0.02, 0.02], density: 0 }, { roundBox: [0.02, 0.02, 0.02, 0.01], density: 0, at: [0.1, 0, 0] }] }] });
-    const ms = M.body('b').cols.map(c => c.mass()), ok = M.report().options.checks.mass.ok; M.free();
-    assert.ok(Math.abs(ms[0] - vb / (vb + vr)) < 1e-4 && Math.abs(ms[1] - vr / (vb + vr)) < 1e-4, `at ${scale}: ${ms}`);
-    assert.equal(ok, true);
+test("what is left of a breakable machine body once its solid pieces are all off, a sensor, keeps its mass and falls", async () => {
+  // (two 2 cm boxes glued as a breakable body with a 5 cm sensor ball, dropped from 0.3 m: both boxes break off on the
+  // floor; the sensor left, with no mass, went on at the speed it had, up to 0.749 m, and no gravity. It now carries its
+  // own mass, 0.377 kg of oak, and falls, the checks on or off)
+  const { getRapier } = await import('../../src/host/physics.js'), Rp = await getRapier();
+  const kg = 720 * 4 / 3 * Math.PI * 0.05 ** 3;
+  for (const checks of [true, false]) {
+    const M = createMachine(Rp, { checks, bodies: [{ name: 'floor', kind: 'fixed', shapes: [{ box: [1, 0.01, 1] }] }, { name: 'b', at: [0, 0.3, 0], breakable: 0.001, shapes: [{ box: [0.01, 0.01, 0.01], at: [-0.015, 0, 0] }, { box: [0.01, 0.01, 0.01], at: [0.015, 0, 0] }, { sphere: 0.05, sensor: true }] }] });
+    M.run(1);
+    const mass = M.body('b').rb.mass(), y = M.pose('b').p[1], C = checks ? M.report().options.checks : null; M.free();
+    assert.ok(Math.abs(mass - kg) < 1e-4 * kg, `checks ${checks}: ${mass} kg against ${kg}`);
+    assert.ok(y < -1, `checks ${checks}: it fell (a sensor, through the floor): ${y}`);
+    if (checks) assert.equal(C.mass.ok, true, JSON.stringify(C.mass.bad));
   }
 });
 
@@ -364,4 +358,26 @@ test("a rounded plate, rod or ball (a half-extent of 0) turns as its own shape d
   const C = createBakeChecks(R, w, { dt: 1 / 240 }); C.add(body, {});
   const r = C.report(); w.free();
   assert.equal(r.mass.ok, false); assert.match(JSON.stringify(r.mass.bad), /can never turn/);
+});
+
+test("with density 0, a mass given a body is shared by its rounded boxes' own volumes", async () => {
+  // (a 4 cm box and a 4 cm cube rounded by 1 cm, both of density 0, the body given 1 kg: Rapier's inner box made them
+  // equal, 0.5 kg each; by their volumes 6.4e-5 and 2.02e-4 m^3, 0.241 and 0.759 kg)
+  const vb = 6.4e-5, vr = 6.4e-5 + 8 * 0.01 * 3 * 4e-4 + 2 * Math.PI * 1e-4 * 0.06 + 4 / 3 * Math.PI * 1e-6;
+  for (const scale of [1, 100]) {
+    const { getRapier } = await import('../../src/host/physics.js'), Rp = await getRapier();
+    const M = createMachine(Rp, { scale, checks: true, bodies: [{ name: 'b', at: [0, 1, 0], mass: 1, shapes: [{ box: [0.02, 0.02, 0.02], density: 0 }, { roundBox: [0.02, 0.02, 0.02, 0.01], density: 0, at: [0.1, 0, 0] }] }] });
+    const ms = M.body('b').cols.map(c => c.mass()), ok = M.report().options.checks.mass.ok; M.free();
+    assert.ok(Math.abs(ms[0] - vb / (vb + vr)) < 1e-4 && Math.abs(ms[1] - vr / (vb + vr)) < 1e-4, `at ${scale}: ${ms}`);
+    assert.equal(ok, true);
+  }
+});
+
+test("a sensor's own mass on a body with solid shapes is not given it, whatever the densities", async () => {
+  // (density 0 on the body: the sensor's own 0.2 kg was set on it, 0.7 kg in all against the 0.5 the check expects)
+  for (const body of [{ density: 0, shapes: [{ box: [0.02, 0.02, 0.02], mass: 0.5 }, { sphere: 0.03, sensor: true, mass: 0.2 }] }, { shapes: [{ box: [0.02, 0.02, 0.02], mass: 0.5 }, { sphere: 0.03, sensor: true, mass: 0.2, density: 0 }] }]) {
+    const { mass, C } = await weighed(body, 1);
+    assert.ok(Math.abs(mass - 0.5) < 1e-6, `${mass} kg`);
+    assert.equal(C.mass.ok, true, JSON.stringify(C.mass.bad));
+  }
 });

@@ -14,6 +14,8 @@
 //               roller under a cell stands for the face's intensity, as Daedala draws no faces (Swash's faces, zones,
 //               drift phases, raft, damp stones, impulses and drawn surface are rendering and are left out). Nothing here
 //               feeds back into the solver, as in Swash.
+//   2026-12-20  (review) the roller is carried at its bore's velocity alone (Swash's spread() also scales the step by the
+//               front's strength, so a weak front's roller lagged its bore while its foam rode at full speed).
 //
 // The surf zone over a shallow-water run (createSWE's o.surf; runs once per step()):
 // - Breaking: where the surface rises fast for the local wave speed and is steep, smoothstep(0.10, 0.36, rise / c) times
@@ -142,7 +144,9 @@ export function createSurf(renderer, sim, o = {}) {
     });
     const next = moving.div(max(sumW, 1e-8));
     // follow the bore, even against the backwash: the roller a step ago, where this block's water was
-    const prior = bilinear(j => rollA.element(j), BX, BZ, float(bx).add(0.5).sub(next.x.mul(next.z).mul(U.dt.div(span))), float(bz).add(0.5).sub(next.y.mul(next.z).mul(U.dt.div(span))));
+    // (at the bore's velocity alone, as the foam rides it; Swash's spread() also scales it by the front's strength, which left
+    // a weak front's roller behind its bore)
+    const prior = bilinear(j => rollA.element(j), BX, BZ, float(bx).add(0.5).sub(next.x.mul(U.dt.div(span))), float(bz).add(0.5).sub(next.y.mul(U.dt.div(span))));
     const charge = float(1).sub(exp(U.dt.div(0.12).negate()));
     rollB.element(instanceIndex).assign(select(seen.greaterThan(0), mix(prior, vec4(next, 1).mul(coverage), charge), vec4(0)));
   })().compute(NB);

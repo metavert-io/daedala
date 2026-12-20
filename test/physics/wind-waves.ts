@@ -5,7 +5,7 @@
 // - Each cascade's band carries the spectrum's own share: the variance measured over its tile against the integral of the
 //   JONSWAP spectrum over its band of wavenumbers (cos^2 spreading; w^2 = (g k + sigma k^3 / rho) tanh k d).
 // - Whitecaps: the share of the sea white with foam, after its history, against Monahan and O'Muircheartaigh (1980),
-//   W = 3.84e-6 U^3.41, for winds of 10 and 14 m/s.
+//   W = 3.84e-6 U^3.41, for winds of 10 and 14 m/s; and at time 0 the same as a period later (the history is there too).
 import { graph } from 'daedala';
 
 export default graph('wind-waves', g => {
@@ -18,4 +18,10 @@ export default graph('wind-waves', g => {
     const sea = g.windwaves(`white_${U}`, { size: [4, 4], dx: 0.5, wind: U, fetch: 80000, time: 30, seed: 7 });
     g.assert(`whitecaps_${U}`, sea, { expect: [`approx(detail.windwaves.whitecaps.measured, ${(3.84e-6 * U ** 3.41).toFixed(6)}, 0.3)`], values: ['detail.windwaves.whitecaps'] });
   }
+  // the foam has its whole history at time 0 too: the sea repeats every 1024 s, so at 0 and at 1024 it is the same sea, its
+  // whitecaps the same share (within 1 %, chosen: rounding of the cascades' phases)
+  const at0 = g.windwaves('white_at_0', { size: [4, 4], dx: 0.5, wind: 12, fetch: 80000, time: 0, seed: 7 });
+  const at1024 = g.windwaves('white_at_1024', { size: [4, 4], dx: 0.5, wind: 12, fetch: 80000, time: 1024, seed: 7 });
+  const same = g.wrangle('white_same', [at0, at1024], { code: ({ detail, input }) => { detail.at0 = detail.windwaves.whitecaps.measured; detail.at1024 = input(1).geo.detail.windwaves.whitecaps.measured; } });
+  g.assert('whitecaps_have_their_history_at_time_0', same, { expect: ['detail.at1024 > 0', 'approx(detail.at0, detail.at1024, 0.01)'], values: ['detail.at0', 'detail.at1024'] });
 });

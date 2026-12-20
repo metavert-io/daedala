@@ -86,7 +86,9 @@ export function createOcean(o = {}) {
   };
   // wind sea: frequencies from 0.75 to 9 rad/s (periods 8.4 s to 0.7 s), directions cos^2-spread about the heading
   // (with a cutoff, up to the frequency of a wave cutoff metres long: shallow-water theory's w^2 = g k tanh(k d))
-  const w0 = 0.75, w1 = o.cutoff > 0 ? Math.sqrt(g * (TAU / o.cutoff) * (Number.isFinite(d) ? Math.tanh(TAU / o.cutoff * d) : 1)) : 9;
+  // (a cutoff whose frequency falls under 0.75 rad/s, a wave longer than about 110 m in deep water: from half its frequency,
+  // so the long waves it keeps still carry their share)
+  const w1 = o.cutoff > 0 ? Math.sqrt(g * (TAU / o.cutoff) * (Number.isFinite(d) ? Math.tanh(TAU / o.cutoff * d) : 1)) : 9, w0 = Math.min(0.75, 0.5 * w1);
   for (let i = 0; i < Nw; i++) {
     const t = (i + r()) / Nw, w = w0 * Math.pow(w1 / w0, t), band = (w1 / w0) ** (1 / Nw);
     const spread = (r() + r() + r() - 1.5) * 1.1;   // about +-60 degrees, most near the wind

@@ -104,7 +104,7 @@ const windwaves = {
   cook: async (ctx, _, s) => {
     const deg = Math.PI / 180, nx = Math.max(1, Math.round(s.size[0] / s.dx)), nz = Math.max(1, Math.round(s.size[1] / s.dx)), n = (nx + 1) * (nz + 1), nq = nx * nz;
     if (n > 4e6) fail('setting_range', `The grid would have ${n} points; use a coarser dx or a smaller size.`);
-    const N = s.resolution, C = s.cascades, steps = Math.round(Math.min(FOAM_WARMUP, s.time) * WARMUP_FPS) + 1;
+    const N = s.resolution, C = s.cascades, steps = Math.round(FOAM_WARMUP * WARMUP_FPS) + 1;   // (the whole warmup whatever the time: the sea is periodic, so it runs from before 0 too)
     const { createOcean } = await import('../solvers/ocean.js');
     const long = s.long ? createOcean({ wind: s.wind, heading: s.heading * deg, fetch: s.fetch, depth: s.depth > 0 ? s.depth : Infinity, swell: { height: s.swell[0], period: s.swell[1], heading: s.swell[2] * deg }, choppiness: 0.8, seed: s.seed, cutoff: s.cutoff }) : null;
     plannedWork(ctx.limits, 'windwaves', steps * N * N * C * (2 * Math.log2(N) + 2) + n * (C + (long ? long.waves.length : 0)), { where: 'windwaves', product: `texel passes and point samples (${steps} steps x ${N * N * C} texels; ${n} points)`, ask: 'A lower resolution, fewer cascades, a coarser dx or a smaller size' });

@@ -12,6 +12,9 @@
 //               gain (setGain) ramps the swell in; the footprint filter for drawing far away is kept, the cay's shelter
 //               (scene_shelter) is not; beyond the rim the depth and the phase stretch follow the distance seaward from
 //               the rim's line (Swash: from the simulated square, the stretch in front of the beach only).
+//   2026-12-20  (review) beyond the rim the velocity takes the depth and wavenumber there (each component's eta omega / (k h)
+//               at the shoaled depth, Swash's keeps the rim's), and the CPU's lost slope variance is scaled by the first
+//               harmonic's weight squared, as the GPU's is (Swash's).
 //
 // The swell, as Swash makes it: a groundswell from far away, one long-crested component at the peak period carrying most
 // of the energy (regular, 0.9), and a younger swell from a nearer storm, weaker and a little shorter: a narrow JONSWAP
@@ -135,13 +138,15 @@ export function createSwell(o = {}) {
 
   // the sea at (x, z) and time t, seen with a footprint (m; 0 for the solver): Swash's sea_at
   function sample(x, z, t, footprint = 0) {
-    let gn = gain, d = depth, ratio = 1, rho = 1, stretch = 0;
+    let gn = gain, d = depth, ratio = 1, rho = 1, stretch = 0, vs = 1;
     const out = outOf(x, z);
     if (out > 0) {
       // deeper water: the carrying wave's wavenumber falls, its height with the group velocity (the energy flux stays)
       const w0 = components[0][2]; d = depthOut(out);
       const kd = wavenumber(w0, d, g), nd = 0.5 + kd * d / Math.sinh(2 * kd * d);
       gn *= Math.sqrt(kd * n0 / (k0 * nd)); ratio = kd / k0;
+      // (a wave's depth-mean velocity is eta omega / (k h): at the depth here and its wavenumber, not the rim's)
+      vs = depth / (ratio * d);
       // the way onshore stretched into a phase coordinate (WKB): the phase runs as the integral of k
       const span = Math.min(out, shoal);
       for (let j = 0; j < 8; j++) stretch += 1 - wavenumber(w0, depthOut((j + 0.5) * span / 8), g) / k0;
@@ -158,13 +163,13 @@ export function createSwell(o = {}) {
       zr += er; zi += ei; zxr += -kvx * ei; zxi += kvx * er; zzr += -kvz * ei; zzi += kvz * er;
       lin[0] += er * keep; lin[1] += -ei * kvx * keep; lin[2] += -ei * kvz * keep;
       lost += 0.5 * c[4] * c[4] * k2 * (1 - keep * keep);
-      vx += er * keep * c[5] * c[6]; vz += er * keep * c[5] * c[7];
+      vx += er * keep * c[5] * vs * c[6]; vz += er * keep * c[5] * vs * c[7];
     }
     const A = Math.hypot(zr, zi);
     if (A < 1e-9) return { height: lin[0] * gn, slope: [lin[1] * gn, lin[2] * gn], lost: lost * gn * gn, velocity: [vx * gn, vz * gn] };
     const w = swellShape(2 * A * gn, k0 * ratio, d), cr = zr / A, ci = zi / A;
     const dA = [cr * zxr + ci * zxi, cr * zzr + ci * zzi], dP = [(cr * zxi - ci * zxr) / A, (cr * zzi - ci * zzr) / A];
-    let s = [lin[0] * w[0], lin[1] * w[0], lin[2] * w[0], lost * w[0]];
+    let s = [lin[0] * w[0], lin[1] * w[0], lin[2] * w[0], lost * w[0] * w[0]];
     const c0 = components[0], al0 = c0[0] * onX + c0[1] * onZ, kcx = c0[0] + (rho - 1) * al0 * onX, kcz = c0[1] + (rho - 1) * al0 * onZ;
     const kc2 = kcx * kcx + kcz * kcz, e1 = Math.exp(-0.5 * kc2 * f2), e2 = e1 * e1;
     let keep = e2 * e2, rise = keep * e1, hr = cr * cr - ci * ci, hi = 2 * cr * ci;
@@ -177,7 +182,7 @@ export function createSwell(o = {}) {
     // bound harmonics travel with the local wave, their water along the local phase's gradient (where the components all
     // but cancel that has no clear direction: the heading)
     const kdl = Math.hypot(dP[0], dP[1]), kcl = Math.sqrt(kc2), ok = kdl > 0.5 * kcl && kdl < 2 * kcl;
-    const ax = ok ? dP[0] / kdl : Math.cos(heading), az = ok ? dP[1] / kdl : Math.sin(heading), bound = (s[0] - w[0] * lin[0]) * c0[5];
+    const ax = ok ? dP[0] / kdl : Math.cos(heading), az = ok ? dP[1] / kdl : Math.sin(heading), bound = (s[0] - w[0] * lin[0]) * c0[5] * vs;
     return { height: s[0] * gn, slope: [s[1] * gn, s[2] * gn], lost: s[3] * gn * gn, velocity: [(w[0] * vx + bound * ax) * gn, (w[0] * vz + bound * az) * gn] };
   }
 
@@ -204,7 +209,7 @@ export function createSwell(o = {}) {
   };
   // sea_at in TSL: returns { s: vec4(height, slope x, slope z, lost), v: vec2 velocity }
   const seaT = (xz, t, footprint, outside) => {
-    const gn = U.gain.toVar(), d = U.depth.toVar(), ratio = float(1).toVar(), rho = float(1).toVar(), stretch = float(0).toVar();
+    const gn = U.gain.toVar(), d = U.depth.toVar(), ratio = float(1).toVar(), rho = float(1).toVar(), stretch = float(0).toVar(), vs = float(1).toVar();
     if (outside) {
       const out = max(xz.sub(U.rim).dot(U.on).negate(), 0);
       If(out.greaterThan(0), () => {
@@ -213,6 +218,7 @@ export function createSwell(o = {}) {
         const kd = kOf(w0, d), kdd = kd.mul(d).min(20), nd = float(0.5).add(kdd.div(sinh(kdd.mul(2))));   // (past 20, 0.5 to within 1e-16)
         gn.mulAssign(sqrt(kd.mul(U.n0).div(U.k0.mul(nd))));
         ratio.assign(kd.div(U.k0));
+        vs.assign(U.depth.div(ratio.mul(d)));
         const span = min(out, U.shoal), acc = float(0).toVar();
         for (let j = 0; j < 8; j++) acc.addAssign(float(1).sub(kOf(w0, depthOutT(span.mul((j + 0.5) / 8))).div(U.k0)));
         rho.assign(kOf(w0, depthOutT(out)).div(U.k0));
@@ -228,7 +234,7 @@ export function createSwell(o = {}) {
       z.addAssign(e); zx.addAssign(vec2(e.y.negate(), e.x).mul(kv.x)); zz.addAssign(vec2(e.y.negate(), e.x).mul(kv.y));
       lin.addAssign(vec3(e.x, e.y.negate().mul(kv.x), e.y.negate().mul(kv.y)).mul(keep));
       lost.addAssign(a.x.mul(a.x).mul(0.5).mul(k2).mul(float(1).sub(keep.mul(keep))));
-      vel.addAssign(a.zw.mul(e.x.mul(keep).mul(a.y)));
+      vel.addAssign(a.zw.mul(e.x.mul(keep).mul(a.y).mul(vs)));
     });
     const Aa = length(z), res = vec4(lin.x, lin.y, lin.z, lost).mul(vec4(gn, gn, gn, gn.mul(gn))).toVar(), resV = vel.mul(gn).toVar();
     If(Aa.greaterThan(1e-6), () => {
@@ -247,7 +253,7 @@ export function createSwell(o = {}) {
       }
       const kd = length(dP), along = select(kd.greaterThan(kc.mul(0.5)).and(kd.lessThan(kc.mul(2))), dP.div(max(kd, 1e-6)), U.heading);
       res.assign(vec4(s.x.mul(gn), s.y.mul(gn), s.z.mul(gn), s.w.mul(gn).mul(gn)));
-      resV.assign(vel.mul(sh.a.x).add(along.mul(s.x.sub(sh.a.x.mul(lin.x)).mul(a0.y))).mul(gn));
+      resV.assign(vel.mul(sh.a.x).add(along.mul(s.x.sub(sh.a.x.mul(lin.x)).mul(a0.y).mul(vs))).mul(gn));
     });
     return { s: res, v: resV };
   };

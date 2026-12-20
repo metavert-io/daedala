@@ -84,17 +84,19 @@ export function seaSpectrum(wind, fetch, g = 9.81) {
   return { S: w => norm * J.S(w), wp: J.wp, Tp: TAU / J.wp, Hs, norm };
 }
 
-/** Bands of the cascades (Swash's layoutBands): [{ patch (m), turn, from, to (rad/m) }]. */
+/** Bands of the cascades (Swash's layoutBands): [{ patch (m), turn, from, to (rad/m) }]. Every band is cut to the waves
+ *  shorter than the cutoff (k >= 2 pi / cutoff); a band the cutoff leaves nothing of has from = to: no modes, no energy. */
 export function layoutBands(size, cascades, cutoff) {
   const patches = PATCHES[cascades];
   if (!patches) throw new Error(`windwaves: cascades must be 3 or 4, got ${cascades}`);
-  let from = TAU / cutoff;
+  const kc = TAU / cutoff;
+  let edge = kc;
   return patches.map((patch, i) => {
     const next = patches[i + 1];
     // split where both neighbours do equally well: enough pixels a wave here, enough waves a tile there
     const pixels = next ? Math.sqrt(size / (2.6 * (patch / next))) : FINEST;
-    const to = TAU * size / (pixels * patch), band = { patch, turn: TURNS[i], from, to };
-    from = to;
+    const to = TAU * size / (pixels * patch), from = Math.min(Math.max(edge, kc), to), band = { patch, turn: TURNS[i], from, to };
+    edge = to;
     return band;
   });
 }
@@ -163,6 +165,8 @@ export function createWindWaves(renderer, o = {}) {
   const g = o.gravity ?? 9.81, N = o.size ?? 256, C = o.cascades ?? 3, M = N * N * C, H = N / 2, LOG = Math.log2(N);
   let modes = windModes(o), chop = o.choppiness ?? 1, whitecaps = o.whitecaps ?? 1;
   const { bands, loop } = modes;
+  // (the tile whose waves entrain air: the largest the cutoff leaves any waves in)
+  const foamBand = Math.max(0, bands.findIndex(b => b.to > b.from));
   const stats = {};
 
   // ---- buffers: the modes (kx, kz, w, stretch) and h0, two ping-pong pairs of four complex numbers a texel, the foam
@@ -188,10 +192,10 @@ export function createWindWaves(renderer, o = {}) {
     const U10 = Math.max(o.wind ?? 8, 0.5);
     const onset = Math.min(Math.max((U10 - 5) / 3, 0), 1), cover = whitecapCover(U10).total * whitecaps * onset * onset * (3 - 2 * onset);
     // a crest breaks where it is both high and compressed (Swash): both are normal with known variances, so the threshold sits
-    // where the wanted share of the surface passes it; only the largest tile's waves entrain air
+    // where the wanted share of the surface passes it; only the largest tile's waves entrain air (the largest with any)
     bands.forEach((b, i) => {
       const p = per[i];
-      if (i > 0 || cover <= 0 || !(p.elevation > 0)) { CREST.array[i].set(0, 0, 1000, 0); return; }
+      if (i !== foamBand || cover <= 0 || !(p.elevation > 0)) { CREST.array[i].set(0, 0, 1000, 0); return; }
       const height = Math.sqrt(p.elevation), squeeze = Math.sqrt(p.compression), both = Math.sqrt(2 + 2 * p.peaking / (height * squeeze));
       CREST.array[i].set(1 / (height * both), 1 / (squeeze * both), -lowerQuantile(cover * ACTIVE_SHARE), 1);
     });
@@ -263,8 +267,9 @@ export function createWindWaves(renderer, o = {}) {
   passes.push(...assemble);
 
   let last = NaN, time = 0;
-  // tile coordinates of a world point for cascade c (the tile turned by its turn, in periods)
-  const uvOf = (xz, b) => vec2(xz.x.mul(Math.cos(b.turn)).add(xz.y.mul(Math.sin(b.turn))), xz.y.mul(Math.cos(b.turn)).sub(xz.x.mul(Math.sin(b.turn)))).div(b.patch);
+  // tile coordinates of a world point for cascade c (the tile turned by its turn, in periods): texel i holds the point i patch
+  // / N, and a filtered read finds texel i's centre at (i + 0.5) / N
+  const uvOf = (xz, b) => vec2(xz.x.mul(Math.cos(b.turn)).add(xz.y.mul(Math.sin(b.turn))), xz.y.mul(Math.cos(b.turn)).sub(xz.x.mul(Math.sin(b.turn)))).div(b.patch).add(0.5 / N);
 
   // CPU direct sums over the same modes (for checks: every mode, every call)
   function directSum(x, z, t, fields, only = -1) {
@@ -299,7 +304,7 @@ export function createWindWaves(renderer, o = {}) {
       /** TSL: the slope (dh/dx, dh/dz) at a world point, summed over the cascades. */
       slope: xz => { let s = null; bands.forEach((b, c) => { const v = texture(textures[c].slope, uvOf(xz, b)).level(0).xy; s = s ? s.add(v) : v; }); return s; },
       /** TSL: whitecaps at a world point (0..1, the largest cascade's). */
-      foam: xz => texture(textures[0].slope, uvOf(xz, bands[0])).level(0).z,
+      foam: xz => texture(textures[foamBand].slope, uvOf(xz, bands[foamBand])).level(0).z,
       uvOf,
     },
     /** The fields read back from the GPU: per cascade { dx, dy, dz, fold, sx, sz, foam } (N x N each, index z * N + x), and

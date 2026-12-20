@@ -137,6 +137,14 @@
       "types": "./types/modules.d.ts",
       "default": "./src/solvers/surf.js"
     },
+    "./solvers/water-forces": {
+      "types": "./types/modules.d.ts",
+      "default": "./src/solvers/water-forces.js"
+    },
+    "./solvers/surf-bodies": {
+      "types": "./types/modules.d.ts",
+      "default": "./src/solvers/surf-bodies.js"
+    },
     "./solvers/strands": {
       "types": "./types/modules.d.ts",
       "default": "./src/solvers/strands.js"

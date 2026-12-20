@@ -13,7 +13,8 @@
 // shapes may be and still get a contact, Rapier's 0.02 of the size), origin ([x, y, z]: Rapier's world about that point,
 // for pieces far from the world's origin), positionPass (true or position-pass.js's options), fresh, keepMotion, air
 // (true, or { rho, cd }: air-drag.js), checks (true or bake-checks.js's options) })
-// -> { addStatic(V: Float32Array, I: Uint32Array), addPieces(pieces, { cluster, velocity, angular }), step(), transform(k),
+// -> { addStatic(V: Float32Array, I: Uint32Array), addPieces(pieces, { cluster, velocity, angular }), addFloater, addWaterBody
+//      (Swash's water forces on a piece: water-forces.js), waterBody(i), step(), transform(k),
 //      velocity(k), bodyCount(), asleep(), broken, events (pieces that broke free on the last step), frame() (a frame is
 //      kept: the motion over it measured), options() (what the options measured: { positionPass, motion, checks }),
 //      fallbacks() ([{ piece, why }]: the pieces given Rapier's own hull, with fallback), free(), world }
@@ -24,6 +25,7 @@ import { originFrame, createRigidOptions } from './rigid-motion.js';
 import { meshParts } from './position-pass.js';
 import { hullAreaVectors } from './air-drag.js';
 import { convexHullFaces } from './hull.js';
+import { feelWater, waterStep, hullShape, ballShape } from './water-forces.js';
 
 // rigidThickness(L: x y z ... about the piece's centre) -> m: how far its points stand off a plane through three of them
 // far apart (0 for a flat or straight piece: it has no convex hull)
@@ -61,6 +63,8 @@ export function createRigidWorld(R, o) {
   const pieces = [], bodyOf = [], colOf = [], pieceOfHandle = new Map(), originOf = [], roped = new Set();
   // floating pieces (buoyancy and drag on sample points against a water function), and the world's clock for the water
   const floaters = [], G = o.gravity ?? 9.81, DT = o.dt ?? 1 / 240;
+  // pieces in water that feel Swash's water forces (addWaterBody: water-forces.js)
+  const waterBodies = [];
   let clock = 0;
   let broken = 0, events = null, lastBroken = [];
   // (a piece's hull's points, shrunk by the gap: in Rapier's units, or in metres, from the points it was given)
@@ -186,6 +190,28 @@ export function createRigidWorld(R, o) {
       floaters.push({ k, P: Float32Array.from(points), V, H: Hh, water, flow, density, linearDrag, quadraticDrag, submerged: 0 });
       return floaters.length - 1;
     },
+    // a piece in water that feels it as Swash does (water-forces.js): buoyancy of its hull cut by the surface, the slope's
+    // push, pressure drag on its wet faces, added mass, the bobbing it loses, the blow of going in. water(x, z, t, y) gives the
+    // water there (a waterPatch: level, slope, current, rise, bed, wet share); shape: 'hull' (its piece's convex hull, the
+    // default) or { ball: radius }. A piece glued to others is refused (its body is several pieces). Returns its index.
+    addWaterBody(k, { water, density = 1025, shape = 'hull' }) {
+      const body = bodyOf[k]; if (body.numColliders() > 1) throw new Error(`addWaterBody: piece ${k} is glued to others; water bodies are single pieces.`);
+      let sh;
+      if (shape && shape.ball > 0) sh = ballShape(shape.ball);
+      else {
+        const L = hullOf(pieces[k], true), pts = []; for (let j = 0; j < L.length; j += 3) pts.push([L[j], L[j + 1], L[j + 2]]);
+        const faces = convexHullFaces(pts); if (!faces) throw new Error(`addWaterBody: piece ${k} has no convex hull.`);
+        sh = hullShape(faces);
+      }
+      waterBodies.push({ k, water, density, shape: sh, kind: shape?.ball > 0 ? 'ball' : 'hull', submerged: 0, last: null });
+      return waterBodies.length - 1;
+    },
+    /** Piece k's body's centre of mass now (m). */
+    centreOf(k) { return F.fromR(bodyOf[k].worldCom()); },
+    /** How far piece k's points reach from its centre (m). */
+    reachOf(k) { return pieces[k].r / K; },
+    /** What the water did to water body i on the last step: { submerged (m^3), part (0..1), wetness, lift, drag (N) }. */
+    waterBody(i) { const b = waterBodies[i]; return { submerged: b.submerged, part: b.last?.part ?? 0, wetness: b.last?.wetness ?? 0, lift: b.last?.lift ?? [0, 0, 0], drag: b.last?.drag ?? [0, 0, 0] }; },
     // a line that only pulls (a mooring, a painter): from a point on piece k (in its frame, about its centre) to a fixed point in
     // the world (to: [x, y, z]) or to a point on another piece ({ piece, at }), no longer than `length`
     addRope(k, at, to, length) {
@@ -222,6 +248,20 @@ export function createRigidWorld(R, o) {
         }
         f.submerged = sub;
       }
+      // Swash's water forces on the water bodies, at their centres of mass now (metres, kg; Rapier's units K a metre)
+      for (const b of waterBodies) {
+        const body = bodyOf[b.k]; body.resetForces(true); body.resetTorques(true);
+        const c = F.fromR(body.worldCom()), q = body.rotation(), lr = body.linvel(), av = body.angvel(), m = body.mass(), PI = body.principalInertia();
+        const { x, y, z, w } = q, R = [1 - 2 * (y * y + z * z), 2 * (x * y - z * w), 2 * (x * z + y * w), 2 * (x * y + z * w), 1 - 2 * (x * x + z * z), 2 * (y * z - x * w), 2 * (x * z - y * w), 2 * (y * z + x * w), 1 - 2 * (x * x + y * y)];
+        // (feelWater uses the inverse inertia's trace alone: the principal one, in kg m^2)
+        const inv = [K * K / Math.max(PI.x, 1e-12), 0, 0, 0, K * K / Math.max(PI.y, 1e-12), 0, 0, 0, K * K / Math.max(PI.z, 1e-12)];
+        const state = { p: c, R, v: [lr.x / K, lr.y / K, lr.z / K], w: [av.x, av.y, av.z], mass: m, invInertia: inv, kind: b.kind };
+        const patch = b.water(c[0], c[2], clock, c[1]), f = feelWater(state, b.shape, patch, clock, b.density, G), st = waterStep(state, f, DT, b.submerged, patch, b.density, G);
+        if (st.slam[0] || st.slam[1] || st.slam[2]) body.setLinvel({ x: lr.x + st.slam[0] * K, y: lr.y + st.slam[1] * K, z: lr.z + st.slam[2] * K }, true);
+        if (st.angularKeep < 1) body.setAngvel({ x: av.x * st.angularKeep, y: av.y * st.angularKeep, z: av.z * st.angularKeep }, true);
+        if (f.submerged > 0 || b.submerged > 0) { body.addForce({ x: st.force[0] * K, y: st.force[1] * K, z: st.force[2] * K }, true); body.addTorque({ x: st.torque[0] * K * K, y: st.torque[1] * K * K, z: st.torque[2] * K * K }, true); }
+        b.submerged = f.submerged; b.last = f;
+      }
       clock += DT;
       if (!X.on && !events) { world.step(); return; }
       if (!started) { started = true; if (Number.isFinite(low)) X.datum(low); }
@@ -247,7 +287,7 @@ export function createRigidWorld(R, o) {
     restingOnAir(tol = 1e-4) {
       const out = [], by = new Map();
       bodyOf.forEach((b, k) => { let l = by.get(b); if (!l) by.set(b, l = []); l.push(k); });
-      const floating = new Set(floaters.map(f => bodyOf[f.k]));
+      const floating = new Set([...floaters, ...waterBodies].map(f => bodyOf[f.k]));
       for (const [b, ks] of by) {
         if (!b.isDynamic() || roped.has(b) || floating.has(b)) continue;
         const v = b.linvel(); if (Math.hypot(v.x, v.y, v.z) / K > 0.01) continue;

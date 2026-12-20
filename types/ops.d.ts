@@ -1859,7 +1859,7 @@ export interface RigidSettings {
   gap?: number;
   /** Frames recorded per second (0 = only the final state). Must divide fps. Default: 0. */
   bakeFps?: number;
-  /** Water the pieces float in: { level: 0, current: [vx, vz], density: 1025, waves: { wind, heading (degrees), fetch, swell: [height, period, heading], seed } }. Pieces less dense than it float (buoyancy on a grid of points through each piece, drag toward the water's motion). Default: {}. */
+  /** Water the pieces float in: { level: 0, current: [vx, vz], density: 1025, waves: { wind, heading (degrees), fetch, swell: [height, period, heading], seed }, forces: 'samples' | 'hull', shallow: { ... }, bed: true }. Pieces less dense than it float. forces 'samples' (the default): buoyancy on a grid of points through each piece, drag toward the water's motion. forces 'hull' (daedala/solvers/water-forces, ported from Swash): buoyancy of each piece's hull cut by the water's surface (exact for a convex hull), the push of the sloping water, pressure drag on its wet faces against the current slowed toward the bed, added mass, the bobbing it loses to the waves it makes and the blow of going in. shallow: the third input's height field runs the shallow op (its settings here, but for seconds and fps, which are the rigid op's) in step with the pieces, its water moving them with forces 'hull' (daedala/solvers/surf-bodies: each piece's patch of water read on the GPU each frame; one way, the pieces do not push the water); the field's ground is a static collider too unless bed is false; the field comes out with the result (its layers as the shallow op writes them) and detail.rigid.water.shallow is the shallow op's detail. Default: {}. */
   water?: SettingsObject;
   /** Lines that only pull: [{ at: [x, y, z] (the nearest piece point), anchor: [x, y, z], length }]. Default: []. */
   moorings?: readonly unknown[];
@@ -3124,7 +3124,7 @@ export interface OpInputCounts {
   reduce: [1, 1];
   remesh: [1, 1];
   resample: [1, 1];
-  rigid: [1, 2];
+  rigid: [1, 3];
   rime: [1, 16];
   rockface: [1, 1];
   roofs: [1, 1];
@@ -3333,7 +3333,7 @@ export interface OpMethods {
   remesh(name: string, inputs: Inputs, settings?: RemeshSettings): NodeRef;
   /** Re-space every curve evenly (by segment length or count), optionally as a smooth curve through or near its points first. Float point attributes are carried along. */
   resample(name: string, inputs: Inputs, settings?: ResampleSettings): NodeRef;
-  /** Rigid bodies falling, sliding, tumbling and settling (Rapier). Each piece of the first input becomes a convex body; the second input is static ground and obstacles (any polygons). Outputs the pieces where they ended up. Inputs: Pieces (each connected part, or points grouped by an attribute), then optional static colliders. */
+  /** Rigid bodies falling, sliding, tumbling and settling (Rapier). Each piece of the first input becomes a convex body; the second input is static ground and obstacles (any polygons). Outputs the pieces where they ended up. Inputs: Pieces (each connected part, or points grouped by an attribute), then optional static colliders, then optional water: a height field (height, water and the shallow op's other layers) whose shallow water moves the pieces (water.shallow). An input you skip: an empty g.points(name, { positions: [] }). */
   rigid(name: string, inputs: Inputs, settings?: RigidSettings): NodeRef;
   /** Rime ice grown into the wind on meshes: per point, thickness from how squarely it faces the wind, the wind's speed, the cloud's liquid water content and the hours (Makkonen's accretion: E w V, the collection efficiency rising with speed and falling with the object's size), none where the wind is blocked upwind. Point attributes rime (m) and rimeDir (into the wind). Pages: daedala/nodes/snow rimeShading. Inputs: A mesh (its points, with normals N or from its polygons), then optional occluders (meshes, height fields). */
   rime(name: string, inputs: Inputs, settings?: RimeSettings): NodeRef;

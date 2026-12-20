@@ -5,6 +5,12 @@ import { createRigidWorld } from '../solvers/rigid.js';
 import { plannedFits, plannedWork, workCounter } from '../geo/limits.js';
 import * as SH from './shapes.js';
 import { RIGID_OPTION_SETTINGS, rigidOptions, checksReport } from './rigid-options.js';
+import { fail } from '../errors.js';
+import shallowOps, { cookShallow } from './water.js';
+
+const shallowOp = shallowOps[0];
+// what a field's shallow water takes from the shallow op's settings (seconds and fps are the rigid op's own)
+const SHALLOW_KEYS = ['sea', 'surf', 'manning', 'dry', 'order', 'substeps', 'sources', 'rain', 'hold', 'drain', 'foam', 'record', 'gauges', 'field'];
 
 // Connected parts: points joined by polygons (union-find). Loose points are parts of their own.
 function connectedParts(g) {
@@ -33,7 +39,7 @@ export function rigidWork(points, pieces, statics, { steps, substeps, floaters =
 const rigid = {
   name: 'rigid', version: 2, category: 'simulate',
   summary: 'Rigid bodies falling, sliding, tumbling and settling (Rapier). Each piece of the first input becomes a convex body; the second input is static ground and obstacles (any polygons). Outputs the pieces where they ended up.',
-  inputs: { min: 1, max: 2, doc: 'Pieces (each connected part, or points grouped by an attribute), then optional static colliders.' },
+  inputs: { min: 1, max: 3, doc: "Pieces (each connected part, or points grouped by an attribute), then optional static colliders, then optional water: a height field (height, water and the shallow op's other layers) whose shallow water moves the pieces (water.shallow). An input you skip: an empty g.points(name, { positions: [] })." },
   settings: {
     piece: { type: 'string', default: '', doc: "Point attribute saying which piece each point belongs to; '' (default): each connected part of the mesh is a piece." },
     seconds: { type: 'number', max: 3600, default: 2, min: 0 },
@@ -53,8 +59,23 @@ const rigid = {
     gap: { type: 'number', default: 0, min: 0, doc: 'Shrink each body\'s collision shape toward its centre by this much (m), so pieces that fit exactly (from fracture) start apart instead of overlapping by rounding and being thrown off. The drawn pieces are not shrunk. A millimetre or two.' },
     bakeFps: { type: 'int', max: 1000, default: 0, min: 0, doc: 'Frames recorded per second (0 = only the final state). Must divide fps.' },
     water: {
-      type: 'object', default: {}, doc: "Water the pieces float in: { level: 0, current: [vx, vz], density: 1025, waves: { wind, heading (degrees), fetch, swell: [height, period, heading], seed } }. Pieces less dense than it float (buoyancy on a grid of points through each piece, drag toward the water's motion).",
-      check: (v, key, op, node) => { for (const k of Object.keys(v)) if (!['level', 'current', 'density', 'waves'].includes(k)) fail('setting_type', `rigid water has no '${k}' (node '${node}').`, { node, op: op.name }); return structuredClone(v); },
+      type: 'object', default: {}, doc: "Water the pieces float in: { level: 0, current: [vx, vz], density: 1025, waves: { wind, heading (degrees), fetch, swell: [height, period, heading], seed }, forces: 'samples' | 'hull', shallow: { ... }, bed: true }. Pieces less dense than it float. forces 'samples' (the default): buoyancy on a grid of points through each piece, drag toward the water's motion. forces 'hull' (daedala/solvers/water-forces, ported from Swash): buoyancy of each piece's hull cut by the water's surface (exact for a convex hull), the push of the sloping water, pressure drag on its wet faces against the current slowed toward the bed, added mass, the bobbing it loses to the waves it makes and the blow of going in. shallow: the third input's height field runs the shallow op (its settings here, but for seconds and fps, which are the rigid op's) in step with the pieces, its water moving them with forces 'hull' (daedala/solvers/surf-bodies: each piece's patch of water read on the GPU each frame; one way, the pieces do not push the water); the field's ground is a static collider too unless bed is false; the field comes out with the result (its layers as the shallow op writes them) and detail.rigid.water.shallow is the shallow op's detail.",
+      check: (v, key, op, node) => {
+        for (const k of Object.keys(v)) if (!['level', 'current', 'density', 'waves', 'forces', 'shallow', 'bed'].includes(k)) fail('setting_type', `rigid water has no '${k}' (node '${node}').`, { node, op: op.name });
+        if (v.forces !== undefined && !['samples', 'hull'].includes(v.forces)) fail('setting_type', `rigid water forces must be 'samples' or 'hull' (node '${node}').`, { node, op: op.name });
+        if (v.bed !== undefined && typeof v.bed !== 'boolean') fail('setting_type', `rigid water bed must be true or false (node '${node}').`, { node, op: op.name });
+        const out = structuredClone(v);
+        if (v.shallow !== undefined) {
+          if (!v.shallow || typeof v.shallow !== 'object' || Array.isArray(v.shallow)) fail('setting_type', `rigid water shallow must be the shallow op's settings, an object (node '${node}').`, { node, op: op.name });
+          if (v.forces === 'samples') fail('setting_type', `rigid water shallow moves the pieces with forces 'hull' (node '${node}').`, { node, op: op.name });
+          for (const k of Object.keys(v.shallow)) if (!SHALLOW_KEYS.includes(k)) fail('setting_type', `rigid water shallow takes the shallow op's ${SHALLOW_KEYS.join(', ')}; not '${k}' (seconds and fps are the rigid op's own) (node '${node}').`, { node, op: op.name });
+          if (['level', 'current', 'waves'].some(k => v[k] !== undefined)) fail('setting_type', `rigid water: with shallow the water is the field's; level, current and waves are not taken (node '${node}').`, { node, op: op.name });
+          // (each shallow setting's own check now, as given; all of them with their types and defaults when it cooks:
+          // validateSettings, graph/graph.js)
+          for (const [k, x] of Object.entries(v.shallow)) { const spec = shallowOp.settings[k]; if (spec.check && x !== undefined) spec.check(structuredClone(x), k, shallowOp, `${node}.water.shallow`); }
+        }
+        return out;
+      },
     },
     moorings: { type: 'array', check: SH.shaped(SH.listOf(SH.obj({ at: SH.vec(3), anchor: SH.vec(3), length: SH.num(0, 1e6) }, { required: ['at', 'anchor'] }), 4096)), default: [], doc: 'Lines that only pull: [{ at: [x, y, z] (the nearest piece point), anchor: [x, y, z], length }].' },
     // (the world's options, rigid-options.js; and where Rapier's world is about)
@@ -71,7 +92,7 @@ const rigid = {
     'Pieces that start overlapping each other or the colliders are pushed apart violently. Pieces that fit exactly (from fracture) overlap by rounding: give them a gap of a millimetre or two.',
     'There is no rolling resistance: rounded bodies roll on any slope. angularDamping slows them.',
   ],
-  cook: async (ctx, [src, statics], s) => {
+  cook: async (ctx, [src, statics, beach], s) => {
     const R = await getRapier();
     const n = src.pointCount, P = src.P;
     if (!n) return src.clone();
@@ -110,7 +131,10 @@ const rigid = {
     let statTris = 0;
     if (statics?.primCount) for (let q = 0; q < statics.primCount; q++) if (statics.primClosed[q]) statTris += Math.max(0, statics.primStart[q + 1] - statics.primStart[q] - 2);
     const floating = s.water && Object.keys(s.water).length ? pieces.length : 0;
-    const work = rigidWork(n, pieces.length, statTris, { steps, substeps: s.substeps, floaters: floating, waves: !!(floating && s.water.waves), moorings: s.moorings.length, frames: nf, pass: !!s.positionPass, checks: !!s.checks });
+    // (the water's forces on hulls: each step every wet face of every piece, counted as a wave's 64 samples)
+    const hullForces = !!(floating && (s.water.forces === 'hull' || s.water.shallow));
+    if (s.water.shallow && !beach?.fields?.size) ctx.fail('missing_input', "rigid's water.shallow runs on a height field, its third input, which is missing or has no field.", { hint: 'Give the beach as the third input (g.heightfield with height and water layers); an input you skip: an empty g.points(name, { positions: [] }).' });
+    const work = rigidWork(n, pieces.length, statTris, { steps, substeps: s.substeps, floaters: floating, waves: !!(floating && (s.water.waves || hullForces)), moorings: s.moorings.length, frames: nf, pass: !!s.positionPass, checks: !!s.checks });
     plannedWork(ctx.limits, 'rigid', work.units, { where: 'rigid', product: work.product, ask: 'Fewer seconds or frames per second, fewer substeps, fewer pieces or points in them, or simpler static colliders' });
     // (a body, a collider and their bookkeeping in the physics engine for each piece: some 64 values; and its record here and
     // in the solver, its centre and the lists it is in: some 32)
@@ -170,8 +194,39 @@ const rigid = {
       ctx.fail('bad_geometry', `Piece ${e.piece}${s.piece ? ` (${s.piece} = ${pid[p.idx[0]]})` : ''}, ${p.idx.length} points, has no convex hull: it is flat or a single point.`, { hint: 'Rigid bodies need some thickness: remove flat pieces (blast) or extrude them.' });
     }
 
-    // water: every piece floats (a 3 x 3 x 3 grid of slabs through its bounds, its collider's volume shared among them); lines
-    if (s.water && Object.keys(s.water).length) {
+    // water.shallow: the field's ground as a static collider too (unless bed is false), cell centre to cell centre
+    let shallowField = null;
+    if (s.water.shallow) {
+      const { pickField } = await import('./fields.js');
+      [, shallowField] = pickField(ctx, beach, s.water.shallow.field ?? '');
+      if (!shallowField.layers.has('height')) ctx.fail('missing_layer', "rigid's water.shallow needs the field's 'height' layer (the ground).");
+      const [fx, fz] = shallowField.dims;
+      if (s.water.bed !== false && fx >= 2 && fz >= 2) {
+        const { heightfieldMesh } = await import('../solvers/surf-bodies.js');
+        for (const what of ['', ' in the physics engine']) { ctx.reserve(3 * fx * fz, `the bed's points${what}`); ctx.reserve(6 * (fx - 1) * (fz - 1), `the bed's corners${what}`); }
+        const { V, I } = heightfieldMesh(fx, fz, shallowField.dx, [shallowField.origin[0], shallowField.origin[2]], shallowField.layer('height'));
+        world.addStatic(V, I);
+      }
+    }
+    // water: every piece floats (forces 'samples': a 3 x 3 x 3 grid of slabs through its bounds, its collider's volume shared
+    // among them; 'hull' or shallow: Swash's forces on its hull, water-forces.js); lines
+    // (each piece's hull as the water forces take it: its corners, their indices and its faces' normals, some 32 values a
+    // point of the piece, water-forces.js hullShape)
+    if (hullForces) ctx.reserve(32 * n, "the water forces' hull shapes");
+    if (hullForces && s.glue) ctx.fail('setting_range', "rigid's water forces 'hull' move single pieces, and glue joins pieces into bodies.", { hint: "Leave glue out, or use forces: 'samples'." });
+    if (hullForces && !s.water.shallow) {
+      const { waterPatch } = await import('../solvers/water-forces.js');
+      let sea = null;
+      if (s.water.waves) { const { createOcean } = await import('../solvers/ocean.js'), W = s.water.waves, deg = Math.PI / 180; sea = createOcean({ wind: W.wind ?? 8, heading: (W.heading ?? 0) * deg, fetch: W.fetch ?? 20000, swell: W.swell ? { height: W.swell[0], period: W.swell[1], heading: W.swell[2] * deg } : undefined, seed: W.seed ?? 1 }); }
+      const level = s.water.level ?? 0, cur = s.water.current ?? [0, 0];
+      // still water, a current, or waves (the surface and its slope there, the orbital velocity at the body's depth, the
+      // surface's own rise)
+      const patch = sea
+        ? (x, z, t, y) => { const eta = sea.heightAt(x, z, t), [sx, sz] = sea.slopeAt(...sea.startOf(x, z, t), t), v = sea.velocityAt(x, Math.min(y ?? 0, level + eta) - level, z, t), up = sea.velocityAt(x, eta, z, t)[1]; return waterPatch({ level: level + eta, gx: sx, gz: sz, u: v[0] + cur[0], v: v[2] + cur[1], rise: up, cx: x, cz: z, t }); }
+        : (x, z, t) => waterPatch({ level, u: cur[0], v: cur[1], cx: x, cz: z, t });
+      pieces.forEach((p, k) => world.addWaterBody(k, { water: patch, density: s.water.density ?? 1025 }));
+    }
+    if (s.water && Object.keys(s.water).length && !hullForces) {
       let sea = null;
       if (s.water.waves) { const { createOcean } = await import('../solvers/ocean.js'), W = s.water.waves, deg = Math.PI / 180; sea = createOcean({ wind: W.wind ?? 8, heading: (W.heading ?? 0) * deg, fetch: W.fetch ?? 20000, swell: W.swell ? { height: W.swell[0], period: W.swell[1], heading: W.swell[2] * deg } : undefined, seed: W.seed ?? 1 }); }
       const level = s.water.level ?? 0, cur = s.water.current ?? [0, 0];
@@ -206,11 +261,22 @@ const rigid = {
     };
     const frames = [], times = [];
     if (every) { frames.push(Float32Array.from(P)); times.push(0); }
-    for (let k = 1; k <= steps; k++) {
+    const advance = k => {
       for (let j = 0; j < s.substeps; j++) world.step();
       world.frame();
       if (every && k % every === 0) { const f = new Float32Array(n * 3); place(f); frames.push(f); times.push(k / s.fps); }
-    }
+    };
+    let shallowOut = null, coupled = null;
+    if (s.water.shallow) {
+      // the field's shallow water run in step with the pieces: each frame the water first, then each piece's patch of it
+      // read where it is, then the pieces' steps (surf-bodies.js)
+      const { validateSettings } = await import('../graph/graph.js'), { coupleSurf } = await import('../solvers/surf-bodies.js');
+      const ss = validateSettings(shallowOp, { ...s.water.shallow, seconds: s.seconds, fps: s.fps }, 'water.shallow');
+      shallowOut = await cookShallow(ctx, beach, ss, {
+        start: (sim, { gpu }) => { coupled = coupleSurf(gpu.renderer, sim, world, pieces.map((_, k) => ({ piece: k, density: s.water.density ?? 1025 }))); },
+        frame: async k => { coupled.sync(); await coupled.read((k + 1) / s.fps); advance(k + 1); },
+      });
+    } else for (let k = 1; k <= steps; k++) advance(k);
 
     const g = src.clone();
     const N = g.points.has('N') ? { src: src.points.data('N', { type: 'f32', size: 3 }), dst: g.points.data('N') } : null;
@@ -228,7 +294,9 @@ const rigid = {
     // (pieces the collider builder refused, given Rapier's own hull of them: listed, by their ids where the node names them)
     ctx.log?.(`${pieces.length} pieces, ${cutParts} parts more from cutting them, ${shapesWork.total} units making their colliders`);
     const fb = world.fallbacks(), colliderFallback = fb.length ? { count: fb.length, pieces: fb.slice(0, 100).map(f => (s.piece && pid ? pid[pieces[f.piece].idx[0]] : f.piece)), why: fb[0].why } : null;
-    g.detail.rigid = { bodies: bodies.length, pieces: pieces.length, broken: world.broken, seconds: steps / s.fps, substeps: s.substeps, size: +size.toPrecision(4), asleep, maxSpeed: +maxSpeed.toPrecision(4), prediction: +prediction.toPrecision(4), hovering, ...(hovering.length ? { hoveringHint: `held off what they rest on by contacts predicted ${(prediction * 1000).toPrecision(3)} mm ahead (Rapier's 0.02 of the size unless predictionDistance is given): set predictionDistance (m) under the gaps they sit in` } : {}), ...(colliderFallback ? { colliderFallback } : {}), ...(Object.keys(opts).length ? { options: opts } : {}) };
+    if (shallowOut) for (const [name, F] of shallowOut.fields) g.fields.set(name, F);
+    const waterDetail = hullForces ? { water: { forces: 'hull', pieces: pieces.slice(0, 64).map((p, k) => { const w = world.waterBody(k); return { piece: s.piece && pid ? pid[p.idx[0]] : k, submerged: +w.submerged.toPrecision(5), part: +w.part.toFixed(4), wetness: +w.wetness.toFixed(3) }; }), ...(shallowOut ? { shallow: shallowOut.detail.shallow } : {}) } } : {};
+    g.detail.rigid = { ...waterDetail, bodies: bodies.length, pieces: pieces.length, broken: world.broken, seconds: steps / s.fps, substeps: s.substeps, size: +size.toPrecision(4), asleep, maxSpeed: +maxSpeed.toPrecision(4), prediction: +prediction.toPrecision(4), hovering, ...(hovering.length ? { hoveringHint: `held off what they rest on by contacts predicted ${(prediction * 1000).toPrecision(3)} mm ahead (Rapier's 0.02 of the size unless predictionDistance is given): set predictionDistance (m) under the gaps they sit in` } : {}), ...(colliderFallback ? { colliderFallback } : {}), ...(Object.keys(opts).length ? { options: opts } : {}) };
     world.free();
     return g;
   },

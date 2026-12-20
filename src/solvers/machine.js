@@ -255,6 +255,25 @@ export function createMachine(R, spec, opts = {}) {
   // (a rounded box's own volume: its inner box grown by the rounding, as Rapier's round cuboid is (half-extents x, y, z and
   // the radius r), whose mass Rapier takes from the inner box alone, a third of it for a cube rounded by half its size)
   const roundBoxVolume = ([x, y, z, r]) => 8 * x * y * z + 8 * r * (x * y + y * z + z * x) + 2 * Math.PI * r * r * (x + y + z) + 4 / 3 * Math.PI * r ** 3;
+  // (a rounded box with a half-extent of 0, a rounded plate, rod or ball: Rapier's inner box has no volume, and its
+  // inertia, scaled to any mass, is none, so it would never turn. Its own principal inertias for mass m, in Rapier's units:
+  // the second moments of its core, face slabs, edge quarter-cylinders and corner eighth-balls, exactly)
+  const flatRoundBox = s => !!s.roundBox && s.roundBox.slice(0, 3).some(v => !(v > 0));
+  const roundBoxInertia = ([x, y, z, r], m) => {
+    const h = [x, y, z], A = Math.PI * r * r / 4, V = roundBoxVolume([x, y, z, r]), S = [0, 0, 0];
+    for (let k = 0; k < 3; k++) {
+      const a = h[k], o = h.filter((_, j) => j !== k), [p, q] = o;
+      S[k] = 8 / 3 * a ** 3 * p * q                                                     // the core
+        + 8 * p * q * ((a + r) ** 3 - a ** 3) / 3                                       // the two slabs across this axis
+        + 2 * r * 2 * q * (2 * a ** 3 / 3) + 2 * r * 2 * p * (2 * a ** 3 / 3)           // the four slabs along it
+        + 4 * 2 * (p + q) * (a * a * A + 2 * a * r ** 3 / 3 + Math.PI * r ** 4 / 16)    // the edges across it, off its axis
+        + 4 * A * (2 * a ** 3 / 3)                                                      // the edges along it
+        + 8 * (a * a * Math.PI * r ** 3 / 6 + 2 * a * Math.PI * r ** 4 / 16 + Math.PI * r ** 5 / 30);   // the corners
+    }
+    return { x: m * (S[1] + S[2]) / V * K * K, y: m * (S[0] + S[2]) / V * K * K, z: m * (S[0] + S[1]) / V * K * K };
+  };
+  // (a collider's mass set to kg: a flat rounded box's with its own inertia, any other's as Rapier scales its shape's)
+  const massTo = (c, s, kg) => { if (flatRoundBox(s)) c.setMassProperties(kg, { x: 0, y: 0, z: 0 }, roundBoxInertia(s.roundBox, kg), { x: 0, y: 0, z: 0, w: 1 }); else c.setMass(kg); };
   const makeCollider = (b, s, rb, offset = null, i = null) => {
     const m = matOf(s.material ?? b.material), d = shapeDesc(s, b.kind, `Body '${b.name}'${i !== null ? ` shape ${i}` : ''}${s.name ? ` ('${s.name}')` : ''}`, i !== null ? `${b.name}\u0000${i}` : null);
     const p = offset ?? s.at ?? [0, 0, 0], q = s.quat ? qnorm(s.quat) : s.rotate ? qeuler(s.rotate) : [0, 0, 0, 1];
@@ -263,6 +282,7 @@ export function createMachine(R, spec, opts = {}) {
     // so masses stay in kg. A sensor of a body with solid shapes has none)
     if (s.roundBox) d.exactVolume = roundBoxVolume(s.roundBox) * K ** 3;
     if (massive(b, s)) withDensity(d, (s.density ?? b.density ?? m.density ?? 1000) / K ** 3); else d.setDensity(0);
+    if (massive(b, s) && flatRoundBox(s)) { const kg = (s.density ?? b.density ?? m.density ?? 1000) / K ** 3 * d.exactVolume; d.setMassProperties(kg, { x: 0, y: 0, z: 0 }, roundBoxInertia(s.roundBox, kg), { x: 0, y: 0, z: 0, w: 1 }); }
     if (s.sensor) d.setSensor(true);
     else d.setActiveEvents(R.ActiveEvents.CONTACT_FORCE_EVENTS).setContactForceEventThreshold(0);
     return world.createCollider(d, rb);
@@ -297,19 +317,19 @@ export function createMachine(R, spec, opts = {}) {
     b.shapes.forEach((s, i) => {
       const c = makeCollider(b, s, rb, null, i), rho = (s.density ?? b.density ?? matOf(s.material ?? b.material).density ?? 1000) / K ** 3;
       vols.push(rho > 0 ? c.mass() / rho : s.roundBox ? roundBoxVolume(s.roundBox) * K ** 3 : c.volume());
-      if (s.mass > 0 && vols[i] > 0 && massive(b, s)) { c.setMass(s.mass); entry.massSet.add(i); }
+      if (s.mass > 0 && vols[i] > 0 && massive(b, s)) { massTo(c, s, s.mass); entry.massSet.add(i); }
       entry.cols.push(c); colOwner.set(c.handle, ownerOf(entry, i, s));
     });
     // (a drawn piece's mass shared among the colliders made from it, by volume: shapes with the same massGroup, and the
     // body's massGroups: { group: kg })
     if (b.massGroups) for (const [gname, kg] of Object.entries(b.massGroups)) {
       const is = b.shapes.map((_, i) => i).filter(i => b.shapes[i].massGroup === gname && massive(b, b.shapes[i]) && vols[i] > 0), vol = is.reduce((a, i) => a + vols[i], 0);
-      if (vol > 0 && kg > 0) for (const i of is) { entry.cols[i].setMass(kg * vols[i] / vol); entry.massSet.add(i); }
+      if (vol > 0 && kg > 0) for (const i of is) { massTo(entry.cols[i], b.shapes[i], kg * vols[i] / vol); entry.massSet.add(i); }
     }
     // (whatever kind it starts as: a body fixed or kinematic now may be let go by a rule)
     if (b.mass > 0) {
       const vol = vols.reduce((a, v, i) => a + (massive(b, b.shapes[i]) ? v : 0), 0);
-      if (vol > 0) entry.cols.forEach((c, i) => { if (massive(b, b.shapes[i]) && vols[i] > 0) { c.setMass(b.mass * vols[i] / vol); entry.massSet.add(i); } });
+      if (vol > 0) entry.cols.forEach((c, i) => { if (massive(b, b.shapes[i]) && vols[i] > 0) { massTo(c, b.shapes[i], b.mass * vols[i] / vol); entry.massSet.add(i); } });
     }
     const mm = matOf(b.material);
     entry.rolling = b.rolling ?? mm.rolling ?? 0;
@@ -849,7 +869,7 @@ export function createMachine(R, spec, opts = {}) {
           const nb = pieceBody(e, t, q, v, om);
           pc.cols = pc.idx.map((si, j) => {
             const sh = e.spec.shapes[si], c = makeCollider(e.spec, sh, nb, null, si);
-            if (e.massSet.has(si)) c.setMass(pc.cols[j].mass());
+            if (e.massSet.has(si)) massTo(c, sh, pc.cols[j].mass());
             colOwner.delete(pc.cols[j].handle); world.removeCollider(pc.cols[j], true);
             colOwner.set(c.handle, ownerOf(e, si, sh, { piece: pc }));
             return c;
@@ -864,7 +884,7 @@ export function createMachine(R, spec, opts = {}) {
         const sh = e.spec.shapes[e.pieces.indexOf(pc)];
         const nb = pieceBody(e, t, q, v, om);
         const c = makeCollider(e.spec, { ...sh, at: [0, 0, 0], rotate: undefined, quat: undefined }, nb, [0, 0, 0], e.pieces.indexOf(pc));
-        if (e.massSet.has(e.pieces.indexOf(pc))) c.setMass(pc.col.mass());
+        if (e.massSet.has(e.pieces.indexOf(pc))) massTo(c, sh, pc.col.mass());
         colOwner.delete(pc.col.handle); world.removeCollider(pc.col, true);
         pc.col = c; pc.rb = nb; pc.free = true; colOwner.set(c.handle, ownerOf(e, e.pieces.indexOf(pc), sh, { rs: shapeRadius(sh), piece: pc }));
         if (X.on) pieceOff(e, pc, nb);

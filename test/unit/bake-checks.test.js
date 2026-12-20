@@ -343,3 +343,25 @@ test("with density 0, a mass given a body is shared by its rounded boxes' own vo
     assert.equal(ok, true);
   }
 });
+
+test("a rounded plate, rod or ball (a half-extent of 0) turns as its own shape does; a body with a mass and no inertia is flagged", async () => {
+  // (Rapier's inner box has no volume, so a mass set on it had no inertia: the rod landed upright and never tipped)
+  const kg = r => 720 * (8 * r[0] * r[1] * r[2] + 8 * r[3] * (r[0] * r[1] + r[1] * r[2] + r[2] * r[0]) + 2 * Math.PI * r[3] ** 2 * (r[0] + r[1] + r[2]) + 4 / 3 * Math.PI * r[3] ** 3);
+  // (the ball's is a ball's, 2/5 m r^2; the plate's about its normal the sum of its others', as a thin plate's is; the rod's
+  // about its length far less than across it)
+  for (const scale of [1, 100]) {
+    const { getRapier } = await import('../../src/host/physics.js'), Rp = await getRapier();
+    const inertia = rb => { const M = createMachine(Rp, { scale, checks: true, bodies: [{ name: 'b', at: [0, 1, 0], shapes: [{ roundBox: rb }] }] }); const e = M.body('b'), J = e.rb.principalInertia(), m = e.rb.mass(), ok = M.report().options.checks.mass.ok; M.free(); return { m, J: [J.x, J.y, J.z].map(v => v / scale ** 2), ok }; };
+    const b = inertia([0, 0, 0, 0.02]), p = inertia([0.1, 0, 0.1, 0.005]), rod = inertia([0, 0.1, 0, 0.01]);
+    assert.ok(Math.abs(b.m - kg([0, 0, 0, 0.02])) < 1e-6 && b.J.every(x => Math.abs(x - 0.4 * b.m * 0.02 ** 2) < 1e-3 * x), `ball at ${scale}: ${JSON.stringify(b)}`);
+    assert.ok(Math.abs(p.J[1] - (p.J[0] + p.J[2])) < 0.01 * p.J[1] && p.J[0] > 0, `plate at ${scale}: ${JSON.stringify(p)}`);
+    assert.ok(rod.J[1] > 0 && rod.J[0] > 30 * rod.J[1], `rod at ${scale}: ${JSON.stringify(rod)}`);
+    assert.ok(b.ok && p.ok && rod.ok);
+  }
+  // (and the check: a body given a mass with no inertia)
+  const w = new R.World({ x: 0, y: -9.81, z: 0 }), body = w.createRigidBody(R.RigidBodyDesc.dynamic());
+  w.createCollider(R.ColliderDesc.ball(0.1).setMassProperties(1, { x: 0, y: 0, z: 0 }, { x: 0, y: 0, z: 0 }, { x: 0, y: 0, z: 0, w: 1 }), body);
+  const C = createBakeChecks(R, w, { dt: 1 / 240 }); C.add(body, {});
+  const r = C.report(); w.free();
+  assert.equal(r.mass.ok, false); assert.match(JSON.stringify(r.mass.bad), /can never turn/);
+});

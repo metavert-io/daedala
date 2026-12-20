@@ -68,6 +68,8 @@ export function createBakeChecks(R, world, o = {}) {
     const m = b.mass(), I = b.principalInertia(), Iv = [I.x, I.y, I.z], name = inf.name ?? b.handle, bad = why => { if (massBad.length < 20) massBad.push({ body: name, why }); else massBad.push(null); };
     if (!(m > 0) || !Number.isFinite(m)) return bad(`mass ${m}`);
     if (!Iv.every(x => x >= 0 && Number.isFinite(x))) return bad(`inertia ${Iv.map(x => x.toPrecision(3)).join(', ')}`);
+    // (a mass with no inertia at all: a body that can never turn, which no solid of that mass is)
+    if (Iv.every(x => x === 0)) return bad('inertia 0, 0, 0 for a mass: it can never turn');
     // (a needle's two large inertias are equal and its third near zero: single precision's 1e-4 or so of the largest is
     // allowed, 1e-3 of it: chosen)
     const s = Iv[0] + Iv[1] + Iv[2], big = Math.max(...Iv);

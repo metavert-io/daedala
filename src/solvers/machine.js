@@ -21,10 +21,11 @@
 //   density), ccd (continuous collision, for small fast bodies), damping: [linear, angular], sleep (start asleep), velocity,
 //   angular, gravityScale, rolling (rolling resistance coefficient, overriding the material's), radius (rolling radius, m),
 //   breakable (N: its shapes are pieces glued together that break off when a contact pushes harder), float: { water }
-//   (floats in that water: buoyancy on a grid of points), shapes: [{ box: [hx, hy, hz] | roundBox: [hx, hy, hz, r] |
-//   sphere: r | cylinder: [halfHeight, r] | capsule: [halfHeight, r] | cone: [halfHeight, r] | hull: [x, y, z, ...] |
-//   mesh: { vertices, indices } (fixed bodies), at, rotate | quat (in the body's frame; cylinders, capsules and cones
-//   stand along the body's y), material, density, mass (kg: this shape's, whatever its volume), sensor, name }] }]
+//   (floats in that water: buoyancy on a grid of points), shapes: [{ box: [hx, hy, hz] | roundBox: [hx, hy, hz, r] (the
+//   inner box grown by r; its mass by that whole volume) | sphere: r | cylinder: [halfHeight, r] | capsule: [halfHeight, r]
+//   | cone: [halfHeight, r] | hull: [x, y, z, ...] | mesh: { vertices, indices } (fixed bodies), at, rotate | quat (in the
+//   body's frame; cylinders, capsules and cones stand along the body's y), material, density, mass (kg: this shape's,
+//   whatever its volume), sensor (no mass, unless all its body's shapes are sensors), name }] }]
 //   joints: [{ name, kind: 'hinge' | 'slider' | 'ball' | 'weld' | 'spring', a, b (a body, or omitted: the world), at: [x, y, z]
 //     (the world point the joint is at, at the start), axis: [x, y, z] (world, at the start), limits: [lo, hi] (degrees for
 //     hinges, metres for sliders, from the starting pose), motor: { speed (degrees a second for a hinge, not radians; m/s for

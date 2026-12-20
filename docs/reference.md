@@ -282,7 +282,9 @@ that is not convex (an extrusion with notches or holes) cut into its convex piec
 as its own faces (a convex mesh), checked outward and closed, Rapier's volume of it checked against what it was given
 (`colliderDescs`; a compound collider when a piece is several; a hull's slivers, three corners in a row, join the face
 they lie in, so a float32 hull closes). `colliderPieces(input, opts)` is the entry point. A drawn
-`roundBox` collides as its drawn hull, an `extrude` that is not convex as its convex pieces.
+`roundBox` collides as its drawn hull, an `extrude` that is not convex as its convex pieces. A `roundBox` shape weighs
+its whole rounded volume (Rapier's round cuboid would take the inner box's), and a sensor shape weighs nothing on a body
+with solid shapes (a body that is all sensors carries its mass on them).
 `daedala check colliders <scene> [node...] [--json]` checks a machine's colliders as its run makes them: a cube dropped on
 every face of every fixed body's colliders, flat and tipped, at the machine's own settings and a coarser step (`--cells
 600x8,150x4`): how deep it went and whether it came to rest on the face or held off it; every body's colliders against what

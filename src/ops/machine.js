@@ -464,7 +464,7 @@ const machineOp = {
     // (`daedala check colliders`: the machine as it would run, its bodies' colliders made, handed to the check instead of run)
     if (typeof ctx.collidersOnly === 'function') { await ctx.collidersOnly(R, spec, s); return new Geometry(); }
     let M;
-    try { M = createMachine(R, spec, { rate: s.rate, work, mem }); } catch (e) { if (e.code === 'bad_machine') ctx.fail('bad_machine', e.message, { hint: e.hint ?? 'See `daedala describe machine` and `daedala catalog solvers/machine`.' }); throw e; }
+    try { M = createMachine(R, spec, { rate: s.rate, work, mem }); } catch (e) { if (e.code === 'bad_machine' || e.code === 'over_limit') ctx.fail(e.code, e.message, { hint: e.hint ?? 'See `daedala describe machine` and `daedala catalog solvers/machine`.' }); throw e; }
     ctx.log?.(`${colliders} colliders, ${M.parts.length} parts, ${hullTotal} hull points, ${shapesWork.total} units making them`);
     const fps = s.fps, every = s.rate / fps, frames = Math.round(s.seconds * fps) + 1, dtf = 1 / fps;
     // (trackFps: the parts' poses recorded sub times a frame)

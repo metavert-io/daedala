@@ -228,3 +228,12 @@ test("the machine cuts fixed bodies' hulls by default, every body's with faceCut
   assert.deepEqual(types('all'), [8, 8]);
   assert.deepEqual(types('none'), [9, 9]);
 });
+
+test("what the builder refuses of a machine's hull names the body and the shape, in the solver and through the op", async () => {
+  // (a rail 10 m long and 0.02 mm thick: cut across its length it would be 5,001 pieces, past COLLIDER_RULES.pieces)
+  const R = await getRapier(), { createMachine } = await import('../../src/solvers/machine.js'), { graph, cook } = await import('../../src/index.js'), { tempDir } = await import('./helpers.js');
+  const rail = []; for (const x of [-5, 5]) for (const y of [-1e-5, 1e-5]) for (const z of [-1e-5, 1e-5]) rail.push(x, y, z);
+  const bodies = [{ name: 'bench', kind: 'fixed', shapes: [{ box: [0.3, 0.02, 0.2] }] }, { name: 'track', kind: 'fixed', shapes: [{ box: [0.1, 0.1, 0.1] }, { hull: rail, name: 'rail' }] }];
+  assert.throws(() => createMachine(R, { bodies }), e => e.code === 'over_limit' && /^Body 'track' shape 1 \('rail'\): A piece 10\.0 m long/.test(e.message));
+  await assert.rejects(cook(graph('t', g => g.machine('run', [], { seconds: 0.1, bodies })), { cacheDir: tempDir() }), e => e.code === 'over_limit' && e.node === 'run' && /^Body 'track' shape 1 \('rail'\)/.test(e.message));
+});

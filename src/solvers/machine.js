@@ -178,7 +178,7 @@ export function createMachine(R, spec, opts = {}) {
   const getBody = (name, what) => { const b = byName.get(name); if (!b) fail(`${what ?? 'A rule'} names a body '${name}' the machine does not have.`, `Bodies: ${[...byName.keys()].slice(0, 40).join(', ')}${byName.size > 40 ? ', ...' : ''}.`); return b; };
   const kinds = { dynamic: () => R.RigidBodyDesc.dynamic(), fixed: () => R.RigidBodyDesc.fixed(), kinematic: () => R.RigidBodyDesc.kinematicPositionBased() };
   const kU = x => x * K;   // (scale: sizes and places in Rapier's units, K a metre)
-  const shapeDesc = (s, bodyKind) => {
+  const shapeDesc = (s, bodyKind, who = 'A shape') => {
     if (s.box) return R.ColliderDesc.cuboid(...s.box.map(kU));
     if (s.roundBox) return R.ColliderDesc.roundCuboid(...s.roundBox.map(kU));
     if (s.sphere !== undefined) return R.ColliderDesc.ball(kU(s.sphere));
@@ -195,8 +195,10 @@ export function createMachine(R, spec, opts = {}) {
       // 'all': the pot's shards in a bench machine, cut into compounds of thin parts at 1 unit a metre, struck the bench
       // and went 11.8 mm into it, against 3.7 mm uncut)
       const cut = spec.faceCut ?? 'fixed';
-      try { ({ pieces } = colliderPieces({ points: s.hull }, { corners: cut === 'all' || (cut === 'fixed' && bodyKind === 'fixed') })); } catch (e) { if (e?.code === 'over_limit') throw e; const d = R.ColliderDesc.convexHull(Float32Array.from(s.hull, kU)); if (!d) fail('A hull shape has no convex hull (flat, or fewer than four points).'); return d; }
-      return colliderDescs(R, pieces, { place: false, scale: K })[0];
+      // (what the builder refuses names the body and shape: over_limit as it is, a collider Rapier would make wrongly as
+      // bad_machine)
+      try { ({ pieces } = colliderPieces({ points: s.hull }, { corners: cut === 'all' || (cut === 'fixed' && bodyKind === 'fixed') })); } catch (e) { if (e?.code === 'over_limit') throw Object.assign(new Error(`${who}: ${e.message}`), { code: 'over_limit', hint: e.hint }); const d = R.ColliderDesc.convexHull(Float32Array.from(s.hull, kU)); if (!d) fail(`${who}: a hull shape has no convex hull (flat, or fewer than four points).`); return d; }
+      try { return colliderDescs(R, pieces, { place: false, scale: K })[0]; } catch (e) { if (e?.code !== 'bad_geometry') throw e; return fail(`${who}: ${e.message}`, e.hint); }
     }
     // (a triangle mesh in a scaled world with its internal edges fixed, as the rigid world's statics: rigid.js addStatic)
     if (s.mesh) { if (bodyKind !== 'fixed') fail('A mesh shape is for fixed bodies (scenery); give moving bodies boxes, spheres, cylinders, capsules or hulls.'); return K !== 1 ? R.ColliderDesc.trimesh(Float32Array.from(s.mesh.vertices, kU), Uint32Array.from(s.mesh.indices), R.TriMeshFlags.FIX_INTERNAL_EDGES) : R.ColliderDesc.trimesh(Float32Array.from(s.mesh.vertices, kU), Uint32Array.from(s.mesh.indices)); }
@@ -221,8 +223,8 @@ export function createMachine(R, spec, opts = {}) {
     const v = s.hull ?? s.mesh?.vertices; let r = 0; if (v) for (let i = 0; i < v.length; i += 3) r = Math.max(r, Math.hypot(v[i], v[i + 1], v[i + 2]));
     return r;
   };
-  const makeCollider = (b, s, rb, offset = null) => {
-    const m = matOf(s.material ?? b.material), d = shapeDesc(s, b.kind);
+  const makeCollider = (b, s, rb, offset = null, i = null) => {
+    const m = matOf(s.material ?? b.material), d = shapeDesc(s, b.kind, `Body '${b.name}'${i !== null ? ` shape ${i}` : ''}${s.name ? ` ('${s.name}')` : ''}`);
     const p = offset ?? s.at ?? [0, 0, 0], q = s.quat ? qnorm(s.quat) : s.rotate ? qeuler(s.rotate) : [0, 0, 0, 1];
     d.setTranslation(...p.map(kU)).setRotation(RQ(q)).setFriction(s.friction ?? b.friction ?? m.friction).setRestitution(s.restitution ?? b.restitution ?? m.restitution);
     // (a hull's mass from its exact volume: the builder's mass guard; densities over K^3 so masses stay in kg)
@@ -252,7 +254,7 @@ export function createMachine(R, spec, opts = {}) {
     if (!(b.shapes?.length)) fail(`Body '${b.name}' has no shapes.`);
     const entry = { name: b.name, index: bodies.length, kind, spec: b, rb, p0, q0, cols: [], pieces: null, mat: b.material ?? 'oak' };
     // (a shape's mass, kg, sets its density from its volume: a vessel's walls drawn thin but made thick for the water)
-    b.shapes.forEach((s, i) => { const c = makeCollider(b, s, rb); if (s.mass > 0 && c.volume() > 0) c.setDensity(s.mass / c.volume()); entry.cols.push(c); colOwner.set(c.handle, ownerOf(entry, i, s)); });
+    b.shapes.forEach((s, i) => { const c = makeCollider(b, s, rb, null, i); if (s.mass > 0 && c.volume() > 0) c.setDensity(s.mass / c.volume()); entry.cols.push(c); colOwner.set(c.handle, ownerOf(entry, i, s)); });
     // (a drawn piece's mass shared among the colliders made from it, by volume: shapes with the same massGroup, and the
     // body's massGroups: { group: kg })
     if (b.massGroups) for (const [gname, kg] of Object.entries(b.massGroups)) {

@@ -325,7 +325,8 @@ test("a machine's sensor weighs nothing on a body with solid shapes; a body all 
 test("what is left of a breakable machine body once its solid pieces are all off, a sensor, keeps its mass and falls", async () => {
   // (two 2 cm boxes glued as a breakable body with a 5 cm sensor ball, dropped from 0.3 m: both boxes break off on the
   // floor; the sensor left, with no mass, went on at the speed it had, up to 0.749 m, and no gravity. It now carries its
-  // own mass, 0.377 kg of oak, and falls, the checks on or off)
+  // own mass, 0.377 kg of oak, and falls, the checks on or off; the energy that mass brings in mid-step is told to the
+  // checks, which counted it as made, 5.44 J, 0.97 of the run's)
   const { getRapier } = await import('../../src/host/physics.js'), Rp = await getRapier();
   const kg = 720 * 4 / 3 * Math.PI * 0.05 ** 3;
   for (const checks of [true, false]) {
@@ -334,7 +335,11 @@ test("what is left of a breakable machine body once its solid pieces are all off
     const mass = M.body('b').rb.mass(), y = M.pose('b').p[1], C = checks ? M.report().options.checks : null; M.free();
     assert.ok(Math.abs(mass - kg) < 1e-4 * kg, `checks ${checks}: ${mass} kg against ${kg}`);
     assert.ok(y < -1, `checks ${checks}: it fell (a sensor, through the floor): ${y}`);
-    if (checks) assert.equal(C.mass.ok, true, JSON.stringify(C.mass.bad));
+    if (checks) {
+      assert.equal(C.mass.ok, true, JSON.stringify(C.mass.bad));
+      assert.equal(C.energy.ok, true, JSON.stringify(C.energy));
+      assert.equal(C.ok, true, JSON.stringify(C));
+    }
   }
 });
 

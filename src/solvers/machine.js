@@ -847,7 +847,8 @@ export function createMachine(R, spec, opts = {}) {
   }
   // (once none of a body's solid shapes is left on it, the sensors left carry their own mass again, as a body that is all
   // sensors does: a shape's own mass, else its density's, so what is left falls as it did, not drifting at the speed it
-  // had with no mass and no gravity; a mass given the body went with its pieces)
+  // had with no mass and no gravity; a mass given the body went with its pieces. Their energy comes into the world with
+  // that mass, during the step: the checks are told it went in)
   function sensorsLeft(e) {
     if (e.sensorsMassed) return;
     const b = e.spec, cols = []; for (let c = 0; c < e.rb.numColliders(); c++) cols.push(e.rb.collider(c));
@@ -855,6 +856,7 @@ export function createMachine(R, spec, opts = {}) {
     e.sensorsMassed = true;
     for (const c of cols) { const own = colOwner.get(c.handle), s = own && b.shapes[own.shape]; if (!s) continue; const kg = s.mass > 0 ? s.mass : (s.density ?? b.density ?? matOf(s.material ?? b.material).density ?? 1000) * shapeVolume(s); if (kg > 0) massTo(c, s, kg); }
     e.rb.recomputeMassPropertiesFromColliders();
+    if (X.on) X.arrive(e.rb);
   }
   // (a piece broken off: a body of its own at t, q moving at v, om, as the body it was on in all else: its gravity scale,
   // damping, the motions it is allowed, whether it may sleep, its dominance; always with continuous collision, small and fast)

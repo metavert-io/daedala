@@ -68,7 +68,7 @@
 // A shape may carry massGroup (a name) and its body massGroups: { name: kg }: that mass shared among the group's colliders by
 // volume (a drawn piece made into several colliders keeps the mass it was given).
 import { shapeSdf, surfacePoints } from './shape-sdf.js';
-import { colliderPieces, colliderDescs } from './colliders.js';
+import { colliderPieces, colliderDescs, withDensity } from './colliders.js';
 const DEG = Math.PI / 180;
 
 // ---------------------------------------------------------------- small vector and quaternion helpers ([x, y, z], [x, y, z, w])
@@ -200,8 +200,9 @@ export function createMachine(R, spec, opts = {}) {
   const makeCollider = (b, s, rb, offset = null) => {
     const m = matOf(s.material ?? b.material), d = shapeDesc(s, b.kind);
     const p = offset ?? s.at ?? [0, 0, 0], q = s.quat ? qnorm(s.quat) : s.rotate ? qeuler(s.rotate) : [0, 0, 0, 1];
-    d.setTranslation(...p).setRotation(RQ(q)).setFriction(s.friction ?? b.friction ?? m.friction).setRestitution(s.restitution ?? b.restitution ?? m.restitution)
-      .setDensity(s.density ?? b.density ?? m.density ?? 1000);
+    d.setTranslation(...p).setRotation(RQ(q)).setFriction(s.friction ?? b.friction ?? m.friction).setRestitution(s.restitution ?? b.restitution ?? m.restitution);
+    // (a hull's mass from its exact volume: the builder's mass guard)
+    withDensity(d, s.density ?? b.density ?? m.density ?? 1000);
     if (s.sensor) d.setSensor(true);
     else d.setActiveEvents(R.ActiveEvents.CONTACT_FORCE_EVENTS).setContactForceEventThreshold(0);
     return world.createCollider(d, rb);

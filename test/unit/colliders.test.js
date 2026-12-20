@@ -6,7 +6,7 @@
 // 8-sided post stays on top (on the post's own hull it sinks: a contact takes 4 corners of a face).
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { COLLIDER_RULES, hullFaces, rapierFaces, cutCorners, cutAspect, prismPieces, colliderPieces, colliderDescs, checkHull, hullVolume, hullExtent, pieceDepth, meshOf, mergedHull } from '../../src/solvers/colliders.js';
+import { COLLIDER_RULES, hullFaces, rapierFaces, cutCorners, cutAspect, prismPieces, colliderPieces, colliderDescs, withDensity, checkHull, hullVolume, hullExtent, pieceDepth, meshOf, mergedHull } from '../../src/solvers/colliders.js';
 import { getRapier } from '../../src/host/physics.js';
 
 const ngon = (n, r, phase = 0.5) => Array.from({ length: n }, (_, i) => [r * Math.cos(2 * Math.PI * (i + phase) / n), r * Math.sin(2 * Math.PI * (i + phase) / n)]);
@@ -127,6 +127,19 @@ test('corners within a hundredth of a millimetre merged; a hull wound inward or 
   assert.match(checkHull(open), /not closed|four/);
   const { vertices, indices } = meshOf(M);
   assert.equal(indices.length % 3, 0); assert.equal(vertices.length, M.V.length * 3);
+});
+
+test('the mass guard: a plate folded 0.01 rad, whose volume Rapier takes 7 % short with every corner kept, gets its exact mass', async () => {
+  const R = await getRapier(), w = new R.World({ x: 0, y: 0, z: 0 });
+  // (a 0.1 x 0.1 m plate 2 mm thick, its top two faces meeting along a ridge 0.01 rad up from each side)
+  const h = 0.05 * Math.tan(0.01), pts = [-0.05, 0, 0.05].flatMap(x => [-0.05, 0.05].flatMap(z => [[x, 0, z], [x, 0.002 + (x === 0 ? h : 0), z]])).flat();
+  const { pieces, report } = colliderPieces({ points: pts }, { corners: false }), want = 0.1 * 0.1 * 0.002 + 0.5 * 0.1 * h * 0.1;
+  assert.ok(Math.abs(report.volume - want) / want < 1e-9);
+  const plain = w.createCollider(colliderDescs(R, pieces, { place: false })[0].setDensity(1000));
+  assert.ok(Math.abs(plain.mass() / (1000 * want) - 1) > 0.05, `Rapier's own volume (measured 2026-12-20: 7.4 % short): ${plain.mass() / (1000 * want)}`);
+  const guarded = w.createCollider(withDensity(colliderDescs(R, pieces, { place: false })[0], 1000));
+  assert.ok(Math.abs(guarded.mass() / (1000 * want) - 1) < 1e-6, `${guarded.mass() / (1000 * want)}`);
+  w.free();
 });
 
 test('Rapier: every collider holds the volume it was given; a cube resting on an 8-sided post stays on top', async () => {

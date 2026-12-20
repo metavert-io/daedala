@@ -3,12 +3,13 @@
 // meshes. The same module runs in Daedala's rigid op and live in a web page (pass it the loaded Rapier module).
 //
 // createRigidWorld(R, { gravity, size (typical piece size, m), dt (s per step), friction, restitution, linearDamping,
-// angularDamping, glueStrength (N; 0: glue never breaks), gap (m the shapes are shrunk by) })
+// angularDamping, glueStrength (N; 0: glue never breaks), gap (m the shapes are shrunk by), faceCut (true: a piece's faces
+// of more than 4 corners cut so none is, as Rapier's contacts take 4; off: each piece one convex mesh of its own faces) })
 // -> { addStatic(V: Float32Array, I: Uint32Array), addPieces(pieces, { cluster, velocity, angular }), step(), transform(k),
 //      velocity(k), bodyCount(), asleep(), broken, events (pieces that broke free on the last step), free(), world }
 // pieces: [{ local: Float32Array (points about c), c: [x, y, z], density }]; cluster: per piece, pieces with the same value
 // start glued into one body (null: every piece its own); velocity [x, y, z] for all of them (or per cluster: a function).
-import { colliderPieces, colliderDescs } from './colliders.js';
+import { colliderPieces, colliderDescs, withDensity } from './colliders.js';
 
 export function rigidThickness(L) {
   // how far the points stand off the plane through three of them that are far apart: zero for a flat or straight piece
@@ -28,6 +29,10 @@ export function createRigidWorld(R, o) {
   world.lengthUnit = o.size ?? 1;
   world.timestep = o.dt ?? 1 / 240;
   const friction = o.friction ?? 0.6, restitution = o.restitution ?? 0.1, lin = o.linearDamping ?? 0, ang = o.angularDamping ?? 0, gap = o.gap ?? 0, strength = o.glueStrength ?? 0;
+  // (faceCut: a piece's faces of more than 4 corners cut so none is (solvers/colliders.js cutCorners), one compound of the
+  // parts. Off unless asked for: on the destruction example's glued, stacked stones it made the temple fall down by itself
+  // (1,430 pieces moved, 30 glue bonds broken, against 11 and none), the parts' shared faces catching what rests on them)
+  const faceCut = o.faceCut === true;
   const pieces = [], bodyOf = [], colOf = [], pieceOfHandle = new Map(), originOf = [];
   // floating pieces (buoyancy and drag on sample points against a water function), and the world's clock for the water
   const floaters = [], G = o.gravity ?? 9.81, DT = o.dt ?? 1 / 240;
@@ -45,9 +50,9 @@ export function createRigidWorld(R, o) {
     const p = pieces[k], hull = hullOf(p), flat = !(rigidThickness(hull) > 1e-6 * Math.max(p.r, 1e-9));
     let shape = null;
     // (a piece flatter than the builder takes, a few micrometres, Rapier's hull of it as before)
-    if (!flat) try { shape = colliderDescs(R, colliderPieces({ points: hull }).pieces, { place: false })[0]; } catch (e) { if (e?.code === 'over_limit' || !/no convex hull/.test(e?.message)) { e.message = `Piece ${k}: ${e.message}`; e.piece = k; throw e; } shape = R.ColliderDesc.convexHull(hull); }
+    if (!flat) try { shape = colliderDescs(R, colliderPieces({ points: hull }, { corners: faceCut }).pieces, { place: false })[0]; } catch (e) { if (e?.code === 'over_limit' || !/no convex hull/.test(e?.message)) { e.message = `Piece ${k}: ${e.message}`; e.piece = k; throw e; } shape = R.ColliderDesc.convexHull(hull); }
     if (!shape) { const e = new Error(`Piece ${k}, ${hull.length / 3} points, has no convex hull: it is flat or a single point.`); e.code = 'bad_geometry'; e.piece = k; throw e; }
-    shape.setDensity(p.density ?? 1000).setFriction(friction).setRestitution(restitution);
+    withDensity(shape, p.density ?? 1000).setFriction(friction).setRestitution(restitution);
     if (offset) shape.setTranslation(offset[0], offset[1], offset[2]);
     if (strength > 0) shape.setActiveEvents(R.ActiveEvents.CONTACT_FORCE_EVENTS).setContactForceEventThreshold(strength);
     return world.createCollider(shape, body);

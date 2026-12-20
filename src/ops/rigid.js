@@ -139,6 +139,8 @@ const rigid = {
     } catch (e) {
       if (e.code !== 'bad_geometry') throw e;
       const p = pieces[e.piece];
+      // (the collider builder's own reason, when it is not a flat piece: solvers/colliders.js)
+      if (!/no convex hull/.test(e.message)) ctx.fail('bad_geometry', `Piece ${e.piece}${s.piece ? ` (${s.piece} = ${pid[p.idx[0]]})` : ''}: ${e.message.replace(/^Piece \d+: /, '')}`, { hint: e.hint ?? 'A piece too thin or too long for Rapier: drawn thicker, or in shorter pieces.' });
       ctx.fail('bad_geometry', `Piece ${e.piece}${s.piece ? ` (${s.piece} = ${pid[p.idx[0]]})` : ''}, ${p.idx.length} points, has no convex hull: it is flat or a single point.`, { hint: 'Rigid bodies need some thickness: remove flat pieces (blast) or extrude them.' });
     }
 

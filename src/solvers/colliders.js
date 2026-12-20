@@ -36,7 +36,9 @@
 //   colliderPieces(input, opts)    -> { pieces: [H], report }: all of the above, the one entry point
 //   meshOf(H)                      -> { vertices: Float32Array, indices: Uint32Array }, outward
 //   checkHull(H)                   -> null | what is wrong with it (not closed, not outward, not convex)
-//   colliderDescs(R, pieces, opts) -> [ColliderDesc] (one compound when asked), each checked against its piece
+//   colliderDescs(R, pieces, opts) -> [ColliderDesc] (one compound when asked), each checked against its piece, each with
+//                                    exactVolume (the pieces', in the world's units^3)
+//   withDensity(desc, density)     -> desc, its mass density x its exact volume (the mass guard), or Rapier's density
 //   pieceDepth(H, p)               -> how far p is inside H (its nearest face's plane), 0 outside
 import { ConvexHull } from 'three/addons/math/ConvexHull.js';
 import { Vector3 } from 'three';
@@ -47,13 +49,18 @@ export const COLLIDER_RULES = Object.freeze({
   mergeAngle: 0.03,        // rad: faces sharing an edge counted as one when within this (chosen: above Rapier's 0.0263)
   aspect: 100,             // longest extent over shortest a piece may have (chosen: a third of the first failure, 300)
   cornerMerge: 1e-5,       // m: corners this close are one, at their mean (chosen: a hundredth of a millimetre)
-  volumeTol: 0.01,         // Rapier's volume of a collider against what it was given, relative (chosen: the losses it is
-                           // for were 33 % and 100 %; Rapier's own merging of faces within 0.0263 rad moved a 0.3 mm thick
-                           // piece's by 0.15 %)
+  volumeTol: 0.25,         // Rapier's volume of a collider against what it was given, relative (chosen: the losses it is
+                           // for were 33 % and 100 %, a slender hull's lost corners; Rapier's own merging of faces within
+                           // 0.0263 rad, folds it takes as flat, moves the volume it computes with every corner kept, by
+                           // 1.45 % on a 7.6 mm wedge and 7.4 % on a 2 mm plate folded 0.01 rad: its mass is set from the
+                           // exact volume instead, withDensity)
   slender: 0.02,           // a prism's convex part thinner than this over its length (2 area / longest edge^2) is merged
   mergeGap: 2e-5,          // m: into a neighbour where their hull stands this little off them (chosen: 0.02 mm)
   depth: 8,                // the most rounds of cutting one piece takes (chosen)
-  cutPieces: 64,           // the most pieces the 4-corner cut makes of one hull (chosen; past it, faces left uncut, counted)
+  cutPieces: 16,           // the most pieces the 4-corner cut makes of one piece (chosen; past it, faces left uncut, counted:
+                           // a fracture piece's many-cornered faces, cut each in turn, made up to 1,879)
+  sliver: 0.1,             // no piece the 4-corner cut leaves is thinner than this share of the piece first given (chosen:
+                           // cut pieces 15 um and 2 um thick lost 31 % and 68 % of their volume in Rapier)
   pieces: 4096,            // the most pieces one input may become (chosen: past it, over_limit)
 });
 
@@ -233,19 +240,80 @@ export function cutCorners(H, planes = [], acc = { moved: 0, uncut: 0, made: 1 }
       if (cuts.length && (!best || cuts.length < best.cuts.length || cuts.length === best.cuts.length && gap > best.gap)) best = { m, cuts, gap };
     }
   }
-  if (!best || acc.made + best.cuts.length > COLLIDER_RULES.cutPieces) { acc.uncut++; return done([H]); }
-  acc.made += best.cuts.length;
-  const V = H.V.map(v => { const x = dot(best.m, v), d = best.cuts.find(d => Math.abs(x - d) < TOL); if (d === undefined) return v; acc.moved = Math.max(acc.moved, Math.abs(d - x)); return v.map((u, e) => u + best.m[e] * (d - x)); });
-  const G = hullFaces(V.flat()), out = [], own = best.cuts.map(d => ({ m: best.m, d }));
-  for (let i = 0; i <= best.cuts.length; i++) {
-    let K = G;
-    if (i > 0) K = clipHull(K, best.m.map(x => -x), -best.cuts[i - 1]);
-    if (i < best.cuts.length && K.V.length) K = clipHull(K, best.m, best.cuts[i]);
-    if (K.V.length >= 4) out.push(...cutCorners(K, [...planes, ...own], acc, depth + 1, targets));
+  // (or a fan: planes square to the face through the diagonals from one corner to every second corner after it, so that
+  // between two of them the face is a quad (or a triangle): a face whose corners all project apart, a Voronoi piece's,
+  // takes as many parallel planes as it has corners less two, and the strips between corners a hundredth of a millimetre
+  // apart along them were slivers Rapier could not hold; the fan's wedges are about half as many. Of these and the slices
+  // below, the one of fewest pieces is used (in that order when as few), and none that leaves a piece thinner than `sliver`
+  // of the piece first given or takes the piece past cutPieces: the face is then left as it is, and counted (uncut))
+  const thick0 = acc.base ?? (acc.base = hullExtent(H).thickness);
+  const cands = [];
+  if (best) {
+    let moved = 0;
+    const V = H.V.map(v => { const x = dot(best.m, v), d = best.cuts.find(d => Math.abs(x - d) < TOL); if (d === undefined) return v; moved = Math.max(moved, Math.abs(d - x)); return v.map((u, e) => u + best.m[e] * (d - x)); });
+    const G = hullFaces(V.flat()), pieces = [];
+    for (let i = 0; i <= best.cuts.length; i++) {
+      let K = G;
+      if (i > 0) K = clipHull(K, best.m.map(x => -x), -best.cuts[i - 1]);
+      if (i < best.cuts.length && K.V.length) K = clipHull(K, best.m, best.cuts[i]);
+      if (K.V.length >= 4) pieces.push(K);
+    }
+    cands.push({ pieces, own: best.cuts.map(d => ({ m: best.m, d })), moved });
   }
+  const fan = fanCut(P, n);
+  if (fan) {
+    const pieces = [];
+    for (let i = 0; i <= fan.planes.length; i++) {
+      let K = H;
+      if (i > 0) K = clipHull(K, fan.planes[i - 1].map(x => -x), -dot(fan.planes[i - 1], fan.v0));
+      if (i < fan.planes.length && K.V.length) K = clipHull(K, fan.planes[i], dot(fan.planes[i], fan.v0));
+      if (K.V.length >= 4) pieces.push(K);
+    }
+    cands.push({ pieces, own: fan.planes.map(m => ({ m, d: dot(m, fan.v0) })), moved: 0 });
+  }
+  // (or slices round the face's middle: planes square to it through its centre and every second corner, a cake's cuts, each
+  // slice's part of the face a quad of the centre and three corners: a finely drawn cylinder's end, 32 corners, whose
+  // parallel strips and fan's wedges by its rim were slivers)
+  if (P.length >= 5) {
+    const c = [0, 1, 2].map(e => P.reduce((a, p) => a + p[e], 0) / P.length), ms = [];
+    for (let j = 0; j < P.length; j += 2) { const u = sub(P[j], c), m0 = cross(n, u), l = len(m0); if (l > 0) ms.push(m0.map(x => x / l)); }
+    if (ms.length >= 3) {
+      const pieces = [];
+      for (let j = 0; j < ms.length; j++) {
+        const a = ms[j], b = ms[(j + 1) % ms.length];
+        let K = clipHull(H, a.map(x => -x), -dot(a, c));
+        if (K.V.length) K = clipHull(K, b, dot(b, c));
+        if (K.V.length >= 4) pieces.push(K);
+      }
+      cands.push({ pieces, own: ms.map(m => ({ m, d: dot(m, c) })), moved: 0 });
+    }
+  }
+  const ok = c => c.pieces.length > 1 && acc.made + c.pieces.length - 1 <= COLLIDER_RULES.cutPieces && c.pieces.every(K => hullExtent(K).thickness >= COLLIDER_RULES.sliver * thick0);
+  const pick = cands.filter(ok).sort((a, b) => a.pieces.length - b.pieces.length)[0];
+  if (!pick) { acc.uncut++; return done([H]); }
+  acc.made += pick.pieces.length - 1; acc.moved = Math.max(acc.moved, pick.moved);
+  const out = [];
+  for (const K of pick.pieces) out.push(...cutCorners(K, [...planes, ...pick.own], acc, depth + 1, targets));
   return done(out);
 }
 
+// (a face's fan: P its corners in order round its normal n; from the corner v0 whose diagonals stand furthest from the
+// other corners, the planes square to the face through v0 and every second corner after it, each m (unit) with the corners
+// before that diagonal on m.x <= m.v0, in order: { v0, planes: [m] }; null for 4 corners or fewer)
+function fanCut(P, n) {
+  const N = P.length; if (N <= 4) return null;
+  let best = null;
+  for (let a = 0; a < N; a++) {
+    const v0 = P[a], ms = [];
+    for (let j = 2; j < N - 1; j += 2) { const d = sub(P[(a + j) % N], v0), m0 = cross(n, d), l = len(m0); if (!(l > 0)) { ms.length = 0; break; } ms.push(m0.map(x => x / l)); }
+    if (!ms.length) continue;
+    // (how close a corner comes to a plane it is not on: the thinnest wedge)
+    let thin = Infinity;
+    ms.forEach((m, k) => { const on = new Set([a, (a + 2 * (k + 1)) % N]); P.forEach((p, i) => { if (!on.has(i)) thin = Math.min(thin, Math.abs(dot(m, sub(p, v0)))); }); });
+    if (!best || thin > best.thin) best = { v0, planes: ms, thin };
+  }
+  return best;
+}
 // A hull's length and thickness: its longest extent (along the line through its two corners furthest apart) and its
 // least width over its faces' normals (a convex body's least width is along a face's normal or between two edges; the
 // faces' is the bound used, at most a little more than the least).
@@ -501,7 +569,7 @@ function colliderPieces1(input, opts) {
     if (!H.V.length) throw bad('A piece has no convex hull: its points are flat, on a line, or fewer than four.');
     base = [Object.assign(H, { planes: [] })];
   }
-  const acc = { moved: base.reduce((m, H) => Math.max(m, H.moved ?? 0), 0), uncut: 0, curved: 0 };
+  const acc = { moved: base.reduce((m, H) => Math.max(m, H.moved ?? 0), 0), uncut: 0, curved: 0, made: 1, base: Math.min(...base.map(H => hullExtent(H).thickness)) };
   let cornerCuts = 0, aspectCuts = 0, out = [];
   const push = list => { out.push(...list); if (out.length > most) throw Object.assign(bad(`A piece makes more than ${most} colliders (COLLIDER_RULES.pieces).`), { code: 'over_limit', hint: 'A simpler piece: fewer corners on its faces, or not so long and thin.' }); };
   for (const H of base) {
@@ -510,7 +578,7 @@ function colliderPieces1(input, opts) {
     const lengths = aspect > 0 ? cutAspect(H, aspect, H.planes) : [H];
     if (lengths.length > 1) aspectCuts += lengths.length - 1;
     for (const K of lengths) {
-      const cut = opts.corners === false ? [K] : cutCorners(K, K.planes ?? [], Object.assign(acc, { made: 1 }));
+      const cut = opts.corners === false ? [K] : cutCorners(K, K.planes ?? [], acc);
       if (cut.length > 1) cornerCuts += cut.length - 1;
       for (const J of cut) { const again = aspect > 0 ? cutAspect(J, aspect, J.planes ?? K.planes ?? []) : [J]; if (again.length > 1) aspectCuts += again.length - 1; push(again); }
     }
@@ -591,8 +659,16 @@ export function colliderDescs(R, pieces, opts = {}) {
     const shapes = made.map(p => (p.kind === 'mesh' ? new R.ConvexPolyhedron(p.vertices, p.indices) : new R.ConvexPolyhedron(p.vertices, null)));
     out = [R.ColliderDesc.compound(shapes, made.map(p => ({ x: p.centre[0], y: p.centre[1], z: p.centre[2] })), made.map(() => ({ x: 0, y: 0, z: 0, w: 1 })))];
   } else out = made.map(p => (inFrame ? p.desc : p.desc.setTranslation(p.centre[0], p.centre[1], p.centre[2])));
+  // (the mass guard: each collider's exact volume, the pieces' own, for its mass: Rapier's polyhedron of a piece whose faces
+  // it merges within 0.0263 rad holds a volume off by up to 13.6 % (a destruction example's piece, every corner kept), and
+  // a mass from density and that volume with it; a caller sets the mass from this instead: massOf)
+  if (out.length === 1) out[0].exactVolume = made.reduce((t, p) => t + p.volume, 0) * K ** 3;
+  else out.forEach((d, j) => { d.exactVolume = made[j].volume * K ** 3; });
   return Object.assign(out, { volumes: made.map(p => p.volume), worst });
 }
+// a collider's mass from its density (kg/m^3, or per unit^3 in a scaled world) and its exact volume where the builder made
+// it (colliderDescs' exactVolume), else Rapier's (setDensity): the desc
+export const withDensity = (desc, density) => (desc.exactVolume > 0 ? desc.setMass(density * desc.exactVolume) : desc.setDensity(density));
 // (a closed mesh's volume, its single-precision corners taken as they are, in double precision)
 function meshVolume({ vertices: v, indices: t }) {
   let s = 0;

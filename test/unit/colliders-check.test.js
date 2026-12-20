@@ -125,3 +125,15 @@ test('the terminal text: the hint follows the whole held-off list; --places take
   assert.ok(last >= 0 && more === last + 1 && hint === more + 1, text.join('\n'));
   for (const bad of ['2.5', '0', '6']) { const r = await capture(['check', 'colliders', 'scene.ts', '--places', bad]); assert.equal(r.result.error.code, 'usage', `--places ${bad}: ${JSON.stringify(r.result.error)}`); }
 });
+
+test("colliders against their drawing: only the surface of their union counts, not the faces they share inside it", () => {
+  const tris = pc => { const g = drawnGeometry(pc), P = g.getAttribute('position').array, I = g.index ? g.index.array : null, n = I ? I.length : P.length / 3, T = []; for (let k = 0; k < n; k += 3) T.push([0, 1, 2].map(j => { const i = I ? I[k + j] : k + j; return [P[i * 3], P[i * 3 + 1], P[i * 3 + 2]]; })); return T; };
+  const fns = { drawnColliders, drawnPoints, drawnTriangles: tris };
+  // (a body's own shapes, two boxes filling its drawn box side by side: their shared face is 0.1 m inside the drawing)
+  const halves = { bodies: [{ name: 'b', kind: 'fixed', shapes: [{ box: [0.05, 0.1, 0.1], at: [0.05, 0, 0] }, { box: [0.05, 0.1, 0.1], at: [-0.05, 0, 0] }], draw: [{ box: [0.1, 0.1, 0.1] }] }] };
+  assert.deepEqual(checkDrawn(halves, fns, { asDrawn: false }), []);
+  // (the same for a piece's own colliders: a torus drawn as 24 capsules, each overlapping the next, stands 0.83 mm off its
+  // drawing by their chords; counting the capsules' ends inside their neighbours, 4.8 mm)
+  const [ring] = checkDrawn({ bodies: [{ name: 'b', kind: 'fixed', draw: [{ torus: [0.05, 0.01] }] }] }, fns);
+  assert.ok(ring && ring.out > 5e-4 && ring.out < 1e-3, JSON.stringify(ring));
+});

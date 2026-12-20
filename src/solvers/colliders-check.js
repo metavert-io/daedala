@@ -197,7 +197,10 @@ export function checkDrawn(spec, { drawnColliders, drawnPoints, drawnTriangles }
   const pieceFrame = pc => { const at = pc.at ?? [0, 0, 0], q = pc.quat ? qnorm(pc.quat) : pc.rotate ? qeuler(pc.rotate) : [0, 0, 0, 1]; return p => vadd(qrot(q, p), at); };
   const sdfOf = cols => { const sdfs = cols.map(c => ({ c, f: shapeSdf(c) })).filter(x => x.f); return sdfs.length ? { sdfs, d: p => Math.min(...sdfs.map(({ c, f }) => f.d(qrot(qinv(shapeQuat(c)), vsub(p, c.at ?? [0, 0, 0]))))) } : null; };
   const inOf = (pc, d) => { const toBody = pieceFrame(pc), pts = drawnPoints(pc), step = Math.max(1, Math.floor(pts.length / cap)); let inn = 0; for (let i = 0; i < pts.length; i += step) inn = Math.max(inn, d(toBody(pts[i]))); return inn; };
-  const surface = (sdfs, n) => sdfs.flatMap(({ c }) => surfacePoints(c, 0.002, Math.max(8, Math.floor(n / sdfs.length))).map(p => vadd(qrot(shapeQuat(c), p), c.at ?? [0, 0, 0])));
+  // (the colliders' surface where it bounds their union: a collider's surface point on or inside another of them, within
+  // SEAM, is inside the union, not off the drawing (two boxes filling a drawn box side by side share a face inside it))
+  const local = (c, p) => qrot(qinv(shapeQuat(c)), vsub(p, c.at ?? [0, 0, 0]));
+  const surface = (sdfs, n) => sdfs.flatMap(({ c }, j) => surfacePoints(c, 0.002, Math.max(8, Math.floor(n / sdfs.length))).map(p => vadd(qrot(shapeQuat(c), p), c.at ?? [0, 0, 0])).filter(p => !sdfs.some(({ c: o, f }, i) => i !== j && f.d(local(o, p)) < SEAM)));
   // (a point's distance to the nearest of a list of triangles; a triangle of no area, at a lathe's axis, measures nothing)
   const nearest = (p, T) => { let best = Infinity; for (const t of T) { const d = triDist(p, t); if (d < best) best = d; } return best; };
   for (const b of spec.bodies ?? []) {
@@ -229,6 +232,7 @@ export function checkDrawn(spec, { drawnColliders, drawnPoints, drawnTriangles }
   }
   return rows;
 }
+const SEAM = 1e-6;   // m (chosen: a micrometre, a hundredth of the drawing's tolerance)
 // (a point's distance to a triangle)
 const triDist = (p, t) => triDistSafe(p, t);
 function triDistRaw(p, [a, b, c]) {

@@ -29,10 +29,11 @@ export async function checkColliders(g, names = [], opts = {}) {
       node: name, op: 'machine', graph: g, key: '', gpu: getGpu, log: () => {}, report: () => {}, output: () => {}, keepGoing: true, limits,
       fail: (code, message, extra = {}) => fail(code, message, { node: name, op: 'machine', ...extra }),
       outDir: join(g.file ? dirname(g.file) : process.cwd(), 'out'), alloc: mem.alloc, reserve: mem.reserve,
-      collidersOnly: (R, spec) => {
+      collidersOnly: (R, spec, s) => {
         const drops = CC.checkMachineColliders(R, spec, opts);
         // (a fractured body's pieces collide as their meshes cut into nearly convex parts, not as drawn pieces: left out)
-        const drawn = CC.checkDrawn({ ...spec, bodies: spec.bodies.filter(b => !b.drawFromPieces) }, { drawnColliders: MD.drawnColliders, drawnPoints: MD.drawnPoints, drawnTriangles }, { tol: opts.drawnTol ?? 1e-4 });
+        // (with collideAsDrawn the colliders are made from the draw pieces; without, a body's shapes are, and those are compared)
+        const drawn = CC.checkDrawn({ ...spec, bodies: spec.bodies.filter(b => !b.drawFromPieces) }, { drawnColliders: MD.drawnColliders, drawnPoints: MD.drawnPoints, drawnTriangles }, { tol: opts.drawnTol ?? 1e-4, asDrawn: !!s?.collideAsDrawn });
         const born = CC.checkBorn(spec, { tol: opts.hoverTol ?? 1e-4 });
         result = { node: name, ...drops, drawn, born, ok: !drops.over.length && !drops.hovering.length && !drawn.some(d => !d.exact) && !born.length };
       },

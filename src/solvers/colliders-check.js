@@ -186,33 +186,46 @@ function drop(R, { spec, b, s, shapes = null, nW, spot, side, cell, tipped, g, l
 // outside all of its colliders (drawn material the colliders leave out: `in`, m) and its colliders' surface points
 // outside the drawing's hull, or for a piece made into several pieces, off the drawn surface (`out`, m); listed when either
 // is over tol (0.1 mm); `exact` on a row whose collider is the primitive itself (a ball, a capsule, a cone, a cylinder:
-// the drawing's facets are what is off, and these rows are not findings). drawnColliders, drawnPoints and drawnTriangles
+// the drawing's facets are what is off, and these rows are not findings). The colliders are the ones the run makes: with
+// asDrawn (collideAsDrawn, and always for the surroundings) each piece's own, made from it as the machine op makes them;
+// without, the body's shapes (its draw is drawn only), each piece's `in` against all of them and each shape's surface
+// points counted against the piece they lie nearest (`from: 'shapes'`). drawnColliders, drawnPoints and drawnTriangles
 // come from solvers/machine-drawn (passed in, so pages need not load three.js's geometry for the drops).
-export function checkDrawn(spec, { drawnColliders, drawnPoints, drawnTriangles }, { tol = 1e-4, cap = 400 } = {}) {
+export function checkDrawn(spec, { drawnColliders, drawnPoints, drawnTriangles }, { tol = 1e-4, cap = 400, asDrawn = true } = {}) {
   const rows = [];
-  for (const b of spec.bodies ?? []) for (const [k, pc] of (b.draw ?? []).entries()) {
-    if (pc.collide === false) continue;
-    let cols; try { cols = drawnColliders(pc, b.kind ?? 'dynamic'); } catch { continue; }
-    const sdfs = cols.map(c => ({ c, f: shapeSdf(c) })).filter(x => x.f);
-    if (!sdfs.length) continue;
-    const at = pc.at ?? [0, 0, 0], q = pc.quat ? qnorm(pc.quat) : pc.rotate ? qeuler(pc.rotate) : [0, 0, 0, 1];
-    const toBody = p => vadd(qrot(q, p), at);
-    const d = p => Math.min(...sdfs.map(({ c, f }) => f.d(qrot(qinv(shapeQuat(c)), vsub(p, c.at ?? [0, 0, 0])))));
-    let inn = 0; const pts = drawnPoints(pc); const step = Math.max(1, Math.floor(pts.length / cap));
-    for (let i = 0; i < pts.length; i += step) inn = Math.max(inn, d(toBody(pts[i])));
-    // (the colliders' surface points' distance to the drawn surface: its triangles, the nearest)
-    const T = drawnTriangles(pc).map(t => t.map(toBody));
-    let outd = 0;
-    for (const { c } of sdfs) {
-      const sp = surfacePoints(c, 0.002, Math.max(8, Math.floor(cap / sdfs.length))).map(p => vadd(qrot(shapeQuat(c), p), c.at ?? [0, 0, 0]));
-      // (a triangle of no area, at a lathe's axis, measures nothing)
-      for (const p of sp) { let best = Infinity; for (const t of T) { const d = triDist(p, t); if (d < best) best = d; } outd = Math.max(outd, best === Infinity ? 0 : best); }
+  const PRIMITIVE = ['sphere', 'capsule', 'cone', 'cylinder'], KINDS = ['box', 'roundBox', 'sphere', 'cylinder', 'capsule', 'cone', 'torus', 'tube', 'lathe', 'extrude', 'mesh'];
+  const pieceFrame = pc => { const at = pc.at ?? [0, 0, 0], q = pc.quat ? qnorm(pc.quat) : pc.rotate ? qeuler(pc.rotate) : [0, 0, 0, 1]; return p => vadd(qrot(q, p), at); };
+  const sdfOf = cols => { const sdfs = cols.map(c => ({ c, f: shapeSdf(c) })).filter(x => x.f); return sdfs.length ? { sdfs, d: p => Math.min(...sdfs.map(({ c, f }) => f.d(qrot(qinv(shapeQuat(c)), vsub(p, c.at ?? [0, 0, 0]))))) } : null; };
+  const inOf = (pc, d) => { const toBody = pieceFrame(pc), pts = drawnPoints(pc), step = Math.max(1, Math.floor(pts.length / cap)); let inn = 0; for (let i = 0; i < pts.length; i += step) inn = Math.max(inn, d(toBody(pts[i]))); return inn; };
+  const surface = (sdfs, n) => sdfs.flatMap(({ c }) => surfacePoints(c, 0.002, Math.max(8, Math.floor(n / sdfs.length))).map(p => vadd(qrot(shapeQuat(c), p), c.at ?? [0, 0, 0])));
+  // (a point's distance to the nearest of a list of triangles; a triangle of no area, at a lathe's axis, measures nothing)
+  const nearest = (p, T) => { let best = Infinity; for (const t of T) { const d = triDist(p, t); if (d < best) best = d; } return best; };
+  for (const b of spec.bodies ?? []) {
+    const pieces = (b.draw ?? []).map((pc, k) => ({ pc, k })).filter(({ pc }) => pc.collide !== false);
+    if (!pieces.length) continue;
+    if (asDrawn || b.surroundings) {
+      for (const { pc, k } of pieces) {
+        let cols; try { cols = drawnColliders(pc, b.kind ?? 'dynamic'); } catch { continue; }
+        const S = sdfOf(cols); if (!S) continue;
+        const inn = inOf(pc, S.d), toBody = pieceFrame(pc), T = drawnTriangles(pc).map(t => t.map(toBody));
+        let outd = 0; for (const p of surface(S.sdfs, cap)) { const d = nearest(p, T); outd = Math.max(outd, d === Infinity ? 0 : d); }
+        // (a sphere, capsule, cone or plain cylinder collides as itself, exactly: the drawing is the one that is faceted, and
+        // its rows say so: exact)
+        const kind = Object.keys(pc).find(x => KINDS.includes(x)), exact = cols.length === 1 && PRIMITIVE.some(x => cols[0][x] !== undefined);
+        if (inn > tol || outd > tol) rows.push({ body: b.name, piece: k, ...(pc.name ? { name: pc.name } : {}), kind, in: +inn.toFixed(6), out: +outd.toFixed(6), colliders: cols.length, ...(exact ? { exact: true } : {}) });
+      }
+      continue;
     }
-    // (a sphere, capsule, cone or plain cylinder collides as itself, exactly: the drawing is the one that is faceted, and
-    // its rows say so: exact)
-    const kind = Object.keys(pc).find(x => ['box', 'roundBox', 'sphere', 'cylinder', 'capsule', 'cone', 'torus', 'tube', 'lathe', 'extrude', 'mesh'].includes(x));
-    const exact = cols.length === 1 && ['sphere', 'capsule', 'cone', 'cylinder'].some(x => cols[0][x] !== undefined);
-    if (inn > tol || outd > tol) rows.push({ body: b.name, piece: k, ...(pc.name ? { name: pc.name } : {}), kind, in: +inn.toFixed(6), out: +outd.toFixed(6), colliders: cols.length, ...(exact ? { exact: true } : {}) });
+    // (the body's own shapes: its draw is only drawn)
+    const shapes = (b.shapes ?? []).filter(x => !x.sensor), S = sdfOf(shapes);
+    if (!S) continue;
+    const T = pieces.map(({ pc }) => { const toBody = pieceFrame(pc); return drawnTriangles(pc).map(t => t.map(toBody)); }), outd = pieces.map(() => 0);
+    for (const p of surface(S.sdfs, cap)) { let best = Infinity, at = -1; T.forEach((list, j) => { const d = nearest(p, list); if (d < best) { best = d; at = j; } }); if (at >= 0 && best < Infinity) outd[at] = Math.max(outd[at], best); }
+    pieces.forEach(({ pc, k }, j) => {
+      const inn = inOf(pc, S.d), kind = Object.keys(pc).find(x => KINDS.includes(x));
+      const exact = shapes.length === 1 && PRIMITIVE.some(x => shapes[0][x] !== undefined && pc[x] !== undefined);
+      if (inn > tol || outd[j] > tol) rows.push({ body: b.name, piece: k, ...(pc.name ? { name: pc.name } : {}), kind, in: +inn.toFixed(6), out: +outd[j].toFixed(6), colliders: shapes.length, from: 'shapes', ...(exact ? { exact: true } : {}) });
+    });
   }
   return rows;
 }

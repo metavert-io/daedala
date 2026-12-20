@@ -70,6 +70,29 @@ test('a collider off its drawing is found; an exact primitive is marked so; a bo
   assert.ok(by(3) && by(3).exact, 'the sphere: a ball, exact; its drawing faceted');
 });
 
+test("without collideAsDrawn a body's own shapes are compared with its drawing: a crate drawn twice the size of its box", async () => {
+  // (its draw is only drawn and its shapes collide: the drawing's corners stand 0.0866 m outside the 0.05 m box, the box's
+  // faces 0.05 m inside the drawn ones; a lid whose box is its drawing is on it)
+  const dir = join(tempDir(), 'proj');
+  assert.equal((await capture(['init', dir, '--yes'])).code, 0);
+  const scene = join(dir, 'scenes', 'crate.ts');
+  writeFileSync(scene, `import { graph } from 'daedala';
+export default graph('crate', g => {
+  g.machine('run', [], { collideAsDrawn: false, seconds: 0.1, bodies: [
+    { name: 'crate', kind: 'fixed', at: [0, 0.1, 0], shapes: [{ box: [0.05, 0.05, 0.05] }], draw: [{ box: [0.1, 0.1, 0.1] }] },
+    { name: 'lid', kind: 'fixed', at: [0, 0.5, 0], shapes: [{ box: [0.1, 0.01, 0.1] }], draw: [{ box: [0.1, 0.01, 0.1] }] }] });
+});
+`);
+  const r = await capture(['check', 'colliders', scene, '--json', '--cells', '600x8']);
+  const n = r.result.nodes[0];
+  assert.equal(n.drawn.length, 1, JSON.stringify(n.drawn));
+  const d = n.drawn[0];
+  assert.equal(d.body, 'crate'); assert.equal(d.from, 'shapes'); assert.equal(d.colliders, 1);
+  assert.ok(Math.abs(d.in - 0.05 * Math.sqrt(3)) < 0.002, `drawn outside its box: ${d.in}`);
+  assert.ok(Math.abs(d.out - 0.05) < 0.002, `its box inside the drawing: ${d.out}`);
+  assert.equal(r.code, 1);
+});
+
 test('the command line: --json with the settings it ran with, --prediction taken, exit 1 on findings', async () => {
   const dir = join(tempDir(), 'proj');
   assert.equal((await capture(['init', dir, '--yes'])).code, 0);

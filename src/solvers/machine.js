@@ -192,7 +192,8 @@ export function createMachine(R, spec, opts = {}) {
       try { ({ pieces } = colliderPieces({ points: s.hull })); } catch (e) { if (e?.code === 'over_limit') throw e; const d = R.ColliderDesc.convexHull(Float32Array.from(s.hull, kU)); if (!d) fail('A hull shape has no convex hull (flat, or fewer than four points).'); return d; }
       return colliderDescs(R, pieces, { place: false, scale: K })[0];
     }
-    if (s.mesh) { if (bodyKind !== 'fixed') fail('A mesh shape is for fixed bodies (scenery); give moving bodies boxes, spheres, cylinders, capsules or hulls.'); return R.ColliderDesc.trimesh(Float32Array.from(s.mesh.vertices, kU), Uint32Array.from(s.mesh.indices)); }
+    // (a triangle mesh in a scaled world with its internal edges fixed, as the rigid world's statics: rigid.js addStatic)
+    if (s.mesh) { if (bodyKind !== 'fixed') fail('A mesh shape is for fixed bodies (scenery); give moving bodies boxes, spheres, cylinders, capsules or hulls.'); return K !== 1 ? R.ColliderDesc.trimesh(Float32Array.from(s.mesh.vertices, kU), Uint32Array.from(s.mesh.indices), R.TriMeshFlags.FIX_INTERNAL_EDGES) : R.ColliderDesc.trimesh(Float32Array.from(s.mesh.vertices, kU), Uint32Array.from(s.mesh.indices)); }
     fail(`A shape has none of box, roundBox, sphere, cylinder, capsule, cone, hull or mesh: ${JSON.stringify(Object.keys(s))}.`);
   };
   const pointsOf = flat => { const o = []; for (let i = 0; i < flat.length; i += 3) o.push([flat[i], flat[i + 1], flat[i + 2]]); return o; };

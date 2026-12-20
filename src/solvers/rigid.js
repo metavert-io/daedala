@@ -121,7 +121,10 @@ export function createRigidWorld(R, o) {
     world,
     addStatic(V, I) {
       V = staticIn(V, I);
-      const desc = R.ColliderDesc.trimesh(V, I);
+      // (in a scaled world, Rapier's contacts along a triangle mesh's internal edges fixed (TriMeshFlags.FIX_INTERNAL_EDGES):
+      // at 100 units a metre a block sliding over the diagonal of a slope's top face slid at 0.616 m/s, 0.640 with every
+      // edition-3 option, against 0.590 known; fixed, 0.592. Not in an unscaled world, where it moves results a little)
+      const desc = K !== 1 ? R.ColliderDesc.trimesh(V, I, R.TriMeshFlags.FIX_INTERNAL_EDGES) : R.ColliderDesc.trimesh(V, I);
       if (!desc) { const e = new Error('The static colliders could not be made into a triangle mesh.'); e.code = 'bad_geometry'; throw e; }
       return world.createCollider(desc.setFriction(friction).setRestitution(restitution));
     },

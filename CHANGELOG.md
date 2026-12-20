@@ -31,7 +31,8 @@ may change the stable interface described in the README, and a patch version (0.
     unit (20 mm in a world sized in metres), and something narrow between two walls closer than that hovered on contacts
     it never reached; under 0.3 mm a thin piece went through a thin wall face first.
   - `positionPass`: after each step, every body lying in another (or in a closed convex part of the static colliders) is
-    moved back out, positions only (`daedala/solvers/position-pass`: Gauss-Seidel position correction with shock
+    moved back out, positions only but for, with `stopInto`, its speed into a fixed body it is pushed out of
+    (`daedala/solvers/position-pass`: Gauss-Seidel position correction with shock
     propagation, Guendelman, Bridson and Fedkiw 2003; a corner deeper than `deepDepth`, 0.5 mm, comes back at once). Balls,
     capsules, cylinders and cones are parts too. In the worlds a body moved out of something fixed also loses its speed
     into it (`stopInto`) and one resting within 1 mm of something fixed stands on it (`groundMargin`): without them a

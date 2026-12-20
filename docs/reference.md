@@ -184,6 +184,7 @@ body's piece meshes and for `draw` in `machine.json`).
 |---|---|
 | 1 | Daedala 0.1's defaults |
 | 2 | `machine`: `collideAsDrawn`, `clothContacts`, `ropeContacts`, `contain`, `wakeOnRule` true, `ccd: 'auto'`, `audit: { limit: 0.003 }` |
+| 3 | `rigid`, `machine`: `scale: 100`, `predictionDistance: 0.0005`, `air: true`, `checks: true` |
 
 ## Environment variables
 
@@ -294,7 +295,11 @@ Known limits of Rapier 0.21 these come from: its ray casts on hulls are converge
 is (they use the pieces' own planes, or a world scaled up); its hull contacts go wrong for pieces under about 0.02 units
 (half-extent) whatever `lengthUnit` says; and it predicts contacts 0.02 `lengthUnit` ahead, which held a cube at the mouth
 of a bore narrower than that in a world whose `lengthUnit` was a metre. Rapier reads back no contact impulses for a
-compound collider of several parts (its force events are right).
+compound collider of several parts (its force events are right). And, measured with the options: Rapier's soft contacts
+sink stacks (five 5 cm boxes, 5.78 mm: about g / (2 pi 30 Hz)^2 a contact, times the load); two thin plates crossing edge
+to edge are invisible to the position pass, which moves corners only; the energy self-check leaves out steps driven from
+outside (forces, motors, springs, kinematic moves), so a machine with a motor is not energy-checked; and at 2,000 steps a
+second with 4 iterations a corner can go about 1.8 mm in for one step before the pass runs.
 `daedala/solvers/hull` is how the machine measures a hull, since Rapier's own point projection goes wrong for some small
 flat ones: `convexHullFaces(points, work)` (three's quickhull, its faces wound outward; at most `HULL_LIMITS.points`
 points), `hullPlanes(points, work)` (the hull as outward planes, coplanar faces merged) and `hullDistance(planes, p)`
@@ -313,7 +318,8 @@ The rigid op's and the machine's Rapier worlds take options that are off unless 
 the rigid op's `origin: 'pieces'`; pages and bakes have them in `createRigidWorld(R, { ... })` and a machine's spec.
 `daedala/solvers/position-pass` (`createPositionPass(R, world, { K, slop, iterations, beta, maxSpeed, deepDepth, shock,
 trustDepth, skip })`: `add(body, parts?)`, `run(dt)`, `stats()`; `partsOfBody`, `meshParts`) moves bodies out of what they
-lie in after each step, positions only, from their own convex parts (a corner's depth to the body's outer faces, pushed out
+lie in after each step, positions only (with `stopInto`, which the worlds turn on, also a body's speed into a fixed body it
+is pushed out of), from their own convex parts (a corner's depth to the body's outer faces, pushed out
 through the face it crossed, Gauss-Seidel with shock propagation); `daedala/solvers/air-drag` is the drag law
 (`dragFactor`, `areaAlong`, `hullAreaVectors`, `prismFaces`, `terminalSpeed`, `AIR`, `DRAG_COEFFICIENTS`);
 `daedala/solvers/rigid-motion` has `originFrame`, `freshHooks`/`markFresh`, `createMotionKeeper` (keepMotion, and the motion

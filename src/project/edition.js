@@ -9,6 +9,8 @@
 //   2  Collisions and containment on: in the machine op, bodies collide as they are drawn (colliders made from each body's
 //      drawn geometry), cloth and ropes collide with the bodies both ways, liquid and sand are kept out of every body in
 //      their box, small fast bodies get continuous collision, and every run is audited for parts passing through each other.
+//   3  The rigid op's and the machine's worlds in Rapier units of a centimetre (scale 100), with a 0.5 mm prediction
+//      distance, air drag from each body's shape, and the run's self-checks (energy, momentum, masses, lost motion).
 //
 // New projects (`daedala init`) and loose scene files in no project at all (`--allow-loose`) get the newest edition.
 //
@@ -30,10 +32,11 @@ import { trustRootOf } from './trust.js';
 import { realish } from './confine.js';
 import { loadingNow, withLoading } from './loading.js';
 
-export const LATEST_EDITION = 2;
+export const LATEST_EDITION = 3;
 export const EDITIONS = Object.freeze({
   1: "Daedala 0.1's defaults.",
   2: 'Collisions and containment on: machine bodies collide as they are drawn, cloth and ropes collide with them both ways, liquid and sand are kept out of every body, small fast bodies get continuous collision, and runs are audited for parts passing through each other.',
+  3: "The rigid op's and the machine's worlds are in Rapier units of a centimetre (scale 100), with a 0.5 mm prediction distance, air drag from each body's shape, and the run's self-checks (energy, momentum, masses, lost motion).",
 });
 export const isEdition = n => Number.isInteger(n) && n >= 1 && n <= LATEST_EDITION;
 

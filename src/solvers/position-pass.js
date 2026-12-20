@@ -2,9 +2,10 @@
 // another body's convex part is moved back out along a face of that part, the bodies sharing the correction by their
 // inverse masses and inertias, over a few Gauss-Seidel iterations (non-linear Gauss-Seidel position correction: Catto,
 // "Iterative Dynamics with Temporal Coherence", GDC 2005, and Box2D's b2ContactSolver::SolvePositionConstraints; Rapier
-// itself corrected positions this way before its soft contacts). It changes positions only, never velocities, so it gives
-// no body kinetic energy and leaves every momentum as it was; what it does give, the potential energy of a body lifted
-// out of what it was in, it counts.
+// itself corrected positions this way before its soft contacts). It changes positions, and velocities only with stopInto:
+// a body pushed out of one that does not move loses its speed into it (the worlds turn this on, rigid-motion.js
+// PASS_DEFAULTS); it gives no body kinetic energy, and leaves every momentum as it was but what stopInto takes away into
+// a fixed body; what it does give, the potential energy of a body lifted out of what it was in, it counts.
 //
 // Why: Rapier's soft contacts push a resting overlap out at about (2 pi 60 Hz)^2 h of its depth a second, h the substep
 // (9.6/s at 8,000 substeps a second, none at 2,048,000), so a light piece pressed into a fixed body by a heavy one or a

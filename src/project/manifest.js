@@ -19,7 +19,7 @@ export const DEFAULTS = Object.freeze({ scenes: ['scenes/**/*.ts'], bakes: [], o
 const NAME = /^[A-Za-z0-9][A-Za-z0-9._-]{0,79}$/;
 const TOP = ['$schema', 'name', 'title', 'description', 'edition', 'scenes', 'bakes', 'outputs', 'params', 'page', 'daedala', 'plugins', 'thumbnail', 'cache'];
 // (editions: project/edition.js, which reads this file; kept here as a number so the manifest needs nothing else)
-const LATEST_EDITION_CHECKED = 2;
+const LATEST_EDITION_CHECKED = 3;
 const BAKE = ['name', 'run', 'outputs', 'scenes', 'doc'];
 const PAGE = ['dev', 'preview', 'url', 'run', 'shot', 'build', 'dist', 'entry'];
 

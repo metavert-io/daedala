@@ -9,7 +9,8 @@
 //   limit), hovering (at rest more than hoverTol off the face), drawn: [{ body, piece, out, in }], born: [{ a, b, depth }] }
 //   spec: the machine's spec with every body's shapes made (the machine op's, its draw pieces made into colliders);
 //   opts: { cells: [{ rate, iterations }] (default: the machine's own, then a quarter of its rate at Rapier's 4 iterations),
-//   prediction (m: the contact prediction distance, when given; else Rapier's, 0.02 lengthUnit), cube (the most a cube's
+//   prediction (m: the contact prediction distance, when given; else the machine's own, spec.predictionDistance; else
+//   Rapier's, 0.02 lengthUnit), cube (the most a cube's
 //   side may be, m: 0.008), seconds (0.3), limit (m: a drop deeper than this is listed, 0.001), hoverTol (m: 0.0001),
 //   places (1: each face's middle; 5: and four places towards its corners), most (faces a body at most, 400), work }
 // Every chosen number is labelled: the cube (8 mm, a third of the face's narrower width where that is less), the drops (flat
@@ -62,10 +63,11 @@ export function checkMachineColliders(R, spec, opts = {}) {
   const rate0 = spec.rate ?? 600, iter0 = spec.iterations ?? 4, lu = spec.lengthUnit ?? 0.05, g = spec.gravity ?? 9.81;
   const cells = opts.cells ?? [{ rate: rate0, iterations: iter0 }, { rate: Math.max(60, Math.round(rate0 / 4)), iterations: 4 }];
   const cubeMax = opts.cube ?? 0.008, seconds = opts.seconds ?? 0.3, limit = opts.limit ?? 0.001, hoverTol = opts.hoverTol ?? 1e-4, places = opts.places ?? 1, most = opts.most ?? 400;
-  const prediction = opts.prediction ?? null;
-  // (Rapier's own prediction, read from a world: its normalizedPredictionDistance times lengthUnit, 0.02 in Rapier 0.21)
+  // (the prediction distance: given here, else the machine's own (spec.predictionDistance), else Rapier's, read from a
+  // world: its normalizedPredictionDistance times lengthUnit, 0.02 in Rapier 0.21; the scale, the machine's own)
+  const prediction = opts.prediction ?? spec.predictionDistance ?? null, scale = spec.scale ?? 1;
   const w0 = new R.World({ x: 0, y: 0, z: 0 }), np = w0.integrationParameters.normalizedPredictionDistance; w0.free();
-  const settings = { rate: rate0, iterations: iter0, lengthUnit: lu, gravity: g, prediction: prediction ?? np * lu, predictionFrom: prediction === null ? `Rapier's: ${+np.toPrecision(3)} lengthUnit` : 'given', cube: cubeMax, seconds, limit, hoverTol };
+  const settings = { rate: rate0, iterations: iter0, lengthUnit: lu, scale, gravity: g, prediction: prediction ?? np * lu, predictionFrom: opts.prediction != null ? 'given' : spec.predictionDistance != null ? "the machine's" : `Rapier's: ${+np.toPrecision(3)} lengthUnit`, cube: cubeMax, seconds, limit, hoverTol };
   const out = { settings, cells, faces: 0, drops: 0, skipped: 0, worst: { depth: 0, hover: 0 }, over: [], hovering: [], moving: 0 };
   const fixed = (spec.bodies ?? []).filter(b => (b.kind ?? 'dynamic') === 'fixed');
   for (const b of fixed) {
@@ -85,7 +87,7 @@ export function checkMachineColliders(R, spec, opts = {}) {
         const nW = qrot(bp.q, qrot(sq, f.n)), cW = toW(f.c), cornersW = f.corners.map(toW);
         const spots = [cW]; if (places > 1) for (const k of [0, 1, 2, 3].slice(0, places - 1)) { const cc = cornersW[Math.floor(k * cornersW.length / 4)]; spots.push(vadd(cW, vsub(cc, cW).map(x => x * 0.6 * Math.max(0, 1 - side / Math.max(1e-9, vlen(vsub(cc, cW))))))); }
         for (const spot of spots) for (const cell of cells) for (const tipped of [false, true]) {
-          const r = drop(R, { spec, b, s, nW, spot, side, cell, tipped, g, lu, prediction, seconds, sdf: sdfAt(sdf, s, bp) });
+          const r = drop(R, { spec, b, s, nW, spot, side, cell, tipped, g, lu, prediction, scale, seconds, sdf: sdfAt(sdf, s, bp) });
           out.drops++;
           const at = { body: b.name, shape: si, ...(s.name ? { name: s.name } : {}), face: nW.map(x => +x.toFixed(3)), at: spot.map(x => +x.toFixed(4)), cube: +side.toFixed(5), rate: cell.rate, iterations: cell.iterations, tipped };
           out.worst.depth = Math.max(out.worst.depth, r.depth);
@@ -101,7 +103,7 @@ export function checkMachineColliders(R, spec, opts = {}) {
 
 // one cube dropped on a face: the cube on the face's normal, gravity turned into the face, the static body with this shape
 // alone; -> { depth (deepest any corner went in, m), hover (its gap to the face at rest, m; null if still moving) }
-function drop(R, { spec, b, s, nW, spot, side, cell, tipped, g, lu, prediction, seconds, sdf }) {
+function drop(R, { spec, b, s, nW, spot, side, cell, tipped, g, lu, prediction, scale, seconds, sdf }) {
   const h = side / 2, lift = tipped ? 5e-4 : 5e-5;
   // (its turn: square to the face, then turned 0.3 rad about the normal and tipped 1.5 degrees when tipped)
   let q = quatTo(nW);
@@ -109,15 +111,17 @@ function drop(R, { spec, b, s, nW, spot, side, cell, tipped, g, lu, prediction, 
   const reach = tipped ? h * (Math.abs(Math.cos(0.026)) + Math.sin(0.026) * Math.SQRT2) : h;
   const at = vadd(spot, nW.map(x => x * (reach + lift)));
   const M = createMachine(R, {
-    gravity: 0, rate: cell.rate, lengthUnit: lu, iterations: cell.iterations, materials: spec.materials,
+    gravity: 0, rate: cell.rate, lengthUnit: lu, iterations: cell.iterations, materials: spec.materials, ...(scale !== 1 ? { scale } : {}), ...(prediction !== null ? { predictionDistance: prediction } : {}),
     bodies: [
       { name: '__static', kind: 'fixed', at: b.at ?? [0, 0, 0], quat: bodyQuat(b), shapes: [{ ...s, sensor: false }] },
       { name: '__cube', at, quat: q, ccd: true, canSleep: false, shapes: [{ box: [h, h, h], density: 1000, friction: 0.6, restitution: 0.15 }] },
     ],
   }, { rate: cell.rate });
   try {
-    M.world.gravity = { x: -nW[0] * g, y: -nW[1] * g, z: -nW[2] * g };
-    if (prediction !== null) M.world.integrationParameters.normalizedPredictionDistance = prediction / M.world.lengthUnit;
+    // (gravity turned into the face, in Rapier's units: K a metre)
+    M.world.gravity = { x: -nW[0] * g * scale, y: -nW[1] * g * scale, z: -nW[2] * g * scale };
+    // (a machine that takes no predictionDistance of its own: Rapier's set here, in its units)
+    if (prediction !== null) M.world.integrationParameters.normalizedPredictionDistance = prediction * scale / M.world.lengthUnit;
     const corners = []; for (const sx of [-1, 1]) for (const sy of [-1, 1]) for (const sz of [-1, 1]) corners.push([sx * h, sy * h, sz * h]);
     let depth = 0;
     for (let i = 0, n = Math.round(seconds * cell.rate); i < n; i++) {

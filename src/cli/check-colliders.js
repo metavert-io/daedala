@@ -50,7 +50,7 @@ export function collidersText(r) {
   const lines = [];
   for (const n of r.nodes) {
     const s = n.settings;
-    lines.push(`${n.node}: ${n.ok ? 'ok' : 'findings'}. Settings: ${s.rate} steps a second x ${s.iterations} iterations, lengthUnit ${s.lengthUnit} m, prediction ${mm(s.prediction)} mm (${s.predictionFrom}); cells ${n.cells.map(c => `${c.rate}x${c.iterations}`).join(', ')}; cube at most ${mm(s.cube)} mm, ${s.seconds} s a drop`);
+    lines.push(`${n.node}: ${n.ok ? 'ok' : 'findings'}. Settings: ${s.rate} steps a second x ${s.iterations} iterations, lengthUnit ${s.lengthUnit} m, ${s.scale} Rapier units a metre, prediction ${mm(s.prediction)} mm (${s.predictionFrom}); cells ${n.cells.map(c => `${c.rate}x${c.iterations}`).join(', ')}; cube at most ${mm(s.cube)} mm, ${s.seconds} s a drop`);
     lines.push(`  ${n.faces} faces of fixed bodies' colliders, ${n.drops} drops (${n.skipped} skipped, ${n.moving} still moving at the end); deepest ${mm(n.worst.depth)} mm, held off a face at rest at most ${mm(n.worst.hover)} mm`);
     for (const o of n.over.slice(0, 20)) lines.push(`  in ${mm(o.depth)} mm: ${o.body} shape ${o.shape}${o.name ? ` (${o.name})` : ''} face ${o.face.join(',')} at ${o.at.join(',')}, ${o.rate}x${o.iterations}${o.tipped ? ' tipped' : ''}`);
     if (n.over.length > 20) lines.push(`  ... ${n.over.length - 20} more over the limit (--json lists them)`);

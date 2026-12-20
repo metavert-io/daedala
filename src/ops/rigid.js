@@ -9,6 +9,22 @@ import { fail } from '../errors.js';
 import shallowOps, { cookShallow } from './water.js';
 
 const shallowOp = shallowOps[0];
+// a water.shallow setting's type and range as the graph checks a setting's (graph/graph.js checkType, which this module cannot
+// import: the graph imports the ops), before the setting's own check reads it
+function shallowType(v, spec, key, node) {
+  const bad = want => fail('setting_type', `rigid water.shallow's '${key}' must be ${want} (node '${node}'), got ${JSON.stringify(v)?.slice(0, 80) ?? typeof v}.`, { node, op: 'rigid', hint: spec.doc });
+  const range = x => { if ((spec.min !== undefined && x < spec.min) || (spec.max !== undefined && x > spec.max)) fail('setting_range', `rigid water.shallow's '${key}' must be from ${spec.min ?? '-inf'} to ${spec.max ?? 'inf'} (node '${node}'), got ${x}.`, { node, op: 'rigid', hint: spec.doc }); };
+  switch (spec.type) {
+    case 'object': if (!v || typeof v !== 'object' || Array.isArray(v)) bad('an object'); break;
+    case 'array': if (!Array.isArray(v)) bad('an array'); break;
+    case 'number': if (typeof v !== 'number' || !Number.isFinite(v)) bad('a finite number'); range(v); break;
+    case 'int': if (!Number.isInteger(v)) bad('an integer'); range(v); break;
+    case 'bool': if (typeof v !== 'boolean') bad('true or false'); break;
+    case 'string': if (typeof v !== 'string') bad('a string'); break;
+    case 'enum': if (!spec.values.includes(v)) bad(`one of ${spec.values.map(x => JSON.stringify(x)).join(', ')}`); break;
+    default: break;
+  }
+}
 // what a field's shallow water takes from the shallow op's settings (seconds and fps are the rigid op's own)
 const SHALLOW_KEYS = ['sea', 'surf', 'manning', 'dry', 'order', 'substeps', 'sources', 'rain', 'hold', 'drain', 'foam', 'record', 'gauges', 'field'];
 
@@ -72,7 +88,7 @@ const rigid = {
           if (['level', 'current', 'waves'].some(k => v[k] !== undefined)) fail('setting_type', `rigid water: with shallow the water is the field's; level, current and waves are not taken (node '${node}').`, { node, op: op.name });
           // (each shallow setting's own check now, as given; all of them with their types and defaults when it cooks:
           // validateSettings, graph/graph.js)
-          for (const [k, x] of Object.entries(v.shallow)) { const spec = shallowOp.settings[k]; if (spec.check && x !== undefined) spec.check(structuredClone(x), k, shallowOp, `${node}.water.shallow`); }
+          for (const [k, x] of Object.entries(v.shallow)) { const spec = shallowOp.settings[k]; if (x === undefined) continue; shallowType(x, spec, k, node); if (spec.check) spec.check(structuredClone(x), k, shallowOp, `${node}.water.shallow`); }
         }
         return out;
       },
@@ -135,6 +151,15 @@ const rigid = {
     const hullForces = !!(floating && (s.water.forces === 'hull' || s.water.shallow));
     if (s.water.shallow && pieces.length > 256) ctx.fail('too_big', `rigid's water.shallow reads each piece's water on the GPU, at most 256 pieces (PROBE_LIMITS.bodies); this has ${pieces.length}.`, { hint: 'Fewer pieces, or water forces on still water, a current or waves.' });
     if (s.water.shallow && !beach?.fields?.size) ctx.fail('missing_input', "rigid's water.shallow runs on a height field, its third input, which is missing or has no field.", { hint: 'Give the beach as the third input (g.heightfield with height and water layers); an input you skip: an empty g.points(name, { positions: [] }).' });
+    // (water.shallow: its field, and its ground's triangles as a static collider, two a cell, counted with the others)
+    let shallowField = null;
+    if (s.water.shallow) {
+      const { pickField } = await import('./fields.js');
+      [, shallowField] = pickField(ctx, beach, s.water.shallow.field ?? '');
+      if (!shallowField.layers.has('height')) ctx.fail('missing_layer', "rigid's water.shallow needs the field's 'height' layer (the ground).");
+      const [fx, fz] = shallowField.dims;
+      if (s.water.bed !== false && fx >= 2 && fz >= 2) statTris += 2 * (fx - 1) * (fz - 1);
+    }
     const work = rigidWork(n, pieces.length, statTris, { steps, substeps: s.substeps, floaters: floating, waves: !!(floating && (s.water.waves || hullForces)), moorings: s.moorings.length, frames: nf, pass: !!s.positionPass, checks: !!s.checks });
     plannedWork(ctx.limits, 'rigid', work.units, { where: 'rigid', product: work.product, ask: 'Fewer seconds or frames per second, fewer substeps, fewer pieces or points in them, or simpler static colliders' });
     // (a body, a collider and their bookkeeping in the physics engine for each piece: some 64 values; and its record here and
@@ -160,146 +185,144 @@ const rigid = {
     let cutParts = 0;
     const built = (parts, points, hullPoints, k) => { cutParts += parts - 1; ctx.reserve(64 * (parts - 1) + 15 * Math.max(0, points - hullPoints), `piece ${k}: its ${parts} cut parts`); };
     const world = createRigidWorld(R, { gravity: s.gravity, size, dt: 1 / (s.fps * s.substeps), friction: s.friction, restitution: s.restitution, linearDamping: s.linearDamping, angularDamping: s.angularDamping, gap: s.gap, faceCut: s.faceCut, fallback: s.strictColliders !== true, work: shapesWork, built, glueStrength: s.glue && s.glueStrength > 0 ? s.glueStrength : 0, ...rigidOptions(s), ...(origin ? { origin } : {}) });
-    if (statics?.primCount) {
-      // (the colliders' triangles, their points and corners, here and in the physics engine)
-      const { tri } = triangulate(statics);
-      ctx.reserve(tri.length * 4 / 3, "the colliders' triangles");
-      for (const what of ['', ' in the physics engine']) { ctx.reserve(3 * statics.pointCount, `the colliders' points${what}`); ctx.reserve(tri.length, `the colliders' corners${what}`); }
-      const V = Float32Array.from(statics.P), I = new Uint32Array(tri.length);
-      for (let k = 0; k < tri.length; k++) I[k] = statics.vertPoint[tri[k]];
-      try { world.addStatic(V, I); } catch (e) { ctx.fail('bad_geometry', e.message); }
-    }
-    const v0 = src.points.has('v') ? src.points.data('v', { type: 'f32', size: 3 }) : null;
-    // glue: which pieces start as one body (the glue attribute's value at a piece's first point, or its first polygon)
-    const clusterOf = pieces.map((_, k) => k);
-    if (s.glue) {
-      let val;
-      if (src.points.has(s.glue)) { const a = src.points.data(s.glue); val = p => a[p.idx[0]]; }
-      else if (src.prims.has(s.glue)) { const a = src.prims.data(s.glue), primOf = ctx.alloc(Int32Array, n, "each point's first polygon").fill(-1); for (let q = 0; q < src.primCount; q++) for (let k = src.primStart[q]; k < src.primStart[q + 1]; k++) if (primOf[src.vertPoint[k]] < 0) primOf[src.vertPoint[k]] = q; val = p => a[primOf[p.idx[0]]]; }
-      else ctx.fail('missing_attribute', `glue names '${s.glue}', which is neither a point nor a prim attribute here.`);
-      const ids = new Map(); pieces.forEach((p, k) => { const key = val(p); clusterOf[k] = Number.isNaN(key) ? -1 - k : (ids.has(key) ? ids.get(key) : (ids.set(key, ids.size), ids.size - 1)); });
-    }
-    const dens = src.points.has('density') ? src.points.data('density', { type: 'f32', size: 1 }) : null;   // per piece (its first point), else the setting
-    const cluster = ctx.alloc(Int32Array, clusterOf.length, "the pieces' glued bodies"); cluster.set(clusterOf);
+    // (the world is freed however the cook ends: a run that fails or never starts too)
     try {
-      world.addPieces(pieces.map(p => ({ local: p.local, c: p.c, density: dens ? dens[p.idx[0]] : s.density })), {
-        cluster,
-        velocity: v0 ? (c, members) => { let vx = 0, vy = 0, vz = 0, cnt = 0; for (const k of members) for (const i of pieces[k].idx) { vx += v0[i * 3]; vy += v0[i * 3 + 1]; vz += v0[i * 3 + 2]; cnt++; } return [vx / cnt, vy / cnt, vz / cnt]; } : null,
-      });
-    } catch (e) {
-      if ((e.code !== 'bad_geometry' && e.code !== 'over_limit') || e.piece === undefined) throw e;
-      const p = pieces[e.piece];
-      // (the collider builder's own reason, when it is not a flat piece: solvers/colliders.js; with strictColliders, edition
-      // 3's)
-      if (e.code === 'over_limit' || !/no convex hull/.test(e.message)) ctx.fail(e.code, `Piece ${e.piece}${s.piece ? ` (${s.piece} = ${pid[p.idx[0]]})` : ''}: ${e.message.replace(/^Piece \d+: /, '')}`, { hint: `${e.hint ?? 'A piece too thin or too long for Rapier: drawn thicker, or in shorter pieces.'} strictColliders: false gives it Rapier's own hull, as before the collider builder.` });
-      ctx.fail('bad_geometry', `Piece ${e.piece}${s.piece ? ` (${s.piece} = ${pid[p.idx[0]]})` : ''}, ${p.idx.length} points, has no convex hull: it is flat or a single point.`, { hint: 'Rigid bodies need some thickness: remove flat pieces (blast) or extrude them.' });
-    }
-
-    // water.shallow: the field's ground as a static collider too (unless bed is false), cell centre to cell centre
-    let shallowField = null;
-    if (s.water.shallow) {
-      const { pickField } = await import('./fields.js');
-      [, shallowField] = pickField(ctx, beach, s.water.shallow.field ?? '');
-      if (!shallowField.layers.has('height')) ctx.fail('missing_layer', "rigid's water.shallow needs the field's 'height' layer (the ground).");
-      const [fx, fz] = shallowField.dims;
-      if (s.water.bed !== false && fx >= 2 && fz >= 2) {
-        const { heightfieldMesh } = await import('../solvers/surf-bodies.js');
-        for (const what of ['', ' in the physics engine']) { ctx.reserve(3 * fx * fz, `the bed's points${what}`); ctx.reserve(6 * (fx - 1) * (fz - 1), `the bed's corners${what}`); }
-        const { V, I } = heightfieldMesh(fx, fz, shallowField.dx, [shallowField.origin[0], shallowField.origin[2]], shallowField.layer('height'));
-        world.addStatic(V, I);
+      if (statics?.primCount) {
+        // (the colliders' triangles, their points and corners, here and in the physics engine)
+        const { tri } = triangulate(statics);
+        ctx.reserve(tri.length * 4 / 3, "the colliders' triangles");
+        for (const what of ['', ' in the physics engine']) { ctx.reserve(3 * statics.pointCount, `the colliders' points${what}`); ctx.reserve(tri.length, `the colliders' corners${what}`); }
+        const V = Float32Array.from(statics.P), I = new Uint32Array(tri.length);
+        for (let k = 0; k < tri.length; k++) I[k] = statics.vertPoint[tri[k]];
+        try { world.addStatic(V, I); } catch (e) { ctx.fail('bad_geometry', e.message); }
       }
-    }
-    // water: every piece floats (forces 'samples': a 3 x 3 x 3 grid of slabs through its bounds, its collider's volume shared
-    // among them; 'hull' or shallow: Swash's forces on its hull, water-forces.js); lines
-    // (each piece's hull as the water forces take it: its corners, their indices and its faces' normals, some 32 values a
-    // point of the piece, water-forces.js hullShape)
-    if (hullForces) ctx.reserve(32 * n, "the water forces' hull shapes");
-    if (hullForces && s.glue) ctx.fail('setting_range', "rigid's water forces 'hull' move single pieces, and glue joins pieces into bodies.", { hint: "Leave glue out, or use forces: 'samples'." });
-    if (hullForces && !s.water.shallow) {
-      const { waterPatch } = await import('../solvers/water-forces.js');
-      let sea = null;
-      if (s.water.waves) { const { createOcean } = await import('../solvers/ocean.js'), W = s.water.waves, deg = Math.PI / 180; sea = createOcean({ wind: W.wind ?? 8, heading: (W.heading ?? 0) * deg, fetch: W.fetch ?? 20000, swell: W.swell ? { height: W.swell[0], period: W.swell[1], heading: W.swell[2] * deg } : undefined, seed: W.seed ?? 1 }); }
-      const level = s.water.level ?? 0, cur = s.water.current ?? [0, 0];
-      // still water, a current, or waves (the surface and its slope there, the orbital velocity at the body's depth, the
-      // surface's own rise)
-      const patch = sea
-        ? (x, z, t, y) => { const eta = sea.heightAt(x, z, t), [sx, sz] = sea.slopeAt(...sea.startOf(x, z, t), t), v = sea.velocityAt(x, Math.min(y ?? 0, level + eta) - level, z, t), up = sea.velocityAt(x, eta, z, t)[1]; return waterPatch({ level: level + eta, gx: sx, gz: sz, u: v[0] + cur[0], v: v[2] + cur[1], rise: up, cx: x, cz: z, t }); }
-        : (x, z, t) => waterPatch({ level, u: cur[0], v: cur[1], cx: x, cz: z, t });
-      pieces.forEach((p, k) => world.addWaterBody(k, { water: patch, density: s.water.density ?? 1025 }));
-    }
-    if (s.water && Object.keys(s.water).length && !hullForces) {
-      let sea = null;
-      if (s.water.waves) { const { createOcean } = await import('../solvers/ocean.js'), W = s.water.waves, deg = Math.PI / 180; sea = createOcean({ wind: W.wind ?? 8, heading: (W.heading ?? 0) * deg, fetch: W.fetch ?? 20000, swell: W.swell ? { height: W.swell[0], period: W.swell[1], heading: W.swell[2] * deg } : undefined, seed: W.seed ?? 1 }); }
-      const level = s.water.level ?? 0, cur = s.water.current ?? [0, 0];
-      const water = sea ? (x, z, t) => level + sea.heightAt(x, z, t) : () => level;
-      const flow = sea ? (x, y, z, t) => { const v = sea.velocityAt(x, y - level, z, t); return [v[0] + cur[0], v[1], v[2] + cur[1]]; } : (cur[0] || cur[1]) ? () => [cur[0], 0, cur[1]] : null;
-      pieces.forEach((p, k) => {
-        const mn = [Infinity, Infinity, Infinity], mx = [-Infinity, -Infinity, -Infinity];
-        for (let j = 0; j < p.local.length; j += 3) for (let c = 0; c < 3; c++) { mn[c] = Math.min(mn[c], p.local[j + c]); mx[c] = Math.max(mx[c], p.local[j + c]); }
-        const pts = []; for (const a of [1 / 6, 1 / 2, 5 / 6]) for (const b of [1 / 6, 1 / 2, 5 / 6]) for (const c of [1 / 6, 1 / 2, 5 / 6]) pts.push(mn[0] + (mx[0] - mn[0]) * a, mn[1] + (mx[1] - mn[1]) * b, mn[2] + (mx[2] - mn[2]) * c);
-        const vol = world.volume(k) || (mx[0] - mn[0]) * (mx[1] - mn[1]) * (mx[2] - mn[2]);
-        world.addFloater(k, { points: pts, volumes: vol / 27, heights: (mx[1] - mn[1]) / 3, water, flow, density: s.water.density ?? 1025 });
-      });
-    }
-    for (const m of s.moorings) {
-      let best = 0, bd = Infinity; for (let i = 0; i < n; i++) { const d = (P[i * 3] - m.at[0]) ** 2 + (P[i * 3 + 1] - m.at[1]) ** 2 + (P[i * 3 + 2] - m.at[2]) ** 2; if (d < bd) { bd = d; best = i; } }
-      const k = pieces.findIndex(p => p.idx.includes(best)), p = pieces[k];
-      world.addRope(k, [P[best * 3] - p.c[0], P[best * 3 + 1] - p.c[1], P[best * 3 + 2] - p.c[2]], m.anchor, m.length);
-    }
-
-    // place every point of every piece by its collision shape's transform (the body's, with the piece's offset in it)
-    const place = (out, normals) => {
-      pieces.forEach((p, k) => {
-        const { t, q } = world.transform(k);
-        const { x, y, z, w } = q;
-        const m = [1 - 2 * (y * y + z * z), 2 * (x * y - z * w), 2 * (x * z + y * w), 2 * (x * y + z * w), 1 - 2 * (x * x + z * z), 2 * (y * z - x * w), 2 * (x * z - y * w), 2 * (y * z + x * w), 1 - 2 * (x * x + y * y)];
-        p.idx.forEach((i, j) => {
-          const lx = p.local[j * 3], ly = p.local[j * 3 + 1], lz = p.local[j * 3 + 2];
-          out[i * 3] = m[0] * lx + m[1] * ly + m[2] * lz + t.x; out[i * 3 + 1] = m[3] * lx + m[4] * ly + m[5] * lz + t.y; out[i * 3 + 2] = m[6] * lx + m[7] * ly + m[8] * lz + t.z;
-          if (normals) { const [nx, ny, nz] = [normals.src[i * 3], normals.src[i * 3 + 1], normals.src[i * 3 + 2]]; normals.dst[i * 3] = m[0] * nx + m[1] * ny + m[2] * nz; normals.dst[i * 3 + 1] = m[3] * nx + m[4] * ny + m[5] * nz; normals.dst[i * 3 + 2] = m[6] * nx + m[7] * ny + m[8] * nz; }
+      const v0 = src.points.has('v') ? src.points.data('v', { type: 'f32', size: 3 }) : null;
+      // glue: which pieces start as one body (the glue attribute's value at a piece's first point, or its first polygon)
+      const clusterOf = pieces.map((_, k) => k);
+      if (s.glue) {
+        let val;
+        if (src.points.has(s.glue)) { const a = src.points.data(s.glue); val = p => a[p.idx[0]]; }
+        else if (src.prims.has(s.glue)) { const a = src.prims.data(s.glue), primOf = ctx.alloc(Int32Array, n, "each point's first polygon").fill(-1); for (let q = 0; q < src.primCount; q++) for (let k = src.primStart[q]; k < src.primStart[q + 1]; k++) if (primOf[src.vertPoint[k]] < 0) primOf[src.vertPoint[k]] = q; val = p => a[primOf[p.idx[0]]]; }
+        else ctx.fail('missing_attribute', `glue names '${s.glue}', which is neither a point nor a prim attribute here.`);
+        const ids = new Map(); pieces.forEach((p, k) => { const key = val(p); clusterOf[k] = Number.isNaN(key) ? -1 - k : (ids.has(key) ? ids.get(key) : (ids.set(key, ids.size), ids.size - 1)); });
+      }
+      const dens = src.points.has('density') ? src.points.data('density', { type: 'f32', size: 1 }) : null;   // per piece (its first point), else the setting
+      const cluster = ctx.alloc(Int32Array, clusterOf.length, "the pieces' glued bodies"); cluster.set(clusterOf);
+      try {
+        world.addPieces(pieces.map(p => ({ local: p.local, c: p.c, density: dens ? dens[p.idx[0]] : s.density })), {
+          cluster,
+          velocity: v0 ? (c, members) => { let vx = 0, vy = 0, vz = 0, cnt = 0; for (const k of members) for (const i of pieces[k].idx) { vx += v0[i * 3]; vy += v0[i * 3 + 1]; vz += v0[i * 3 + 2]; cnt++; } return [vx / cnt, vy / cnt, vz / cnt]; } : null,
         });
-      });
-    };
-    const frames = [], times = [];
-    if (every) { frames.push(Float32Array.from(P)); times.push(0); }
-    const advance = k => {
-      for (let j = 0; j < s.substeps; j++) world.step();
-      world.frame();
-      if (every && k % every === 0) { const f = new Float32Array(n * 3); place(f); frames.push(f); times.push(k / s.fps); }
-    };
-    let shallowOut = null, coupled = null;
-    if (s.water.shallow) {
-      // the field's shallow water run in step with the pieces: each frame the water first, then each piece's patch of it
-      // read where it is, then the pieces' steps (surf-bodies.js)
-      const { validateSettings } = await import('../graph/graph.js'), { coupleSurf } = await import('../solvers/surf-bodies.js');
-      const ss = validateSettings(shallowOp, { ...s.water.shallow, seconds: s.seconds, fps: s.fps }, 'water.shallow');
-      shallowOut = await cookShallow(ctx, beach, ss, {
-        start: (sim, { gpu }) => { coupled = coupleSurf(gpu.renderer, sim, world, pieces.map((_, k) => ({ piece: k, density: s.water.density ?? 1025 }))); },
-        frame: async k => { coupled.sync(); await coupled.read((k + 1) / s.fps); advance(k + 1); },
-      });
-    } else for (let k = 1; k <= steps; k++) advance(k);
+      } catch (e) {
+        if ((e.code !== 'bad_geometry' && e.code !== 'over_limit') || e.piece === undefined) throw e;
+        const p = pieces[e.piece];
+        // (the collider builder's own reason, when it is not a flat piece: solvers/colliders.js; with strictColliders, edition
+        // 3's)
+        if (e.code === 'over_limit' || !/no convex hull/.test(e.message)) ctx.fail(e.code, `Piece ${e.piece}${s.piece ? ` (${s.piece} = ${pid[p.idx[0]]})` : ''}: ${e.message.replace(/^Piece \d+: /, '')}`, { hint: `${e.hint ?? 'A piece too thin or too long for Rapier: drawn thicker, or in shorter pieces.'} strictColliders: false gives it Rapier's own hull, as before the collider builder.` });
+        ctx.fail('bad_geometry', `Piece ${e.piece}${s.piece ? ` (${s.piece} = ${pid[p.idx[0]]})` : ''}, ${p.idx.length} points, has no convex hull: it is flat or a single point.`, { hint: 'Rigid bodies need some thickness: remove flat pieces (blast) or extrude them.' });
+      }
 
-    const g = src.clone();
-    const N = g.points.has('N') ? { src: src.points.data('N', { type: 'f32', size: 3 }), dst: g.points.data('N') } : null;
-    place(g.P, N);
-    const v = g.points.has('v') ? g.points.data('v', { type: 'f32', size: 3 }) : g.points.add('v', 'f32', 3).data;
-    let maxSpeed = 0, asleep = 0;
-    const bodies = world.bodies();
-    for (const b of bodies) { const lv = b.linvel(); maxSpeed = Math.max(maxSpeed, Math.hypot(lv.x, lv.y, lv.z) / (s.scale ?? 1)); if (b.isSleeping()) asleep++; }
-    pieces.forEach((p, k) => { const lv = world.velocity(k); for (const i of p.idx) { v[i * 3] = lv.x; v[i * 3 + 1] = lv.y; v[i * 3 + 2] = lv.z; } });
-    if (every) { const data = new Float32Array(frames.length * n * 3); frames.forEach((f, k) => data.set(f, k * n * 3)); g.frames = { fps: s.bakeFps, times: Float32Array.from(times), attribs: new Map([['P', { size: 3, data }]]) }; }
-    const opts = world.options();
-    // (bodies at rest held up only by Rapier's predicted contacts: rigid.js restingOnAir, with the prediction it used, m)
-    const prediction = world.world.integrationParameters.normalizedPredictionDistance * world.world.lengthUnit / (s.scale ?? 1);
-    const hovering = world.restingOnAir(1e-4).map(h => ({ ...h, ...(s.piece && pid ? { id: pid[pieces[h.piece].idx[0]] } : {}) }));
-    // (pieces the collider builder refused, given Rapier's own hull of them: listed, by their ids where the node names them)
-    ctx.log?.(`${pieces.length} pieces, ${cutParts} parts more from cutting them, ${shapesWork.total} units making their colliders`);
-    const fb = world.fallbacks(), colliderFallback = fb.length ? { count: fb.length, pieces: fb.slice(0, 100).map(f => (s.piece && pid ? pid[pieces[f.piece].idx[0]] : f.piece)), why: fb[0].why } : null;
-    if (shallowOut) for (const [name, F] of shallowOut.fields) g.fields.set(name, F);
-    const waterDetail = hullForces ? { water: { forces: 'hull', pieces: pieces.slice(0, 64).map((p, k) => { const w = world.waterBody(k); return { piece: s.piece && pid ? pid[p.idx[0]] : k, submerged: +w.submerged.toPrecision(5), part: +w.part.toFixed(4), wetness: +w.wetness.toFixed(3) }; }), ...(shallowOut ? { shallow: shallowOut.detail.shallow } : {}) } } : {};
-    g.detail.rigid = { ...waterDetail, bodies: bodies.length, pieces: pieces.length, broken: world.broken, seconds: steps / s.fps, substeps: s.substeps, size: +size.toPrecision(4), asleep, maxSpeed: +maxSpeed.toPrecision(4), prediction: +prediction.toPrecision(4), hovering, ...(hovering.length ? { hoveringHint: `held off what they rest on by contacts predicted ${(prediction * 1000).toPrecision(3)} mm ahead (Rapier's 0.02 of the size unless predictionDistance is given): set predictionDistance (m) under the gaps they sit in` } : {}), ...(colliderFallback ? { colliderFallback } : {}), ...(Object.keys(opts).length ? { options: opts } : {}) };
-    world.free();
-    return g;
+      // water.shallow: the field's ground as a static collider too (unless bed is false), cell centre to cell centre
+      if (shallowField) {
+        const [fx, fz] = shallowField.dims;
+        if (s.water.bed !== false && fx >= 2 && fz >= 2) {
+          const { heightfieldMesh } = await import('../solvers/surf-bodies.js');
+          for (const what of ['', ' in the physics engine']) { ctx.reserve(3 * fx * fz, `the bed's points${what}`); ctx.reserve(6 * (fx - 1) * (fz - 1), `the bed's corners${what}`); }
+          const { V, I } = heightfieldMesh(fx, fz, shallowField.dx, [shallowField.origin[0], shallowField.origin[2]], shallowField.layer('height'));
+          world.addStatic(V, I);
+        }
+      }
+      // water: every piece floats (forces 'samples': a 3 x 3 x 3 grid of slabs through its bounds, its collider's volume shared
+      // among them; 'hull' or shallow: Swash's forces on its hull, water-forces.js); lines
+      // (each piece's hull as the water forces take it: its corners, their indices and its faces' normals, some 32 values a
+      // point of the piece, water-forces.js hullShape)
+      if (hullForces) ctx.reserve(32 * n, "the water forces' hull shapes");
+      if (hullForces && s.glue) ctx.fail('setting_range', "rigid's water forces 'hull' move single pieces, and glue joins pieces into bodies.", { hint: "Leave glue out, or use forces: 'samples'." });
+      if (hullForces && !s.water.shallow) {
+        const { waterPatch } = await import('../solvers/water-forces.js');
+        let sea = null;
+        if (s.water.waves) { const { createOcean } = await import('../solvers/ocean.js'), W = s.water.waves, deg = Math.PI / 180; sea = createOcean({ wind: W.wind ?? 8, heading: (W.heading ?? 0) * deg, fetch: W.fetch ?? 20000, swell: W.swell ? { height: W.swell[0], period: W.swell[1], heading: W.swell[2] * deg } : undefined, seed: W.seed ?? 1 }); }
+        const level = s.water.level ?? 0, cur = s.water.current ?? [0, 0];
+        // still water, a current, or waves (the surface and its slope there, the orbital velocity at the body's depth, the
+        // surface's own rise)
+        const patch = sea
+          ? (x, z, t, y) => { const eta = sea.heightAt(x, z, t), [sx, sz] = sea.slopeAt(...sea.startOf(x, z, t), t), v = sea.velocityAt(x, Math.min(y ?? 0, level + eta) - level, z, t), up = sea.velocityAt(x, eta, z, t)[1]; return waterPatch({ level: level + eta, gx: sx, gz: sz, u: v[0] + cur[0], v: v[2] + cur[1], rise: up, cx: x, cz: z, t }); }
+          : (x, z, t) => waterPatch({ level, u: cur[0], v: cur[1], cx: x, cz: z, t });
+        pieces.forEach((p, k) => world.addWaterBody(k, { water: patch, density: s.water.density ?? 1025 }));
+      }
+      if (s.water && Object.keys(s.water).length && !hullForces) {
+        let sea = null;
+        if (s.water.waves) { const { createOcean } = await import('../solvers/ocean.js'), W = s.water.waves, deg = Math.PI / 180; sea = createOcean({ wind: W.wind ?? 8, heading: (W.heading ?? 0) * deg, fetch: W.fetch ?? 20000, swell: W.swell ? { height: W.swell[0], period: W.swell[1], heading: W.swell[2] * deg } : undefined, seed: W.seed ?? 1 }); }
+        const level = s.water.level ?? 0, cur = s.water.current ?? [0, 0];
+        const water = sea ? (x, z, t) => level + sea.heightAt(x, z, t) : () => level;
+        const flow = sea ? (x, y, z, t) => { const v = sea.velocityAt(x, y - level, z, t); return [v[0] + cur[0], v[1], v[2] + cur[1]]; } : (cur[0] || cur[1]) ? () => [cur[0], 0, cur[1]] : null;
+        pieces.forEach((p, k) => {
+          const mn = [Infinity, Infinity, Infinity], mx = [-Infinity, -Infinity, -Infinity];
+          for (let j = 0; j < p.local.length; j += 3) for (let c = 0; c < 3; c++) { mn[c] = Math.min(mn[c], p.local[j + c]); mx[c] = Math.max(mx[c], p.local[j + c]); }
+          const pts = []; for (const a of [1 / 6, 1 / 2, 5 / 6]) for (const b of [1 / 6, 1 / 2, 5 / 6]) for (const c of [1 / 6, 1 / 2, 5 / 6]) pts.push(mn[0] + (mx[0] - mn[0]) * a, mn[1] + (mx[1] - mn[1]) * b, mn[2] + (mx[2] - mn[2]) * c);
+          const vol = world.volume(k) || (mx[0] - mn[0]) * (mx[1] - mn[1]) * (mx[2] - mn[2]);
+          world.addFloater(k, { points: pts, volumes: vol / 27, heights: (mx[1] - mn[1]) / 3, water, flow, density: s.water.density ?? 1025 });
+        });
+      }
+      for (const m of s.moorings) {
+        let best = 0, bd = Infinity; for (let i = 0; i < n; i++) { const d = (P[i * 3] - m.at[0]) ** 2 + (P[i * 3 + 1] - m.at[1]) ** 2 + (P[i * 3 + 2] - m.at[2]) ** 2; if (d < bd) { bd = d; best = i; } }
+        const k = pieces.findIndex(p => p.idx.includes(best)), p = pieces[k];
+        world.addRope(k, [P[best * 3] - p.c[0], P[best * 3 + 1] - p.c[1], P[best * 3 + 2] - p.c[2]], m.anchor, m.length);
+      }
+
+      // place every point of every piece by its collision shape's transform (the body's, with the piece's offset in it)
+      const place = (out, normals) => {
+        pieces.forEach((p, k) => {
+          const { t, q } = world.transform(k);
+          const { x, y, z, w } = q;
+          const m = [1 - 2 * (y * y + z * z), 2 * (x * y - z * w), 2 * (x * z + y * w), 2 * (x * y + z * w), 1 - 2 * (x * x + z * z), 2 * (y * z - x * w), 2 * (x * z - y * w), 2 * (y * z + x * w), 1 - 2 * (x * x + y * y)];
+          p.idx.forEach((i, j) => {
+            const lx = p.local[j * 3], ly = p.local[j * 3 + 1], lz = p.local[j * 3 + 2];
+            out[i * 3] = m[0] * lx + m[1] * ly + m[2] * lz + t.x; out[i * 3 + 1] = m[3] * lx + m[4] * ly + m[5] * lz + t.y; out[i * 3 + 2] = m[6] * lx + m[7] * ly + m[8] * lz + t.z;
+            if (normals) { const [nx, ny, nz] = [normals.src[i * 3], normals.src[i * 3 + 1], normals.src[i * 3 + 2]]; normals.dst[i * 3] = m[0] * nx + m[1] * ny + m[2] * nz; normals.dst[i * 3 + 1] = m[3] * nx + m[4] * ny + m[5] * nz; normals.dst[i * 3 + 2] = m[6] * nx + m[7] * ny + m[8] * nz; }
+          });
+        });
+      };
+      const frames = [], times = [];
+      if (every) { frames.push(Float32Array.from(P)); times.push(0); }
+      const advance = k => {
+        for (let j = 0; j < s.substeps; j++) world.step();
+        world.frame();
+        if (every && k % every === 0) { const f = new Float32Array(n * 3); place(f); frames.push(f); times.push(k / s.fps); }
+      };
+      let shallowOut = null, coupled = null;
+      if (s.water.shallow) {
+        // the field's shallow water run in step with the pieces: each frame the water first, then each piece's patch of it
+        // read where it is, then the pieces' steps (surf-bodies.js)
+        const { validateSettings } = await import('../graph/graph.js'), { coupleSurf } = await import('../solvers/surf-bodies.js');
+        const ss = validateSettings(shallowOp, { ...s.water.shallow, seconds: s.seconds, fps: s.fps }, 'water.shallow');
+        shallowOut = await cookShallow(ctx, beach, ss, {
+          start: (sim, { gpu }) => { coupled = coupleSurf(gpu.renderer, sim, world, pieces.map((_, k) => ({ piece: k, density: s.water.density ?? 1025 }))); },
+          frame: async k => { coupled.sync(); await coupled.read((k + 1) / s.fps); advance(k + 1); },
+        });
+      } else for (let k = 1; k <= steps; k++) advance(k);
+
+      const g = src.clone();
+      const N = g.points.has('N') ? { src: src.points.data('N', { type: 'f32', size: 3 }), dst: g.points.data('N') } : null;
+      place(g.P, N);
+      const v = g.points.has('v') ? g.points.data('v', { type: 'f32', size: 3 }) : g.points.add('v', 'f32', 3).data;
+      let maxSpeed = 0, asleep = 0;
+      const bodies = world.bodies();
+      for (const b of bodies) { const lv = b.linvel(); maxSpeed = Math.max(maxSpeed, Math.hypot(lv.x, lv.y, lv.z) / (s.scale ?? 1)); if (b.isSleeping()) asleep++; }
+      pieces.forEach((p, k) => { const lv = world.velocity(k); for (const i of p.idx) { v[i * 3] = lv.x; v[i * 3 + 1] = lv.y; v[i * 3 + 2] = lv.z; } });
+      if (every) { const data = new Float32Array(frames.length * n * 3); frames.forEach((f, k) => data.set(f, k * n * 3)); g.frames = { fps: s.bakeFps, times: Float32Array.from(times), attribs: new Map([['P', { size: 3, data }]]) }; }
+      const opts = world.options();
+      // (bodies at rest held up only by Rapier's predicted contacts: rigid.js restingOnAir, with the prediction it used, m)
+      const prediction = world.world.integrationParameters.normalizedPredictionDistance * world.world.lengthUnit / (s.scale ?? 1);
+      const hovering = world.restingOnAir(1e-4).map(h => ({ ...h, ...(s.piece && pid ? { id: pid[pieces[h.piece].idx[0]] } : {}) }));
+      // (pieces the collider builder refused, given Rapier's own hull of them: listed, by their ids where the node names them)
+      ctx.log?.(`${pieces.length} pieces, ${cutParts} parts more from cutting them, ${shapesWork.total} units making their colliders`);
+      const fb = world.fallbacks(), colliderFallback = fb.length ? { count: fb.length, pieces: fb.slice(0, 100).map(f => (s.piece && pid ? pid[pieces[f.piece].idx[0]] : f.piece)), why: fb[0].why } : null;
+      if (shallowOut) for (const [name, F] of shallowOut.fields) g.fields.set(name, F);
+      const waterDetail = hullForces ? { water: { forces: 'hull', pieces: pieces.slice(0, 64).map((p, k) => { const w = world.waterBody(k); return { piece: s.piece && pid ? pid[p.idx[0]] : k, submerged: +w.submerged.toPrecision(5), part: +w.part.toFixed(4), wetness: +w.wetness.toFixed(3) }; }), ...(shallowOut ? { shallow: shallowOut.detail.shallow } : {}) } } : {};
+      g.detail.rigid = { ...waterDetail, bodies: bodies.length, pieces: pieces.length, broken: world.broken, seconds: steps / s.fps, substeps: s.substeps, size: +size.toPrecision(4), asleep, maxSpeed: +maxSpeed.toPrecision(4), prediction: +prediction.toPrecision(4), hovering, ...(hovering.length ? { hoveringHint: `held off what they rest on by contacts predicted ${(prediction * 1000).toPrecision(3)} mm ahead (Rapier's 0.02 of the size unless predictionDistance is given): set predictionDistance (m) under the gaps they sit in` } : {}), ...(colliderFallback ? { colliderFallback } : {}), ...(Object.keys(opts).length ? { options: opts } : {}) };
+      return g;
+    } finally { world.free(); }
   },
 };
 

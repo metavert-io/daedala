@@ -203,7 +203,8 @@ export function createRigidWorld(R, o) {
         const faces = convexHullFaces(pts); if (!faces) throw new Error(`addWaterBody: piece ${k} has no convex hull.`);
         sh = hullShape(faces);
       }
-      waterBodies.push({ k, water, density, shape: sh, kind: shape?.ball > 0 ? 'ball' : 'hull', submerged: 0, last: null });
+      // (submerged: null until the first step measures it, so a body that starts in the water is not slammed into it)
+      waterBodies.push({ k, water, density, shape: sh, kind: shape?.ball > 0 ? 'ball' : 'hull', submerged: null, last: null });
       return waterBodies.length - 1;
     },
     /** Piece k's body's centre of mass now (m). */
@@ -211,7 +212,7 @@ export function createRigidWorld(R, o) {
     /** How far piece k's points reach from its centre (m). */
     reachOf(k) { return pieces[k].r / K; },
     /** What the water did to water body i on the last step: { submerged (m^3), part (0..1), wetness, lift, drag (N) }. */
-    waterBody(i) { const b = waterBodies[i]; return { submerged: b.submerged, part: b.last?.part ?? 0, wetness: b.last?.wetness ?? 0, lift: b.last?.lift ?? [0, 0, 0], drag: b.last?.drag ?? [0, 0, 0] }; },
+    waterBody(i) { const b = waterBodies[i]; return { submerged: b?.submerged ?? 0, part: b?.last?.part ?? 0, wetness: b?.last?.wetness ?? 0, lift: b?.last?.lift ?? [0, 0, 0], drag: b?.last?.drag ?? [0, 0, 0] }; },
     // a line that only pulls (a mooring, a painter): from a point on piece k (in its frame, about its centre) to a fixed point in
     // the world (to: [x, y, z]) or to a point on another piece ({ piece, at }), no longer than `length`
     addRope(k, at, to, length) {
@@ -256,10 +257,10 @@ export function createRigidWorld(R, o) {
         // (feelWater uses the inverse inertia's trace alone: the principal one, in kg m^2)
         const inv = [K * K / Math.max(PI.x, 1e-12), 0, 0, 0, K * K / Math.max(PI.y, 1e-12), 0, 0, 0, K * K / Math.max(PI.z, 1e-12)];
         const state = { p: c, R, v: [lr.x / K, lr.y / K, lr.z / K], w: [av.x, av.y, av.z], mass: m, invInertia: inv, kind: b.kind };
-        const patch = b.water(c[0], c[2], clock, c[1]), f = feelWater(state, b.shape, patch, clock, b.density, G), st = waterStep(state, f, DT, b.submerged, patch, b.density, G);
+        const patch = b.water(c[0], c[2], clock, c[1]), f = feelWater(state, b.shape, patch, clock, b.density, G), st = waterStep(state, f, DT, b.submerged ?? f.submerged, patch, b.density, G);
         if (st.slam[0] || st.slam[1] || st.slam[2]) body.setLinvel({ x: lr.x + st.slam[0] * K, y: lr.y + st.slam[1] * K, z: lr.z + st.slam[2] * K }, true);
         if (st.angularKeep < 1) body.setAngvel({ x: av.x * st.angularKeep, y: av.y * st.angularKeep, z: av.z * st.angularKeep }, true);
-        if (f.submerged > 0 || b.submerged > 0) { body.addForce({ x: st.force[0] * K, y: st.force[1] * K, z: st.force[2] * K }, true); body.addTorque({ x: st.torque[0] * K * K, y: st.torque[1] * K * K, z: st.torque[2] * K * K }, true); }
+        if (f.submerged > 0 || (b.submerged ?? 0) > 0) { body.addForce({ x: st.force[0] * K, y: st.force[1] * K, z: st.force[2] * K }, true); body.addTorque({ x: st.torque[0] * K * K, y: st.torque[1] * K * K, z: st.torque[2] * K * K }, true); }
         b.submerged = f.submerged; b.last = f;
       }
       clock += DT;

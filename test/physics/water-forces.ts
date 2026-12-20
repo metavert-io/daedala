@@ -8,6 +8,7 @@
 //   surface (a circular segment of 0.5073 of the disc; the 32-sided prism's is 1.94 to 1.95 mm, whichever way it turns);
 //   the float's centre 86.0 mm above it (a cap of 0.1171 of the ball). Within 0.5 mm for the box and the log and 3 mm for
 //   the float, whose 16 x 32 faces stand inside the ball (chosen).
+// - A body that starts in the water feels no blow of going in on its first step.
 // - A current carries a floating body along until it moves with it: the float in a 0.5 m/s current, after 60 s, within 2 %
 //   of the current's speed (chosen; known: quadratic drag closes the gap only as 1 / t, see the check).
 import { graph } from 'daedala';
@@ -32,9 +33,15 @@ export default graph('water-forces', g => {
   const float = g.rigid('float_floats', g.sphere('float', { radius: 0.15, center: [0, 0.3, 0] }), { seconds: 20, density: 120, water: { level: 0, forces: 'hull' } });
   g.assert('float_archimedes', centre('float_centre', float), { expect: ['approx(detail.rigid.water.pieces[0].part, 120 / 1025, 0.005)', 'within(detail.cy, 0.0860, 0.003)'], values: ['detail.rigid.water.pieces', 'detail.cy'] });
 
+  // a body that starts in the water is not slammed into it: the float at its draft in the 0.5 m/s current, after one frame
+  // (1/60 s), has only the current's drag on it (about 0.005 m/s gained; the blow of going in would give it 0.235), under
+  // 0.02 m/s (chosen)
+  const first = g.rigid('float_first_frame', g.sphere('float3', { radius: 0.15, center: [0, 0.086, 0] }), { seconds: 1 / 60, density: 120, water: { level: 0, current: [0.5, 0], forces: 'hull' } });
+  g.assert('no_blow_for_a_body_already_in', centre('first_centre', first), { expect: 'detail.vx < 0.02', values: ['detail.vx'] });
+
   const drift = g.rigid('float_drifts', g.sphere('float2', { radius: 0.15, center: [0, 0.09, 0] }), { seconds: 60, density: 120, water: { level: 0, current: [0.5, 0], forces: 'hull' } });
   g.assert('float_moves_with_the_current', centre('drift_centre', drift), {
     expect: 'approx(detail.vx, 0.5, 0.02)', values: ['detail.vx', 'detail.rigid.water.pieces'],
-    known: "2026-12-20: under quadratic drag a body closes on the current only as 1 / t (u_rel = u0 / (1 + k u0 t)): measured 0.487 m/s at 60 s, 2.7 % short, the speed still left to make up 0.045, 0.025, 0.013 and 0.0070 m/s at 15, 30, 60 and 120 s (k = 1.2 per metre, from the float's wet cap and its added mass); the 60 s chosen was too short for the 2 %, not the force",
+    known: "2026-12-20: under quadratic drag a body closes on the current only as 1 / t (u_rel = u0 / (1 + k u0 t)): measured 0.486 m/s at 60 s, 2.7 % short, the speed still left to make up 0.050, 0.026, 0.014 and 0.0071 m/s at 15, 30, 60 and 120 s (k = 1.2 per metre, from the float's wet cap and its added mass; remeasured once a body starting in the water was no longer slammed into it); the 60 s chosen was too short for the 2 %, not the force",
   });
 });

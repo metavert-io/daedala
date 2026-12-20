@@ -69,3 +69,15 @@ test("a piece broken off is its body in all but its place: damping, the motions 
     assert.deepEqual(asleep, [canSleep, canSleep], `canSleep ${canSleep}: asleep ${asleep}`);
   }
 });
+
+test("a body's set mass is spread over its shapes by their own volumes, not by Rapier's: a thin folded plate and a box", () => {
+  // (a 0.2 x 0.1 m plate 3 mm thick at its fold and 1.8 mm at its ends, 4.8e-5 m^3, whose fold Rapier merges flat (4.0e-5
+  // m^3), beside a box of the same 4.8e-5 m^3: each holds half the body's mass, or of its group's)
+  const roof = []; for (const x of [-0.1, 0, 0.1]) for (const z of [-0.05, 0.05]) roof.push(x, 0, z, x, 0.003 - Math.abs(x) * Math.tan(0.012), z);
+  const shapes = [{ hull: roof, at: [-0.15, 0, 0], massGroup: 'g' }, { box: [0.05, 0.006, 0.02], at: [0.15, 0, 0], massGroup: 'g' }];
+  for (const [what, body, each] of [['mass 1', { mass: 1 }, 0.5], ['massGroups 3', { massGroups: { g: 3 } }, 1.5]]) for (const scale of [1, 100]) {
+    const M = createMachine(R, { scale, bodies: [{ name: 'b', at: [0, 1, 0], shapes, ...body }] });
+    const rb = M.body('b').rb, m = [rb.collider(0).mass(), rb.collider(1).mass()]; M.free();
+    assert.ok(m.every(x => Math.abs(x / each - 1) < 1e-3), `${what} at ${scale}: ${m.join(', ')} kg, ${each} kg each`);
+  }
+});

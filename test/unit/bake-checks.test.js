@@ -273,3 +273,13 @@ test('two bodies pushed apart from outside the contacts are weighed as one group
   r = C.report().momentum; w.free();
   assert.ok(!r.ok && r.over === 1 && r.groups === 2 && r.bodies === 4, JSON.stringify(r));
 });
+
+test('a body given its mass, a thin folded plate and a box, broken apart: each piece holds the share its own volume gives', () => {
+  // (the plate's fold, which Rapier merges flat, would give it 9 % less than its share were the mass spread by Rapier's volume)
+  const roof = []; for (const x of [-0.1, 0, 0.1]) for (const z of [-0.05, 0.05]) roof.push(x, 0, z, x, 0.003 - Math.abs(x) * Math.tan(0.012), z);
+  const M = createMachine(R, { checks: true, bodies: [{ name: 'floor', kind: 'fixed', at: [0, -0.05, 0], shapes: [{ box: [1, 0.05, 1] }] },
+    { name: 'b', at: [0, 0.3, 0], mass: 1, breakable: 1, shapes: [{ hull: roof, at: [-0.15, 0, 0] }, { box: [0.05, 0.006, 0.02], at: [0.15, 0, 0] }] }] });
+  M.run(1); const broke = M.events.filter(e => e.kind === 'break').length, C = M.report().options.checks; M.free();
+  assert.ok(broke >= 1, `${broke} broke`);
+  assert.ok(C.mass.ok, JSON.stringify(C.mass));
+});

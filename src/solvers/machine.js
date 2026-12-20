@@ -281,17 +281,25 @@ export function createMachine(R, spec, opts = {}) {
     // (a shape's mass, kg, sets its density from its volume: a vessel's walls drawn thin but made thick for the water)
     // (the shapes whose mass was set so, not from their density: a piece of them broken off carries the mass it had)
     entry.massSet = new Set();
-    b.shapes.forEach((s, i) => { const c = makeCollider(b, s, rb, null, i); if (s.mass > 0 && c.volume() > 0) { c.setDensity(s.mass / c.volume()); entry.massSet.add(i); } entry.cols.push(c); colOwner.set(c.handle, ownerOf(entry, i, s)); });
+    // (each collider's volume as its mass was made: its density times the builder's exact volume (the mass guard), so Rapier's
+    // own volume, which can lose a thin hull's fold, 17 % of a 3 mm plate's, is not what a set mass is spread by)
+    const vols = [];
+    b.shapes.forEach((s, i) => {
+      const c = makeCollider(b, s, rb, null, i), rho = (s.density ?? b.density ?? matOf(s.material ?? b.material).density ?? 1000) / K ** 3;
+      vols.push(rho > 0 ? c.mass() / rho : c.volume());
+      if (s.mass > 0 && vols[i] > 0) { c.setMass(s.mass); entry.massSet.add(i); }
+      entry.cols.push(c); colOwner.set(c.handle, ownerOf(entry, i, s));
+    });
     // (a drawn piece's mass shared among the colliders made from it, by volume: shapes with the same massGroup, and the
     // body's massGroups: { group: kg })
     if (b.massGroups) for (const [gname, kg] of Object.entries(b.massGroups)) {
-      const cs = entry.cols.filter((c, i) => b.shapes[i].massGroup === gname && !c.isSensor()), vol = cs.reduce((a, c) => a + c.volume(), 0);
-      if (vol > 0 && kg > 0) for (const c of cs) { c.setDensity(kg / vol); entry.massSet.add(entry.cols.indexOf(c)); }
+      const is = b.shapes.map((_, i) => i).filter(i => b.shapes[i].massGroup === gname && !entry.cols[i].isSensor() && vols[i] > 0), vol = is.reduce((a, i) => a + vols[i], 0);
+      if (vol > 0 && kg > 0) for (const i of is) { entry.cols[i].setMass(kg * vols[i] / vol); entry.massSet.add(i); }
     }
     // (whatever kind it starts as: a body fixed or kinematic now may be let go by a rule)
     if (b.mass > 0) {
-      const vol = entry.cols.reduce((a, c) => a + (c.isSensor() ? 0 : c.volume()), 0);
-      if (vol > 0) entry.cols.forEach((c, i) => { if (!c.isSensor()) { c.setDensity(b.mass / vol); entry.massSet.add(i); } });
+      const vol = vols.reduce((a, v, i) => a + (entry.cols[i].isSensor() ? 0 : v), 0);
+      if (vol > 0) entry.cols.forEach((c, i) => { if (!c.isSensor() && vols[i] > 0) { c.setMass(b.mass * vols[i] / vol); entry.massSet.add(i); } });
     }
     const mm = matOf(b.material);
     entry.rolling = b.rolling ?? mm.rolling ?? 0;

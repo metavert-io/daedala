@@ -115,3 +115,12 @@ export default graph('post', g => {
   assert.equal(n.born.length, 1); assert.ok(Math.abs(n.born[0].depth - 0.01) < 0.002, JSON.stringify(n.born));
   assert.equal((await capture(['check', 'nothing', scene])).code, 2);
 });
+
+test('the terminal text: the hint follows the whole held-off list', async () => {
+  const { collidersText } = await import('../../src/cli/check-colliders.js');
+  const row = k => ({ body: 'post', shape: 0, face: [0, 1, 0], at: [0, k, 0], cube: 0.008, rate: 600, iterations: 4, tipped: false, gap: 0.0005, predicted: true });
+  const settings = { rate: 600, iterations: 4, lengthUnit: 0.05, scale: 1, prediction: 0.001, predictionFrom: "Rapier's", cube: 0.008, seconds: 0.3 };
+  const text = collidersText({ nodes: [{ node: 'run', ok: false, settings, cells: [{ rate: 600, iterations: 4 }], faces: 30, drops: 120, skipped: 0, moving: 0, worst: { depth: 0, hover: 0.0005 }, over: [], hovering: Array.from({ length: 25 }, (_, k) => row(k)), hint: 'cubes held off a face at rest: try --prediction', drawn: [], born: [] }] }).split('\n');
+  const more = text.findIndex(l => /5 more held off/.test(l)), hint = text.findIndex(l => /try --prediction/.test(l)), last = text.map(l => /held 0\.500 mm off/.test(l)).lastIndexOf(true);
+  assert.ok(last >= 0 && more === last + 1 && hint === more + 1, text.join('\n'));
+});

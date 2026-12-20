@@ -16,6 +16,12 @@ export default graph('rigid-options', g => {
   const ground = g.box('ground', { size: [8, 0.5, 8], center: [0, -0.25, 0] });
   const foam = g.rigid('foam', g.box('foam_cube', { size: [0.1, 0.1, 0.1], center: [0, 200, 0] }), { seconds: 5, fps: 60, substeps: 4, density: 30, air: true });
   g.assert('terminal_speed', foam, { expect: 'approx(point.v.mean.y, -6.823, 0.01)', values: ['point.v.mean.y'] });
+  // (the same fall at 100 of Rapier's units a metre, in the rigid op and in the machine: the same terminal speed)
+  const foam100 = g.rigid('foam_100', g.box('foam_cube_100', { size: [0.1, 0.1, 0.1], center: [0, 200, 0] }), { seconds: 5, fps: 60, substeps: 4, density: 30, air: true, scale: 100 });
+  g.assert('terminal_speed_at_100_units', foam100, { expect: 'approx(point.v.mean.y, -6.823, 0.01)', values: ['point.v.mean.y'] });
+  const foamMachine = (scale: number) => g.machine(`foam_machine_${scale}`, [], { seconds: 5, rate: 240, air: true, scale, bodies: [{ name: 'foam', at: [0, 200, 0], canSleep: false, shapes: [{ box: [0.05, 0.05, 0.05], mass: 0.03 }] }], measures: [{ name: 'v', kind: 'speed', of: 'foam' }] });
+  g.assert('machine_terminal_speed', foamMachine(1), { expect: 'approx(detail.machine.measures.v.final, 6.823, 0.01)', values: ['detail.machine.measures.v.final'] });
+  g.assert('machine_terminal_speed_at_100_units', foamMachine(100), { expect: 'approx(detail.machine.measures.v.final, 6.823, 0.01)', values: ['detail.machine.measures.v.final'] });
   const ball = (name: string, air: boolean) => g.rigid(name, g.sphere(`${name}_ball`, { radius: 0.01, center: [0, 1, 0] }), { seconds: Math.sqrt(2 / 9.81), fps: 600, substeps: 1, density: 7850, ...(air ? { air: true } : {}) });
   g.assert('steel_ball_in_air', ball('steel_air', true), { expect: ['point.v.mean.y > -4.429', 'point.v.mean.y < -4.40'], values: ['point.v.mean.y'] });
 

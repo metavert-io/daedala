@@ -152,8 +152,8 @@ export const PASS_DEFAULTS = Object.freeze({ stopInto: true, groundMargin: 1e-3 
 //      removeBody(body), addFixed(body, parts?) (a fixed body the pass pushes out of: its colliders' parts, or parts given),
 //      datum(y) (m, Rapier's frame: the lowest the bodies can go, for the energies measured), before(), after(), frame(),
 //      inject(J), drive(why), external(body), report() -> { positionPass, motion, checks } }
-// info for a dynamic body: { faces (air-drag.js area vectors in its frame), cd, mass (kg it should have), radius (m: its
-//   farthest point from its centre of mass) }. Each step: before() just before world.step (air drag slows each body
+// info for a dynamic body, in metres and kilograms whatever the scale: { faces (air-drag.js area vectors in its frame,
+//   m^2), cd, mass (kg it should have), radius (m: its farthest point from its centre of mass) }. Each step: before() just before world.step (air drag slows each body
 //   awake and moving, then the motion and momentum are taken), after() just after it (the position pass, keepMotion,
 //   the checks); frame() as each frame is recorded.
 export function createRigidOptions(R, world, o = {}) {
@@ -184,7 +184,7 @@ export function createRigidOptions(R, world, o = {}) {
         const b = r.body; if (world.bodies.get(h) !== b) { info.delete(h); continue; }
         if (!r.faces || !b.isDynamic() || b.isSleeping()) continue;
         const v = b.linvel(), sp = Math.hypot(v.x, v.y, v.z) / K; if (!(sp > 1e-3)) continue;
-        const q = b.rotation(), A = areaAlong(r.faces, [q.x, q.y, q.z, q.w], [v.x, v.y, v.z]) / (K * K), f = dragFactor(sp, A, b.mass(), dt, { rho: air.rho, cd: air.cd ?? r.cd ?? DRAG_COEFFICIENTS.bluff });
+        const q = b.rotation(), A = areaAlong(r.faces, [q.x, q.y, q.z, q.w], [v.x, v.y, v.z]), f = dragFactor(sp, A, b.mass(), dt, { rho: air.rho, cd: air.cd ?? r.cd ?? DRAG_COEFFICIENTS.bluff });
         if (f < 1) b.setLinvel({ x: v.x * f, y: v.y * f, z: v.z * f }, true);
       }
       keeper?.before(); checks?.before();

@@ -96,7 +96,8 @@ export function createRigidWorld(R, o) {
       for (let j = 0; j < h.length; j += 3) { const x = h[j] + t.x, y = h[j + 1] + t.y, z = h[j + 2] + t.z; pts.push(x, y, z); r = Math.max(r, Math.hypot(x - lc.x, y - lc.y, z - lc.z)); }
       if (o.checks) { const f = convexHullFaces(Array.from({ length: h.length / 3 }, (_, j) => [h[j * 3], h[j * 3 + 1], h[j * 3 + 2]])); let v6 = 0; if (f) for (const [a, b, c] of f) v6 += a[0] * (b[1] * c[2] - b[2] * c[1]) - a[1] * (b[0] * c[2] - b[2] * c[0]) + a[2] * (b[0] * c[1] - b[1] * c[0]); mass += (pieces[k].density ?? 1000) * Math.abs(v6) / 6; }
     }
-    return { faces: o.air ? hullAreaVectors(pts) : null, mass: o.checks ? mass : 0, radius: r / K, name: `piece ${ks[0]}` };
+    // (the faces in square metres, as the options take them: the points are in Rapier's units)
+    return { faces: o.air ? hullAreaVectors(K === 1 ? pts : pts.map(x => x / K)) : null, mass: o.checks ? mass : 0, radius: r / K, name: `piece ${ks[0]}` };
   };
   const lowest = V => { for (let j = 1; j < V.length; j += 3) low = Math.min(low, V[j] / K); };
   // (a static mesh into Rapier's frame; with the position pass, its closed convex parts on a fixed body of their own)

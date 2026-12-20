@@ -75,3 +75,20 @@ test("machine: a ball flies with a sphere's coefficient, a box with the bluff on
   assert.ok(Math.abs(b1 - wb) / wb < 0.003, `ball: ${b1} m/s against ${wb}`);
   assert.ok(Math.abs(x1 - wx) / wx < 0.002, `box: ${x1} m/s against ${wx}`);
 });
+
+test('the same body loses the same speed at 1 and 100 units a metre, in the rigid world and in the machine', () => {
+  // (a 10 cm cube of 0.01 kg launched at 10 m/s with no gravity: each step's exact factor makes it v0 / (1 + k v0 t) after
+  // t, k = 1/2 rho cd A / m: 1.366 m/s after 1 s)
+  const k = 0.5 * AIR.rho * DRAG_COEFFICIENTS.bluff * 0.01 / 0.01, want = 10 / (1 + k * 10 * 1);
+  for (const scale of [1, 100]) {
+    const W = createRigidWorld(R, { gravity: 0, size: 0.1, dt: 1 / 240, air: true, scale });
+    W.addPieces([{ local: cube(0.05), c: [0, 1, 0], density: 10 }], { velocity: [10, 0, 0] });
+    for (let s = 0; s < 240; s++) W.step();
+    const vw = W.velocity(0).x; W.free();
+    const M = createMachine(R, { gravity: 0, rate: 240, air: true, scale, bodies: [{ name: 'cube', at: [0, 1, 0], velocity: [10, 0, 0], shapes: [{ box: [0.05, 0.05, 0.05], mass: 0.01 }] }] });
+    for (let s = 0; s < 240; s++) M.step();
+    const vm = M.fromRapier(M.body('cube').rb.linvel())[0]; M.free();
+    assert.ok(Math.abs(vw / want - 1) < 1e-3, `rigid world at ${scale} units a metre: ${vw} m/s against ${want}`);
+    assert.ok(Math.abs(vm / want - 1) < 1e-3, `machine at ${scale} units a metre: ${vm} m/s against ${want}`);
+  }
+});

@@ -35,6 +35,10 @@ test('with surroundings it lands on the floor, at edition 1 and with collideAsDr
     assert.equal(d.fell.length, 0, JSON.stringify(d.fell));
     const doc = JSON.parse(readFileSync(join(dir, 'out', 'machine.json'), 'utf8'));
     assert.deepEqual(doc.surroundings.map(p => p.look), ['floor', 'wall']);
+    // (given once: the surroundings' body is marked so, and gives no draw of its own)
+    const its = doc.bodies.find(b => b.name === '__surroundings');
+    assert.equal(its.surroundings, true); assert.equal(its.draw, undefined, `${ed2 ? 'collideAsDrawn' : 'edition 1'}: the room drawn twice`);
+    assert.equal(doc.bodies.filter(b => b.draw).length, 0);
   }
 });
 

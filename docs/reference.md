@@ -291,8 +291,9 @@ other. Its JSON says the settings it ran with; `--prediction <m>` and `--scale <
 prediction distance or world scale (edition 3's: `--scale 100`; `--prediction 0.0005` for a machine of small parts in
 narrow gaps).
 A machine's `surroundings` (draw pieces in the world's frame: a floor, walls, a bench and its legs) are the room it stands
-in, given once: they collide as drawn at every edition and machine.json gives them to the page, which draws the room from
-the same numbers. A room the page draws by itself is not there for the machine (give it as `surroundings`, `scenery` or
+in, given once: they collide as drawn at every edition and machine.json gives them to the page once, as `surroundings`
+(their colliders' body in `bodies`, `__surroundings`, is marked `surroundings: true` and gives no draw), and the page draws
+the room from the same numbers. A room the page draws by itself is not there for the machine (give it as `surroundings`, `scenery` or
 fixed bodies with `draw`). A part that falls past every fixed body, or is still falling at the end, is reported:
 `detail.machine.fell` (`{ part, body, why: 'below' | 'falling', t, y }`) with `detail.machine.lowestFixed` (of the bodies
 fixed for the whole run). A part is looked at from when it was free to fall: a fixed body from when a rule released it,

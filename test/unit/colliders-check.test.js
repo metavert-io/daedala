@@ -1,0 +1,72 @@
+// `daedala check colliders` (solvers/colliders-check.js, cli/check-colliders.js): a cube dropped on every face of a machine's
+// fixed colliders comes to rest on it; bodies that start inside each other are found, by how far; a collider that stands
+// off its drawing is found (a lathe's boxes stand up to their 2 mm fit off the turned surface), and one that is the
+// primitive itself is marked exact (the drawing is the faceted one); the command line gives all of it as JSON with the
+// settings it ran with, and takes the prediction distance to run with.
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { capture } from '../../src/cli/main.js';
+import { getRapier } from '../../src/host/physics.js';
+import { checkMachineColliders, checkBorn, checkDrawn } from '../../src/solvers/colliders-check.js';
+import { drawnColliders, drawnPoints, drawnGeometry } from '../../src/solvers/machine-drawn.js';
+import { tempDir } from './helpers.js';
+
+const ngon = (n, r) => Array.from({ length: n }, (_, i) => [r * Math.cos(2 * Math.PI * (i + 0.5) / n), r * Math.sin(2 * Math.PI * (i + 0.5) / n)]);
+const post = (n, r, h) => { const p = []; for (const y of [-h / 2, h / 2]) for (const [x, z] of ngon(n, r)) p.push(x, y, z); return p; };
+
+test('a cube dropped on every face of an 8-sided post rests on it, flat and tipped, at two cells', async () => {
+  const R = await getRapier();
+  // (a post 0.4 m across in a world of one unit a metre: Rapier's hull contacts go wrong under about 0.02 units; the
+  // machine's lengthUnit, 0.05 m: Rapier lets contacts keep 0.005 of it, 0.25 mm)
+  const r = checkMachineColliders(R, { rate: 600, bodies: [{ name: 'post', kind: 'fixed', shapes: [{ hull: post(8, 0.2, 0.4) }] }] }, { cube: 0.08, limit: 0.001 });
+  assert.equal(r.faces, 10, 'eight sides and two ends');
+  assert.equal(r.drops, 10 * 2 * 2);
+  assert.equal(r.settings.lengthUnit, 0.05); assert.ok(r.settings.prediction > 0 && /Rapier's/.test(r.settings.predictionFrom));
+  assert.equal(r.over.length, 0, JSON.stringify(r.over.slice(0, 3)));
+  assert.ok(r.worst.depth < 0.001, `deepest ${r.worst.depth}`);
+  assert.ok(r.worst.hover < 1e-4, `held off at rest ${r.worst.hover}`);
+});
+
+test('bodies that start inside each other are found, by how far; bodies joined are not', () => {
+  const box = [0.05, 0.05, 0.05];
+  const spec = { bodies: [{ name: 'a', at: [0, 0, 0], shapes: [{ box }] }, { name: 'b', at: [0.095, 0, 0], shapes: [{ box }] }, { name: 'c', at: [0.3, 0, 0], shapes: [{ box }] }] };
+  const rows = checkBorn(spec);
+  assert.equal(rows.length, 1, JSON.stringify(rows));
+  assert.ok(Math.abs(rows[0].depth - 0.005) < 0.001, `${rows[0].depth}`);
+  assert.equal(checkBorn({ ...spec, joined: [['a', 'b']] }).length, 0);
+});
+
+test('a collider off its drawing is found; an exact primitive is marked so; a box or a rounded box is on its drawing', () => {
+  const tris = pc => { const g = drawnGeometry(pc), P = g.getAttribute('position').array, I = g.index ? g.index.array : null, n = I ? I.length : P.length / 3, T = []; for (let k = 0; k < n; k += 3) T.push([0, 1, 2].map(j => { const i = I ? I[k + j] : k + j; return [P[i * 3], P[i * 3 + 1], P[i * 3 + 2]]; })); return T; };
+  const cup = [[0, 0], [0.03, 0], [0.04, 0.06], [0.036, 0.06], [0.026, 0.006], [0, 0.006]];
+  const rows = checkDrawn({ bodies: [{ name: 'b', draw: [{ box: [0.05, 0.02, 0.03] }, { roundBox: [0.05, 0.02, 0.03, 0.005] }, { lathe: { profile: cup }, segments: 32 }, { sphere: 0.02 }] }] }, { drawnColliders, drawnPoints, drawnTriangles: tris });
+  const by = k => rows.find(r => r.piece === k);
+  assert.equal(by(0), undefined, 'the box'); assert.equal(by(1), undefined, 'the rounded box, as drawn');
+  assert.ok(by(2) && by(2).out > 1e-4 && !by(2).exact, `the lathe's boxes: ${JSON.stringify(by(2))}`);
+  assert.ok(by(3) && by(3).exact, 'the sphere: a ball, exact; its drawing faceted');
+});
+
+test('the command line: --json with the settings it ran with, --prediction taken, exit 1 on findings', async () => {
+  const dir = join(tempDir(), 'proj');
+  assert.equal((await capture(['init', dir, '--yes'])).code, 0);
+  const scene = join(dir, 'scenes', 'post.ts');
+  writeFileSync(scene, `import { graph } from 'daedala';
+const oct = Array.from({ length: 8 }, (_, i) => [0.2 * Math.cos(Math.PI * (i + 0.5) / 4), 0.2 * Math.sin(Math.PI * (i + 0.5) / 4)]);
+export default graph('post', g => {
+  g.machine('run', [], { collideAsDrawn: true, seconds: 0.1, bodies: [
+    { name: 'post', kind: 'fixed', at: [0, 0.2, 0], rotate: [90, 0, 0], draw: [{ extrude: { outline: oct, depth: 0.4 } }] },
+    { name: 'a', at: [1, 0.1, 0], draw: [{ box: [0.05, 0.05, 0.05] }] }, { name: 'b', at: [1.09, 0.1, 0], draw: [{ box: [0.05, 0.05, 0.05] }] }] });
+});
+`);
+  const r = await capture(['check', 'colliders', scene, '--json', '--prediction', '0.0005', '--cube', '0.08', '--cells', '600x8']);
+  assert.equal(r.code, 1, 'a and b start 10 mm inside each other');
+  const n = r.result.nodes[0];
+  assert.equal(n.node, 'run');
+  assert.equal(n.settings.prediction, 0.0005); assert.equal(n.settings.predictionFrom, 'given');
+  assert.deepEqual(n.cells, [{ rate: 600, iterations: 8 }]);
+  assert.equal(n.faces, 10, "the post's ten faces (fixed bodies only)");
+  assert.equal(n.born.length, 1); assert.ok(Math.abs(n.born[0].depth - 0.01) < 0.002, JSON.stringify(n.born));
+  assert.equal((await capture(['check', 'nothing', scene])).code, 2);
+});

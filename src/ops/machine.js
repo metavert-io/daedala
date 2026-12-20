@@ -439,6 +439,8 @@ const machineOp = {
       contacts: workCounter(ctx.limits, 'machineContacts', { where: `${where}: its cloth and rope contacts`, product: 'colliders tried and their planes measured', ask: 'Coarser cloth (cells), fewer substeps, a shorter run, or clothContacts / ropeContacts: false' }),
       pieces: workCounter(ctx.limits, 'machinePieces', { where: `${where}: its broken pieces' contacts`, product: 'pieces, corners and planes tried', ask: 'Fewer pieces, a shorter run, or collideAsDrawn: false' }),
     };
+    // (`daedala check colliders`: the machine as it would run, its bodies' colliders made, handed to the check instead of run)
+    if (typeof ctx.collidersOnly === 'function') { await ctx.collidersOnly(R, spec, s); return new Geometry(); }
     let M;
     try { M = createMachine(R, spec, { rate: s.rate, work, mem }); } catch (e) { if (e.code === 'bad_machine') ctx.fail('bad_machine', e.message, { hint: e.hint ?? 'See `daedala describe machine` and `daedala catalog solvers/machine`.' }); throw e; }
     ctx.log?.(`${colliders} colliders, ${M.parts.length} parts, ${hullTotal} hull points, ${shapesWork.total} units making them`);

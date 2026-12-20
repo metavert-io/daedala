@@ -20,12 +20,13 @@ may change the stable interface described in the README, and a patch version (0.
 - `machine` `surroundings`: the room a machine stands in, given once as draw pieces; it collides as drawn at every
   edition and machine.json gives it to the page. `detail.machine.fell`: a part that falls past every fixed body, or is
   still falling at the end, with when.
-- `createRigidWorld`'s `faceCut` (off): a rigid piece's faces of more than 4 corners cut so none is.
+- The rigid op's and `createRigidWorld`'s `faceCut` (off): a rigid piece's faces of more than 4 corners cut so none is.
 
 ### Changed
 
-- A machine's hull shapes are cut where a face has more than 4 corners or the piece is long and thin, one compound
-  collider each; a drawn `roundBox` collides as its drawn hull (Rapier's round cuboid stood outside the drawn facets);
+- A machine's fixed bodies' hull shapes are cut where a face has more than 4 corners (`faceCut`: 'fixed'; 'all' cuts a
+  moving body's too: a pot's shards so cut, at 1 unit a metre, struck a bench 11.8 mm deep, against 3.7 mm uncut), and
+  any hull longer than 100 times its thickness is cut across, one compound collider each; a drawn `roundBox` collides as its drawn hull (Rapier's round cuboid stood outside the drawn facets);
   a drawn `extrude` that is not convex collides as its convex pieces (its hull filled its notches). The rigid op's pieces
   go to Rapier as their own faces. These are collider fixes, at every edition; the built-in examples' checks all pass.
 - A breakable machine body's pieces are judged by the contact force events (Rapier reads back no impulses for a compound

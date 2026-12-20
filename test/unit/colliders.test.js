@@ -170,3 +170,16 @@ test('Rapier: every collider holds the volume it was given; a cube resting on an
     assert.ok(worst < 0.002 * 0.08, `${compound ? 'compound' : 'separate'}: a corner ${(worst * 1000).toFixed(3)} mm into the post`);
   }
 });
+
+test("the machine cuts fixed bodies' hulls by default, every body's with faceCut 'all', none with 'none'", async () => {
+  const R = await getRapier(), { createMachine } = await import('../../src/solvers/machine.js');
+  const post = prismPoints(ngon(8, 0.2), 0.4);
+  const types = faceCut => {
+    const M = createMachine(R, { ...(faceCut ? { faceCut } : {}), bodies: [{ name: 'post', kind: 'fixed', shapes: [{ hull: post }] }, { name: 'piece', at: [0, 1, 0], shapes: [{ hull: post }] }] });
+    const t = ['post', 'piece'].map(n => M.body(n).cols[0].shape.type); M.free(); return t;
+  };
+  // (ShapeType: 8 a compound of the cut parts, 9 one convex polyhedron)
+  assert.deepEqual(types(undefined), [8, 9]);
+  assert.deepEqual(types('all'), [8, 8]);
+  assert.deepEqual(types('none'), [9, 9]);
+});

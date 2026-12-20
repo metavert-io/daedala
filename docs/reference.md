@@ -273,8 +273,8 @@ along one axis (a sweep), and makes a shape's surface points without making all 
 (measured on Rapier 0.21, `COLLIDER_RULES`): a hull's faces as Rapier merges them (`rapierFaces`: faces within 0.0263 rad
 are one); a flat face of more than 4 corners cut until none is, by parallel planes, a fan of diagonals or slices round its
 middle, whichever makes fewest pieces and no sliver (`cutCorners`: Rapier's contact takes 4 corners of a face, and a cube
-resting on a 6- to 24-sided post sank 19-41 % of its size into it; the machine's hull shapes and drawn pieces are cut,
-the rigid op's pieces only with `faceCut`); a piece longer than 100 times its thickness cut across (`cutAspect`); a prism
+resting on a 6- to 24-sided post sank 19-41 % of its size into it; the machine cuts its fixed bodies' hull shapes and
+drawn pieces, a moving body's with `faceCut: 'all'`, and the rigid op its pieces only with `faceCut`); a piece longer than 100 times its thickness cut across (`cutAspect`); a prism
 that is not convex (an extrusion with notches or holes) cut into its convex pieces (`prismPieces`); and each piece given
 as its own faces (a convex mesh), checked outward and closed, Rapier's volume of it checked against what it was given
 (`colliderDescs`; a compound collider when a piece is several). `colliderPieces(input, opts)` is the entry point. A drawn

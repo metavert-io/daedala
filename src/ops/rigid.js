@@ -46,6 +46,7 @@ const rigid = {
     size: { type: 'number', default: 0, min: 0, doc: 'The typical size of the pieces in metres, which sets contact tolerances (0: the median piece size).' },
     glue: { type: 'string', default: '', doc: 'An attribute (point or prim): pieces with the same value start glued into one body. Empty: every piece on its own.' },
     glueStrength: { type: 'number', default: 0, min: 0, doc: 'Newtons: a glued piece breaks free when a contact pushes on it harder than this (a resting body pushes on the ground with its weight, m g). 0: the glue never breaks.' },
+    faceCut: { type: 'bool', default: false, doc: "true: a piece's faces of more than 4 corners are cut so none has (daedala/solvers/colliders), each piece one compound collider of its parts: Rapier's contact takes 4 corners of a face. Off by default: on the destruction example's glued, stacked stones it made the temple fall down by itself (1,430 pieces moved, 30 glue bonds broken, against 11 and none)." },
     gap: { type: 'number', default: 0, min: 0, doc: 'Shrink each body\'s collision shape toward its centre by this much (m), so pieces that fit exactly (from fracture) start apart instead of overlapping by rounding and being thrown off. The drawn pieces are not shrunk. A millimetre or two.' },
     bakeFps: { type: 'int', max: 1000, default: 0, min: 0, doc: 'Frames recorded per second (0 = only the final state). Must divide fps.' },
     water: {
@@ -109,7 +110,7 @@ const rigid = {
     ctx.reserve(32 * pieces.length, `the pieces' records (${pieces.length} pieces)`);
 
     // the world (src/solvers/rigid.js, shared with pages): static colliders, then the pieces, glued as the glue attribute says
-    const world = createRigidWorld(R, { gravity: s.gravity, size, dt: 1 / (s.fps * s.substeps), friction: s.friction, restitution: s.restitution, linearDamping: s.linearDamping, angularDamping: s.angularDamping, gap: s.gap, glueStrength: s.glue && s.glueStrength > 0 ? s.glueStrength : 0 });
+    const world = createRigidWorld(R, { gravity: s.gravity, size, dt: 1 / (s.fps * s.substeps), friction: s.friction, restitution: s.restitution, linearDamping: s.linearDamping, angularDamping: s.angularDamping, gap: s.gap, faceCut: s.faceCut, glueStrength: s.glue && s.glueStrength > 0 ? s.glueStrength : 0 });
     if (statics?.primCount) {
       // (the colliders' triangles, their points and corners, here and in the physics engine)
       const { tri } = triangulate(statics);

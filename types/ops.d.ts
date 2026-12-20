@@ -1419,6 +1419,8 @@ export interface MachineSettings {
   couple?: boolean;
   /** A folder (relative to the scene file) to write the run into: tracks/ (every part, cloth and rope, daedala/tracks), machine.json (bodies, stages, hits, events, couplings), liquid/<name>/ and sand/<name>/ (daedala/cache). Written when the node cooks. Default: "". */
   out?: string;
+  /** Hull shapes whose faces have more than 4 corners are cut so none has (daedala/solvers/colliders): Rapier's contact takes 4 corners of a face, and a cube resting on a 6- to 24-sided post sank 19-41 % of its size into it. 'fixed': a fixed body's (the posts, rails and stands things rest on); 'all': every body's (a moving piece becomes one compound collider of the parts; a pot's shards so cut, at 1 unit a metre, struck a bench 11.8 mm deep, against 3.7 mm uncut); 'none': none. Default: "fixed". */
+  faceCut?: "fixed" | "all" | "none";
   /** A body with `draw` (what it looks like: pieces in its frame, see daedala/solvers/machine-drawn) collides as it is drawn: its colliders are made from those pieces (primitives exactly, rings and tubes as capsules, lathes and meshes as convex pieces), so what is seen is what collides; a fractured body's pieces, once broken, are also kept out of each other and of what they meet by their hulls' own planes. A piece with collide: false is drawn only; a body may not give both draw and shapes. Edition 2: true. false: a body's shapes are its colliders, and its draw is only drawn (written to machine.json for the page). Left out (edition 1): as Daedala 0.1, shapes only, and machine.json as it was. */
   collideAsDrawn?: boolean;
   /** Cloth collides with the bodies (all but those it is pinned to), both ways: its points are kept its thickness off every collider, sliding with friction, and the bodies take the push. Edition 2: true. */
@@ -1835,6 +1837,8 @@ export interface RigidSettings {
   glue?: string;
   /** Newtons: a glued piece breaks free when a contact pushes on it harder than this (a resting body pushes on the ground with its weight, m g). 0: the glue never breaks. Default: 0. */
   glueStrength?: number;
+  /** true: a piece's faces of more than 4 corners are cut so none has (daedala/solvers/colliders), each piece one compound collider of its parts: Rapier's contact takes 4 corners of a face. Off by default: on the destruction example's glued, stacked stones it made the temple fall down by itself (1,430 pieces moved, 30 glue bonds broken, against 11 and none). Default: false. */
+  faceCut?: boolean;
   /** Shrink each body's collision shape toward its centre by this much (m), so pieces that fit exactly (from fracture) start apart instead of overlapping by rounding and being thrown off. The drawn pieces are not shrunk. A millimetre or two. Default: 0. */
   gap?: number;
   /** Frames recorded per second (0 = only the final state). Must divide fps. Default: 0. */

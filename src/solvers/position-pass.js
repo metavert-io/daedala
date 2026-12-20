@@ -33,8 +33,11 @@
 //   steps a second, under a thin piece's thickness), deepDepth (m: a corner deeper than this is brought back to it in the
 //   same pass, outside the clamp, before the clamped iterations; 5e-4, 0 for none), gravity (m/s^2, 9.81, for the energy
 //   it counts), datum (m: the height that energy's m g h is measured from, the floor's, 0), shock (the cosine past which
-//   a contact's face counts as up or down for shock propagation, below; 0.5, false for none: y is up), trustDepth (m,
-//   2.5e-4), skip(collider),
+//   a contact's face counts as up or down for shock propagation, below; 0.5, false for none: y is up), groundMargin (m: a
+//   moving body with a corner within this over a body that does not move stands on it, for shock propagation, though no
+//   corner of it is in it: 0, none), stopInto (true: a body moved out of a body that does not move loses its velocity
+//   into the face it was moved out through, as an inelastic contact would take it: the one velocity the pass changes;
+//   false), trustDepth (m, 2.5e-4), skip(collider),
 //   onMoved(body, dCom (m, world), q (its rotation now)) })
 // -> { add(body, parts?, { groups }), remove(body), run(dt) -> stats of the pass, stats() -> totals, bodies, datum (m: settable) }
 //   parts: [Float32Array | number[] (x y z ..., the part's corners in the body's frame, Rapier's units) | { round: true, t,
@@ -192,6 +195,8 @@ export function roundAt(p, l, out, lr) {
 
 // (how deep a point is in a part: a hull's least distance to a face, a round cuboid's exactly; 0 outside)
 export function depthIn(P, x, y, z) { let d = Infinity; for (let i = 0; i < P.length; i += 4) { const s = P[i + 3] - (P[i] * x + P[i + 1] * y + P[i + 2] * z); if (s <= 0) return 0; if (s < d) d = s; } return d; }
+// (how far a point is outside a hull part: its greatest distance past a face's plane, 0 or less inside)
+const outsideBy = (p, x, y, z) => { const P = p.P; let o = -Infinity; for (let i = 0; i < P.length; i += 4) { const s = P[i] * x + P[i + 1] * y + P[i + 2] * z - P[i + 3]; if (s > o) o = s; } return o; };
 // (how deep a point is in a part of a body of several: inside it, its faces shared with another part counted within
 // margin, and its depth the least distance to an outer face, the body's surface: a corner on the face between two parts,
 // 2 mm into the whole, is 2 mm deep in both, not in neither)
@@ -234,7 +239,7 @@ export function preparedParts(parts, K = 1) {
 }
 
 export function createPositionPass(R, world, o = {}) {
-  const K = o.K ?? 1, slop = (o.slop ?? 5e-5) * K, trust = (o.trustDepth ?? 2.5e-4) * K, iters = o.iterations ?? 4, beta = o.beta ?? 0.2, vmax = (o.maxSpeed ?? 0.2) * K, deepK = (o.deepDepth ?? 5e-4) * K, g = o.gravity ?? 9.81, shock = o.shock ?? 0.5;
+  const K = o.K ?? 1, slop = (o.slop ?? 5e-5) * K, trust = (o.trustDepth ?? 2.5e-4) * K, iters = o.iterations ?? 4, beta = o.beta ?? 0.2, vmax = (o.maxSpeed ?? 0.2) * K, deepK = (o.deepDepth ?? 5e-4) * K, g = o.gravity ?? 9.81, shock = o.shock ?? 0.5, gm = (o.groundMargin ?? 0) * K, stopInto = !!o.stopInto;
   let datum = (o.datum ?? 0) * K;
   const recs = new Map();   // body handle -> its record
   // (the broad phase's boxes: each fixed body's parts', made once, and the others' each pass; kept in the order of their
@@ -373,7 +378,7 @@ export function createPositionPass(R, world, o = {}) {
               // was entered by, or kept, or (inside since first seen, no deeper than trustDepth) the nearest surface's
               // is held, and where the surface's turns more than 60 degrees from it, past the middle of a thin pad, the
               // plane of the box's support along it is used instead)
-              roundAt(pb, l, sd, lr); const d = -sd[0]; if (!(d > slop)) continue;
+              roundAt(pb, l, sd, lr); const d = -sd[0]; if (!(d > slop)) { if (gm > 0 && A.moves && !B.moves && sd[0] <= gm) A.grounded = T.passes; continue; }
               if (measure) { S.asleep = Math.max(S.asleep, d); continue; }
               const ck = (ai * 4096 + v / 3) * 65536 + bi, kb = A.keep.get(B.id); let n0 = null;
               if (A.prevP && B.prevP) {
@@ -388,7 +393,10 @@ export function createPositionPass(R, world, o = {}) {
               S.deepest = Math.max(S.deepest, d);
               continue;
             }
-            const d = depthOuter(pb, l[0], l[1], l[2], slop); if (!(d > slop)) continue;
+            const d = depthOuter(pb, l[0], l[1], l[2], slop);
+            // (a moving body with a corner on or within groundMargin over a body that does not move rests on it: grounded,
+            // for shock propagation, though no contact of it is corrected)
+            if (!(d > slop)) { if (gm > 0 && A.moves && !B.moves && A.grounded !== T.passes && outsideBy(pb, l[0], l[1], l[2]) <= gm) A.grounded = T.passes; continue; }
             if (measure) { S.asleep = Math.max(S.asleep, d); continue; }
             // the face to push it out through: one it crossed since the last pass (outside it then, or no deeper than the
             // slop: a corner resting in the slop and struck deep in one step came in through it), else the one it went out
@@ -479,6 +487,7 @@ export function createPositionPass(R, world, o = {}) {
       const adj = new Map(), lv = new Map(), Q = [];
       for (const c of C) { for (const [x, y] of [[c.A, c.B], [c.B, c.A]]) { let l = adj.get(x); if (!l) adj.set(x, l = []); l.push(y); } }
       for (const r of adj.keys()) if (!r.moves) { lv.set(r, 0); Q.push(r); }
+      for (const r of adj.keys()) if (r.moves && r.grounded === T.passes) { lv.set(r, 1); Q.push(r); }
       for (let h = 0; h < Q.length; h++) for (const y of adj.get(Q[h])) if (!lv.has(y)) { lv.set(y, lv.get(Q[h]) + 1); Q.push(y); }
       for (const c of C) {
         measureC(c, cornerW(c)); const nw = c.nw, la = lv.get(c.A) ?? Infinity, lb = lv.get(c.B) ?? Infinity;
@@ -495,6 +504,8 @@ export function createPositionPass(R, world, o = {}) {
         const pa = cornerW(c), sep = measureC(c, pa), nw = c.nw;   // (sep negative inside)
         const Cc = Math.min(0, share * (sep + past)); if (!(Cc < 0)) continue;
         if (first) first(c);
+        // (stopInto: the face of a body that does not move that a moving one is pushed out of, for its velocity into it)
+        if (stopInto && A.moves && !B.moves) (A.into ??= []).push(nw.slice()); else if (stopInto && B.moves && !A.moves) (B.into ??= []).push(nw.map(x => -x));
         const imA = c.hold === 1 ? 0 : A.im, imB = c.hold === 2 ? 0 : B.im;
         const ca = imA ? comW(A) : null, cb = imB ? comW(B) : null;
         const ra = ca ? [pa[0] - ca[0], pa[1] - ca[1], pa[2] - ca[2]] : null, rb = cb ? [pa[0] - cb[0], pa[1] - cb[1], pa[2] - cb[2]] : null;
@@ -548,6 +559,7 @@ export function createPositionPass(R, world, o = {}) {
         r.dx = [r.p[0] + tmp[0] - c0[0], r.p[1] + tmp[1] - c0[1], r.p[2] + tmp[2] - c0[2]];
         S.deepMost = Math.max(S.deepMost, r.deep);
         b.setTranslation({ x: r.p[0], y: r.p[1], z: r.p[2] }, false); b.setRotation({ x: r.q[0], y: r.q[1], z: r.q[2], w: r.q[3] }, false);
+        if (r.into) { const v = b.linvel(), vv = [v.x, v.y, v.z]; for (const n of r.into) { const vn = vv[0] * n[0] + vv[1] * n[1] + vv[2] * n[2]; if (vn < 0) for (let e = 0; e < 3; e++) vv[e] -= vn * n[e]; } b.setLinvel({ x: vv[0], y: vv[1], z: vv[2] }, false); S.stopped = (S.stopped ?? 0) + 1; }
         S.moved++; if (r.clampedNow) S.clamped++;
         // (how far its corners moved, measured from the two poses: never past the clamp)
         let mv = 0; const a0 = [0, 0, 0], a1 = [0, 0, 0];
@@ -564,7 +576,7 @@ export function createPositionPass(R, world, o = {}) {
         r.lastDir = dir;
         if (o.onMoved) o.onMoved(b, r.dx.map(x => x / K), r.q);
       } else if (r.moves) r.lastDir = null;
-      r.clampedNow = false; r.im = undefined;
+      r.clampedNow = false; r.im = undefined; r.into = undefined;
       // (the poses the pass left, and those it found: the same unless it moved the body)
       r.prev0P = r.p0 && r.imPass === T.passes ? r.p0 : r.p; r.prev0Q = r.q0 && r.imPass === T.passes ? r.q0 : r.q; r.prevP = r.p; r.prevQ = r.q;   // (run makes new arrays each pass)
       // (the faces kept: those of the corners inside at this pass, for the next)

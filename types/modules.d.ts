@@ -1743,7 +1743,7 @@ declare module "daedala/solvers/position-pass" {
 
 declare module "daedala/solvers/rigid" {
   export function createRigidWorld(R: any, o: any): any;
-  /** Rigid bodies (Rapier, WebAssembly): pieces that fall, slide, tumble and settle, each the convex hull of its points; pieces glued into one body break free when something pushes on them harder than the glue holds; static colliders are triangle meshes. The same module runs in Daedala's rigid op and live in a web page (pass it the loaded Rapier module). createRigidWorld(R, { gravity, size (typical piece size, m), dt (s per step), friction, restitution, linearDamping, angularDamping, glueStrength (N; 0: glue never breaks), gap (m the shapes are shrunk by), and, each Rapier's own or off unless given (rigid-motion.js): scale (Rapier's units a metre, 1: its contacts between hulls under about 0.02 of its units across go wrong, so centimetre pieces want 100), predictionDistance (m: how far apart two shapes may be and still get a contact, Rapier's 0.02 of the size), origin ([x, y, z]: Rapier's world about that point, for pieces far from the world's origin), positionPass (true or position-pass.js's options), fresh, keepMotion, air (true, or { rho, cd }: air-drag.js), checks (true or bake-checks.js's options) }) -> { addStatic(V: Float32Array, I: Uint32Array), addPieces(pieces, { cluster, velocity, angular }), step(), transform(k), velocity(k), bodyCount(), asleep(), broken, events (pieces that broke free on the last step), frame() (a frame is kept: the motion over it measured), options() (what the options measured: { positionPass, motion, checks }), free(), world } pieces: [{ local: Float32Array (points about c), c: [x, y, z], density }]; cluster: per piece, pieces with the same value start glued into one body (null: every piece its own); velocity [x, y, z] for all of them (or per cluster: a function). */
+  /** rigidThickness(L: x y z ... about the piece's centre) -> m: how far its points stand off a plane through three of them far apart (0 for a flat or straight piece: it has no convex hull) */
   export function rigidThickness(L: any): any;
 }
 
@@ -1765,6 +1765,8 @@ declare module "daedala/solvers/rigid-motion" {
   export const MOTION_TOL: any;
   /** originFrame(origin [x, y, z] | null, K (Rapier's units a metre, 1)) -> { O, K, toR([x, y, z]) -> { x, y, z } (Rapier's), fromR({ x, y, z }) -> [x, y, z] (the world's), shift(V: x y z ...) -> Float32Array (Rapier's, each point less O, in double precision before it is rounded) } */
   export function originFrame(origin?: any, K?: any): any;
+  /** The position pass as the worlds run it (positionPass: true, or these under the options given): a body moved out of one that does not move loses its velocity into it, and a body resting within 1 mm of one stands on it for shock propagation (both chosen 2026-12-20: a pane's 300 shards falling on a floor and two bars at 1/8000 s x 16, seeds 1, 4 and 5, had a floor up to 30 mm deep without them and none over 1 mm with them; with neither, the deep correction held a shard pressed down by a neighbour crossing it edge to edge while its speed into the floor grew, until it sank) */
+  export const PASS_DEFAULTS: any;
 }
 
 declare module "daedala/solvers/ripples" {

@@ -58,7 +58,7 @@ export function createBakeChecks(R, world, o = {}) {
     if (inf.mass > 0 && Math.abs(m / inf.mass - 1) > tolM) return bad(`mass ${m.toPrecision(4)} kg, ${inf.mass.toPrecision(4)} kg as its shape and density give`);
   }
   return {
-    add(body, inf = {}) { if (!recs.has(body.handle) || recs.get(body.handle).body !== body) recs.set(body.handle, { body, dyn: body.isDynamic() }); checkMass(body, inf); },
+    add(body, inf = {}) { if (!recs.has(body.handle) || recs.get(body.handle).body !== body) recs.set(body.handle, { body, dyn: body.isDynamic() }); if (inf.name !== undefined) recs.get(body.handle).name = inf.name; checkMass(body, inf); },
     remove(body) { const r = recs.get(body.handle); if (r && r.body === body) { if (live(r) && body.isDynamic()) gone += energyOf(body); recs.delete(body.handle); } },
     driver(body) { drivers.set(body.handle, body); },
     datum(y) { datum = y; },
@@ -116,7 +116,7 @@ export function createBakeChecks(R, world, o = {}) {
           for (const r of gp) { const b = r.body, v = b.linvel(), gs = b.gravityScale(); d[0] += r.m * v.x / K - r.p[0]; d[1] += r.m * v.y / K - r.p[1]; d[2] += r.m * v.z / K - r.p[2]; for (let e = 0; e < 3; e++) p0[e] += r.p[e]; d[1] += r.m * g * gs * dt; mg += r.m * g * Math.abs(gs) * dt; }
           const rel = Math.hypot(...d) / (Math.hypot(...p0) + mg + 1e-30);
           P.groups++; P.bodies += gp.length; if (rel > tolP) P.over++;
-          if (rel > P.worstRel) { P.worstRel = rel; P.worstAt = steps + 1; }
+          if (rel > P.worstRel) { P.worstRel = rel; P.worstAt = steps + 1; P.worstGroup = { bodies: gp.length, momentum: +Math.hypot(...p0).toPrecision(4), change: d.map(x => +x.toPrecision(4)), names: gp.slice(0, 4).map(r => r.name ?? r.body.handle) }; }
         }
       }
       outside.clear(); drivenNow = null; steps++;
@@ -126,7 +126,7 @@ export function createBakeChecks(R, world, o = {}) {
       return {
         ok: eOk && pOk && mOk && vOk,
         energy: { ok: eOk, steps, drivenSteps, driven: [...drivenWhy], startJ: +(E0 ?? 0).toPrecision(6), peakJ: +peak.toPrecision(6), maxExcessJ: +maxExcess.toPrecision(4), maxExcessShare: +(maxExcess / scale).toPrecision(4), atStep: maxAt, injectedJ: +injected.toPrecision(4), goneJ: +gone.toPrecision(4), tolerance: tolE },
-        momentum: { ok: pOk, steps: P.steps, groups: P.groups, bodies: P.bodies, worstRel: +P.worstRel.toPrecision(4), atStep: P.worstAt, over: P.over, tolerance: tolP },
+        momentum: { ok: pOk, steps: P.steps, groups: P.groups, bodies: P.bodies, worstRel: +P.worstRel.toPrecision(4), atStep: P.worstAt, over: P.over, tolerance: tolP, ...(P.worstGroup ? { worstGroup: P.worstGroup } : {}) },
         mass: { ok: mOk, bodies: massChecked, bad: massBad.filter(Boolean), badCount: massBad.length, tolerance: tolM },
         ...(motion ? { motion: { ok: vOk, ...motion } } : {}),
       };

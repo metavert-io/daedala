@@ -138,6 +138,13 @@ export function createMotionKeeper(world, { K = 1, origin = null, gravity = 9.81
   return { add, remove, before, after, moved, frame, report };
 }
 
+// The position pass as the worlds run it (positionPass: true, or these under the options given): a body moved out of one
+// that does not move loses its velocity into it, and a body resting within 1 mm of one stands on it for shock
+// propagation (both chosen 2026-12-20: a pane's 300 shards falling on a floor and two bars at 1/8000 s x 16, seeds 1, 4
+// and 5, had a floor up to 30 mm deep without them and none over 1 mm with them; with neither, the deep correction held a
+// shard pressed down by a neighbour crossing it edge to edge while its speed into the floor grew, until it sank)
+export const PASS_DEFAULTS = Object.freeze({ stopInto: true, groundMargin: 1e-3 });
+
 // createRigidOptions(R, world, { dt (s a step), gravity (m/s^2), K (1), origin ([x, y, z] of the world at Rapier's origin),
 //   positionPass (true or position-pass.js's options), fresh, keepMotion, air (true: AIR, each body's drag coefficient its
 //   shape's; or { rho, cd }: that cd for every body), checks (true or bake-checks.js's options) })
@@ -154,16 +161,20 @@ export function createRigidOptions(R, world, o = {}) {
   const air = o.air ? (o.air === true ? { rho: AIR.rho } : { rho: o.air.rho ?? AIR.rho, cd: o.air.cd }) : null;
   const measure = !!(o.keepMotion || o.checks), checks = o.checks ? createBakeChecks(R, world, { K, origin, gravity: g, dt, ...(o.checks === true ? {} : o.checks) }) : null;
   const keeper = measure ? createMotionKeeper(world, { K, origin, gravity: g, dt, keep: !!o.keepMotion }) : null;
-  const pass = o.positionPass ? createPositionPass(R, world, { K, gravity: g, ...(o.positionPass === true ? {} : o.positionPass), onMoved: (b, d) => keeper?.moved(b, d) }) : null;
+  const pass = o.positionPass ? createPositionPass(R, world, { K, gravity: g, ...PASS_DEFAULTS, ...(o.positionPass === true ? {} : o.positionPass), onMoved: (b, d) => keeper?.moved(b, d) }) : null;
   const info = new Map();
   return {
     on: !!(air || measure || pass || o.fresh),
     hooks: base => (o.fresh ? freshHooks(R, base) : base),
     addBody(body, inf = {}) {
+      // (its mass and inertia as its colliders give them now: Rapier brings them up to date only at its next step, and a
+      // collider just added, removed or given a density or mass would read as it was)
+      if (body.isDynamic()) body.recomputeMassPropertiesFromColliders();
       info.set(body.handle, { body, ...inf });
       if (o.fresh) for (let c = 0; c < body.numColliders(); c++) markFresh(R, body.collider(c));
       if (pass) { pass.remove(body); pass.add(body); }
-      keeper?.add(body); checks?.add(body, inf);
+      // (a body made or changed mid-run, a piece broken off and what it left: its momentum changed outside the step)
+      keeper?.add(body); checks?.add(body, inf); checks?.external(body);
     },
     removeBody(body) { const r = info.get(body.handle); if (r && r.body === body) info.delete(body.handle); pass?.remove(body); keeper?.remove(body); checks?.remove(body); },
     addFixed(body, parts = null) { pass?.add(body, parts); },

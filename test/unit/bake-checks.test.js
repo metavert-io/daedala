@@ -82,3 +82,16 @@ test('a machine reports its checks with its run: a ball rolling off a ramp, a mo
   assert.ok(C.energy.drivenSteps === C.energy.steps && C.energy.driven.includes('joint'), JSON.stringify(C.energy));
   assert.equal(C.mass.bodies, 2);
 });
+
+test("masses as the colliders give them now: a machine's body given its mass, and what is left of a glued body a piece broke off", () => {
+  // (Rapier brings a body's mass up to date only at its next step: read before it, a body given 0.3 kg read 0.046 kg, and
+  // the energy check saw the step that changed it as one that made energy)
+  const M = createMachine(R, { checks: true, bodies: [{ name: 'heavy', at: [0, 0.5, 0], mass: 0.3, shapes: [{ box: [0.02, 0.02, 0.02] }] }, { name: 'floor', kind: 'fixed', at: [0, -0.05, 0], shapes: [{ box: [1, 0.05, 1] }] }] });
+  M.run(0.5); const C = M.report().options.checks; M.free();
+  assert.ok(C.mass.ok && C.energy.ok, JSON.stringify(C));
+  const W = createRigidWorld(R, { gravity: 9.81, size: 0.2, dt: 1 / 240, glueStrength: 500, checks: true }); ground(W);
+  W.addPieces([0, 1, 2].map(i => ({ local: box(0.1), c: [3 + 0.2 * i, 1.1, 0], density: 2600 })), { cluster: [0, 0, 0] });
+  for (let s = 0; s < 480; s++) W.step();
+  const B = W.broken, D = W.options().checks; W.free();
+  assert.ok(B > 0, `${B} broke off`); assert.ok(D.mass.ok && D.mass.bodies >= 2, JSON.stringify(D.mass));
+});

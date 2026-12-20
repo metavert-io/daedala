@@ -751,6 +751,8 @@ export function createMachine(R, spec, opts = {}) {
         let F = 0;
         for (const col of pc.cols ?? [pc.col]) world.contactPairsWith(col, other => { world.contactPair(col, other, m => { for (let i = 0; i < m.numContacts(); i++) F += m.contactImpulse(i) / dt / K; }); });
         if (F < e.spec.breakable) continue;
+        // (what strikes a piece that breaks off: its contacts go with the piece's colliders, so the checks cannot see them)
+        if (X.on) for (const col of pc.cols ?? [pc.col]) world.contactPairsWith(col, other => { const b = other.parent(); if (b) X.external(b); });
         // (a piece of several parts: a body of its own where its body is now, moving as it does there, every part on it as before)
         if (pc.cols) {
           const t = PW(e.rb.translation()), q = Q(e.rb.rotation()), c0 = PW(pc.col.translation()), v = velAt(e, c0), om = V(e.rb.angvel());
@@ -1016,6 +1018,7 @@ export function createMachine(R, spec, opts = {}) {
   // broken piece's (pc) its shapes', the whole's what it has left)
   function optionInfo(e, pc = null) {
     const rb = pc ? pc.rb : e.rb; if (!rb.isDynamic()) return {};
+    rb.recomputeMassPropertiesFromColliders();
     const b = e.spec, idx = pc ? (pc.idx ?? [e.pieces.indexOf(pc)]) : b.shapes.map((_, i) => i).filter(i => !e.pieces || !e.pieces.some(p => p.free && (p.idx ? p.idx.includes(i) : e.pieces.indexOf(p) === i)));
     const lc = PW(rb.localCom()), pts = [], groupVol = new Map(); let mass = 0, r = 0, solid = 0;
     // (a piece broken off has its shapes about its own origin when it is one shape, at their places in the body when several)

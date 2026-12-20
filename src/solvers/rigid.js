@@ -1,8 +1,3 @@
-import { originFrame, createRigidOptions } from './rigid-motion.js';
-import { meshParts } from './position-pass.js';
-import { hullAreaVectors } from './air-drag.js';
-import { convexHullFaces } from './hull.js';
-
 // Rigid bodies (Rapier, WebAssembly): pieces that fall, slide, tumble and settle, each the convex hull of its points; pieces
 // glued into one body break free when something pushes on them harder than the glue holds; static colliders are triangle
 // meshes. The same module runs in Daedala's rigid op and live in a web page (pass it the loaded Rapier module).
@@ -20,6 +15,13 @@ import { convexHullFaces } from './hull.js';
 //      free(), world }
 // pieces: [{ local: Float32Array (points about c), c: [x, y, z], density }]; cluster: per piece, pieces with the same value
 // start glued into one body (null: every piece its own); velocity [x, y, z] for all of them (or per cluster: a function).
+import { originFrame, createRigidOptions } from './rigid-motion.js';
+import { meshParts } from './position-pass.js';
+import { hullAreaVectors } from './air-drag.js';
+import { convexHullFaces } from './hull.js';
+
+// rigidThickness(L: x y z ... about the piece's centre) -> m: how far its points stand off a plane through three of them
+// far apart (0 for a flat or straight piece: it has no convex hull)
 export function rigidThickness(L) {
   // how far the points stand off the plane through three of them that are far apart: zero for a flat or straight piece
   const n = L.length / 3, at = i => [L[i * 3], L[i * 3 + 1], L[i * 3 + 2]], sub = (a, b) => [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
@@ -76,7 +78,7 @@ export function createRigidWorld(R, o) {
   // its farthest point from its centre of mass; ks its pieces)
   const membersOf = new Map();
   const infoOf = (body, ks) => {
-    membersOf.set(body, ks);
+    membersOf.set(body, ks); body.recomputeMassPropertiesFromColliders();
     const lc = body.localCom(), pts = []; let mass = 0, r = 0;
     for (const k of ks) {
       const col = colOf[k], t = col.translationWrtParent() ?? { x: 0, y: 0, z: 0 }, h = hullOf(pieces[k]);
@@ -97,6 +99,8 @@ export function createRigidWorld(R, o) {
     const body = bodyOf[k], col = colOf[k]; if (body.numColliders() < 2) return;
     const t = col.translation(), q = col.rotation(), lv = body.linvel(), av = body.angvel(), com = body.worldCom ? body.worldCom() : body.translation();
     const r = [t.x - com.x, t.y - com.y, t.z - com.z], vel = [lv.x + av.y * r[2] - av.z * r[1], lv.y + av.z * r[0] - av.x * r[2], lv.z + av.x * r[1] - av.y * r[0]];
+    // (what touches a piece that breaks off: its contacts go with the piece's collider, so the checks cannot see them)
+    if (X.on) world.contactPairsWith(col, other => { const b = other.parent(); if (b) X.external(b); });
     pieceOfHandle.delete(col.handle); world.removeCollider(col, true);
     const nb = world.createRigidBody(R.RigidBodyDesc.dynamic().setTranslation(t.x, t.y, t.z).setRotation(q).setLinvel(vel[0], vel[1], vel[2]).setAngvel(av).setLinearDamping(lin).setAngularDamping(ang));
     bodyOf[k] = nb; colOf[k] = colliderFor(k, nb, null); pieceOfHandle.set(colOf[k].handle, k); broken++; lastBroken.push(k);

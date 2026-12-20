@@ -289,7 +289,7 @@ test('pieces struck into a post of three parts at 2000 Hz x 4: no corner is left
   // along a face; splinters 1-1.5 x 6-15 x 1-1.5 mm and chunks 4-12 mm, 2,400 kg/m^3, struck at its face at 1-6 m/s from
   // 8 mm off it, spinning up to 200 rad/s, in a world at 100 units a metre. A corner the pass's own move put in, or one
   // struck through the thin slab into the next, came in through a face it was outside of: before 2026-12-20 both were left
-  // to Rapier for good (29 corner-passes here), and the pass, still correcting the body's other corners, could hold it in)
+  // to Rapier for good (83 corner-passes on these 20), and the pass, still correcting the body's other corners, could hold it in)
   const S = 100, lo = [0, 0.154, -0.02], hi = [0.04, 1.154, 0.02];
   const hull = (a, b) => { const P = []; for (const x of [a[0], b[0]]) for (const y of [a[1], b[1]]) for (const z of [a[2], b[2]]) P.push(x * S, y * S, z * S); return Float32Array.from(P); };
   let seed = 7; const rnd = () => { seed = (seed * 16807) % 2147483647; return (seed - 1) / 2147483646; };
@@ -316,4 +316,34 @@ test('pieces struck into a post of three parts at 2000 Hz x 4: no corner is left
   assert.equal(untrusted, 0, `corners left to Rapier: ${untrusted}`);
   assert.ok(crossed > 0, `corners found to have crossed a face the pass's move or a thin part hid: ${crossed}`);
   assert.ok(endMost < 1e-4, `a piece ends ${(endMost * 1000).toFixed(4)} mm in the post`);
+});
+
+test('stopInto: a body moved out of the floor loses its speed into it, and only that; without it the pass changes no velocity', () => {
+  for (const stopInto of [false, true]) {
+    const w = world(), floor = fixedBox(w, [0, -0.5, 0], [5, 0.5, 5]), b = box(w, [0, 0.005 + 0.0001, 0], [0.01, 0.005, 0.01], 0.004);
+    const pass = createPositionPass(R, w, { K, stopInto }); pass.add(floor); pass.add(b);
+    pass.run(1 / 8000);   // (seen above the floor; then struck 1 mm into it, still moving down and sideways)
+    const t = b.translation(); b.setTranslation({ x: t.x, y: t.y - 0.0011 * K, z: t.z }, false); b.setLinvel({ x: 0.3 * K, y: -1.2 * K, z: 0 }, false);
+    pass.run(1 / 8000);
+    const v = b.linvel();
+    if (stopInto) assert.ok(Math.abs(v.y) < 1e-6 && Math.abs(v.x - 0.3 * K) < 1e-6, `stopInto: ${JSON.stringify(v)}`);
+    else assert.deepEqual([v.x, v.y, v.z], [0.3 * K, -1.2 * K, 0]);
+  }
+});
+
+test('groundMargin: a light piece resting on the floor under a heavy one struck 2 mm into it stays out of the floor; the heavy one moves', () => {
+  const run = groundMargin => {
+    const w = world(), floor = fixedBox(w, [0, -0.5, 0], [5, 0.5, 5]);
+    const light = box(w, [0, 0.002 + 0.00002, 0], [0.01, 0.002, 0.01], 0.0008), heavy = box(w, [0, 0.004 + 0.004 + 0.0001, 0], [0.008, 0.004, 0.008], 0.05);
+    const pass = createPositionPass(R, w, { K, groundMargin }); pass.add(floor); pass.add(light); pass.add(heavy);
+    pass.run(1 / 8000);
+    const t = heavy.translation(); heavy.setTranslation({ x: t.x, y: t.y - 0.0021 * K, z: t.z }, false);
+    pass.run(1 / 8000);
+    return { light: light.translation().y / K - 0.002, heavyUp: heavy.translation().y / K - (t.y / K - 0.0021) };
+  };
+  // (without it the light piece, 20 um over the floor and so in no contact with it, is not seen to stand on anything and
+  // takes its inverse mass's share of the deep correction: pushed down into the floor)
+  const without = run(0), withIt = run(1e-3);
+  assert.ok(without.light < -1e-3, `without: the light piece's bottom ${(without.light * 1000).toFixed(3)} mm`);
+  assert.ok(withIt.light > -1e-5 && withIt.heavyUp > 1e-3, `with: the light piece's bottom ${(withIt.light * 1000).toFixed(4)} mm, the heavy one up ${(withIt.heavyUp * 1000).toFixed(3)} mm`);
 });

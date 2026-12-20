@@ -6,6 +6,16 @@ may change the stable interface described in the README, and a patch version (0.
 
 ## [Unreleased]
 
+**Upgrading from 0.1.4:** colliders now match their drawings at every edition, not only at edition 3. The collider fixes
+under Changed are bug fixes, so they apply to every project whatever its `"edition"`, and a machine whose run is chaotic
+(a chain reaction, a part balanced on an edge) can come out differently when it upgrades. Measured on a 32-stage
+chain-reaction machine: a jug struck by flying shards teetered on its cradle for 2.8 s before it poured, so the pour
+came 2.5 s later (15.38 s against 12.89 s) and every later stage 2.5 s later with it, each still inside its window (32
+of 32 checks pass on 0.1.4 and now). After upgrading, look at such a machine's stage times. A project keeps its old
+results until it moves the Daedala version it pins. Edition 3's defaults (`scale` 100, `air`, `checks`) apply only to a
+project that sets `"edition": 3`: `daedala init` now writes 3, and `daedala project edition --set 3 --dry-run` lists
+what moving would change.
+
 ### Added
 
 - `daedala/solvers/colliders`: one collider builder for every convex piece the machine and the rigid op hand Rapier.

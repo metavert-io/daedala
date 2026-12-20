@@ -62,7 +62,8 @@ test('a part hanging on a rope or a hinge from something fixed has not fallen; o
   assert.deepEqual(hung.fell, []);
   const cut = await run({ bodies: [beam, bob, rod], ropes, joints, rules: [{ name: 'snip', when: { at: 0.3 }, do: [{ cut: 'string' }] }] });
   assert.equal(cut.fell.length, 1, JSON.stringify(cut.fell));
-  assert.equal(cut.fell[0].part, 'bob'); assert.equal(cut.fell[0].why, 'below'); assert.equal(cut.fell[0].t, 0.3);
+  // (its motion shows the fall from the first frame after the cut, 1/60 s on)
+  assert.equal(cut.fell[0].part, 'bob'); assert.equal(cut.fell[0].why, 'below'); assert.ok(cut.fell[0].t >= 0.3 && cut.fell[0].t <= 0.3 + 1 / 60 + 1e-4, `${cut.fell[0].t}`);
 });
 
 test('a fixed body a rule releases, and a piece broken off a fixed body, are reported when they fall away', async () => {
@@ -91,7 +92,7 @@ test('a part hanging from a body fixed until a rule releases it is held until th
   assert.deepEqual(held.fell, []);
   const let_go = await run({ bodies: [bench, hook, bob], ropes, rules: [{ name: 'let', when: { at: 0.5 }, do: [{ release: 'hook' }] }] });
   const b = let_go.fell.find(f => f.part === 'bob');
-  assert.ok(b && b.why === 'below' && b.t === 0.5, JSON.stringify(let_go.fell));
+  assert.ok(b && b.why === 'below' && b.t >= 0.5 && b.t <= 0.5 + 1 / 60 + 1e-4, JSON.stringify(let_go.fell));   // (the frame after)
 });
 
 test('a part on a slider that is not level, with no limits, has nothing holding it up; on a level one it hangs', async () => {
@@ -110,4 +111,34 @@ test('a part on a slider that is not level, with no limits, has nothing holding 
   assert.deepEqual(limited.fell, []);
   const unlocked = await run({ bodies: [bench, weight], joints: [{ ...rail([0, 1, 0])[0], limits: [-0.05, 0.05] }], rules: [{ name: 'free', when: { at: 0.4 }, do: [{ unlock: 'rail' }] }] });
   assert.equal(unlocked.fell.length, 1, JSON.stringify(unlocked.fell)); assert.ok(unlocked.fell[0].t > 0.4, `${unlocked.fell[0].t}`);
+});
+
+const weight = { name: 'weight', at: [1, 0.2, 0], shapes: [{ box: [0.05, 0.05, 0.05] }] };
+const rail = { name: 'rail', kind: 'slider', a: 'weight', at: [1, 0.2, 0], axis: [0, 1, 0] };
+
+test('the fall report reads the motion: a weight held by a slider motor a rule switches on has not fallen', async () => {
+  // (below the bench on a free vertical slider whose motor a rule switches on at the start, holding it still)
+  const d = await run({ bodies: [bench, weight], joints: [rail], rules: [{ name: 'hold', when: { at: 0 }, do: [{ motor: { joint: 'rail', speed: 0, force: 1000 } }] }], measures: [{ name: 'y', kind: 'height', of: 'weight' }] });
+  assert.ok(Math.abs(d.measures.y.final - 0.2) < 0.01, `held at ${d.measures.y.final}`);
+  assert.deepEqual(d.fell, []);
+});
+
+test('the fall report reads the motion: a kinematic lift taken down past the bench, and a lamp hung from it, have not fallen', async () => {
+  const lift = { name: 'lift', kind: 'kinematic', at: [1, 0.5, 0], shapes: [{ box: [0.1, 0.01, 0.1] }] }, lamp = { name: 'lamp', at: [1, 0.35, 0], shapes: [{ sphere: 0.03 }] };
+  const d = await run({ bodies: [bench, lift, lamp], joints: [{ name: 'hook', kind: 'hinge', a: 'lamp', b: 'lift', at: [1, 0.49, 0], axis: [0, 0, 1] }], rules: [{ name: 'lower', when: { at: 0.1 }, do: [{ move: { body: 'lift', by: [0, -1, 0], seconds: 1 } }] }], measures: [{ name: 'y', kind: 'height', of: 'lift' }] });
+  assert.ok(d.measures.y.final < -0.3, `the lift went down to ${d.measures.y.final}`);
+  assert.deepEqual(d.fell, []);
+});
+
+test('the fall report reads the motion: a ball rolling down a ramp when the run ends is not falling', async () => {
+  // (a 30-degree ramp, the ball 1.5 m/s and more down it at the end)
+  const ramp = { name: 'ramp', kind: 'fixed', at: [0, 0.5, 0], rotate: [0, 0, -30], shapes: [{ box: [1, 0.02, 0.2] }] };
+  const d = await run({ seconds: 0.6, bodies: [ramp, { name: 'ball', at: [-0.7, 0.92, 0], shapes: [{ sphere: 0.03 }], material: 'steel' }], measures: [{ name: 'v', kind: 'speed', of: 'ball' }] });
+  assert.ok(d.measures.v.final > 1.5, `rolling at ${d.measures.v.final} m/s`);
+  assert.deepEqual(d.fell, []);
+});
+
+test('the fall report reads the motion: a weight on a slider whose friction holds a tenth of its weight falls past the bench', async () => {
+  const m = 0.1 ** 3 * 720, d = await run({ bodies: [bench, { ...weight, at: [1, 1, 0] }], joints: [{ ...rail, at: [1, 1, 0], friction: 0.1 * m * 9.81 }] });
+  assert.equal(d.fell.length, 1, JSON.stringify(d.fell)); assert.equal(d.fell[0].part, 'weight'); assert.equal(d.fell[0].why, 'below');
 });

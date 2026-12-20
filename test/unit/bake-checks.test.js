@@ -119,3 +119,16 @@ test('a body whose translation is locked on an axis is not a group free of outsi
   // (and it is still checked along the axes it may move on)
   assert.ok(C.momentum.ok && C.momentum.over === 0 && C.momentum.groups > 0, JSON.stringify(C.momentum));
 });
+
+test('energy known to go in during a driven step is not taken off a later step that made energy', () => {
+  const w = new R.World({ x: 0, y: -9.81, z: 0 }); w.timestep = 1 / 240;
+  const b = w.createRigidBody(R.RigidBodyDesc.dynamic().setTranslation(0, 1, 0)); w.createCollider(R.ColliderDesc.cuboid(0.05, 0.05, 0.05).setDensity(1000), b);
+  const C = createBakeChecks(R, w, { dt: 1 / 240 }); C.add(b, {});
+  // (a driven step: its change is not counted, and neither is what was injected in it)
+  C.before(); C.drive('test'); w.step(); C.inject(10); C.after();
+  // (then a step that makes 0.5 J of its own: a kick inside the step)
+  C.before(); w.step(); const v = b.linvel(), m = b.mass(); b.setLinvel({ x: Math.sqrt(2 * 0.5 / m), y: v.y, z: v.z }, true); C.after();
+  const r = C.report();
+  assert.equal(r.energy.ok, false, JSON.stringify(r.energy)); assert.ok(Math.abs(r.energy.maxExcessJ - 0.5) < 0.01, JSON.stringify(r.energy));
+  w.free();
+});

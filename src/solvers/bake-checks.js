@@ -31,7 +31,7 @@ export const CHECK_TOLERANCES = Object.freeze({ energy: 0.01, momentum: 1e-3, ma
 export function createBakeChecks(R, world, o = {}) {
   const K = o.K ?? 1, g = o.gravity ?? 9.81, dt = o.dt, tolE = o.energy ?? CHECK_TOLERANCES.energy, tolP = o.momentum ?? CHECK_TOLERANCES.momentum, tolM = o.mass ?? CHECK_TOLERANCES.mass, every = Math.max(1, o.every ?? 1);
   const recs = new Map(), drivers = new Map();
-  let datum = 0, steps = 0, E0 = null, Ebefore = 0, excess = 0, maxExcess = 0, maxAt = 0, injected = 0, gone = 0, peak = 0, drivenSteps = 0, drivenWhy = new Set(), drivenNow = null;
+  let datum = 0, steps = 0, E0 = null, Ebefore = 0, excess = 0, maxExcess = 0, maxAt = 0, injected = 0, stepInjected = 0, gone = 0, peak = 0, drivenSteps = 0, drivenWhy = new Set(), drivenNow = null;
   const P = { steps: 0, groups: 0, bodies: 0, worstRel: 0, worstAt: 0, over: 0 }, massBad = []; let massChecked = 0;
   const outside = new Set();
   const live = r => world.bodies.get(r.body.handle) === r.body;
@@ -63,14 +63,15 @@ export function createBakeChecks(R, world, o = {}) {
     remove(body) { const r = recs.get(body.handle); if (r && r.body === body) { if (live(r) && body.isDynamic()) gone += energyOf(body); recs.delete(body.handle); } },
     driver(body) { drivers.set(body.handle, body); },
     datum(y) { datum = y; },
-    inject(J) { injected += J; excess -= J; },
+    // (energy known to go in during this step: taken off the step's change, unless the step is driven and not counted)
+    inject(J) { injected += J; stepInjected += J; },
     drive(why) { drivenNow = why ?? 'driven'; },
     external(body) { outside.add(body.handle); },
     before() {
       // (bodies that became dynamic or stopped being so since the last step: their energy comes in or goes, by the
       // caller's doing, not the step's)
       for (const [h, r] of recs) { if (!live(r)) { recs.delete(h); continue; } r.dyn = r.body.isDynamic(); }
-      Ebefore = total(); if (E0 === null) E0 = Ebefore; peak = Math.max(peak, Ebefore);
+      Ebefore = total(); if (E0 === null) E0 = Ebefore; peak = Math.max(peak, Ebefore); stepInjected = 0;
       if (steps % every === 0) for (const r of recs.values()) {
         const b = r.body; r.p = null;
         if (!b.isDynamic() || b.isSleeping() || b.linearDamping() > 0) continue;
@@ -84,7 +85,8 @@ export function createBakeChecks(R, world, o = {}) {
       if (!driven) for (const r of recs.values()) { const b = r.body; if (!live(r) || !b.isDynamic()) continue; const f = b.userForce(), t = b.userTorque(); if (f.x || f.y || f.z || t.x || t.y || t.z) { driven = 'force'; break; } }
       const E1 = total(); peak = Math.max(peak, E1);
       if (driven) { drivenSteps++; drivenWhy.add(driven); }
-      else { excess += E1 - Ebefore; if (excess > maxExcess) { maxExcess = excess; maxAt = steps + 1; } }
+      else { excess += E1 - Ebefore - stepInjected; if (excess > maxExcess) { maxExcess = excess; maxAt = steps + 1; } }
+      stepInjected = 0;
       // momentum: each group of bodies touching only each other
       if (steps % every === 0) {
         const up = new Map(), root = h => { let x = h; while (up.get(x) !== x) { const p = up.get(up.get(x)); up.set(x, p); x = p; } return x; };

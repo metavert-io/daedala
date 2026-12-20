@@ -29,6 +29,17 @@ test('a cube dropped on every face of an 8-sided post rests on it, flat and tipp
   assert.ok(r.worst.hover < 1e-4, `held off at rest ${r.worst.hover}`);
 });
 
+test("the drops are on the colliders the run makes: an 8-sided post left uncut (faceCut 'none') is sunk into", async () => {
+  // (a post 4 cm across at 100 Rapier units a metre: cut, an 8 mm cube rests on its 8-cornered ends; left uncut, as the
+  // run with faceCut 'none' makes it, Rapier's contact takes 4 of their corners and the cube sinks into them)
+  const R = await getRapier(), spec = faceCut => ({ rate: 600, scale: 100, ...(faceCut ? { faceCut } : {}), bodies: [{ name: 'post', kind: 'fixed', shapes: [{ hull: post(8, 0.02, 0.04) }] }] });
+  const cut = checkMachineColliders(R, spec(), { cube: 0.008 }), uncut = checkMachineColliders(R, spec('none'), { cube: 0.008 });
+  assert.equal(cut.settings.faceCut, 'fixed'); assert.equal(uncut.settings.faceCut, 'none');
+  assert.equal(cut.over.length, 0, `cut: deepest ${cut.worst.depth}`);
+  assert.ok(uncut.over.length > 0 && uncut.worst.depth > 0.005, `uncut: ${uncut.over.length} drops over 1 mm, deepest ${uncut.worst.depth}`);
+  assert.ok(uncut.over.every(o => Math.abs(o.face[1]) === 1), `into its 8-cornered ends: ${JSON.stringify(uncut.over.map(o => o.face))}`);
+});
+
 test('bodies that start inside each other are found, by how far; bodies joined are not', () => {
   const box = [0.05, 0.05, 0.05];
   const spec = { bodies: [{ name: 'a', at: [0, 0, 0], shapes: [{ box }] }, { name: 'b', at: [0.095, 0, 0], shapes: [{ box }] }, { name: 'c', at: [0.3, 0, 0], shapes: [{ box }] }] };

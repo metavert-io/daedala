@@ -69,7 +69,7 @@ export function checkMachineColliders(R, spec, opts = {}) {
   // world: its normalizedPredictionDistance times lengthUnit, 0.02 in Rapier 0.21; the scale, the machine's own)
   const prediction = opts.prediction ?? spec.predictionDistance ?? null, scale = opts.scale ?? spec.scale ?? 1;
   const w0 = new R.World({ x: 0, y: 0, z: 0 }), np = w0.integrationParameters.normalizedPredictionDistance; w0.free();
-  const settings = { rate: rate0, iterations: iter0, lengthUnit: lu, scale, gravity: g, prediction: prediction ?? np * lu, predictionFrom: opts.prediction != null ? 'given' : spec.predictionDistance != null ? "the machine's" : `Rapier's: ${+np.toPrecision(3)} lengthUnit`, cube: cubeMax, seconds, limit, hoverTol };
+  const settings = { rate: rate0, iterations: iter0, lengthUnit: lu, scale, gravity: g, prediction: prediction ?? np * lu, predictionFrom: opts.prediction != null ? 'given' : spec.predictionDistance != null ? "the machine's" : `Rapier's: ${+np.toPrecision(3)} lengthUnit`, faceCut: spec.faceCut ?? 'fixed', cube: cubeMax, seconds, limit, hoverTol };
   const out = { settings, cells, faces: 0, drops: 0, skipped: 0, worst: { depth: 0, hover: 0 }, over: [], hovering: [], moving: 0 };
   const fixed = (spec.bodies ?? []).filter(b => (b.kind ?? 'dynamic') === 'fixed');
   for (const b of fixed) {
@@ -145,7 +145,7 @@ function drop(R, { spec, b, s, shapes = null, nW, spot, side, cell, tipped, g, l
   const reach = tipped ? h * (Math.abs(Math.cos(0.026)) + Math.sin(0.026) * Math.SQRT2) : h;
   const at = vadd(spot, nW.map(x => x * (reach + lift)));
   const M = createMachine(R, {
-    gravity: 0, rate: cell.rate, lengthUnit: lu, iterations: cell.iterations, materials: spec.materials, ...(scale !== 1 ? { scale } : {}), ...(prediction !== null ? { predictionDistance: prediction } : {}),
+    gravity: 0, rate: cell.rate, lengthUnit: lu, iterations: cell.iterations, materials: spec.materials, ...(scale !== 1 ? { scale } : {}), ...(prediction !== null ? { predictionDistance: prediction } : {}), ...(spec.faceCut !== undefined ? { faceCut: spec.faceCut } : {}),
     bodies: [
       { name: '__static', kind: 'fixed', at: b.at ?? [0, 0, 0], quat: bodyQuat(b), shapes: (shapes ?? [s]).map(x => ({ ...x, sensor: false })) },
       { name: '__cube', at, quat: q, ccd: true, canSleep: false, shapes: [{ box: [h, h, h], density: 1000, friction: 0.6, restitution: 0.15 }] },

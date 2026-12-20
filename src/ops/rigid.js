@@ -133,6 +133,7 @@ const rigid = {
     const floating = s.water && Object.keys(s.water).length ? pieces.length : 0;
     // (the water's forces on hulls: each step every wet face of every piece, counted as a wave's 64 samples)
     const hullForces = !!(floating && (s.water.forces === 'hull' || s.water.shallow));
+    if (s.water.shallow && pieces.length > 256) ctx.fail('too_big', `rigid's water.shallow reads each piece's water on the GPU, at most 256 pieces (PROBE_LIMITS.bodies); this has ${pieces.length}.`, { hint: 'Fewer pieces, or water forces on still water, a current or waves.' });
     if (s.water.shallow && !beach?.fields?.size) ctx.fail('missing_input', "rigid's water.shallow runs on a height field, its third input, which is missing or has no field.", { hint: 'Give the beach as the third input (g.heightfield with height and water layers); an input you skip: an empty g.points(name, { positions: [] }).' });
     const work = rigidWork(n, pieces.length, statTris, { steps, substeps: s.substeps, floaters: floating, waves: !!(floating && (s.water.waves || hullForces)), moorings: s.moorings.length, frames: nf, pass: !!s.positionPass, checks: !!s.checks });
     plannedWork(ctx.limits, 'rigid', work.units, { where: 'rigid', product: work.product, ask: 'Fewer seconds or frames per second, fewer substeps, fewer pieces or points in them, or simpler static colliders' });

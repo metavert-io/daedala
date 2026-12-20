@@ -30,9 +30,11 @@
 // pi/2 = +z), normal (radians, the way onshore; default heading), spreading, peakedness, regular, crossing, youngPeak,
 // depth (m, the water's depth at the rim), farDepth (m, the open sea far out), shoal (m, over which it deepens beyond the
 // rim), rim: [x, z] (a point on the rim's line, for open()), gravity })
-// -> { components, stats: { Hs, Tp, L (at the rim), Ursell }, elevation(x, z, t), velocity(x, z, t), open(x, z, t,
-//      footprint) (beyond the rim: { height, slope: [x, z], velocity: [x, z] }), setGain(g), tsl: { gain, level(xz, t),
-//      velocity(xz, t, h), open(xz, t, footprint) -> vec4(height, slope x, slope z, lost slope variance) } }
+// -> { components, stats: { Hs, Tp, L (at the rim), Ursell }, elevation(x, z, t), velocity(x, z, t) (the sea anywhere on
+//      the CPU: as at the rim on the beach's side of the rim's line, shoaled beyond it), open(x, z, t, footprint) ({ height,
+//      slope: [x, z], lost, velocity: [x, z] }), setGain(g), tsl: { gain, level(xz, t), velocity(xz, t) (the solver's band:
+//      the sea as at the rim, wherever it is asked), open(xz, t, footprint) -> vec4(height, slope x, slope z, lost slope
+//      variance) and openVelocity(xz, t, footprint) (the sea anywhere, shoaled beyond the rim: to draw it) } }
 import * as THREE from 'three/webgpu';
 import { Fn, Loop, uniformArray, uniform, vec2, vec3, vec4, float, sin, cos, sqrt, max, min, mix, exp, tanh, sinh, pow, length, select, smoothstep, If } from 'three/tsl';
 

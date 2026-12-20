@@ -56,20 +56,26 @@ breakable body now keeps its set mass and its gravity scale through its breaks (
     threshold from the band's statistics). Drawn from ocean's own JONSWAP spectrum (cos^2 spreading, scaled to the growth
     law), every mode on the dispersion relation of gravity-capillary waves at the depth. `ocean`'s and `createOcean`'s new
     `cutoff` keeps the Gerstner waves longer than it, carrying the spectrum's share below its frequency, so the two make one
-    sea (left out, ocean is as it was). Measured: the two together carry the growth law's Hs within 1 % (winds 6 to 12
+    sea (left out, ocean is as it was; a cutoff past about 110 m starts the long waves from half its frequency, so they
+    keep their share). Every cascade is cut to waves shorter than the cutoff, one it leaves nothing of carrying nothing,
+    and the largest with waves makes the whitecaps. Measured: the two together carry the growth law's Hs within 1 % (winds 6 to 12
     m/s, deep and 5 m water), each cascade its band's share of the spectrum within 3.3 %, whitecaps 4 % and 10 % over
     Monahan's cover at 10 and 14 m/s; the GPU's transform is the direct sum over its modes to 1e-6 of a band's spread.
   - `shallow`'s `sand` and `daedala/solvers/wetsand`: wet sand under the water (off unless asked: `{}` is off, so no
     project's results change). The bed moves by the Exner equation with Meyer-Peter and Mueller's bed load over Shields'
     threshold for the grain (Soulsby and Whitehouse 1997; the grains' own roughness by Strickler), never below a floor
-    (a layer, and every obstacle), slumping past the angle of repose (half of it where ground water seeps out of a face);
+    (a layer, and every obstacle), slumping past the angle of repose (half of it where ground water seeps out of a face)
+    down each face's own slope, so a wall or a rock, which gives no sand, digs no trench beside it;
     water soaks into the sand and seeps out of it to and from a ground water table, a Boussinesq aquifer, conserved; the
     surface's moisture follows the water and then the capillary band over the table (Hallin et al. 2023's retention curve,
     dry above 0.9 m as Schmutz and Namikas measured), a glassy film fades after the water leaves, and swash marks are laid
     where the up-rush stops, from the foam it carries. Writes `height` (moved), `moisture`, `film`, `marks`, `table`,
     `dryFor`, `erosion`; `detail.shallow.sand`. Measured: a tide's range and lag in a beach's water table within 0.2 % and
     0.003 rad of Nielsen's (1990) solution, a step in the table within 1e-4 m of erfc, bed load at Meyer-Peter and Mueller's
-    rate (to 0.1 %), none under the threshold, a lake at rest leaving its sand untouched to the last bit.
+    rate (to 0.1 %), none under the threshold, a lake at rest leaving its sand untouched to the last bit. The bed and the
+    ground water each step in substeps short enough for their explicit diffusion, counted in shallow's work before it
+    runs (a field of tenth-millimetre cells is refused, not queued); the ground water reads the water from a snapshot and
+    its new depths are written after, so the exchange keeps every drop (to 1e-8) and comes out the same on every run.
 - `daedala/solvers/colliders`: one collider builder for every convex piece the machine and the rigid op hand Rapier.
   A face of more than 4 corners is cut until none is (Rapier's contact takes 4 corners of a face: a cube resting on a
   6- to 24-sided post sank 19-41 % of its size into it; cut, 0.06-0.10 %), a piece longer than 100 times its thickness

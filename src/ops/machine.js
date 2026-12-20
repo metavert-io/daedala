@@ -956,11 +956,15 @@ const machineOp = {
       if (report.hovering.length) report.hoveringHint = `held off what they rest on by contacts predicted ${(p * 1000).toPrecision(3)} mm ahead (Rapier's 0.02 lengthUnit unless predictionDistance is given): set predictionDistance (m) under the gaps they sit in, as daedala check colliders --prediction <m> shows`;
     }
     // (parts that fell away: below the lowest point of every fixed body, or still falling at the end, each from when it was
-    // free to fall as the run went (released by a rule, broken off its body): machine-audit.js fallen and fallFrom. The
-    // lowest point is of the bodies fixed throughout, less pieces that broke off)
+    // free to fall as the run went (released by a rule, broken off its body, its last joint or rope to something fixed cut):
+    // machine-audit.js fallen and fallFrom. The lowest point is of the bodies fixed throughout, less pieces that broke off)
     {
       const { fallen, fallFrom, lowestFixed } = await import('../solvers/machine-audit.js');
-      const { from, anchors } = fallFrom({ parts, bodies, events: M.events });
+      const { from, anchors } = fallFrom({
+        parts, bodies, events: M.events,
+        joints: M.joints.map(j => ({ name: j.name, a: j.A.name, b: j.B?.name ?? null })),
+        ropes: M.ropes.map(r => ({ name: r.name, ends: [...r.ends.map(e => (e.kind === 'drum' || e.kind === 'body' ? e.body.name : null)), ...(r.over?.length ? [null] : [])] })),
+      });
       const byName = new Map(M.bodies.map(e => [e.name, e]));
       const stay = bodies.filter(b => anchors.has(b.name)).map(b => {
         const e = byName.get(b.name), off = new Set();

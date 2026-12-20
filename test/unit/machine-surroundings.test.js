@@ -47,6 +47,20 @@ test('a part still falling at the end of the run is reported as falling', () => 
   assert.ok(r[0].vy < -1.3 && r[0].vy > -1.6, `${r[0].vy}`);
 });
 
+test('a part hanging on a rope or a hinge from something fixed has not fallen; once its rope is cut, it has', async () => {
+  // (a bob on a string from a beam 1 m up, a rod on a hinge to the world, both below the beam's lowest point, 0.98 m)
+  const beam = { name: 'beam', kind: 'fixed', at: [0, 1, 0], shapes: [{ box: [0.2, 0.02, 0.02] }] };
+  const bob = { name: 'bob', at: [0, 0.6, 0], velocity: [0.3, 0, 0], shapes: [{ sphere: 0.03 }], material: 'steel' };
+  const rod = { name: 'rod', at: [0.5, 0.72, 0], shapes: [{ box: [0.01, 0.25, 0.01] }] };
+  const ropes = [{ name: 'string', ends: [{ body: 'beam', at: [0, 0.98, 0] }, { body: 'bob', at: [0, 0.63, 0] }] }], joints = [{ name: 'pivot', kind: 'hinge', a: 'rod', at: [0.5, 0.97, 0], axis: [0, 0, 1] }];
+  const hung = await run({ bodies: [beam, bob, rod], ropes, joints });
+  assert.equal(hung.lowestFixed, 0.98);
+  assert.deepEqual(hung.fell, []);
+  const cut = await run({ bodies: [beam, bob, rod], ropes, joints, rules: [{ name: 'snip', when: { at: 0.3 }, do: [{ cut: 'string' }] }] });
+  assert.equal(cut.fell.length, 1, JSON.stringify(cut.fell));
+  assert.equal(cut.fell[0].part, 'bob'); assert.equal(cut.fell[0].why, 'below'); assert.equal(cut.fell[0].t, 0.3);
+});
+
 test('a fixed body a rule releases, and a piece broken off a fixed body, are reported when they fall away', async () => {
   // (a crate fixed 1 m up beside the bench, released at 0.1 s; a fixed shelf of two glued boards beside it, one struck
   // off by a steel ball: each falls past the bench, the lowest point fixed for the whole run)

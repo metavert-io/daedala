@@ -284,8 +284,8 @@ function makeSweep(parts, hold = () => {}) {
 // them: nothing it is drawn on or in would hold it), and one still falling when the run ends (moving down faster than
 // FALLING over its last recorded frames). Reported, not failed: the page draws where it went, so it may be what was meant;
 // a room drawn by the page only, not in the machine, is the usual cause (give it as the machine's surroundings). Each part
-// is looked at only from when it was free to fall (`from`, s: fallFrom), never while it was fixed; given no `from`, a part
-// of kind 'fixed' never is and any other from the start.
+// is looked at only from when it was free to fall (`from`, s: fallFrom), never while it was fixed or hung on a joint or
+// rope from something fixed; given no `from`, a part of kind 'fixed' never is and any other from the start.
 //   fallen({ parts: [{ name, body, kind, from, data (7 per frame) }], fps, lowest (m: the lowest fixed point; null: none) })
 //   -> [{ part, body, why: 'below' | 'falling', t (s: when it went below, or the run's end), y (m), vy (m/s, falling) }]
 export const FALLING = 0.5;   // m/s (chosen: a free fall of 50 ms)
@@ -304,15 +304,30 @@ export function fallen({ parts, fps, lowest = null }) {
   return out;
 }
 // When each part was free to fall (s), as the run went: a body that is not fixed, from the start, a fixed one from when a
-// rule released it (its first release), a piece from when it broke off its body if that came first.
+// rule released it (its first release), a piece from when it broke off its body if that came first; and not while it hung,
+// through joints and ropes not yet cut, from a body fixed for the whole run or the world (a pendulum's bob, a weight on a
+// rope over a pulley): from when the last of those holds was cut, never if one holds it at the end.
 //   fallFrom({ parts: [{ name, body, piece (-1: the whole body) }], bodies: [{ name, kind }], events (the machine's: release,
-//   break { body, piece (name) }) }) -> { from: [s, one a part (Infinity: never)], anchors: Set (bodies fixed throughout) }
-export function fallFrom({ parts, bodies, events = [] }) {
+//   break { body, piece (name) }, cut { joint | rope }), joints: [{ name, a, b (null: the world) }], ropes: [{ name, ends:
+//   [body name | null (the world)] }] }) -> { from: [s, one a part (Infinity: never)], anchors: Set (bodies fixed throughout) }
+export function fallFrom({ parts, bodies, events = [], joints = [], ropes = [] }) {
   const kind = new Map(bodies.map(b => [b.name, b.kind ?? 'dynamic']));
   const first = (k, f) => { for (const e of events) if (e.kind === k && f(e)) return e.t; return Infinity; };
   const released = new Map(bodies.map(b => [b.name, first('release', e => e.body === b.name)]));
   const anchors = new Set(bodies.filter(b => kind.get(b.name) === 'fixed' && released.get(b.name) === Infinity).map(b => b.name));
-  const bodyFrom = name => (anchors.has(name) ? Infinity : kind.get(name) === 'fixed' ? released.get(name) : 0);
+  const links = [...joints.map(j => ({ ends: [j.a, j.b ?? null], cut: first('cut', e => e.joint === j.name) })), ...ropes.map(r => ({ ends: r.ends, cut: first('cut', e => e.rope === r.name) }))];
+  // (held at t: joined to an anchor or the world by links not cut by t; links are only ever cut, so a body's hold goes once)
+  const heldUntil = new Map(), names = bodies.map(b => b.name), WORLD = '\u0000world';
+  const times = [0, ...[...new Set(links.map(l => l.cut).filter(Number.isFinite))].sort((x, y) => x - y)];
+  for (const t of times) {
+    const root = new Map(), find = x => { let r = x; while (root.has(r) && root.get(r) !== r) r = root.get(r); return r; }, join = (x, y) => { const a = find(x), b = find(y); if (a !== b) root.set(a, b); };
+    for (const x of [...names, WORLD]) root.set(x, x);
+    for (const a of anchors) join(a, WORLD);
+    for (const l of links) if (l.cut > t) { const ends = l.ends.map(e => e ?? WORLD).filter(e => root.has(e)); for (let i = 1; i < ends.length; i++) join(ends[0], ends[i]); }
+    const w = find(WORLD);
+    for (const x of names) if (!heldUntil.has(x) && find(x) !== w) heldUntil.set(x, t);
+  }
+  const bodyFrom = name => (anchors.has(name) ? Infinity : Math.max(kind.get(name) === 'fixed' ? released.get(name) : 0, heldUntil.get(name) ?? Infinity));
   const from = parts.map(p => { const b = bodyFrom(p.body); if (!(p.piece >= 0)) return b; const off = first('break', e => e.body === p.body && e.piece === p.name); return Math.min(b, off); });
   return { from, anchors };
 }

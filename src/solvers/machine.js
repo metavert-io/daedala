@@ -170,7 +170,11 @@ export function createMachine(R, spec, opts = {}) {
   const matOf = name => { if (name === undefined) return mats.oak; const m = mats[name]; if (!m) fail(`No material '${name}'.`, `Materials: ${Object.keys(mats).join(', ')}; add your own in spec.materials.`); return m; };
   const queue = new R.EventQueue(true);
   // (the options round each step, rigid-motion.js: off unless the spec asks)
-  const X = createRigidOptions(R, world, { K, dt, gravity: G, positionPass: spec.positionPass, fresh: spec.fresh, keepMotion: spec.keepMotion, air: spec.air, checks: spec.checks });
+  // (the position pass leaves alone the pairs made to touch, spec.joined, as Rapier's contacts do: a body's name from its
+  // first collider's owner, a broken piece's its body's)
+  const nameOfRb = rb => { for (let c = 0; c < rb.numColliders(); c++) { const own = colOwner.get(rb.collider(c).handle); if (own) return own.body.name; } return null; };
+  const joinedRbs = (a, b) => { if (!joinedPairs.size) return false; const x = nameOfRb(a), y = nameOfRb(b); return !!x && !!y && x !== y && joinedPairs.has(pairKey(x, y)); };
+  const X = createRigidOptions(R, world, { K, dt, gravity: G, positionPass: spec.positionPass, fresh: spec.fresh, keepMotion: spec.keepMotion, air: spec.air, checks: spec.checks, skipPair: joinedRbs });
   const evCfg = { hit: spec.events?.hit ?? 1e-4, gap: spec.events?.gap ?? 0.05, from: spec.events?.from ?? 0.05 };
 
   // ---------------------------------------------------------------- bodies

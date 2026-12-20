@@ -38,7 +38,8 @@
 //   moving body with a corner within this over a body that does not move stands on it, for shock propagation, though no
 //   corner of it is in it: 0, none), stopInto (true: a body moved out of a body that does not move loses its velocity
 //   into the face it was moved out through, as an inelastic contact would take it: the one velocity the pass changes;
-//   false), trustDepth (m, 2.5e-4), skip(collider),
+//   false), trustDepth (m, 2.5e-4), skip(collider), skipPair(bodyA, bodyB) (true for two bodies whose contacts the
+//   caller's world leaves out though their groups let them meet, a machine's joined pairs: never corrected),
 //   onMoved(body, dCom (m, world), q (its rotation now)) })
 // -> { add(body, parts?, { groups }), remove(body), run(dt) -> stats of the pass, stats() -> totals, bodies, datum (m: settable) }
 //   parts: [Float32Array | number[] (x y z ..., the part's corners in the body's frame, Rapier's units) | { round: true, t,
@@ -343,7 +344,7 @@ export function createPositionPass(R, world, o = {}) {
       const ms = a.moves || b.moves; if (!ms && !(sample && (a.asleep || b.asleep))) return;
       if (a.fixed || b.fixed) { const k = Math.min(a.id, b.id) * 1048576 + Math.max(a.id, b.id); if (met.has(k)) return; met.add(k); }
       if (!a.fixed && !b.fixed) { const dx = a.p[0] - b.p[0], dy = a.p[1] - b.p[1], dz = a.p[2] - b.p[2], rr = a.r + b.r; if (dx * dx + dy * dy + dz * dz > rr * rr) return; }
-      if (!canPair(a, b)) return;
+      if (!canPair(a, b) || (o.skipPair && o.skipPair(a.body, b.body))) return;
       cornersIn(a, b, !ms); cornersIn(b, a, !ms);
     };
     const w = [0, 0, 0], l = [0, 0, 0], lp = [0, 0, 0], tmp = [0, 0, 0], sd = [0, 0, 0, 0], sp = [0, 0, 0, 0], lr = [0, 0, 0];

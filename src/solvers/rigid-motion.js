@@ -147,7 +147,8 @@ export const PASS_DEFAULTS = Object.freeze({ stopInto: true, groundMargin: 1e-3 
 
 // createRigidOptions(R, world, { dt (s a step), gravity (m/s^2), K (1), origin ([x, y, z] of the world at Rapier's origin),
 //   positionPass (true or position-pass.js's options), fresh, keepMotion, air (true: AIR, each body's drag coefficient its
-//   shape's; or { rho, cd }: that cd for every body), checks (true or bake-checks.js's options) })
+//   shape's; or { rho, cd }: that cd for every body), checks (true or bake-checks.js's options), skipPair(bodyA, bodyB) (two
+//   bodies the world's own contacts leave out, for the position pass to leave too) })
 // -> { hooks(base) (the hooks to step with: base, or fresh's round it), on (any option asked for), addBody(body, info),
 //      removeBody(body), addFixed(body, parts?) (a fixed body the pass pushes out of: its colliders' parts, or parts given),
 //      datum(y) (m, Rapier's frame: the lowest the bodies can go, for the energies measured), before(), after(), frame(),
@@ -161,7 +162,7 @@ export function createRigidOptions(R, world, o = {}) {
   const air = o.air ? (o.air === true ? { rho: AIR.rho } : { rho: o.air.rho ?? AIR.rho, cd: o.air.cd }) : null;
   const measure = !!(o.keepMotion || o.checks), checks = o.checks ? createBakeChecks(R, world, { K, origin, gravity: g, dt, ...(o.checks === true ? {} : o.checks) }) : null;
   const keeper = measure ? createMotionKeeper(world, { K, origin, gravity: g, dt, keep: !!o.keepMotion }) : null;
-  const pass = o.positionPass ? createPositionPass(R, world, { K, gravity: g, ...PASS_DEFAULTS, ...(o.positionPass === true ? {} : o.positionPass), onMoved: (b, d) => keeper?.moved(b, d) }) : null;
+  const pass = o.positionPass ? createPositionPass(R, world, { K, gravity: g, ...PASS_DEFAULTS, ...(o.positionPass === true ? {} : o.positionPass), ...(o.skipPair ? { skipPair: o.skipPair } : {}), onMoved: (b, d) => keeper?.moved(b, d) }) : null;
   const info = new Map();
   return {
     on: !!(air || measure || pass || o.fresh),

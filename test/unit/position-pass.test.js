@@ -9,6 +9,7 @@ import assert from 'node:assert/strict';
 import R from '@dimforge/rapier3d-simd-compat';
 import { createPositionPass, partsOfBody, planesOfPart, meshParts } from '../../src/solvers/position-pass.js';
 import { createRigidWorld } from '../../src/solvers/rigid.js';
+import { createMachine } from '../../src/solvers/machine.js';
 
 await R.init();
 // (a world in centimetres: Rapier's units K = 100 a metre)
@@ -379,3 +380,15 @@ test("a body with a gravity scale: the pass's lift counts its own weight", () =>
   w.free();
 });
 
+test("a machine's joined pair is not pushed apart by the pass: a pin slides into its bracket as it does without it", () => {
+  // (no gravity; the pin moves at 0.1 m/s into the fixed bracket it is joined to, whose contacts with it are filtered out)
+  const run = positionPass => {
+    const M = createMachine(R, { gravity: 0, joined: [['pin', 'bracket']], ...(positionPass ? { positionPass } : {}), bodies: [
+      { name: 'bracket', kind: 'fixed', at: [0, 0, 0], shapes: [{ box: [0.02, 0.05, 0.05] }] },
+      { name: 'pin', at: [0.05, 0, 0], velocity: [-0.1, 0, 0], canSleep: false, shapes: [{ box: [0.015, 0.005, 0.005] }] }] });
+    M.run(0.4); const x = M.pose('pin').p[0]; M.free(); return x;
+  };
+  const alone = run(null), passed = run(true);
+  assert.ok(Math.abs(alone - 0.01) < 1e-3, `without the pass: x ${alone}`);
+  assert.ok(Math.abs(passed - alone) < 1e-4, `with the pass: x ${passed}, without ${alone}`);
+});

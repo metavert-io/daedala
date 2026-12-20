@@ -258,3 +258,18 @@ test('bodies pulled up by their gravity: the energy check weighs an excess again
   const r = C.report(); w.free();
   assert.equal(r.energy.ok, false, JSON.stringify(r.energy)); assert.ok(Math.abs(r.energy.maxExcessJ - 0.5) < 0.01, JSON.stringify(r.energy));
 });
+
+test('two bodies pushed apart from outside the contacts are weighed as one group: an equal and opposite push passes, an unequal one is caught', () => {
+  // (two boxes 1 m apart in no gravity, Rapier seeing no contact between them, pushed apart by 0.2 N s each, then by
+  // 0.2 and 0.1)
+  const w = new R.World({ x: 0, y: 0, z: 0 }); w.timestep = 1 / 240;
+  const mk = x => { const b = w.createRigidBody(R.RigidBodyDesc.dynamic().setTranslation(x, 1, 0).setCanSleep(false)); w.createCollider(R.ColliderDesc.cuboid(0.05, 0.05, 0.05).setDensity(1000), b); return b; };
+  const A = mk(-0.5), B = mk(0.5), C = createBakeChecks(R, w, { dt: 1 / 240, gravity: 0 }); C.add(A, {}); C.add(B, {});
+  const kick = (b, J) => { const v = b.linvel(); b.setLinvel({ x: v.x + J / b.mass(), y: v.y, z: v.z }, true); };
+  C.before(); w.step(); kick(A, -0.2); kick(B, 0.2); C.pair(A, B); C.after();
+  let r = C.report().momentum;
+  assert.ok(r.ok && r.groups === 1 && r.bodies === 2, JSON.stringify(r));
+  C.before(); w.step(); kick(A, -0.2); kick(B, 0.1); C.pair(A, B); C.after();
+  r = C.report().momentum; w.free();
+  assert.ok(!r.ok && r.over === 1 && r.groups === 2 && r.bodies === 4, JSON.stringify(r));
+});

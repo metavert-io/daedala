@@ -152,7 +152,7 @@ export const PASS_DEFAULTS = Object.freeze({ stopInto: true, groundMargin: 1e-3 
 // -> { hooks(base) (the hooks to step with: base, or fresh's round it), on (any option asked for), addBody(body, info),
 //      removeBody(body), addFixed(body, parts?) (a fixed body the pass pushes out of: its colliders' parts, or parts given),
 //      datum(y) (m, Rapier's frame: the lowest the bodies can go, for the energies measured), before(), after(), frame(),
-//      inject(J), arrive(body), drive(why), external(body), report() -> { positionPass, motion, checks } }
+//      inject(J), arrive(body), drive(why), external(body), pair(bodyA, bodyB), report() -> { positionPass, motion, checks } }
 // info for a dynamic body, in metres and kilograms whatever the scale: { faces (air-drag.js area vectors in its frame,
 //   m^2), cd, mass (kg it should have), radius (m: its farthest point from its centre of mass) }. Each step: before() just before world.step (air drag slows each body
 //   awake and moving, then the motion and momentum are taken), after() just after it (the position pass, keepMotion,
@@ -195,7 +195,7 @@ export function createRigidOptions(R, world, o = {}) {
       keeper?.after(); checks?.after();
     },
     frame() { keeper?.frame(); },
-    inject: (J, why) => checks?.inject(J, why), arrive: b => checks?.arrive(b), drive: why => checks?.drive(why), external: b => checks?.external(b),
+    inject: (J, why) => checks?.inject(J, why), arrive: b => checks?.arrive(b), drive: why => checks?.drive(why), external: b => checks?.external(b), pair: (a, b) => checks?.pair(a, b),
     report: () => ({ ...(pass ? { positionPass: pass.stats() } : {}), ...(keeper ? { motion: keeper.report() } : {}), ...(checks ? { checks: checks.report(keeper?.report()) } : {}) }),
     pass, keeper, checks,
   };

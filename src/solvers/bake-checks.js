@@ -28,7 +28,8 @@
 //      kinematic body whose moving drives the step), datum(y) (m, Rapier's frame: the height energies are measured
 //      from), inject(J, why), arrive(body) (a body that came into the world during this step from outside it, a piece broken
 //      off a fixed body: its energy, as the checks count it, went in), drive(why) (this step is driven), external(body) (this
-//      step something outside pushed it),
+//      step something outside pushed it), pair(bodyA, bodyB) (this step something outside the world's contacts pushed the two
+//      apart, equal and opposite: their momentum is checked together, as if they touched),
 //      before(), after(), report(motion) -> { ok, energy, momentum, mass, motion } }
 export const CHECK_TOLERANCES = Object.freeze({ energy: 0.01, momentum: 1e-3, mass: 0.01 });
 
@@ -37,7 +38,7 @@ export function createBakeChecks(R, world, o = {}) {
   const recs = new Map(), drivers = new Map();
   let datum = 0, steps = 0, E0 = null, Ebefore = 0, excess = 0, maxExcess = 0, maxAt = 0, injected = 0, stepInjected = 0, gone = 0, peak = 0, drivenSteps = 0, drivenWhy = new Set(), drivenNow = null;
   const P = { steps: 0, groups: 0, bodies: 0, worstRel: 0, worstAt: 0, over: 0 }, massBad = []; let massChecked = 0;
-  const outside = new Set();
+  const outside = new Set(), pairs = [];
   const live = r => world.bodies.get(r.body.handle) === r.body;
   // (a body's energy, J: kinetic, turning, and m g s (y - datum) at its centre of mass, s its gravity scale)
   function energyOf(b) {
@@ -84,11 +85,12 @@ export function createBakeChecks(R, world, o = {}) {
     arrive(body) { if (body.isDynamic()) { const E = energyOf(body); injected += E; stepInjected += E; } },
     drive(why) { drivenNow = why ?? 'driven'; },
     external(body) { outside.add(body.handle); },
+    pair(a, b) { pairs.push([a.handle, b.handle]); },
     before() {
       // (bodies that became dynamic or stopped being so since the last step: their energy comes in or goes, by the
       // caller's doing, not the step's)
       for (const [h, r] of recs) { if (!live(r)) { recs.delete(h); continue; } r.dyn = r.body.isDynamic(); }
-      Ebefore = total(); if (E0 === null) E0 = Ebefore; peak = Math.max(peak, Ebefore); stepInjected = 0;
+      Ebefore = total(); if (E0 === null) E0 = Ebefore; peak = Math.max(peak, Ebefore); stepInjected = 0; pairs.length = 0;
       if (steps % every === 0) for (const r of recs.values()) {
         const b = r.body; r.p = null;
         if (!b.isDynamic() || b.isSleeping() || b.linearDamping() > 0) continue;
@@ -128,6 +130,8 @@ export function createBakeChecks(R, world, o = {}) {
           world.impulseJoints.forEachJointHandleAttachedToRigidBody(h, jh => { const j = world.impulseJoints.get(jh), a = j.body1(), c = j.body2(), ob = a.handle === h ? c : a; if (!ob.isDynamic() || !up.has(ob.handle)) bad.add(h); else join(h, ob.handle); });
           world.multibodyJoints.forEachJointHandleAttachedToRigidBody(h, () => bad.add(h));
         }
+        // (two pushed apart this step: one group, or, when one of them is not weighed this step, the other not either)
+        for (const [a, b] of pairs) { if (up.has(a) && up.has(b)) join(a, b); else { if (up.has(a)) bad.add(a); if (up.has(b)) bad.add(b); } }
         const groups = new Map(); for (const r of ins) { const k = root(r.body.handle); let gp = groups.get(k); if (!gp) groups.set(k, gp = []); gp.push(r); }
         P.steps++;
         for (const gp of groups.values()) {
@@ -146,7 +150,7 @@ export function createBakeChecks(R, world, o = {}) {
           if (rel > P.worstRel) { P.worstRel = rel; P.worstAt = steps + 1; P.worstGroup = { bodies: gp.length, momentum: +Math.hypot(...p0).toPrecision(4), change: d.map(x => +x.toPrecision(4)), names: gp.slice(0, 4).map(r => r.name ?? r.body.handle) }; }
         }
       }
-      outside.clear(); drivenNow = null; steps++;
+      outside.clear(); pairs.length = 0; drivenNow = null; steps++;
     },
     report(motion = null) {
       const scale = Math.max(peak, E0 ?? 0, scaleE, 1e-30), eOk = maxExcess <= tolE * scale, pOk = P.over === 0, mOk = massBad.length === 0, vOk = !motion || motion.over === 0;

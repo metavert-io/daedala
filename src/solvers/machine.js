@@ -879,15 +879,16 @@ export function createMachine(R, spec, opts = {}) {
     return best;
   };
   const rbInvMass = rb => (rb && rb.isDynamic() ? rb.invMass() : 0);
-  // (a push comes from outside the step for the checks, for each body it moves: off something that stays put or is left to
-  // its contacts, and between two pieces as well, which Rapier may not see touching (so the checks would weigh their
-  // momenta apart) and which may fall by different gravity scales. That body's momentum is not the world's to keep this
-  // step, and the energy the push puts in or takes out of it (m g s dy, s its gravity scale, and 1/2 m dv^2) is known)
+  // (a push comes from outside the step for the checks. The energy it puts into or takes out of each body it moves (m g s
+  // dy, s its gravity scale, and 1/2 m dv^2) is known: two pieces of different gravity scales change their m g h when moved
+  // apart. A body pushed alone, off something that stays put or is left to its contacts, has a momentum that is not the
+  // world's to keep this step; two pieces pushed apart, equal and opposite, keep theirs together, though Rapier may not see
+  // them touching: the checks weigh them as one group)
   const motionOf = rb => (X.checks && rb.isDynamic() ? { y: PW(rb.translation())[1], v: PW(rb.linvel()) } : null);
-  const pushed = (rb, was) => {
+  const pushed = (rb, was, alone) => {
     if (!was) return;
     const y = PW(rb.translation())[1], v = PW(rb.linvel()), m = rb.mass();
-    X.external(rb);
+    if (alone) X.external(rb);
     X.inject(m * G * rb.gravityScale() * (y - was.y) + 0.5 * m * (vdot(v, v) - vdot(was.v, was.v)), 'pieceContacts');
   };
   // (moveB false: only A, a piece, is moved; B, a body of the machine's own that may hang on a joint or ride a guide with its
@@ -900,7 +901,7 @@ export function createMachine(R, spec, opts = {}) {
     if (wB) B.setTranslation(PR(vsub(PW(B.translation()), vscale(n, k * wB))), true);
     const vA = PW(A.linvel()), vB = B && B.isDynamic() ? PW(B.linvel()) : [0, 0, 0], vn = vdot(vsub(vA, vB), n);
     if (vn < 0) { const j = -vn / W; if (wA) A.setLinvel(PR(vadd(vA, vscale(n, j * wA))), true); if (wB) B.setLinvel(PR(vsub(vB, vscale(n, j * wB))), true); }
-    pushed(A, wasA); pushed(B, wasB);
+    const both = !!(wasA && wasB); pushed(A, wasA, !both); pushed(B, wasB, !both); if (both) X.pair(A, B);
   };
   function pieceUnits() {
     const units = [];
@@ -972,7 +973,7 @@ export function createMachine(R, spec, opts = {}) {
         const was = motionOf(A.rb);
         A.rb.setTranslation(PR(vadd(PW(A.rb.translation()), vscale(t, Math.max(h1.depth, h2.depth)))), true);
         const v = PW(A.rb.linvel()); A.rb.setLinvel(PR(vsub(v, vscale(n, vdot(v, n)))), true);
-        pushed(A.rb, was);
+        pushed(A.rb, was, true);
         moved = true;
       } else for (const h of hits) { separate(A.rb, h.rb, h.depth, h.n, false); moved = true; }
     }

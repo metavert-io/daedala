@@ -70,6 +70,18 @@ test('describe shows each setting\'s default by edition', () => {
   assert.equal(d.settings.seconds.editions, undefined);
 });
 
+test("the manifest schema says what edition 3 changes, and only that: the worlds' scale, air drag and self-checks", () => {
+  const schema = JSON.parse(readFileSync(new URL('../../schema/daedala.schema.json', import.meta.url), 'utf8')), desc = schema.properties.edition.description;
+  for (const op of ['rigid', 'machine']) {
+    const s = describeOp(registry.get(op)).settings;
+    const changed = Object.entries(s).filter(([, v]) => v.editions && JSON.stringify(v.editions[3]) !== JSON.stringify(v.editions[2])).map(([k]) => k).sort();
+    assert.deepEqual(changed, ['air', 'checks', 'scale'], op);
+    assert.equal(s.predictionDistance.editions, undefined, `${op}: the prediction distance has no edition default`);
+  }
+  assert.match(desc, /centimetre units/); assert.match(desc, /air drag/); assert.match(desc, /self-checks/);
+  assert.doesNotMatch(desc, /\d mm prediction distance/, 'no prediction distance set by edition 3');
+});
+
 test('init writes the newest edition; project edition shows it, lists what --set would change, and writes only when asked', async () => {
   const made = join(tempDir(), 'fresh');
   assert.equal((await capture(['init', made, '--yes'])).code, 0);   // (init trusts what it makes: --yes answers its question)

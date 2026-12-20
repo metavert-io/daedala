@@ -51,7 +51,7 @@
         "entry": { "type": "string", "pattern": "^(?!/)(?!.*(^|/)\\.(?!/|$))(?!.*(^|/)[Nn][Oo][Dd][Ee]_[Mm][Oo][Dd][Uu][Ll][Ee][Ss](/|$)).*$", "description": "The page inside dist (default index.html): never a dot file, nor in a dot folder or node_modules." }
       }
     },
-    "edition": { "type": "integer", "minimum": 1, "maximum": 3, "description": "Which edition of Daedala's defaults the scenes are written against: 1 (Daedala 0.1's; also when this is left out), 2 (collisions and containment on) or 3 (rigid and machine worlds in centimetre units, a 0.5 mm prediction distance, air drag and the runs' self-checks). New projects get the newest; an existing project moves only when its person asks (`daedala project edition --set N`)." },
+    "edition": { "type": "integer", "minimum": 1, "maximum": 3, "description": "Which edition of Daedala's defaults the scenes are written against: 1 (Daedala 0.1's; also when this is left out), 2 (collisions and containment on) or 3 (rigid and machine worlds in centimetre units, air drag and the runs' self-checks; the contact prediction distance stays Rapier's own). New projects get the newest; an existing project moves only when its person asks (`daedala project edition --set N`)." },
     "daedala": { "type": "string", "description": "The Daedala versions it works with, as a semver range." },
     "plugins": {
       "type": "array",

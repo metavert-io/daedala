@@ -1115,15 +1115,24 @@ export function createMachine(R, spec, opts = {}) {
     for (const g of [...gears, ...racks]) { held.add(g.A); held.add(g.B); }
     for (const r of ropes) if (r.alive) for (const x of r.ends) if (x.body) held.add(x.body);
     for (const f of floaters) held.add(f.e ?? f.body);
-    const out = [];
+    const out = [], pred = world.integrationParameters.normalizedPredictionDistance * world.lengthUnit;
     const look = (e, rb, cols, piece) => {
       if (!rb.isDynamic() || held.has(e)) return;
       const v = rb.linvel(); if (Math.hypot(v.x, v.y, v.z) / K > 0.01) return;
-      let gap = Infinity; const on = new Set();
-      for (const c of cols) world.contactPairsWith(c, other => world.contactPair(c, other, m => {
-        for (let i = 0; i < m.numContacts(); i++) { const d = m.contactDist(i) / K; if (d < gap) gap = d; }
-        if (m.numContacts()) on.add(colOwner.get(other.handle)?.body?.name ?? 'scenery');
-      }));
+      let gap = Infinity; const on = new Set(), pairs = [];
+      for (const c of cols) world.contactPairsWith(c, other => pairs.push([c, other]));
+      for (const [c, other] of pairs) {
+        // (the pair's gap: the least of the distances its contacts read back and a contact query's now. The first are the
+        // ones each point was found at, kept while Rapier keeps the point (it moves under 5 % of the length unit): a cube
+        // that settled onto a face from 0.5 mm, its corner 0.08 mm in, read 0.52 mm off it. The second is not exact for
+        // shapes under about 0.02 Rapier units across: a 2 mm cube on a 32-sided post at 1 unit a metre, its corner 0.08 mm
+        // in, read 0.82 mm off (its contacts 0.05 mm). Each read a gap where there was none, never the other way)
+        let n = 0, kept = Infinity; world.contactPair(c, other, m => { for (let i = 0; i < m.numContacts(); i++) { n++; kept = Math.min(kept, m.contactDist(i) / K); } });
+        if (!n) continue;
+        const sc = c.contactCollider(other, pred);
+        gap = Math.min(gap, kept, sc ? sc.distance / K : Infinity);
+        on.add(colOwner.get(other.handle)?.body?.name ?? 'scenery');
+      }
       if (Number.isFinite(gap) && gap > tol) out.push({ body: e.name, ...(piece !== null ? { piece } : {}), gap: +gap.toFixed(6), on: [...on].sort() });
     };
     for (const e of bodies) {

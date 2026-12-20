@@ -233,8 +233,16 @@ export function createRigidWorld(R, o) {
       for (const [b, ks] of by) {
         if (!b.isDynamic() || roped.has(b) || floating.has(b)) continue;
         const v = b.linvel(); if (Math.hypot(v.x, v.y, v.z) / K > 0.01) continue;
-        let gap = Infinity;
-        for (const k of ks) world.contactPairsWith(colOf[k], other => world.contactPair(colOf[k], other, m => { for (let i = 0; i < m.numContacts(); i++) gap = Math.min(gap, m.contactDist(i) / K); }));
+        // (each pair's gap: the least of the distances its contacts read back, found when their points were and kept with
+        // them, and a contact query's now, not exact for small shapes: machine.js restingOnAir)
+        let gap = Infinity; const pairs = [], pred = world.integrationParameters.normalizedPredictionDistance * world.lengthUnit;
+        for (const k of ks) world.contactPairsWith(colOf[k], other => pairs.push([colOf[k], other]));
+        for (const [c, other] of pairs) {
+          let n = 0, kept = Infinity; world.contactPair(c, other, m => { for (let i = 0; i < m.numContacts(); i++) { n++; kept = Math.min(kept, m.contactDist(i) / K); } });
+          if (!n) continue;
+          const sc = c.contactCollider(other, pred);
+          gap = Math.min(gap, kept, sc ? sc.distance / K : Infinity);
+        }
         if (Number.isFinite(gap) && gap > tol) out.push({ piece: ks[0], gap: +gap.toFixed(6), pieces: ks.length });
       }
       return out;

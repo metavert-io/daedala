@@ -6,7 +6,7 @@
 // and a cube was held off a bore's walls by contacts predicted 20 mm ahead.
 //
 // checkMachineColliders(R, spec, opts) -> { settings, cells, faces, drops, worst: { depth, hover }, over (drops deeper than
-//   limit), hovering (at rest more than hoverTol off the face, or held up only by contacts Rapier predicted: predicted),
+//   limit), hovering (at rest more than hoverTol off the face; predicted: Rapier holds it there only by contacts it predicted),
 //   hint (with hovering: the prediction distance to try), hollows (a cube down each hole of a fixed body's drawn extrusion:
 //   how far in it went, m), drawn: [{ body, piece, out, in }], born: [{ a, b, depth }] }
 //   spec: the machine's spec with every body's shapes made (the machine op's, its draw pieces made into colliders);
@@ -97,8 +97,9 @@ export function checkMachineColliders(R, spec, opts = {}) {
           if (r.hover === null) out.moving++;
           else {
             out.worst.hover = Math.max(out.worst.hover, r.hover);
-            // (held off the face at rest: by its drawn surface's gap, or by Rapier holding it on contacts it only predicted)
-            if (r.hover > hoverTol || r.held !== null) out.hovering.push({ ...at, gap: +Math.max(r.hover, r.held ?? 0).toFixed(6), ...(r.held !== null ? { predicted: true } : {}) });
+            // (held off the face at rest, the gap from its drawn surface: predicted when Rapier holds it there only by contacts it
+            // predicted ahead. A cube that touches is not held off, whatever the contacts read: machine.js restingOnAir)
+            if (r.hover > hoverTol) out.hovering.push({ ...at, gap: +r.hover.toFixed(6), ...(r.held !== null ? { predicted: true } : {}) });
           }
         }
       }
@@ -127,7 +128,7 @@ export function checkMachineColliders(R, spec, opts = {}) {
         const row = { body: b.name, piece: k, hole: hi, cube: +side.toFixed(5), in: +Math.max(0, rr.went - side / 2).toFixed(5), rate: cell.rate, iterations: cell.iterations, tipped };
         out.hollows.push(row);
         // (one that stays at the mouth, at rest: held, on its drawn surface's gap or on contacts Rapier only predicted)
-        if (rr.hover !== null && rr.went < side && (rr.held !== null || rr.hover > hoverTol)) out.hovering.push({ body: b.name, shape: -1, piece: k, hole: hi, face: ax.map(x => +(-x).toFixed(3)), at: spot.map(x => +x.toFixed(4)), cube: +side.toFixed(5), rate: cell.rate, iterations: cell.iterations, tipped, gap: +Math.max(rr.hover, rr.held ?? 0).toFixed(6), ...(rr.held !== null ? { predicted: true } : {}) });
+        if (rr.hover !== null && rr.went < side && rr.hover > hoverTol) out.hovering.push({ body: b.name, shape: -1, piece: k, hole: hi, face: ax.map(x => +(-x).toFixed(3)), at: spot.map(x => +x.toFixed(4)), cube: +side.toFixed(5), rate: cell.rate, iterations: cell.iterations, tipped, gap: +rr.hover.toFixed(6), ...(rr.held !== null ? { predicted: true } : {}) });
       }
     });
   }

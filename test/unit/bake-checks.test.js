@@ -176,3 +176,17 @@ test("what the pieces' own contacts do to one piece alone is not counted as the 
   const P = S.report().options.checks.momentum; S.free();
   assert.ok(P.ok && P.groups > 0, JSON.stringify(P));
 });
+
+test('a breakable body given its mass: after its breaks, each piece and what is left are checked against their share of it', () => {
+  const floor = { name: 'floor', kind: 'fixed', at: [0, -0.05, 0], shapes: [{ box: [1, 0.05, 1] }] };
+  // (a 5 kg tile of three oak boxes, one a piece; and one of pieces of shapes: two boxes of a 3 kg group, a plain oak box, a
+  // box of 0.5 kg; each dropped onto a floor, where it breaks)
+  const tile = [{ box: [0.05, 0.02, 0.05], at: [-0.1, 0, 0] }, { box: [0.05, 0.02, 0.05], at: [0, 0, 0] }, { box: [0.05, 0.02, 0.05], at: [0.1, 0, 0] }];
+  const grouped = [{ box: [0.05, 0.02, 0.05], at: [-0.15, 0, 0], massGroup: 'g', piece: 0 }, { box: [0.05, 0.02, 0.05], at: [-0.05, 0, 0], massGroup: 'g', piece: 1 }, { box: [0.05, 0.02, 0.05], at: [0.05, 0, 0], piece: 2 }, { box: [0.05, 0.02, 0.05], at: [0.15, 0, 0], mass: 0.5, piece: 3 }];
+  for (const [what, body] of [['mass 5', { mass: 5, shapes: tile }], ['massGroups', { massGroups: { g: 3 }, shapes: grouped }]]) {
+    const M = createMachine(R, { checks: true, bodies: [floor, { name: 'tile', at: [0, 0.3, 0], breakable: 1, ...body }] });
+    M.run(1); const broke = M.events.filter(e => e.kind === 'break').length, C = M.report().options.checks; M.free();
+    assert.ok(broke >= 2, `${what}: ${broke} broke`);
+    assert.ok(C.mass.ok, `${what}: ${JSON.stringify(C.mass)}`);
+  }
+});

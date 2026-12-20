@@ -1088,19 +1088,24 @@ export function createMachine(R, spec, opts = {}) {
     const rb = pc ? pc.rb : e.rb; if (!rb.isDynamic()) return {};
     rb.recomputeMassPropertiesFromColliders();
     const b = e.spec, idx = pc ? (pc.idx ?? [e.pieces.indexOf(pc)]) : b.shapes.map((_, i) => i).filter(i => !e.pieces || !e.pieces.some(p => p.free && (p.idx ? p.idx.includes(i) : e.pieces.indexOf(p) === i)));
-    const lc = PW(rb.localCom()), pts = [], groupVol = new Map(); let mass = 0, r = 0, solid = 0;
+    const lc = PW(rb.localCom()), pts = []; let mass = 0, r = 0, solid = 0;
     // (a piece broken off has its shapes about its own origin when it is one shape, at their places in the body when several)
     const own = s => (pc && !pc.idx ? { ...s, at: [0, 0, 0], rotate: undefined, quat: undefined } : s);
-    for (const i of idx) { const s = own(b.shapes[i]); if (s.sensor || s.mesh) continue; solid++; for (const p of shapeSamples(s)) { pts.push(...p); r = Math.max(r, vlen(vsub(p, lc))); } if (s.massGroup && b.massGroups?.[s.massGroup] > 0) groupVol.set(s.massGroup, (groupVol.get(s.massGroup) ?? 0) + shapeVolume(s)); }
+    for (const i of idx) { const s = own(b.shapes[i]); if (s.sensor || s.mesh) continue; solid++; for (const p of shapeSamples(s)) { pts.push(...p); r = Math.max(r, vlen(vsub(p, lc))); } }
     if (X.checks) {
+      // (each shape's share as the body's were set: the body's mass over all its solid shapes by volume, else a group's
+      // over all the group's shapes by volume, else the shape's own mass, else its density times its volume; whatever has
+      // broken off since)
+      const volOf = keep => b.shapes.reduce((a, s) => a + (s.sensor || s.mesh || !keep(s) ? 0 : shapeVolume(s)), 0);
+      const all = b.mass > 0 ? volOf(() => true) : 0, groupVol = new Map();
       for (const i of idx) {
-        const s = own(b.shapes[i]); if (s.sensor || s.mesh) continue;
-        const v = shapeVolume(s);
-        if (s.massGroup && b.massGroups?.[s.massGroup] > 0) mass += b.massGroups[s.massGroup] * v / groupVol.get(s.massGroup);
+        const s = b.shapes[i]; if (s.sensor || s.mesh) continue;
+        const v = shapeVolume(s), gk = s.massGroup && b.massGroups?.[s.massGroup] > 0 ? b.massGroups[s.massGroup] : 0;
+        if (all > 0) mass += b.mass * v / all;
+        else if (gk) { if (!groupVol.has(s.massGroup)) groupVol.set(s.massGroup, volOf(x => x.massGroup === s.massGroup)); mass += gk * v / groupVol.get(s.massGroup); }
         else if (s.mass > 0) mass += s.mass;
         else mass += (s.density ?? b.density ?? matOf(s.material ?? b.material).density ?? 1000) * v;
       }
-      if (b.mass > 0 && !pc && !e.pieces?.some(p => p.free)) mass = b.mass;
     }
     const one = idx.length === 1 && b.shapes[idx[0]].sphere !== undefined;
     return { faces: X.on && spec.air ? hullAreaVectors(pts) : null, cd: one ? DRAG_COEFFICIENTS.ball : DRAG_COEFFICIENTS.bluff, mass: solid ? mass : 0, radius: r, name: pc ? pc.name : e.name };

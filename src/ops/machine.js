@@ -549,7 +549,7 @@ const machineOp = {
             if (lt > 1e-12) { const cut = Math.min(1, touch.mu * k.depth / lt); Pp[i * 3] -= vt[0] * cut; Pp[i * 3 + 1] -= vt[1] * cut; Pp[i * 3 + 2] -= vt[2] * cut; }
             // the body takes the point's push: its mass times the change in its velocity, the other way
             const a = touch.push.get(k.body) ?? { force: [0, 0, 0], torque: [0, 0, 0] }, F = vscale(mv, -mass(i) / (h * h));
-            const w = M.body(k.body).rb.worldCom(), com = [w.x, w.y, w.z];
+            const com = M.fromRapier(M.body(k.body).rb.worldCom());
             a.force = vadd(a.force, F); a.torque = vadd(a.torque, vcross(vsub(k.at, com), F));
             touch.push.set(k.body, a);
           }
@@ -583,7 +583,7 @@ const machineOp = {
           if (!c.pinBody[i]) continue;
           const F = [c.sim.reactions[i * 3], c.sim.reactions[i * 3 + 1], c.sim.reactions[i * 3 + 2]], p = [c.sim.P[i * 3], c.sim.P[i * 3 + 1], c.sim.P[i * 3 + 2]];
           let a = per.get(c.pinBody[i]); if (!a) per.set(c.pinBody[i], a = { force: [0, 0, 0], torque: [0, 0, 0] });
-          const com = (() => { const w = M.body(c.pinBody[i]).rb.worldCom(); return [w.x, w.y, w.z]; })();
+          const com = M.fromRapier(M.body(c.pinBody[i]).rb.worldCom());
           a.force = vadd(a.force, F); a.torque = vadd(a.torque, vcross(vsub(p, com), F));
         }
         // (smoothed over a few frames: the cloth's pull is a stiff spring handed over a frame late, which a light body such as
@@ -631,13 +631,13 @@ const machineOp = {
         const e = M.body(name), bp = M.pose(name);
         e.spec.shapes.forEach((sh, si) => {
           // (contain: a breakable body's pieces, once broken off, are where they are, not where the body was)
-          const pc = s.contain && e.pieces ? (e.pieces.find(x => x.idx?.includes(si)) ?? e.pieces[si]) : null, { p, q } = pc?.free ? { p: [pc.rb.translation().x, pc.rb.translation().y, pc.rb.translation().z], q: [pc.rb.rotation().x, pc.rb.rotation().y, pc.rb.rotation().z, pc.rb.rotation().w] } : bp;
+          const pc = s.contain && e.pieces ? (e.pieces.find(x => x.idx?.includes(si)) ?? e.pieces[si]) : null, { p, q } = pc?.free ? { p: M.fromRapier(pc.rb.translation()), q: [pc.rb.rotation().x, pc.rb.rotation().y, pc.rb.rotation().z, pc.rb.rotation().w] } : bp;
           // (contain: a body's shapes that do not come within two cells of the region's box are left out: the region never sees
           // them, and a turned urn has hundreds)
           if (s.contain && r.autoWalls?.includes(name)) { const c0 = vadd(qrot(q, sh.hull || sh.mesh ? [0, 0, 0] : (sh.at ?? [0, 0, 0])), p), rr = reach({ ...sh, at: undefined }) + 2 * (r.dx ?? 0.006); if (c0[0] + rr < r.min[0] || c0[0] - rr > r.max[0] || c0[1] + rr < r.min[1] || c0[1] - rr > r.max[1] || c0[2] + rr < r.min[2] || c0[2] - rr > r.max[2]) return; }
           if ((sh.hull || sh.cone) && boxOfPoints) {
             const b = hullBox(sh); if (!b) return;
-            const c = vadd(qrot(q, b.centre), p), rb = pc?.free ? pc.rb : e.rb, w = rb.angvel(), v = rb.linvel(), m = rb.worldCom(), vel = [v.x + w.y * (c[2] - m.z) - w.z * (c[1] - m.y), v.y + w.z * (c[0] - m.x) - w.x * (c[2] - m.z), v.z + w.x * (c[1] - m.y) - w.y * (c[0] - m.x)];
+            const c = vadd(qrot(q, b.centre), p), rb = pc?.free ? pc.rb : e.rb, w = rb.angvel(), [vx, vy, vz] = M.fromRapier(rb.linvel()), [mx, my, mz] = M.fromRapier(rb.worldCom()), vel = [vx + w.y * (c[2] - mz) - w.z * (c[1] - my), vy + w.z * (c[0] - mx) - w.x * (c[2] - mz), vz + w.x * (c[1] - my) - w.y * (c[0] - mx)];
             out.push({ body: name, position: c, quaternion: qmul(q, b.quat), halfExtents: b.half, radius: 0, velocity: vel, angular: [w.x, w.y, w.z] });
             return;
           }
@@ -682,7 +682,7 @@ const machineOp = {
       const per = new Map();
       boxes.forEach((b, k) => {
         const f = forces[k]; if (!f) return;
-        const e = M.body(b.body), w = e.rb.worldCom(), com = [w.x, w.y, w.z];
+        const e = M.body(b.body), com = M.fromRapier(e.rb.worldCom());
         let a = per.get(b.body); if (!a) per.set(b.body, a = { force: [0, 0, 0], torque: [0, 0, 0] });
         a.force = vadd(a.force, f.force); a.torque = vadd(a.torque, vadd(f.torque, vcross(vsub(b.position, com), f.force)));
       });
@@ -837,12 +837,12 @@ const machineOp = {
             // shape's own distance function: Rapier's point queries go wrong for some small hulls)
             const pt = { x: P[i * stride], y: P[i * stride + 1], z: P[i * stride + 2] };
             near.length = 0;
-            M.world.collidersWithAabbIntersectingAabb(pt, tiny, col => { near.push(col); return true; });
+            M.world.collidersWithAabbIntersectingAabb(M.scale === 1 ? pt : M.toRapier([pt.x, pt.y, pt.z]), M.scale === 1 ? tiny : M.toRapier([tiny.x, tiny.y, tiny.z]), col => { near.push(col); return true; });
             particleAudit.work.add(near.length);
             for (const col of near) {
               const own = M.ownerOf(col); if (!own?.sdf) continue;
               particleAudit.work.add(own.sdf.cost);
-              const c = col.translation(), q = col.rotation(), lp = qrot([-q.x, -q.y, -q.z, q.w], [pt.x - c.x, pt.y - c.y, pt.z - c.z]), sd = own.sdf.d(lp);
+              const [cx, cy, cz] = M.fromRapier(col.translation()), q = col.rotation(), lp = qrot([-q.x, -q.y, -q.z, q.w], [pt.x - cx, pt.y - cy, pt.z - cz]), sd = own.sdf.d(lp);
               if (sd >= 0) continue;
               const d = -sd, name = own.body.name;
               const w = per.get(name) ?? { depth: 0, t: M.time, count: 0, over: 0 };

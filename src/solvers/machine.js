@@ -149,34 +149,41 @@ const isVec = (v, n = 3) => Array.isArray(v) && v.length === n && v.every(Number
 
 export function createMachine(R, spec, opts = {}) {
   const rate = opts.rate ?? spec.rate ?? 600, dt = 1 / rate, G = spec.gravity ?? 9.81;
-  const world = new R.World({ x: 0, y: -G, z: 0 });
+  // (scale: Rapier's world in K units a metre (spec.scale, 1): positions, lengths and speeds go in times K and come out over
+  // it (PW, PR), forces and impulses times K, torques and turning impulses times K^2 (TR), densities over K^3 so masses stay
+  // in kg; a body's inverse inertia comes out times K^2. Rapier's contacts between hulls under about 0.02 of its units
+  // across go wrong, and a machine's parts are centimetres)
+  const K = spec.scale ?? 1, K2 = K * K;
+  const PW = o => (K === 1 ? V(o) : [o.x / K, o.y / K, o.z / K]), PR = a => (K === 1 ? RV(a) : { x: a[0] * K, y: a[1] * K, z: a[2] * K }), TR = a => (K === 1 ? RV(a) : { x: a[0] * K2, y: a[1] * K2, z: a[2] * K2 });
+  const world = new R.World({ x: 0, y: -G * K, z: 0 });
   world.timestep = dt;
   // contact tolerances scale with the length unit: a machine's parts are centimetres, not metres
-  world.lengthUnit = spec.lengthUnit ?? 0.05;
+  world.lengthUnit = (spec.lengthUnit ?? 0.05) * K;
   // (predictionDistance, m: how far apart two shapes may be and still get a contact; Rapier's own 0.02 of the length unit
   // when not given)
-  if (spec.predictionDistance != null) world.integrationParameters.normalizedPredictionDistance = spec.predictionDistance / world.lengthUnit;
+  if (spec.predictionDistance != null) world.integrationParameters.normalizedPredictionDistance = spec.predictionDistance * K / world.lengthUnit;
   if (spec.iterations) world.numSolverIterations = spec.iterations;
   const mats = { ...MACHINE_MATERIALS, ...(spec.materials ?? {}) };
   const matOf = name => { if (name === undefined) return mats.oak; const m = mats[name]; if (!m) fail(`No material '${name}'.`, `Materials: ${Object.keys(mats).join(', ')}; add your own in spec.materials.`); return m; };
   const queue = new R.EventQueue(true);
   // (the options round each step, rigid-motion.js: off unless the spec asks)
-  const X = createRigidOptions(R, world, { dt, gravity: G, positionPass: spec.positionPass, fresh: spec.fresh, keepMotion: spec.keepMotion, air: spec.air, checks: spec.checks });
+  const X = createRigidOptions(R, world, { K, dt, gravity: G, positionPass: spec.positionPass, fresh: spec.fresh, keepMotion: spec.keepMotion, air: spec.air, checks: spec.checks });
   const evCfg = { hit: spec.events?.hit ?? 1e-4, gap: spec.events?.gap ?? 0.05, from: spec.events?.from ?? 0.05 };
 
   // ---------------------------------------------------------------- bodies
   const bodies = [], byName = new Map(), colOwner = new Map();   // collider handle -> { body, shape }
   const getBody = (name, what) => { const b = byName.get(name); if (!b) fail(`${what ?? 'A rule'} names a body '${name}' the machine does not have.`, `Bodies: ${[...byName.keys()].slice(0, 40).join(', ')}${byName.size > 40 ? ', ...' : ''}.`); return b; };
   const kinds = { dynamic: () => R.RigidBodyDesc.dynamic(), fixed: () => R.RigidBodyDesc.fixed(), kinematic: () => R.RigidBodyDesc.kinematicPositionBased() };
+  const kU = x => x * K;   // (scale: BUILDER's builder takes this over)
   const shapeDesc = (s, bodyKind) => {
-    if (s.box) return R.ColliderDesc.cuboid(...s.box);
-    if (s.roundBox) return R.ColliderDesc.roundCuboid(...s.roundBox);
-    if (s.sphere !== undefined) return R.ColliderDesc.ball(s.sphere);
-    if (s.cylinder) return R.ColliderDesc.cylinder(...s.cylinder);
-    if (s.capsule) return R.ColliderDesc.capsule(...s.capsule);
-    if (s.cone) return R.ColliderDesc.cone(...s.cone);
-    if (s.hull) { const d = R.ColliderDesc.convexHull(Float32Array.from(s.hull)); if (!d) fail('A hull shape has no convex hull (flat, or fewer than four points).'); return d; }
-    if (s.mesh) { if (bodyKind !== 'fixed') fail('A mesh shape is for fixed bodies (scenery); give moving bodies boxes, spheres, cylinders, capsules or hulls.'); return R.ColliderDesc.trimesh(Float32Array.from(s.mesh.vertices), Uint32Array.from(s.mesh.indices)); }
+    if (s.box) return R.ColliderDesc.cuboid(...s.box.map(kU));
+    if (s.roundBox) return R.ColliderDesc.roundCuboid(...s.roundBox.map(kU));
+    if (s.sphere !== undefined) return R.ColliderDesc.ball(kU(s.sphere));
+    if (s.cylinder) return R.ColliderDesc.cylinder(...s.cylinder.map(kU));
+    if (s.capsule) return R.ColliderDesc.capsule(...s.capsule.map(kU));
+    if (s.cone) return R.ColliderDesc.cone(...s.cone.map(kU));
+    if (s.hull) { const d = R.ColliderDesc.convexHull(Float32Array.from(s.hull, kU)); if (!d) fail('A hull shape has no convex hull (flat, or fewer than four points).'); return d; }
+    if (s.mesh) { if (bodyKind !== 'fixed') fail('A mesh shape is for fixed bodies (scenery); give moving bodies boxes, spheres, cylinders, capsules or hulls.'); return R.ColliderDesc.trimesh(Float32Array.from(s.mesh.vertices, kU), Uint32Array.from(s.mesh.indices)); }
     fail(`A shape has none of box, roundBox, sphere, cylinder, capsule, cone, hull or mesh: ${JSON.stringify(Object.keys(s))}.`);
   };
   const pointsOf = flat => { const o = []; for (let i = 0; i < flat.length; i += 3) o.push([flat[i], flat[i + 1], flat[i + 2]]); return o; };
@@ -201,8 +208,8 @@ export function createMachine(R, spec, opts = {}) {
   const makeCollider = (b, s, rb, offset = null) => {
     const m = matOf(s.material ?? b.material), d = shapeDesc(s, b.kind);
     const p = offset ?? s.at ?? [0, 0, 0], q = s.quat ? qnorm(s.quat) : s.rotate ? qeuler(s.rotate) : [0, 0, 0, 1];
-    d.setTranslation(...p).setRotation(RQ(q)).setFriction(s.friction ?? b.friction ?? m.friction).setRestitution(s.restitution ?? b.restitution ?? m.restitution)
-      .setDensity(s.density ?? b.density ?? m.density ?? 1000);
+    d.setTranslation(...p.map(kU)).setRotation(RQ(q)).setFriction(s.friction ?? b.friction ?? m.friction).setRestitution(s.restitution ?? b.restitution ?? m.restitution)
+      .setDensity((s.density ?? b.density ?? m.density ?? 1000) / K ** 3);   // (scale: BUILDER's builder takes this over)
     if (s.sensor) d.setSensor(true);
     else d.setActiveEvents(R.ActiveEvents.CONTACT_FORCE_EVENTS).setContactForceEventThreshold(0);
     return world.createCollider(d, rb);
@@ -213,11 +220,11 @@ export function createMachine(R, spec, opts = {}) {
     const kind = b.kind ?? 'dynamic';
     if (!kinds[kind]) fail(`Body '${b.name}': kind '${kind}' is not dynamic, fixed or kinematic.`);
     const q0 = b.quat ? qnorm(b.quat) : qeuler(b.rotate ?? [0, 0, 0]), p0 = (b.at ?? [0, 0, 0]).slice();
-    const desc = kinds[kind]().setTranslation(...p0).setRotation(RQ(q0));
+    const desc = kinds[kind]().setTranslation(...p0.map(x => x * K)).setRotation(RQ(q0));
     if (b.ccd) desc.setCcdEnabled(true);
     if (b.damping) desc.setLinearDamping(b.damping[0] ?? 0).setAngularDamping(b.damping[1] ?? 0);
     if (b.gravityScale !== undefined) desc.setGravityScale(b.gravityScale);
-    if (b.velocity) desc.setLinvel(...b.velocity);
+    if (b.velocity) desc.setLinvel(...b.velocity.map(x => x * K));
     if (b.angular) desc.setAngvel(RV(b.angular));
     if (b.sleep) desc.setSleeping(true);
     if (b.canSleep === false) desc.setCanSleep(false);
@@ -262,7 +269,7 @@ export function createMachine(R, spec, opts = {}) {
     filterIntersectionPair: () => true,
   } : null;
   if (hooks) for (const k of joinedPairs) for (const name of k.split('|')) for (const c of byName.get(name).cols) c.setActiveHooks(R.ActiveHooks.FILTER_CONTACT_PAIRS);
-  const pose = e => ({ p: V(e.rb.translation()), q: Q(e.rb.rotation()) });
+  const pose = e => ({ p: PW(e.rb.translation()), q: Q(e.rb.rotation()) });
   // Contacts for things the rigid world does not hold itself (cloth points, a rope's beads). near(lo, hi, exclude): the
   // colliders whose bounds meet the box lo-hi (body names in exclude left out), each with where it is now and how far it
   // reaches (taken once a frame: the bodies stand still between the machine's steps); probe(p, radius, near): those a sphere
@@ -276,7 +283,7 @@ export function createMachine(R, spec, opts = {}) {
     for (const [handle, own] of colOwner) {
       if (exclude && exclude.has(own.body.name)) continue;
       const col = world.getCollider(handle); if (!col || col.isSensor()) continue;
-      const c = V(col.translation()), r = own.rs ?? own.r;
+      const c = PW(col.translation()), r = own.rs ?? own.r;
       if (c[0] + r < lo[0] || c[0] - r > hi[0] || c[1] + r < lo[1] || c[1] - r > hi[1] || c[2] + r < lo[2] || c[2] - r > hi[2]) continue;
       const sdf = own.sdf ?? null;
       out.push({ col, body: own.body.name, c, qi: qinv(Q(col.rotation())), q: Q(col.rotation()), r, sdf, cost: sdf?.cost ?? 1 });
@@ -300,8 +307,8 @@ export function createMachine(R, spec, opts = {}) {
         out.push({ body: k.body, n, depth: radius - d, at: vsub(p, vscale(n, d)), collider: k.col });
         continue;
       }
-      const pr = k.col.projectPoint(RV(p), false); if (!pr) continue;
-      const s = V(pr.point), d = vsub(p, s), l = vlen(d);
+      const pr = k.col.projectPoint(PR(p), false); if (!pr) continue;
+      const s = PW(pr.point), d = vsub(p, s), l = vlen(d);
       if (!pr.isInside && l >= radius) continue;
       let n = l > 1e-12 ? vscale(d, 1 / l) : vnorm(vsub(p, k.c));
       if (pr.isInside && l > 1e-12) n = vscale(n, -1);
@@ -309,12 +316,12 @@ export function createMachine(R, spec, opts = {}) {
     }
     return out;
   };
-  const toLocal = (e, w) => qrot(qinv(Q(e.rb.rotation())), vsub(w, V(e.rb.translation())));
-  const toWorld = (e, l) => vadd(qrot(Q(e.rb.rotation()), l), V(e.rb.translation()));
-  const velAt = (e, w) => { const v = V(e.rb.linvel()), om = V(e.rb.angvel()), c = V(e.rb.worldCom()); return vadd(v, vcross(om, vsub(w, c))); };
+  const toLocal = (e, w) => qrot(qinv(Q(e.rb.rotation())), vsub(w, PW(e.rb.translation())));
+  const toWorld = (e, l) => vadd(qrot(Q(e.rb.rotation()), l), PW(e.rb.translation()));
+  const velAt = (e, w) => { const v = PW(e.rb.linvel()), om = V(e.rb.angvel()), c = PW(e.rb.worldCom()); return vadd(v, vcross(om, vsub(w, c))); };
   const invMass = e => (e.rb.isDynamic() ? e.rb.invMass() : 0);
-  const invI = (e, n) => { if (!e.rb.isDynamic()) return 0; const M = e.rb.effectiveWorldInvInertia(); const m = [[M.m11, M.m12, M.m13], [M.m12, M.m22, M.m23], [M.m13, M.m23, M.m33]]; const In = m.map(r => vdot(r, n)); return vdot(n, In); };
-  const invIvec = (e, n) => { if (!e.rb.isDynamic()) return [0, 0, 0]; const M = e.rb.effectiveWorldInvInertia(); return [M.m11 * n[0] + M.m12 * n[1] + M.m13 * n[2], M.m12 * n[0] + M.m22 * n[1] + M.m23 * n[2], M.m13 * n[0] + M.m23 * n[1] + M.m33 * n[2]]; };
+  const invI = (e, n) => { if (!e.rb.isDynamic()) return 0; const M = e.rb.effectiveWorldInvInertia(); const m = [[M.m11, M.m12, M.m13], [M.m12, M.m22, M.m23], [M.m13, M.m23, M.m33]]; const In = m.map(r => vdot(r, n)); return vdot(n, In) * K2; };
+  const invIvec = (e, n) => { if (!e.rb.isDynamic()) return [0, 0, 0]; const M = e.rb.effectiveWorldInvInertia(); return [(M.m11 * n[0] + M.m12 * n[1] + M.m13 * n[2]) * K2, (M.m12 * n[0] + M.m22 * n[1] + M.m23 * n[2]) * K2, (M.m13 * n[0] + M.m23 * n[1] + M.m33 * n[2]) * K2]; };
 
   // ---------------------------------------------------------------- joints
   const ground = new Map();   // a fixed anchor per world joint, turned as its body is (so both see the axis alike)
@@ -324,21 +331,23 @@ export function createMachine(R, spec, opts = {}) {
     const A = getBody(j.a, `Joint '${j.name}'`), B = j.b ? getBody(j.b, `Joint '${j.name}'`) : null;
     const at = j.at ?? A.p0, axis = vnorm(j.axis ?? [0, 0, 1]);
     let bodyB = B?.rb;
-    if (!B) { bodyB = world.createRigidBody(R.RigidBodyDesc.fixed().setTranslation(...at).setRotation(RQ(A.q0))); ground.set(j.name, bodyB); }
+    if (!B) { bodyB = world.createRigidBody(R.RigidBodyDesc.fixed().setTranslation(...at.map(x => x * K)).setRotation(RQ(A.q0))); ground.set(j.name, bodyB); }
     const pB = B ? B.p0 : at, qB = B ? B.q0 : A.q0;
     const la = qrot(qinv(A.q0), vsub(at, A.p0)), lb = qrot(qinv(qB), vsub(at, pB)), axA = qrot(qinv(A.q0), axis), axB = qrot(qinv(qB), axis);
     const kind = j.kind ?? 'hinge';
     let data;
-    if (kind === 'hinge') data = R.JointData.revoluteWithAxes(RV(la), RV(lb), RV(axA), RV(axB));
-    else if (kind === 'slider') { if (vlen(vsub(axA, axB)) > 1e-4) fail(`Slider '${j.name}': its two bodies must start turned alike (Rapier's slider takes one axis for both).`); data = R.JointData.prismatic(RV(la), RV(lb), RV(axA)); }
-    else if (kind === 'ball') data = R.JointData.spherical(RV(la), RV(lb));
-    else if (kind === 'weld') data = R.JointData.fixed(RV(la), RQ([0, 0, 0, 1]), RV(lb), RQ(qmul(qinv(qB), A.q0)));
-    else if (kind === 'spring') { const bAt = j.to ?? at; const lb2 = qrot(qinv(qB), vsub(bAt, pB)); data = R.JointData.spring(j.rest ?? vlen(vsub(bAt, at)), j.stiffness ?? 100, j.damping ?? 1, RV(la), RV(lb2)); }
+    if (kind === 'hinge') data = R.JointData.revoluteWithAxes(PR(la), PR(lb), RV(axA), RV(axB));
+    else if (kind === 'slider') { if (vlen(vsub(axA, axB)) > 1e-4) fail(`Slider '${j.name}': its two bodies must start turned alike (Rapier's slider takes one axis for both).`); data = R.JointData.prismatic(PR(la), PR(lb), RV(axA)); }
+    else if (kind === 'ball') data = R.JointData.spherical(PR(la), PR(lb));
+    else if (kind === 'weld') data = R.JointData.fixed(PR(la), RQ([0, 0, 0, 1]), PR(lb), RQ(qmul(qinv(qB), A.q0)));
+    else if (kind === 'spring') { const bAt = j.to ?? at; const lb2 = qrot(qinv(qB), vsub(bAt, pB)); data = R.JointData.spring((j.rest ?? vlen(vsub(bAt, at))) * K, j.stiffness ?? 100, j.damping ?? 1, PR(la), PR(lb2)); }
     else fail(`Joint '${j.name}': kind '${kind}' is not hinge, slider, ball, weld or spring.`);
     const jt = world.createImpulseJoint(data, A.rb, bodyB, true);
     // (Rapier counts a hinge's angle and a slider's travel the other way round from jointValue: B's against A's. Limits,
     // speeds and targets here are in jointValue's sense: A's turn about the axis (or travel along it), from the start)
-    const sg = kind === 'hinge' ? -DEG : -1;
+    // (scale: a slider's lengths and speeds times K, its forces times K and its coefficients (N/m, N s/m) as they are; a
+    // hinge's torques and its coefficients (N m per radian, N m s per radian) times K^2)
+    const sg = kind === 'hinge' ? -DEG : -K, kF = kind === 'slider' ? K : K2, kC = kind === 'slider' ? 1 : K2;
     if (j.limits && (kind === 'hinge' || kind === 'slider')) { const a = j.limits[0] * sg, b = j.limits[1] * sg; jt.setLimits(Math.min(a, b), Math.max(a, b)); }
     const entry = { name: j.name, kind, spec: j, joint: jt, A, B, axis, axA, axB, alive: true, rel0: qmul(qinv(qB), A.q0), at, la };
     // (springs and motors in physical units: N m per radian and N m s per radian for a hinge, N/m and N s/m for a slider)
@@ -347,14 +356,14 @@ export function createMachine(R, spec, opts = {}) {
       // (a motor that turns or holds a position does work on the bodies: the energy check does not count those steps)
       entry.drives = m.target !== undefined || (m.speed ?? 0) !== 0;
       jt.configureMotorModel(R.MotorModel.ForceBased);
-      if (m.target !== undefined) jt.configureMotorPosition(m.target * sg, m.stiffness ?? 1, m.damping ?? 0.1);
-      else jt.configureMotorVelocity((m.speed ?? 0) * sg, m.factor ?? 1e3);
-      if (m.force !== undefined) jt.setMotorMaxForce(m.force);
+      if (m.target !== undefined) jt.configureMotorPosition(m.target * sg, (m.stiffness ?? 1) * kC, (m.damping ?? 0.1) * kC);
+      else jt.configureMotorVelocity((m.speed ?? 0) * sg, (m.factor ?? 1e3) * kC);
+      if (m.force !== undefined) jt.setMotorMaxForce(m.force * kF);
     };
     // friction in the joint: a motor holding zero speed with at most that much torque (or force)
-    if (j.friction > 0 && !j.motor) { jt.configureMotorModel(R.MotorModel.ForceBased); jt.configureMotorVelocity(0, 1e3); jt.setMotorMaxForce(j.friction); }
+    if (j.friction > 0 && !j.motor) { jt.configureMotorModel(R.MotorModel.ForceBased); jt.configureMotorVelocity(0, 1e3 * kC); jt.setMotorMaxForce(j.friction * kF); }
     // viscous damping in the joint (N m s per radian, N s/m): a governor's fly on a gear train, a dashpot
-    else if (j.damping > 0 && !j.motor && kind !== 'spring') { jt.configureMotorModel(R.MotorModel.ForceBased); jt.configureMotorVelocity(0, j.damping); }
+    else if (j.damping > 0 && !j.motor && kind !== 'spring') { jt.configureMotorModel(R.MotorModel.ForceBased); jt.configureMotorVelocity(0, j.damping * kC); }
     motor(j.motor);
     entry.setMotor = motor;
     joints.push(entry); jointByName.set(j.name, entry);
@@ -370,7 +379,7 @@ export function createMachine(R, spec, opts = {}) {
 
   // ---------------------------------------------------------------- ropes: over fixed pulleys and onto drums, taut only
   const ropes = [], ropeByName = new Map();
-  const endPoint = e => (e.kind === 'body' ? toWorld(e.body, e.local) : e.kind === 'drum' ? V(e.body.rb.translation()) : e.p);
+  const endPoint = e => (e.kind === 'body' ? toWorld(e.body, e.local) : e.kind === 'drum' ? PW(e.body.rb.translation()) : e.p);
   const turnOf = new Map();   // body -> accumulated turn about an axis (drums, gears)
   const trackTurn = (e, axis) => { const key = e.name + '|' + axis.join(','); if (!turnOf.has(key)) turnOf.set(key, { e, axis, angle: 0, q: Q(e.rb.rotation()) }); return turnOf.get(key); };
   for (const r of spec.ropes ?? []) {
@@ -486,12 +495,12 @@ export function createMachine(R, spec, opts = {}) {
     if (c.at !== undefined) return time >= c.at;
     if (c.contact) { const [a, b] = c.contact; return b === '*' ? [...touching].some(k => k.split('|').includes(a)) : touching.has(pairKey(a, b)); }
     if (c.hit) { const [a, b] = c.hit, min = c.impulse ?? 0; return hits.some(h => h.J >= min && ((h.a === a && (b === '*' || h.b === b)) || (h.b === a && (b === '*' || h.a === b)))); }
-    if (c.inside) { const t = triggers.get(c.inside[0]); if (!t) fail(`A condition names a trigger '${c.inside[0]}' the machine does not have.`); return insideTrigger(t, V(getBody(c.inside[1]).rb.translation())); }
-    if (c.below) return V(getBody(c.below[0]).rb.translation())[1] < c.below[1];
-    if (c.above) return V(getBody(c.above[0]).rb.translation())[1] > c.above[1];
-    if (c.moved) { const e = getBody(c.moved[0]); return vlen(vsub(V(e.rb.translation()), e.p0)) > c.moved[1]; }
+    if (c.inside) { const t = triggers.get(c.inside[0]); if (!t) fail(`A condition names a trigger '${c.inside[0]}' the machine does not have.`); return insideTrigger(t, PW(getBody(c.inside[1]).rb.translation())); }
+    if (c.below) return PW(getBody(c.below[0]).rb.translation())[1] < c.below[1];
+    if (c.above) return PW(getBody(c.above[0]).rb.translation())[1] > c.above[1];
+    if (c.moved) { const e = getBody(c.moved[0]); return vlen(vsub(PW(e.rb.translation()), e.p0)) > c.moved[1]; }
     if (c.turned) { const e = getBody(c.turned[0]), d = qmul(Q(e.rb.rotation()), qinv(e.q0)); return 2 * Math.acos(Math.min(1, Math.abs(d[3]))) > c.turned[1] * DEG; }
-    if (c.speed) return vlen(V(getBody(c.speed[0]).rb.linvel())) > c.speed[1];
+    if (c.speed) return vlen(PW(getBody(c.speed[0]).rb.linvel())) > c.speed[1];
     if (c.angle) { const j = getJoint(c.angle[0]); return cmp(jointValue(j) / (j.kind === 'slider' ? 1 : DEG), c.angle[1], c.angle[2]); }
     if (c.rope) { const r = getRope(c.rope[0]); return c.rope[1] === 'cut' ? !r.alive : c.rope[1] === 'taut' ? r.alive && r.tension > 0 : r.alive && r.tension === 0; }
     if (c.fuse) { const f = fuses.find(x => x.name === c.fuse[0]); if (!f) fail(`A condition names a fuse '${c.fuse[0]}' the machine does not have.`); return c.fuse[1] === 'parted' ? f.state === 'parted' : f.state !== 'cold'; }
@@ -539,7 +548,7 @@ export function createMachine(R, spec, opts = {}) {
     else if (a.motor) { const j = getJoint(a.motor.joint); j.setMotor(a.motor); j.A.rb.wakeUp(); log('motor', { joint: a.motor.joint, rule }); }
     else if (a.unlock) { const j = getJoint(a.unlock); j.joint.setLimits(-1e6, 1e6); log('unlock', { joint: a.unlock, rule }); }
     else if (a.heat) { const h = heats.find(x => x.name === a.heat); if (!h) fail(`A rule names a heat source '${a.heat}' the machine does not have.`); h.on = a.on ?? true; log('heat', { heat: a.heat, on: h.on, rule }); }
-    else if (a.impulse) { const e = getBody(a.impulse.body); e.rb.wakeUp(); if (a.impulse.at) e.rb.applyImpulseAtPoint(RV(a.impulse.J), RV(a.impulse.at), true); else e.rb.applyImpulse(RV(a.impulse.J), true); log('impulse', { body: a.impulse.body, rule }); }
+    else if (a.impulse) { const e = getBody(a.impulse.body); e.rb.wakeUp(); if (a.impulse.at) e.rb.applyImpulseAtPoint(PR(a.impulse.J), PR(a.impulse.at), true); else e.rb.applyImpulse(PR(a.impulse.J), true); log('impulse', { body: a.impulse.body, rule }); }
     else if (a.start) { if (!couplings.has(a.start)) { couplings.set(a.start, { t: time, stopped: null }); log('start', { coupling: a.start, rule }); } }
     else if (a.stop) { const c = couplings.get(a.stop); if (c && c.stopped === null) { c.stopped = time; log('stop', { coupling: a.stop, rule }); } }
     else if (a.load) { const e = getBody(a.load.body); keep?.('the loads its rules put on'); timedLoads.push({ e, mass: a.load.mass, t0: time, T: a.load.over ?? 1, local: a.load.at ? toLocal(e, a.load.at) : null }); e.rb.wakeUp(); log('load', { body: a.load.body, rule }); }
@@ -560,8 +569,8 @@ export function createMachine(R, spec, opts = {}) {
   const solveIters = spec.constraintIterations ?? 6;
   function applyLoads() {
     for (const e of bodies) if (e.rb.isDynamic()) { e.rb.resetForces(false); e.rb.resetTorques(false); }
-    for (const [e, bySource] of loads) if (e.rb.isDynamic()) for (const L of bySource.values()) { if (L.force) e.rb.addForce(RV(L.force), true); if (L.torque) e.rb.addTorque(RV(L.torque), true); if (L.at && L.forceAt) e.rb.addForceAtPoint(RV(L.forceAt), RV(L.at), true); }
-    for (const l of timedLoads) if (l.e.rb.isDynamic()) { const m = l.mass * Math.min(1, (time - l.t0) / l.T), F = { x: 0, y: -m * G, z: 0 }; if (l.local) l.e.rb.addForceAtPoint(F, RV(toWorld(l.e, l.local)), true); else l.e.rb.addForce(F, true); }
+    for (const [e, bySource] of loads) if (e.rb.isDynamic()) for (const L of bySource.values()) { if (L.force) e.rb.addForce(PR(L.force), true); if (L.torque) e.rb.addTorque(TR(L.torque), true); if (L.at && L.forceAt) e.rb.addForceAtPoint(PR(L.forceAt), PR(L.at), true); }
+    for (const l of timedLoads) if (l.e.rb.isDynamic()) { const m = l.mass * Math.min(1, (time - l.t0) / l.T), F = { x: 0, y: -m * G * K, z: 0 }; if (l.local) l.e.rb.addForceAtPoint(F, PR(toWorld(l.e, l.local)), true); else l.e.rb.addForce(F, true); }
     // floating bodies: Archimedes on each slab, drag toward still water
     for (const f of floaters) {
       const e = f.e; if (!e.rb.isDynamic()) continue;
@@ -572,7 +581,7 @@ export function createMachine(R, spec, opts = {}) {
         const frac = Math.min(1, Math.max(0, (w.level - p[1]) / f.hgt + 0.5)); if (frac <= 0) continue;
         const vol = f.vol * frac; sub += vol;
         const v = velAt(e, p), sp = vlen(v), L = Math.cbrt(f.vol), k = w.density * vol * (f.drag[0] + f.drag[1] * sp / L) * 0.1;
-        e.rb.addForceAtPoint({ x: -k * v[0], y: w.density * G * vol - k * v[1], z: -k * v[2] }, RV(p), true);
+        e.rb.addForceAtPoint(PR([-k * v[0], w.density * G * vol - k * v[1], -k * v[2]]), PR(p), true);
       }
       f.submerged = sub;
     }
@@ -585,7 +594,7 @@ export function createMachine(R, spec, opts = {}) {
       // a resisting torque C N r against the turning (Coulomb: it stops the turning, never reverses it)
       const n = vscale(om, 1 / w), k = invI(e, n); if (!(k > 0)) continue;
       const J = Math.min(e.rolling * N * e.radius * dt, w / k);
-      e.rb.applyTorqueImpulse(RV(vscale(n, -J)), true);
+      e.rb.applyTorqueImpulse(TR(vscale(n, -J)), true);
     }
   }
   // Ropes, gears and racks are solved here on predicted velocities (sequential impulses, a few rounds), and what they need is
@@ -594,9 +603,9 @@ export function createMachine(R, spec, opts = {}) {
   function solveConstraints() {
     const dv = new Map();
     const D = e => { let d = dv.get(e); if (!d) dv.set(e, d = { lin: [0, 0, 0], ang: [0, 0, 0], F: [0, 0, 0], T: [0, 0, 0] }); return d; };
-    const lin = e => vadd(V(e.rb.linvel()), dv.get(e)?.lin ?? [0, 0, 0]), ang = e => vadd(V(e.rb.angvel()), dv.get(e)?.ang ?? [0, 0, 0]);
-    const vel = (e, p) => vadd(lin(e), vcross(ang(e), vsub(p, V(e.rb.worldCom()))));
-    const impulse = (e, J, p) => { if (!e.rb.isDynamic()) return; const d = D(e), r = vcross(vsub(p, V(e.rb.worldCom())), J); d.lin = vadd(d.lin, vscale(J, invMass(e))); d.ang = vadd(d.ang, invIvec(e, r)); d.F = vadd(d.F, J); d.T = vadd(d.T, r); };
+    const lin = e => vadd(PW(e.rb.linvel()), dv.get(e)?.lin ?? [0, 0, 0]), ang = e => vadd(V(e.rb.angvel()), dv.get(e)?.ang ?? [0, 0, 0]);
+    const vel = (e, p) => vadd(lin(e), vcross(ang(e), vsub(p, PW(e.rb.worldCom()))));
+    const impulse = (e, J, p) => { if (!e.rb.isDynamic()) return; const d = D(e), r = vcross(vsub(p, PW(e.rb.worldCom())), J); d.lin = vadd(d.lin, vscale(J, invMass(e))); d.ang = vadd(d.ang, invIvec(e, r)); d.F = vadd(d.F, J); d.T = vadd(d.T, r); };
     const torque = (e, Jt) => { if (!e.rb.isDynamic()) return; const d = D(e); d.ang = vadd(d.ang, invIvec(e, Jt)); d.T = vadd(d.T, Jt); };
     for (let it = 0; it < solveIters; it++) {
       for (const r of ropes) {
@@ -611,7 +620,7 @@ export function createMachine(R, spec, opts = {}) {
           if (e.kind === 'drum') { const n = e.axis; Jv += e.wrap * e.radius * vdot(ang(e.body), n); K += e.radius * e.radius * invI(e.body, n); parts.push({ e, drum: true }); return; }
           const p = k === 0 ? pts[0] : pts[pts.length - 1], q = k === 0 ? pts[1] : pts[pts.length - 2], u = vnorm(vsub(q, p));
           Jv += -vdot(vel(e.body, p), u);
-          const rr = vsub(p, V(e.body.rb.worldCom())), ru = vcross(rr, u);
+          const rr = vsub(p, PW(e.body.rb.worldCom())), ru = vcross(rr, u);
           K += invMass(e.body) + vdot(ru, invIvec(e.body, ru));
           parts.push({ e, p, u });
         });
@@ -637,11 +646,11 @@ export function createMachine(R, spec, opts = {}) {
         // the rack moves r times the gear's turn along its way: Cv = v.d - sign r w.n
         const v = vdot(lin(k.B), k.d), w = vdot(ang(k.A), k.n), Cv = v - k.sign * k.r * w;
         const K = invMass(k.B) + k.r * k.r * invI(k.A, k.n); if (!(K > 0)) continue;
-        const Cp = vdot(vsub(V(k.B.rb.translation()), k.x0), k.d) - k.sign * k.r * k.ta.angle, lam = -(Cv + 0.1 * Cp / dt) / K;
-        impulse(k.B, vscale(k.d, lam), V(k.B.rb.worldCom())); torque(k.A, vscale(k.n, -k.sign * k.r * lam));
+        const Cp = vdot(vsub(PW(k.B.rb.translation()), k.x0), k.d) - k.sign * k.r * k.ta.angle, lam = -(Cv + 0.1 * Cp / dt) / K;
+        impulse(k.B, vscale(k.d, lam), PW(k.B.rb.worldCom())); torque(k.A, vscale(k.n, -k.sign * k.r * lam));
       }
     }
-    for (const [e, d] of dv) { if (vlen(d.F) > 0) e.rb.addForce(RV(vscale(d.F, 1 / dt)), true); if (vlen(d.T) > 0) e.rb.addTorque(RV(vscale(d.T, 1 / dt)), true); }
+    for (const [e, d] of dv) { if (vlen(d.F) > 0) e.rb.addForce(PR(vscale(d.F, 1 / dt)), true); if (vlen(d.T) > 0) e.rb.addTorque(TR(vscale(d.T, 1 / dt)), true); }
     for (const r of ropes) if (r.alive) { r.tension = r.impulse / dt; r.impulse = 0; if (r.strength > 0 && r.tension > r.strength) { cut(r.name, 'snapped'); log('snap', { rope: r.name }); } }
   }
   function updateFuses() {
@@ -673,7 +682,7 @@ export function createMachine(R, spec, opts = {}) {
     const c = closing * 0.5 * b.rho * b.loss * kappa * kappa * Math.abs(w) * b.W * b.L * b.L / 2;
     const m = b.joint.spec.motor ?? {}, jt = b.joint.joint;
     jt.configureMotorModel(R.MotorModel.ForceBased);
-    jt.configureMotor((m.target ?? 0) * -DEG, 0, m.stiffness ?? 0, (m.damping ?? 0) + c);
+    jt.configureMotor((m.target ?? 0) * -DEG, 0, (m.stiffness ?? 0) * K2, ((m.damping ?? 0) + c) * K2);
   }
   function updateBellows() {
     for (const b of bellows) {
@@ -705,7 +714,7 @@ export function createMachine(R, spec, opts = {}) {
     normalForce.fill(0);
     queue.drainContactForceEvents(ev => {
       const o1 = colOwner.get(ev.collider1()), o2 = colOwner.get(ev.collider2());
-      const F = ev.totalForceMagnitude();
+      const F = ev.totalForceMagnitude() / K;
       const a = o1?.body ?? null, b = o2?.body ?? null;
       if (a) normalForce[a.index] += F;
       if (b) normalForce[b.index] += F;
@@ -724,8 +733,8 @@ export function createMachine(R, spec, opts = {}) {
       if (o.J < evCfg.hit || o.t < evCfg.from) continue;   // (not the settling of things set down at the start)
       const ma = o.a && o.a.rb.isDynamic() ? o.a.rb.mass() : Infinity, mb = o.b && o.b.rb.isDynamic() ? o.b.rb.mass() : Infinity, meff = 1 / ((1 / ma) + (1 / mb));
       let at = null;
-      try { const c1 = world.getCollider(o.c1), c2 = world.getCollider(o.c2); if (c1 && c2) world.contactPair(c1, c2, m => { if (m.numSolverContacts() > 0) at = V(m.solverContactPoint(0)); else if (m.numContacts() > 0) at = toWorld(o.a ?? o.b, V(m.localContactPoint1(0))); }); } catch { /* no manifold */ }
-      if (!at) at = o.a ? V(o.a.rb.translation()) : V(o.b.rb.translation());
+      try { const c1 = world.getCollider(o.c1), c2 = world.getCollider(o.c2); if (c1 && c2) world.contactPair(c1, c2, m => { if (m.numSolverContacts() > 0) at = PW(m.solverContactPoint(0)); else if (m.numContacts() > 0) at = toWorld(o.a ?? o.b, PW(m.localContactPoint1(0))); }); } catch { /* no manifold */ }
+      if (!at) at = o.a ? PW(o.a.rb.translation()) : PW(o.b.rb.translation());
       const sa = colOwner.get(o.c1), sb = colOwner.get(o.c2);
       const h = { t: +o.t.toFixed(5), a: o.an, b: o.bn, J: +o.J.toPrecision(4), speed: +(Number.isFinite(meff) && meff > 0 ? o.J / meff : 0).toPrecision(4), at: at.map(x => +x.toFixed(4)),
         ma: sa ? (sa.body.spec.shapes[sa.shape].material ?? sa.body.mat) : 'oak', mb: sb ? (sb.body.spec.shapes[sb.shape].material ?? sb.body.mat) : (spec.sceneryMaterial ?? 'oak'),
@@ -740,12 +749,12 @@ export function createMachine(R, spec, opts = {}) {
         if (pc.free) continue;
         // the force on this piece this step (its collider's contacts)
         let F = 0;
-        for (const col of pc.cols ?? [pc.col]) world.contactPairsWith(col, other => { world.contactPair(col, other, m => { for (let i = 0; i < m.numContacts(); i++) F += m.contactImpulse(i) / dt; }); });
+        for (const col of pc.cols ?? [pc.col]) world.contactPairsWith(col, other => { world.contactPair(col, other, m => { for (let i = 0; i < m.numContacts(); i++) F += m.contactImpulse(i) / dt / K; }); });
         if (F < e.spec.breakable) continue;
         // (a piece of several parts: a body of its own where its body is now, moving as it does there, every part on it as before)
         if (pc.cols) {
-          const t = V(e.rb.translation()), q = Q(e.rb.rotation()), c0 = V(pc.col.translation()), v = velAt(e, c0), om = V(e.rb.angvel());
-          const nb = world.createRigidBody(R.RigidBodyDesc.dynamic().setTranslation(...t).setRotation(RQ(q)).setLinvel(...v).setAngvel(RV(om)).setCcdEnabled(true));
+          const t = PW(e.rb.translation()), q = Q(e.rb.rotation()), c0 = PW(pc.col.translation()), v = velAt(e, c0), om = V(e.rb.angvel());
+          const nb = world.createRigidBody(R.RigidBodyDesc.dynamic().setTranslation(...t.map(x => x * K)).setRotation(RQ(q)).setLinvel(...v.map(x => x * K)).setAngvel(RV(om)).setCcdEnabled(true));
           pc.cols = pc.idx.map((si, j) => {
             const sh = e.spec.shapes[si], c = makeCollider(e.spec, sh, nb);
             colOwner.delete(pc.cols[j].handle); world.removeCollider(pc.cols[j], true);
@@ -758,9 +767,9 @@ export function createMachine(R, spec, opts = {}) {
           continue;
         }
         // it leaves its body: a body of its own, moving as that point of the old one did
-        const t = V(pc.col.translation()), q = Q(pc.col.rotation()), v = velAt(e, t), om = V(e.rb.angvel());
+        const t = PW(pc.col.translation()), q = Q(pc.col.rotation()), v = velAt(e, t), om = V(e.rb.angvel());
         const sh = e.spec.shapes[e.pieces.indexOf(pc)];
-        const nb = world.createRigidBody(R.RigidBodyDesc.dynamic().setTranslation(...t).setRotation(RQ(q)).setLinvel(...v).setAngvel(RV(om)).setCcdEnabled(true));
+        const nb = world.createRigidBody(R.RigidBodyDesc.dynamic().setTranslation(...t.map(x => x * K)).setRotation(RQ(q)).setLinvel(...v.map(x => x * K)).setAngvel(RV(om)).setCcdEnabled(true));
         const c = makeCollider(e.spec, { ...sh, at: [0, 0, 0], rotate: undefined, quat: undefined }, nb, [0, 0, 0]);
         colOwner.delete(pc.col.handle); world.removeCollider(pc.col, true);
         pc.col = c; pc.rb = nb; pc.free = true; colOwner.set(c.handle, ownerOf(e, e.pieces.indexOf(pc), sh, { rs: shapeRadius(sh), piece: pc }));
@@ -780,7 +789,7 @@ export function createMachine(R, spec, opts = {}) {
   const pieceLocal = new Map(), otherLocal = new Map();
   const hullLocal = sh => { let v = pieceLocal.get(sh); if (!v) { v = []; for (let i = 0; i < sh.hull.length; i += 3) v.push([sh.hull[i], sh.hull[i + 1], sh.hull[i + 2]]); pieceLocal.set(sh, v); } return v; };
   const partOf = col => {
-    const own = colOwner.get(col.handle), sh = own.body.spec.shapes[own.shape], t = V(col.translation()), q = Q(col.rotation()), lo = [Infinity, Infinity, Infinity], hi = [-Infinity, -Infinity, -Infinity];
+    const own = colOwner.get(col.handle), sh = own.body.spec.shapes[own.shape], t = PW(col.translation()), q = Q(col.rotation()), lo = [Infinity, Infinity, Infinity], hi = [-Infinity, -Infinity, -Infinity];
     // (its hull's corners placed where it is now: counted)
     workPieces?.add(1 + (sh.hull ? sh.hull.length / 3 : 0));
     const pts = (sh.hull ? hullLocal(sh) : []).map(v => { const w = vadd(qrot(q, v), t); for (let k = 0; k < 3; k++) { if (w[k] < lo[k]) lo[k] = w[k]; if (w[k] > hi[k]) hi[k] = w[k]; } return w; });
@@ -808,10 +817,10 @@ export function createMachine(R, spec, opts = {}) {
   const separate = (A, B, depth, n, moveB = true) => {
     const wA = rbInvMass(A), wB = moveB ? rbInvMass(B) : 0, W = wA + wB; if (W <= 0) return;
     const k = depth / W;
-    if (wA) A.setTranslation(RV(vadd(V(A.translation()), vscale(n, k * wA))), true);
-    if (wB) B.setTranslation(RV(vsub(V(B.translation()), vscale(n, k * wB))), true);
-    const vA = V(A.linvel()), vB = B && B.isDynamic() ? V(B.linvel()) : [0, 0, 0], vn = vdot(vsub(vA, vB), n);
-    if (vn < 0) { const j = -vn / W; if (wA) A.setLinvel(RV(vadd(vA, vscale(n, j * wA))), true); if (wB) B.setLinvel(RV(vsub(vB, vscale(n, j * wB))), true); }
+    if (wA) A.setTranslation(PR(vadd(PW(A.translation()), vscale(n, k * wA))), true);
+    if (wB) B.setTranslation(PR(vsub(PW(B.translation()), vscale(n, k * wB))), true);
+    const vA = PW(A.linvel()), vB = B && B.isDynamic() ? PW(B.linvel()) : [0, 0, 0], vn = vdot(vsub(vA, vB), n);
+    if (vn < 0) { const j = -vn / W; if (wA) A.setLinvel(PR(vadd(vA, vscale(n, j * wA))), true); if (wB) B.setLinvel(PR(vsub(vB, vscale(n, j * wB))), true); }
   };
   function pieceUnits() {
     const units = [];
@@ -848,10 +857,10 @@ export function createMachine(R, spec, opts = {}) {
       if (A.rb.isSleeping()) continue;
       const c0 = [0, 1, 2].map(k => (A.lo[k] + A.hi[k]) / 2), h0 = [0, 1, 2].map(k => (A.hi[k] - A.lo[k]) / 2 + tol), others = [], hits = [];
       let found = 0;
-      world.collidersWithAabbIntersectingAabb(RV(c0), RV(h0), col => { found++; const own = colOwner.get(col.handle); if (own && own.body !== A.e && !own.body.pieces && own.sdf && !col.isSensor() && !joinedPairs.has(pairKey(A.e.name, own.body.name))) others.push({ col, own }); return true; });
+      world.collidersWithAabbIntersectingAabb(PR(c0), PR(h0), col => { found++; const own = colOwner.get(col.handle); if (own && own.body !== A.e && !own.body.pieces && own.sdf && !col.isSensor() && !joinedPairs.has(pairKey(A.e.name, own.body.name))) others.push({ col, own }); return true; });
       workPieces?.add(found);   // (counted once Rapier's query is done: never thrown from inside it)
       for (const { col, own } of others) {
-        const other = own.body, sh = other.spec.shapes?.[own.shape], t = V(col.translation()), q = Q(col.rotation()), qi = qinv(q), r = own.rs ?? own.r;
+        const other = own.body, sh = other.spec.shapes?.[own.shape], t = PW(col.translation()), q = Q(col.rotation()), qi = qinv(q), r = own.rs ?? own.r;
         const part = { t, q, qi, sdf: own.sdf, lo: vsub(t, [r, r, r]), hi: vadd(t, [r, r, r]) };
         const best = { depth: tol, n: null };
         workPieces?.add(A.parts.length);
@@ -880,8 +889,8 @@ export function createMachine(R, spec, opts = {}) {
         let t = vsub(off, vscale(n, vdot(off, n)));
         if (vlen(t) < 1e-5) { const up = Math.abs(n[1]) < 0.9 ? [0, 1, 0] : [1, 0, 0]; t = vsub(up, vscale(n, vdot(up, n))); }
         t = vnorm(t);
-        A.rb.setTranslation(RV(vadd(V(A.rb.translation()), vscale(t, Math.max(h1.depth, h2.depth)))), true);
-        const v = V(A.rb.linvel()); A.rb.setLinvel(RV(vsub(v, vscale(n, vdot(v, n)))), true);
+        A.rb.setTranslation(PR(vadd(PW(A.rb.translation()), vscale(t, Math.max(h1.depth, h2.depth)))), true);
+        const v = PW(A.rb.linvel()); A.rb.setLinvel(PR(vsub(v, vscale(n, vdot(v, n)))), true);
         moved = true;
       } else for (const h of hits) { separate(A.rb, h.rb, h.depth, h.n, false); moved = true; }
     }
@@ -900,7 +909,7 @@ export function createMachine(R, spec, opts = {}) {
       const q = qnorm(qmul(slerpQ([0, 0, 0, 1], m.rot, s), m.from.q));
       let p = vadd(m.from.p, vscale(m.by, s));
       if (m.pivot) { const r0 = vsub(m.from.p, m.pivot); p = vadd(vadd(m.pivot, qrot(slerpQ([0, 0, 0, 1], m.rot, s), r0)), vscale(m.by, s)); }
-      m.e.rb.setNextKinematicTranslation(RV(p)); m.e.rb.setNextKinematicRotation(RQ(q));
+      m.e.rb.setNextKinematicTranslation(PR(p)); m.e.rb.setNextKinematicRotation(RQ(q));
       if (u >= 1) { kinematicMoves.splice(i, 1); if (m.then === 'release') { setKind(m.e, 'dynamic'); log('release', { body: m.e.name, rule: 'move' }); } }
     }
   }
@@ -931,8 +940,8 @@ export function createMachine(R, spec, opts = {}) {
       else if (m.kind === 'rope') v = getRope(m.of).alive ? ropeLength(getRope(m.of)) : NaN;
       else if (m.kind === 'tension') v = getRope(m.of).tension;
       else {
-        const e = getBody(m.of), p = V(e.rb.translation());
-        v = m.kind === 'height' ? p[1] : m.kind === 'x' ? p[0] : m.kind === 'z' ? p[2] : m.kind === 'moved' ? vlen(vsub(p, e.p0)) : m.kind === 'speed' ? vlen(V(e.rb.linvel())) : m.kind === 'turned' ? 2 * Math.acos(Math.min(1, Math.abs(qmul(Q(e.rb.rotation()), qinv(e.q0))[3]))) / DEG : NaN;
+        const e = getBody(m.of), p = PW(e.rb.translation());
+        v = m.kind === 'height' ? p[1] : m.kind === 'x' ? p[0] : m.kind === 'z' ? p[2] : m.kind === 'moved' ? vlen(vsub(p, e.p0)) : m.kind === 'speed' ? vlen(PW(e.rb.linvel())) : m.kind === 'turned' ? 2 * Math.acos(Math.min(1, Math.abs(qmul(Q(e.rb.rotation()), qinv(e.q0))[3]))) / DEG : NaN;
       }
       if (!Number.isFinite(v)) continue;
       m.value = v; m.final = v;
@@ -1008,7 +1017,7 @@ export function createMachine(R, spec, opts = {}) {
   function optionInfo(e, pc = null) {
     const rb = pc ? pc.rb : e.rb; if (!rb.isDynamic()) return {};
     const b = e.spec, idx = pc ? (pc.idx ?? [e.pieces.indexOf(pc)]) : b.shapes.map((_, i) => i).filter(i => !e.pieces || !e.pieces.some(p => p.free && (p.idx ? p.idx.includes(i) : e.pieces.indexOf(p) === i)));
-    const lc = V(rb.localCom()), pts = [], groupVol = new Map(); let mass = 0, r = 0, solid = 0;
+    const lc = PW(rb.localCom()), pts = [], groupVol = new Map(); let mass = 0, r = 0, solid = 0;
     // (a piece broken off has its shapes about its own origin when it is one shape, at their places in the body when several)
     const own = s => (pc && !pc.idx ? { ...s, at: [0, 0, 0], rotate: undefined, quat: undefined } : s);
     for (const i of idx) { const s = own(b.shapes[i]); if (s.sensor || s.mesh) continue; solid++; for (const p of shapeSamples(s)) { pts.push(...p); r = Math.max(r, vlen(vsub(p, lc))); } if (s.massGroup && b.massGroups?.[s.massGroup] > 0) groupVol.set(s.massGroup, (groupVol.get(s.massGroup) ?? 0) + shapeVolume(s)); }
@@ -1028,7 +1037,7 @@ export function createMachine(R, spec, opts = {}) {
   const stepHooks = X.hooks(hooks);
   if (X.on) {
     let low = Infinity;
-    for (const e of bodies) { X.addBody(e.rb, optionInfo(e)); for (const c of e.cols) { const own = colOwner.get(c.handle); if (own) low = Math.min(low, c.translation().y - own.r); } }
+    for (const e of bodies) { X.addBody(e.rb, optionInfo(e)); for (const c of e.cols) { const own = colOwner.get(c.handle); if (own) low = Math.min(low, c.translation().y / K - own.r); } }
     if (Number.isFinite(low)) X.datum(low);
   }
 
@@ -1037,7 +1046,7 @@ export function createMachine(R, spec, opts = {}) {
   // what tracks record: every body, or every piece of a breakable one
   const parts = [];
   for (const e of bodies) {
-    if (e.pieces) e.pieces.forEach((pc, i) => parts.push({ name: pc.name, body: e.name, piece: i, pose: () => (pc.cols ? { p: V(pc.rb.translation()), q: Q(pc.rb.rotation()) } : { p: V(pc.col.translation()), q: Q(pc.col.rotation()) }) }));
+    if (e.pieces) e.pieces.forEach((pc, i) => parts.push({ name: pc.name, body: e.name, piece: i, pose: () => (pc.cols ? { p: PW(pc.rb.translation()), q: Q(pc.rb.rotation()) } : { p: PW(pc.col.translation()), q: Q(pc.col.rotation()) }) }));
     else parts.push({ name: e.name, body: e.name, piece: -1, pose: () => pose(e) });
   }
 
@@ -1069,6 +1078,8 @@ export function createMachine(R, spec, opts = {}) {
   }
 
   return {
+    // (scale: Rapier's units a metre; a position or speed read from Rapier in metres, and one in metres for Rapier)
+    scale: K, fromRapier: PW, toRapier: PR,
     world, R, dt, rate, bodies, parts, joints, ropes, gears, racks, fuses, bellows, heats, floaters, triggers, events, hits, couplings,
     get time() { return time; }, get steps() { return step; }, stages,
     body: name => getBody(name), joint: name => getJoint(name), rope: name => getRope(name),

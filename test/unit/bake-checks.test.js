@@ -111,3 +111,11 @@ test("a body's own gravity scale: one with none rising at a steady speed makes n
   M.run(1); const C = M.report().options.checks; M.free();
   assert.ok(C.energy.ok, JSON.stringify(C.energy));
 });
+
+test('a body whose translation is locked on an axis is not a group free of outside forces: its lock holds it', () => {
+  // (a puck that may move only in x and z, sliding along x: gravity cannot change its speed in y, its lock takes the weight)
+  const M = createMachine(R, { checks: true, bodies: [{ name: 'puck', at: [0, 1, 0], translations: [true, false, true], velocity: [0.5, 0, 0], canSleep: false, shapes: [{ box: [0.02, 0.01, 0.02] }] }] });
+  M.run(1); const C = M.report().options.checks; M.free();
+  // (and it is still checked along the axes it may move on)
+  assert.ok(C.momentum.ok && C.momentum.over === 0 && C.momentum.groups > 0, JSON.stringify(C.momentum));
+});

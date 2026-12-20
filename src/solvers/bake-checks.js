@@ -9,7 +9,8 @@
 //     or a driver a caller names: drive()) is not counted either, and says so (drivenSteps).
 //   momentum: inside the world it is conserved. Each step, every group of bodies touching only each other (a contact of
 //     Rapier's within its prediction distance, or a joint, between them; none on anything fixed or kinematic, no force
-//     put on them, no damping, none asleep after the step) changes its momentum by gravity's m g dt alone, within
+//     put on them, no damping, none asleep after the step) changes its momentum by gravity's m g dt alone, along the axes
+//     none of them has its translation locked on (a lock holds a body from outside), within
 //     `momentum` (1e-3: chosen) of what it had plus that: worstRel. Single precision's own error is near 1e-7.
 //   mass: every dynamic body has a finite positive mass, principal inertias that a body can have (each no more than the
 //     sum of the other two, within 1e-3 of the largest, and no more than m r^2 for r its farthest point from its centre
@@ -112,8 +113,15 @@ export function createBakeChecks(R, world, o = {}) {
         P.steps++;
         for (const gp of groups.values()) {
           if (gp.some(r => bad.has(r.body.handle))) continue;
+          // (an axis a member's translation is locked on: the lock pushes the group from outside along it, whatever
+          // gravity and the contacts do, so the group's momentum is checked only along the others)
+          const free = [1, 1, 1];
+          for (const r of gp) { const b = r.body; if (b.invMass() > 0) { const e = b.effectiveInvMass(); if (!e.x) free[0] = 0; if (!e.y) free[1] = 0; if (!e.z) free[2] = 0; } }
+          if (!free[0] && !free[1] && !free[2]) continue;
           const d = [0, 0, 0], p0 = [0, 0, 0]; let mg = 0;
           for (const r of gp) { const b = r.body, v = b.linvel(), gs = b.gravityScale(); d[0] += r.m * v.x / K - r.p[0]; d[1] += r.m * v.y / K - r.p[1]; d[2] += r.m * v.z / K - r.p[2]; for (let e = 0; e < 3; e++) p0[e] += r.p[e]; d[1] += r.m * g * gs * dt; mg += r.m * g * Math.abs(gs) * dt; }
+          for (let e = 0; e < 3; e++) if (!free[e]) { d[e] = 0; p0[e] = 0; }
+          if (!free[1]) mg = 0;
           const rel = Math.hypot(...d) / (Math.hypot(...p0) + mg + 1e-30);
           P.groups++; P.bodies += gp.length; if (rel > tolP) P.over++;
           if (rel > P.worstRel) { P.worstRel = rel; P.worstAt = steps + 1; P.worstGroup = { bodies: gp.length, momentum: +Math.hypot(...p0).toPrecision(4), change: d.map(x => +x.toPrecision(4)), names: gp.slice(0, 4).map(r => r.name ?? r.body.handle) }; }

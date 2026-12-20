@@ -212,7 +212,12 @@ export function createRigidWorld(R, o) {
     /** How far piece k's points reach from its centre (m). */
     reachOf(k) { return pieces[k].r / K; },
     /** What the water did to water body i on the last step: { submerged (m^3), part (0..1), wetness, lift, drag (N) }. */
-    waterBody(i) { const b = waterBodies[i]; return { submerged: b?.submerged ?? 0, part: b?.last?.part ?? 0, wetness: b?.last?.wetness ?? 0, lift: b?.last?.lift ?? [0, 0, 0], drag: b?.last?.drag ?? [0, 0, 0] }; },
+    waterBody(i) {
+      const b = waterBodies[i]; if (!b) throw new Error(`waterBody: no water body ${i} (there are ${waterBodies.length}).`);
+      return { submerged: b.submerged ?? 0, part: b.last?.part ?? 0, wetness: b.last?.wetness ?? 0, lift: b.last?.lift ?? [0, 0, 0], drag: b.last?.drag ?? [0, 0, 0] };
+    },
+    /** How many water bodies there are. */
+    get waterBodyCount() { return waterBodies.length; },
     // a line that only pulls (a mooring, a painter): from a point on piece k (in its frame, about its centre) to a fixed point in
     // the world (to: [x, y, z]) or to a point on another piece ({ piece, at }), no longer than `length`
     addRope(k, at, to, length) {

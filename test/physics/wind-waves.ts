@@ -5,7 +5,8 @@
 // - Each cascade's band carries the spectrum's own share: the variance measured over its tile against the integral of the
 //   JONSWAP spectrum over its band of wavenumbers (cos^2 spreading; w^2 = (g k + sigma k^3 / rho) tanh k d).
 // - Whitecaps: the share of the sea white with foam, after its history, against Monahan and O'Muircheartaigh (1980),
-//   W = 3.84e-6 U^3.41, for winds of 10 and 14 m/s; and at time 0 the same as a period later (the history is there too).
+//   W = 3.84e-6 U^3.41, for winds of 10 and 14 m/s, under cutoffs that leave the largest tile empty or a sliver too; and at
+//   time 0 the same as a period later (the history is there too).
 import { graph } from 'daedala';
 
 export default graph('wind-waves', g => {
@@ -17,6 +18,12 @@ export default graph('wind-waves', g => {
   for (const U of [10, 14]) {
     const sea = g.windwaves(`white_${U}`, { size: [4, 4], dx: 0.5, wind: U, fetch: 80000, time: 30, seed: 7 });
     g.assert(`whitecaps_${U}`, sea, { expect: [`approx(detail.windwaves.whitecaps.measured, ${(3.84e-6 * U ** 3.41).toFixed(6)}, 0.3)`], values: ['detail.windwaves.whitecaps'] });
+  }
+  // whitecaps where a small cutoff leaves the largest tile empty (0.6 m) or a sliver of it (0.97 m): the cascade carrying the
+  // most of the wind waves makes them, at Monahan's cover as above
+  for (const cutoff of [0.6, 0.97]) {
+    const sea = g.windwaves(`white_cut_${Math.round(cutoff * 100)}cm`, { size: [4, 4], dx: 0.5, wind: 14, fetch: 80000, time: 30, seed: 7, cutoff });
+    g.assert(`whitecaps_under_a_${Math.round(cutoff * 100)}_cm_cutoff`, sea, { expect: [`approx(detail.windwaves.whitecaps.measured, ${(3.84e-6 * 14 ** 3.41).toFixed(6)}, 0.3)`], values: ['detail.windwaves.whitecaps'] });
   }
   // the foam has its whole history at time 0 too: the sea repeats every 1024 s, so at 0 and at 1024 it is the same sea, its
   // whitecaps the same share (within 1 %, chosen: rounding of the cascades' phases)

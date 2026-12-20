@@ -82,6 +82,33 @@ test('an ocean cut off longer than 110 m keeps its long waves\' share of the win
   assert.ok(Math.abs(o.stats.Hs / want - 1) < 0.01, `Hs ${o.stats.Hs} against ${want}`);
 });
 
+test("an ocean under a long cutoff: every wind-sea wave longer than the cutoff, the same Hs, its energy where JONSWAP's is", () => {
+  // cutoffs of 40 to 200 m for a 15 m/s wind over 200 km (its spectrum peaking at 0.70 rad/s): no wind-sea wave shorter than
+  // the cutoff; Hs the growth law's share below the cutoff (within 1 %, chosen); and the waves' energy-weighted mean frequency
+  // nearer JONSWAP's below the cutoff than waves from 0.75 rad/s to the cutoff's frequency would put it (why the long waves
+  // start from half the cutoff's frequency once it is under 1.5 rad/s)
+  const U = 15, F = 200000, J = jonswap(U, F), HsLaw = 0.0016 * Math.sqrt(9.81 * F / (U * U)) * U * U / 9.81;
+  const mean = (a, b, n = 20000) => { const r = Math.log(b / a) / n; let m0 = 0, m1 = 0; for (let i = 0; i < n; i++) { const w = a * Math.exp((i + 0.5) * r); m0 += J.S(w) * w * r; m1 += J.S(w) * w * w * r; } return m1 / m0; };
+  for (const cutoff of [40, 60, 100, 200]) {
+    const o = createOcean({ wind: U, fetch: F, cutoff, seed: 2 }), w1 = Math.sqrt(9.81 * 2 * Math.PI / cutoff), sea = o.waves.filter(v => v.kind === 'sea');
+    for (const v of sea) assert.ok(2 * Math.PI / v.k >= cutoff * (1 - 1e-9), `cutoff ${cutoff}: a wave ${2 * Math.PI / v.k} m long`);
+    const want = HsLaw * Math.sqrt(jonswapShare(J, w1));
+    assert.ok(Math.abs(o.stats.Hs / want - 1) < 0.01, `cutoff ${cutoff}: Hs ${o.stats.Hs} against ${want}`);
+    if (w1 <= 0.75) continue;
+    const truth = mean(0.3 * J.wp, w1), from075 = mean(0.75, w1);
+    let e0 = 0, e1 = 0; for (const v of sea) { e0 += v.a * v.a; e1 += v.a * v.a * v.w; }
+    assert.ok(Math.abs(e1 / e0 / truth - 1) < Math.abs(from075 / truth - 1), `cutoff ${cutoff}: mean frequency ${e1 / e0}, JONSWAP's ${truth}, from 0.75 rad/s ${from075}`);
+  }
+});
+
+gpuTest('the whitecaps come from the cascade carrying the most of the wind waves, not a sliver the cutoff leaves', async () => {
+  // a 0.98 m cutoff at 256 texels: the largest tile keeps only a sliver of its band (its top is 6.48 rad/m, the cutoff's 6.41)
+  const ww = createWindWaves(gpu.renderer, { wind: 14, fetch: 80000, size: 256, cascades: 3, cutoff: 0.98 });
+  const v = ww.bands.map((_, c) => { let s = 0; for (let e = c * 256 * 256; e < (c + 1) * 256 * 256; e++) s += ww.modes.h0[e * 4] ** 2 + ww.modes.h0[e * 4 + 1] ** 2; return s; });
+  assert.equal(ww.foamBand, v.indexOf(Math.max(...v)), `foam from cascade ${ww.foamBand}; the variances ${v}`);
+  assert.notEqual(ww.foamBand, 0);
+});
+
 test('every wind-wave cascade is cut to waves shorter than the cutoff, an empty one carrying nothing', () => {
   for (const [size, cascades, cutoff] of [[128, 3, 0.5], [256, 3, 0.8], [128, 4, 1], [256, 3, 8]]) {
     const kc = 2 * Math.PI / cutoff, bands = layoutBands(size, cascades, cutoff);

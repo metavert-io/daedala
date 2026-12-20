@@ -4,6 +4,9 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { graph, cook } from '../../src/index.js';
 import { rejectsWith, tempDir } from './helpers.js';
+import { getRapier } from '../../src/host/physics.js';
+import { createRigidWorld } from '../../src/solvers/rigid.js';
+import { waterPatch } from '../../src/solvers/water-forces.js';
 
 const box = g => g.box('box', { size: [0.4, 0.2, 0.4], center: [0, 0.3, 0] });
 const none = g => g.points('none', { positions: [] });
@@ -30,4 +33,15 @@ test("water.shallow's bed is counted in the rigid op's work before it runs", asy
   const big = g => g.heightfield('beach', { size: [10, 10], dx: 0.1, layers: { height: -0.5, water: 0.5 } });
   const e = await rejectsWith('over_limit', () => cook(graph('bed', g => g.rigid('r', [box(g), none(g), big(g)], { seconds: 1, fps: 60, substeps: 4, density: 500, water: { shallow: {} } })), { cacheDir: tempDir(), limits: { work: 5e-4 } }));
   assert.match(e.message, /rigid/);
+});
+
+test("a rigid world's water body it does not have is an error, not a dry body", async () => {
+  const R = await getRapier(), world = createRigidWorld(R, { size: 0.3 });
+  const local = Float32Array.from([-0.1, -0.1, -0.1, 0.1, -0.1, -0.1, -0.1, 0.1, -0.1, 0.1, 0.1, -0.1, -0.1, -0.1, 0.1, 0.1, -0.1, 0.1, -0.1, 0.1, 0.1, 0.1, 0.1, 0.1]);
+  const [k] = world.addPieces([{ local, c: [0, 0, 0], density: 500 }]);
+  world.addWaterBody(k, { water: (x, z, t) => waterPatch({ level: 0, cx: x, cz: z, t }) });
+  world.step();
+  assert.ok(world.waterBody(0).submerged > 0);
+  assert.throws(() => world.waterBody(1), /no water body 1/);
+  world.free();
 });

@@ -56,16 +56,21 @@ breakable body now keeps its set mass and its gravity scale through its breaks (
     threshold from the band's statistics). Drawn from ocean's own JONSWAP spectrum (cos^2 spreading, scaled to the growth
     law), every mode on the dispersion relation of gravity-capillary waves at the depth. `ocean`'s and `createOcean`'s new
     `cutoff` keeps the Gerstner waves longer than it, carrying the spectrum's share below its frequency, so the two make one
-    sea (left out, ocean is as it was; a cutoff past about 110 m starts the long waves from half its frequency, so they
-    keep their share). Every cascade is cut to waves shorter than the cutoff, one it leaves nothing of carrying nothing,
-    and the largest with waves makes the whitecaps. Measured: the two together carry the growth law's Hs within 1 % (winds 6 to 12
+    sea (left out, ocean is as it was). Its waves are all longer than the cutoff (the tile grows to 16 cutoffs where it is
+    smaller), and a cutoff longer than about 27 m in deep water (its frequency under 1.5 rad/s) starts them from half its
+    frequency: for a 15 m/s wind over 200 km, their energy's mean frequency came out 4.9 % over JONSWAP's below the cutoff
+    at 40 m and within 0.4 % at 60 and 100 m (eight seeds' mean), against 19, 16 and 11 % over from 0.75 rad/s. Every cascade is cut to waves shorter than the cutoff,
+    one it leaves nothing of carrying nothing; the one carrying the most of the wind waves makes the whitecaps, the share
+    of them breaking at once carried over from the largest tile's by their period (a crest dwells over a point about that
+    long): under 0.6 and 0.97 m cutoffs, 8 % under and 1 % over Monahan's cover at 14 m/s. Measured: the two together carry the growth law's Hs within 1 % (winds 6 to 12
     m/s, deep and 5 m water), each cascade its band's share of the spectrum within 3.3 %, whitecaps 4 % and 10 % over
     Monahan's cover at 10 and 14 m/s; the GPU's transform is the direct sum over its modes to 1e-6 of a band's spread.
   - `shallow`'s `sand` and `daedala/solvers/wetsand`: wet sand under the water (off unless asked: `{}` is off, so no
     project's results change). The bed moves by the Exner equation with Meyer-Peter and Mueller's bed load over Shields'
     threshold for the grain (Soulsby and Whitehouse 1997; the grains' own roughness by Strickler), never below a floor
-    (a layer, and every obstacle), slumping past the angle of repose (half of it where ground water seeps out of a face)
-    down each face's own slope, so a wall or a rock, which gives no sand, digs no trench beside it;
+    (a layer, and every obstacle), slumping past the angle of repose (half of it where ground water seeps out of a face),
+    the slope's whole magnitude taken at each face from sand cells only, so a wall or a rock, which gives no sand, digs no
+    trench beside it, and a ridge slumps alike along the grid or across it;
     water soaks into the sand and seeps out of it to and from a ground water table, a Boussinesq aquifer, conserved; the
     surface's moisture follows the water and then the capillary band over the table (Hallin et al. 2023's retention curve,
     dry above 0.9 m as Schmutz and Namikas measured), a glassy film fades after the water leaves, and swash marks are laid

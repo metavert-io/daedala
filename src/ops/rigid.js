@@ -319,7 +319,9 @@ const rigid = {
       ctx.log?.(`${pieces.length} pieces, ${cutParts} parts more from cutting them, ${shapesWork.total} units making their colliders`);
       const fb = world.fallbacks(), colliderFallback = fb.length ? { count: fb.length, pieces: fb.slice(0, 100).map(f => (s.piece && pid ? pid[pieces[f.piece].idx[0]] : f.piece)), why: fb[0].why } : null;
       if (shallowOut) for (const [name, F] of shallowOut.fields) g.fields.set(name, F);
-      const waterDetail = hullForces ? { water: { forces: 'hull', pieces: pieces.slice(0, 64).map((p, k) => { const w = world.waterBody(k); return { piece: s.piece && pid ? pid[p.idx[0]] : k, submerged: +w.submerged.toPrecision(5), part: +w.part.toFixed(4), wetness: +w.wetness.toFixed(3) }; }), ...(shallowOut ? { shallow: shallowOut.detail.shallow } : {}) } } : {};
+      // (each piece's water: with water.shallow and no frame run, the run never made its water bodies, so it has none)
+      const coupledOrFlat = k => (s.water.shallow && !coupled ? { submerged: 0, part: 0, wetness: 0 } : world.waterBody(k));
+      const waterDetail = hullForces ? { water: { forces: 'hull', pieces: pieces.slice(0, 64).map((p, k) => { const w = coupledOrFlat(k); return { piece: s.piece && pid ? pid[p.idx[0]] : k, submerged: +w.submerged.toPrecision(5), part: +w.part.toFixed(4), wetness: +w.wetness.toFixed(3) }; }), ...(shallowOut ? { shallow: shallowOut.detail.shallow } : {}) } } : {};
       g.detail.rigid = { ...waterDetail, bodies: bodies.length, pieces: pieces.length, broken: world.broken, seconds: steps / s.fps, substeps: s.substeps, size: +size.toPrecision(4), asleep, maxSpeed: +maxSpeed.toPrecision(4), prediction: +prediction.toPrecision(4), hovering, ...(hovering.length ? { hoveringHint: `held off what they rest on by contacts predicted ${(prediction * 1000).toPrecision(3)} mm ahead (Rapier's 0.02 of the size unless predictionDistance is given): set predictionDistance (m) under the gaps they sit in` } : {}), ...(colliderFallback ? { colliderFallback } : {}), ...(Object.keys(opts).length ? { options: opts } : {}) };
       return g;
     } finally { world.free(); }

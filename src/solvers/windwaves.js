@@ -165,8 +165,10 @@ export function createWindWaves(renderer, o = {}) {
   const g = o.gravity ?? 9.81, N = o.size ?? 256, C = o.cascades ?? 3, M = N * N * C, H = N / 2, LOG = Math.log2(N);
   let modes = windModes(o), chop = o.choppiness ?? 1, whitecaps = o.whitecaps ?? 1;
   const { bands, loop } = modes;
-  // (the tile whose waves entrain air: the largest the cutoff leaves any waves in)
-  const foamBand = Math.max(0, bands.findIndex(b => b.to > b.from));
+  // (the tile whose waves entrain air: the one whose modes carry the most of the cascades' variance, as they are made: the
+  // largest, Swash's, unless the cutoff has left it a sliver with few waves or none)
+  const bandVariance = bands.map((_, c) => { let v = 0; for (let e = c * N * N; e < (c + 1) * N * N; e++) v += 2 * (modes.h0[e * 4] ** 2 + modes.h0[e * 4 + 1] ** 2); return v; });
+  const foamBand = bandVariance.reduce((best, v, c) => (v > bandVariance[best] ? c : best), 0);
   const stats = {};
 
   // ---- buffers: the modes (kx, kz, w, stretch) and h0, two ping-pong pairs of four complex numbers a texel, the foam
@@ -190,14 +192,21 @@ export function createWindWaves(renderer, o = {}) {
       per[c].elevation += P; per[c].compression += P * (k * s) ** 2; per[c].peaking += P * k * s;
     }
     const U10 = Math.max(o.wind ?? 8, 0.5);
+    // the share of the cover breaking at any moment (Swash's 0.12, read back on the largest tile of the default 8 m cutoff), for
+    // another band: the foam left behind is what breaking crests stamp over their foam's life, and a crest dwells over a point
+    // for about its wave's period, so with W the cover, active = 1 / (1 + (1 / 0.12 - 1) p), p the reference band's mean period
+    // over this one's (energy-weighted, from the spectrum; 1 for that band itself)
+    const meanW = (from, to) => { if (!(to > from)) return 0; const n = 400, lr = Math.log(to / from) / n; let a = 0, b = 0; for (let j = 0; j < n; j++) { const k = from * Math.exp((j + 0.5) * lr), w = dispersion(k, modes.depth, g), e = modes.sea.S(w) * groupVelocity(k, modes.depth, g) * k * lr; a += e; b += e * w; } return a > 0 ? b / a : 0; };
+    const ref = layoutBands(N, C, 8)[0], wRef = meanW(ref.from, ref.to);
+    const activeShare = b => { const wb = meanW(b.from, b.to), p = wRef > 0 && wb > 0 ? wb / wRef : 1; return 1 / (1 + (1 / ACTIVE_SHARE - 1) * p); };
     const onset = Math.min(Math.max((U10 - 5) / 3, 0), 1), cover = whitecapCover(U10).total * whitecaps * onset * onset * (3 - 2 * onset);
     // a crest breaks where it is both high and compressed (Swash): both are normal with known variances, so the threshold sits
-    // where the wanted share of the surface passes it; only the largest tile's waves entrain air (the largest with any)
+    // where the wanted share of the surface passes it; only one tile's waves entrain air (foamBand: the one carrying the most)
     bands.forEach((b, i) => {
       const p = per[i];
       if (i !== foamBand || cover <= 0 || !(p.elevation > 0)) { CREST.array[i].set(0, 0, 1000, 0); return; }
       const height = Math.sqrt(p.elevation), squeeze = Math.sqrt(p.compression), both = Math.sqrt(2 + 2 * p.peaking / (height * squeeze));
-      CREST.array[i].set(1 / (height * both), 1 / (squeeze * both), -lowerQuantile(cover * ACTIVE_SHARE), 1);
+      CREST.array[i].set(1 / (height * both), 1 / (squeeze * both), -lowerQuantile(cover * activeShare(b)), 1);
     });
     const variance = per.reduce((t, p) => t + p.elevation, 0);
     Object.assign(stats, {
@@ -288,6 +297,8 @@ export function createWindWaves(renderer, o = {}) {
   }
   return {
     stats, get bands() { return bands; }, get modes() { return modes; }, textures, size: N, cascades: C, loop, U,
+    /** The cascade that makes the whitecaps (its slope texture's z, its readback's foam). */
+    foamBand,
     get time() { return time; },
     /** A new wind (and heading): the same phases, new amplitudes; takes effect at the next step. */
     setWind(speed, heading) { o = { ...o, wind: speed, ...(heading !== undefined ? { heading } : {}) }; modes = windModes(o); upload(); },

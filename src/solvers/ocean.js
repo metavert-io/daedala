@@ -8,7 +8,8 @@
 // swell: { height (m, significant), period (s), heading }, components, swellComponents, seed, choppiness (0..1: how far the
 // crests lean, and how much of the most a sea can take without folding), tile (m), gravity, cutoff (m: the wind sea's waves
 // only longer than this, carrying the share of JONSWAP's energy below its frequency; the shorter ones are windwaves.js's FFT
-// cascades, so the two make one sea. Left out: every wind-sea wave, as before) })
+// cascades, so the two make one sea; the tile grows to 16 cutoffs if it is smaller. Left out: every wind-sea wave, as
+// before) })
 // -> { waves, stats: { Hs, Tp, ... }, setWind(speed, heading?), setSwell(height), setScale(s),
 //      displacement(x, z, t), heightAt(x, z, t), velocityAt(x, y, z, t), slopeAt(x, z, t), foamAt(x, z, t),
 //      floatPose(x, z, yaw, t, { length, beam, samples }) (a hull's heave, pitch and roll on it: floatPose below),
@@ -68,7 +69,10 @@ export function floatPose(heightAt, x, z, yaw, { length = 20, beam = 6, samples 
 }
 
 export function createOcean(o = {}) {
-  const g = o.gravity ?? 9.81, d = o.depth ?? Infinity, L = o.tile ?? 256, dk = TAU / L, Nw = o.components ?? 48, Ns = o.swellComponents ?? 8;
+  // (with a cutoff, the wind sea's waves are all longer than it: the tile at least 16 cutoffs (chosen), so its lattice has room
+  // for them under the cutoff's wavenumber; a 256 m tile has only three for a 200 m cutoff)
+  const kmax = o.cutoff > 0 ? TAU / o.cutoff : Infinity;
+  const g = o.gravity ?? 9.81, d = o.depth ?? Infinity, L = Math.max(o.tile ?? 256, o.cutoff > 0 ? 16 * o.cutoff : 0), dk = TAU / L, Nw = o.components ?? 48, Ns = o.swellComponents ?? 8;
   const r = rng(o.seed ?? 1);
   // fixed wave vectors and phases (chosen once, so the sea changes smoothly when the wind does): wind-sea waves spread across
   // the frequencies a calm to a gale makes (log-spaced) and around the wind's heading; swell narrow, from its own heading
@@ -80,14 +84,29 @@ export function createOcean(o = {}) {
     let m = Math.round(k0 * Math.cos(theta) / dk), n = Math.round(k0 * Math.sin(theta) / dk);
     if (m === 0 && n === 0) m = 1;
     for (let tries = 0; used.has(`${m},${n}`) && tries < 8; tries++) { if (tries % 2) m += Math.sign(Math.cos(theta)) || 1; else n += Math.sign(Math.sin(theta)) || 1; }
+    // (a wind-sea wave under a cutoff: where that left it shorter than the cutoff, or on a point taken, the free lattice point
+    // nearest the wave's own wave vector among those no shorter)
+    if (kind === 'sea' && Number.isFinite(kmax) && (Math.hypot(m, n) * dk > kmax * (1 + 1e-9) || used.has(`${m},${n}`))) {
+      const tx = k0 * Math.cos(theta) / dk, tz = k0 * Math.sin(theta) / dk, R = Math.floor(kmax / dk);
+      let best = null, bd = Infinity;
+      for (let a = -R; a <= R; a++) for (let b = -R; b <= R; b++) {
+        if ((a === 0 && b === 0) || Math.hypot(a, b) > R + 1e-9 || used.has(`${a},${b}`)) continue;
+        const dd = (a - tx) ** 2 + (b - tz) ** 2; if (dd < bd) { bd = dd; best = [a, b]; }
+      }
+      if (!best) throw new Error(`createOcean: no room under the cutoff (${o.cutoff} m) for the wind sea's ${Nw} waves on a ${L} m tile; fewer components or a larger tile.`);
+      [m, n] = best;
+    }
     used.add(`${m},${n}`);
     const kx = m * dk, kz = n * dk, k = Math.hypot(kx, kz), w = Math.sqrt(g * k * (Number.isFinite(d) ? Math.tanh(k * d) : 1));
     waves.push({ kind, kx, kz, k, dir: [kx / k, kz / k], w, phase: r() * TAU, a: 0, band, theta: Math.atan2(kz, kx) });
   };
   // wind sea: frequencies from 0.75 to 9 rad/s (periods 8.4 s to 0.7 s), directions cos^2-spread about the heading
   // (with a cutoff, up to the frequency of a wave cutoff metres long: shallow-water theory's w^2 = g k tanh(k d))
-  // (a cutoff whose frequency falls under 0.75 rad/s, a wave longer than about 110 m in deep water: from half its frequency,
-  // so the long waves it keeps still carry their share)
+  // (a cutoff whose frequency falls under 1.5 rad/s, a wave longer than about 27 m in deep water: from half its frequency, so
+  // the long waves it keeps carry their share where the spectrum has it. Measured on JONSWAP's energy below the cutoff, for a
+  // 15 m/s wind over 200 km (its peak at 0.70 rad/s), eight seeds: from 0.75 rad/s the waves' energy-weighted mean frequency
+  // came out 19, 16 and 11 % high at cutoffs of 40, 60 and 100 m; from half the cutoff's, 4.9, 0.4 and 0.1 %; within 2.3 %
+  // either way for seas peaking above 0.75)
   const w1 = o.cutoff > 0 ? Math.sqrt(g * (TAU / o.cutoff) * (Number.isFinite(d) ? Math.tanh(TAU / o.cutoff * d) : 1)) : 9, w0 = Math.min(0.75, 0.5 * w1);
   for (let i = 0; i < Nw; i++) {
     const t = (i + r()) / Nw, w = w0 * Math.pow(w1 / w0, t), band = (w1 / w0) ** (1 / Nw);

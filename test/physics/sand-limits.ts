@@ -7,6 +7,8 @@
 // - Sand beside a wall stays where it is: dry, flat sand round a 2 m wall (an obstacle) for 30 s. Slumping takes each face's
 //   own slope between two cells, so the wall is no part of a sand cell's slope; its neighbours' bed moves less than 1 mm
 //   (chosen).
+// - Ridges of sand steeper than it stands slump the same whichever way they lie on the grid: along it, at 45 and at 30
+//   degrees.
 // - A spill over sand is found on the bed the water moved: a sand step steeper than the sand stands slumps while water runs
 //   over it, and each spill point sits on the water's surface over the moved bed (within 0.1 mm, chosen).
 import { graph } from 'daedala';
@@ -27,6 +29,19 @@ export default graph('sand-limits', g => {
   const standing = g.shallow('wall_in_sand', yard, { seconds: 30, fps: 60, obstacles: 'wall', sand: { table: -1 } });
   const beside = g.fieldwrangle('beside_the_wall', standing, { reads: ['erosion', 'wall'], writes: ['sandMoved'], code: ({ n, erosion, wall, sandMoved }) => { for (let i = 0; i < n; i++) sandMoved[i] = wall[i] > 0 ? 0 : Math.abs(erosion[i]); } });
   g.assert('sand_beside_a_wall_stays', beside, { expect: 'fields.terrain.layers.sandMoved.max < 0.001', values: ['fields.terrain.layers.sandMoved.max'] });
+
+  // dry sand ridges, their flanks at 0.778 (past the 0.675 the sand stands at), along the grid, across it at 45 degrees and at
+  // 30: each slumps, its crest coming down by more than 5 cm in 20 s, and as much whichever way it lies, the sand each moves
+  // within 25 % of the one along the grid (both chosen)
+  const ridge = (name: string, deg: number) => {
+    const c = Math.cos(deg * Math.PI / 180), sn = Math.sin(deg * Math.PI / 180);
+    const f = g.heightfield(`${name}_sand`, { size: [8, 8], dx: 0.1, layers: { height: `5 - 0.778 * abs(${c} * x + ${sn} * z)`, water: 0 } });
+    const run = g.shallow(name, f, { seconds: 20, fps: 30, sand: { table: -10 } });
+    return g.fieldwrangle(`${name}_moved`, run, { reads: ['erosion'], writes: ['mark'], code: ({ n, erosion, mark, detail }) => { let m = 0, top = 0; for (let i = 0; i < n; i++) { m += Math.abs(erosion[i]); top = Math.max(top, erosion[i]); mark[i] = 0; } detail.moved = m; detail.top = top; } });
+  };
+  const r0 = ridge('ridge_0', 0), r45 = ridge('ridge_45', 45), r30 = ridge('ridge_30', 30);
+  const ridges = g.wrangle('ridges', [r0, r45, r30], { code: ({ detail, input }) => { detail.top0 = detail.top; detail.moved0 = detail.moved; detail.top45 = input(1).geo.detail.top; detail.moved45 = input(1).geo.detail.moved; detail.top30 = input(2).geo.detail.top; detail.moved30 = input(2).geo.detail.moved; } });
+  g.assert('ridges_slump_whichever_way_they_lie', ridges, { expect: ['detail.top0 > 0.05', 'detail.top45 > 0.05', 'detail.top30 > 0.05', 'approx(detail.moved45, detail.moved0, 0.25)', 'approx(detail.moved30, detail.moved0, 0.25)'], values: ['detail.top0', 'detail.top45', 'detail.top30', 'detail.moved0', 'detail.moved45', 'detail.moved30'] });
 
   // a sand step 0.3 m high over 0.15 m (steeper than the sand stands), water running over it from a spring upstream
   const step = g.heightfield('step', { size: [4, 0.4], dx: 0.05, layers: { height: 'clamp(-2 * x, 0, 0.3)', water: 0 } });

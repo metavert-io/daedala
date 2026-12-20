@@ -1663,7 +1663,7 @@ export interface OceanSettings {
   tile?: number;
   /** Default: 1. */
   seed?: number;
-  /** Metres: the wind sea's Gerstner waves only longer than this, carrying JONSWAP's share of the energy below its frequency (detail.ocean.share); the shorter ones are windwaves' FFT cascades (its long: true does both). 0: every wave. Default: 0. */
+  /** Metres: the wind sea's Gerstner waves only longer than this, carrying JONSWAP's share of the energy below its frequency (detail.ocean.share); the shorter ones are windwaves' FFT cascades (its long: true does both); the tile grows to 16 cutoffs if it is smaller (chosen: room for the waves under the cutoff; detail.ocean.tile). 0: every wave. Default: 0. */
   cutoff?: number;
 }
 

@@ -15,8 +15,9 @@
 //               equation with a donor-cell flux limited by the sand a cell has above a hard floor, and slopes past the angle
 //               of repose slump within the same flux (Swash: a separate slide); swash marks (lines laid where the up-rush
 //               stops, from the foam it carries) are Daedala's own.
-//   2026-12-20  (review) slumping by face: each face's slope between its two cells, not a cell's central difference, so a
-//               wall or rock (which gives no sand) is never part of a sand cell's slope and digs no trench beside it; the
+//   2026-12-20  (review) slumping by face: at each face the slope's whole magnitude (the face's own and, along it, its two
+//               cells' from their sand neighbours), not a cell's central difference, so a wall or rock (which gives no sand)
+//               is never part of a sand cell's slope and digs no trench beside it, whichever way the grid lies; the
 //               faces' fluxes kept in their own buffer before the bed changes; the ground water read from a snapshot and
 //               the water's new depths committed in a pass of their own (no cell reads a neighbour another is writing);
 //               the ground water in substeps short enough for its explicit diffusion; the passes looped, not listed.
@@ -127,16 +128,32 @@ export function createWetSand(renderer, o) {
   })().compute(NN);
 
   // ---- 1b. each cell's faces toward +x and +z (zero through the grid's edges): the mean of the two cells' loads, and slumping
-  // down the face's own slope where it is steeper than the sand stands (half as steep where ground water seeps out of either
-  // cell). By face, so a wall or a rock beside a sand cell is never part of that cell's slope: it gives no sand (it has none
-  // above its floor), and sand slumps only down slopes of sand. Kept in F before the bed changes.
+  // where the sand's slope at the face is steeper than the sand stands (half as steep where ground water seeps out of either
+  // cell): the slope's whole magnitude, the face's own across it and the mean of its two cells' along it (each from its sand
+  // neighbours only), moving sand down the face's share of it. By face, so a wall or a rock (no sand above its floor) is
+  // never part of a sand cell's slope and gives no sand, and slopes past repose slump whichever way the grid lies. Kept in F
+  // before the bed changes.
   const F = instancedArray(NN, 'vec2');
   const reposeOf = j => U.repose.mul(select(T[0].element(j).sub(BED.element(j)).greaterThan(-0.005).and(W.element(j).x.lessThan(0.01)), float(0.46), float(1)));
-  const slumpFace = (a, b) => { const g = BED.element(b).sub(BED.element(a)).div(dx), crit = min(reposeOf(a), reposeOf(b)); return g.sign().negate().mul(max(abs(g).sub(crit), 0)).mul(U.slump); };
+  const sandAt = (x, z) => inGrid(x, z).and(BED.element(at(x, z)).greaterThan(FLOOR.element(at(x, z)).add(1e-6)));
+  // a cell's slope along an axis from its sand neighbours (central where both are sand, one-sided where one is, 0 where none)
+  const along = (x, z, ax, az) => {
+    const pX = x.add(ax), pZ = z.add(az), mX = x.sub(ax), mZ = z.sub(az), hp = sandAt(pX, pZ), hm = sandAt(mX, mZ), c = BED.element(at(x, z));
+    const bp = BED.element(at(pX, pZ)), bm = BED.element(at(mX, mZ));
+    return select(hp.and(hm), bp.sub(bm).div(2 * dx), select(hp, bp.sub(c).div(dx), select(hm, c.sub(bm).div(dx), float(0))));
+  };
+  const slumpFace = (xa, za, xb, zb, ax, az) => {
+    const a = at(xa, za), b = at(xb, zb), gn = BED.element(b).sub(BED.element(a)).div(dx), sa = sandAt(xa, za), sb = sandAt(xb, zb);
+    // across the face: the two cells' slopes along it, a sand cell's alone where the other is not sand
+    const ta = along(xa, za, az, ax), tb = along(xb, zb, az, ax);
+    const gt = select(sa.and(sb), ta.add(tb).mul(0.5), select(sa, ta, select(sb, tb, float(0))));
+    const gl = length(vec2(gn, gt)), crit = min(reposeOf(a), reposeOf(b));
+    return gn.div(max(gl, 1e-9)).negate().mul(max(gl.sub(crit), 0)).mul(U.slump);
+  };
   const facesPass = Fn(() => {
     const x = ix(), z = iz(), me = Q.element(instanceIndex), e = at(x.add(1), z), so = at(x, z.add(1));
-    const fx = select(x.lessThan(NX - 1), me.x.add(Q.element(e).x).mul(0.5).add(slumpFace(instanceIndex, e)), float(0));
-    const fz = select(z.lessThan(NZ - 1), me.y.add(Q.element(so).y).mul(0.5).add(slumpFace(instanceIndex, so)), float(0));
+    const fx = select(x.lessThan(NX - 1), me.x.add(Q.element(e).x).mul(0.5).add(slumpFace(x, z, x.add(1), z, 1, 0)), float(0));
+    const fz = select(z.lessThan(NZ - 1), me.y.add(Q.element(so).y).mul(0.5).add(slumpFace(x, z, x, z.add(1), 0, 1)), float(0));
     F.element(instanceIndex).assign(vec2(fx, fz));
   })().compute(NN);
   const faceX = (x, z) => F.element(at(x, z)).x, faceZ = (x, z) => F.element(at(x, z)).y;

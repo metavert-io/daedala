@@ -24,7 +24,7 @@ const ocean = {
     components: { type: 'int', default: 48, min: 4, max: 512 },
     tile: { type: 'number', default: 256, min: 8, doc: 'The sea repeats every tile metres.' },
     seed: { type: 'number', default: 1 },
-    cutoff: { type: 'number', default: 0, min: 0, doc: "Metres: the wind sea's Gerstner waves only longer than this, carrying JONSWAP's share of the energy below its frequency (detail.ocean.share); the shorter ones are windwaves' FFT cascades (its long: true does both). 0: every wave." },
+    cutoff: { type: 'number', default: 0, min: 0, doc: "Metres: the wind sea's Gerstner waves only longer than this, carrying JONSWAP's share of the energy below its frequency (detail.ocean.share); the shorter ones are windwaves' FFT cascades (its long: true does both); the tile grows to 16 cutoffs if it is smaller (chosen: room for the waves under the cutoff; detail.ocean.tile). 0: every wave." },
   },
   reads: [], writes: ['points: P, N, v, fold, foam', 'detail.ocean (Hs, Tp, lambda, waves)'],
   example: "g.ocean('sea', { size: [80, 80], wind: 12, fetch: 30000, swell: [0.8, 11, 200], time: 3 })",
@@ -63,7 +63,7 @@ const ocean = {
     const g = Geometry.fromPositions(P);
     g.setTopology(start, corner, closed);
     g.points.set('N', 'f32', 3, N); g.points.set('v', 'f32', 3, V); g.points.set('fold', 'f32', 1, fold); g.points.set('foam', 'f32', 1, foam);
-    g.detail.ocean = { ...sea.stats, waves: sea.waves.length, tile: s.tile, time: s.time };
+    g.detail.ocean = { ...sea.stats, waves: sea.waves.length, tile: sea.tile, time: s.time };
     return g;
   },
 };
@@ -127,7 +127,7 @@ const windwaves = {
         const i0 = Math.floor(u), j0 = Math.floor(v), fu = u - i0, fv = v - j0, F = r.fields[c];
         const at = (i, j) => (((j % N) + N) % N) * N + (((i % N) + N) % N);
         const w = [[at(i0, j0), (1 - fu) * (1 - fv)], [at(i0 + 1, j0), fu * (1 - fv)], [at(i0, j0 + 1), (1 - fu) * fv], [at(i0 + 1, j0 + 1), fu * fv]];
-        for (const [t, k] of w) { out[0] += k * F.dx[t]; out[1] += k * F.dy[t]; out[2] += k * F.dz[t]; out[3] += k * (F.fold[t] - 1); if (c === 0) out[4] += k * F.foam[t]; }
+        for (const [t, k] of w) { out[0] += k * F.dx[t]; out[1] += k * F.dy[t]; out[2] += k * F.dz[t]; out[3] += k * (F.fold[t] - 1); if (c === ww.foamBand) out[4] += k * F.foam[t]; }
       });
       return out;
     };
@@ -157,7 +157,8 @@ const windwaves = {
     g.points.set('N', 'f32', 3, Nn); g.points.set('fold', 'f32', 1, fold); g.points.set('foam', 'f32', 1, foam);
     // measured on the GPU's fields: each tile's height variance, and the whitecap cover (the largest tile's mean foam)
     const measured = r.fields.map(F => { let a = 0, b = 0; for (const h of F.dy) { a += h; b += h * h; } return b / F.dy.length - (a / F.dy.length) ** 2; });
-    let cover = 0; for (const v of r.fields[0].foam) cover += Math.min(v, 1); cover /= r.fields[0].foam.length;
+    const FF = r.fields[ww.foamBand].foam;   // (the cascade that makes the whitecaps)
+    let cover = 0; for (const v of FF) cover += Math.min(v, 1); cover /= FF.length;
     const HsWind = 4 * Math.sqrt(measured.reduce((t, v) => t + v, 0)), HsLong = long ? long.stats.Hs : 0, swellVar = long ? (s.swell[0] / 4) ** 2 : 0;
     g.detail.windwaves = {
       time: s.time, wind: s.wind, fetch: s.fetch, cutoff: s.cutoff, Tp: ww.stats.Tp,

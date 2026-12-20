@@ -181,3 +181,12 @@ console.log(JSON.stringify(out)); process.exit(0);`, tempDir()], { encoding: 'ut
   const out = JSON.parse(r.stdout.trim().split('\n').pop());
   assert.equal(out.code, 'over_limit', JSON.stringify(out));
 });
+
+test("the sand's bed asking for too many substeps is told what changes them: its cells and its frames", async () => {
+  // 1 mm cells at one frame a second: the bed would take 416,667 substeps in a frame (slumping's explicit diffusion), past
+  // the 100,000 a frame may have; its conductivity and aquifer do not change that
+  const { graph, cook } = await import('../../src/index.js'), { rejectsWith } = await import('./helpers.js');
+  const e = await rejectsWith('too_big', () => cook(graph('fine', g => { const f = g.heightfield('f', { size: [0.05, 0.05], dx: 1e-3, layers: { height: 0, water: 0 } }); g.shallow('s', f, { seconds: 1, fps: 1, sand: { table: -1 } }); }), { cacheDir: tempDir() }));
+  assert.match(e.message, /bed's/);
+  assert.match(e.hint, /cells/); assert.doesNotMatch(e.hint, /conductivity|aquifer/);
+});

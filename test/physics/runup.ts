@@ -10,7 +10,9 @@
 //   1:20 beach, rim 2.5 m deep, T 8 s, Hs 0.6 m (H = 0.424 m from crest to trough): Ks 1.168, H0 0.363 m, L0 99.9 m,
 //   xi0 0.829, R = 0.301 m. 1:30 beach, rim 2.5 m deep, T 10 s, Hs 0.8 m (H 0.566 m): Ks 1.282, H0 0.441 m, L0 156.1 m,
 //   xi0 0.628, R = 0.276 m. Tolerances (chosen): 5 % against the non-breaking law, 20 % against Hunt's formula (a line through
-//   laboratory scatter).
+//   laboratory scatter). approx's tolerance is a share of the larger of the two values: measured 2026-12-20, 0.3075 m on 1:20
+//   (2 % over Hunt's) and 0.332 m on 1:30 (20.3 % over Hunt's 0.276 m, 16.8 % of 0.332 m): a shallow-water solve has no
+//   dispersion, so its waves steepen and break sooner than real ones.
 // - The rim matched to the sea it stands for: the regular swell's height from crest to trough just inside the band, measured
 //   by a gauge once it is running, within 5 % of what was set (chosen).
 import { graph } from 'daedala';

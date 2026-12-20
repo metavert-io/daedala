@@ -137,3 +137,22 @@ test("colliders against their drawing: only the surface of their union counts, n
   const [ring] = checkDrawn({ bodies: [{ name: 'b', kind: 'fixed', draw: [{ torus: [0.05, 0.01] }] }] }, fns);
   assert.ok(ring && ring.out > 5e-4 && ring.out < 1e-3, JSON.stringify(ring));
 });
+
+test("without collideAsDrawn a body's one primitive is exact only when it is the drawn one's size, place and turn", () => {
+  const tris = pc => { const g = drawnGeometry(pc), P = g.getAttribute('position').array, I = g.index ? g.index.array : null, n = I ? I.length : P.length / 3, T = []; for (let k = 0; k < n; k += 3) T.push([0, 1, 2].map(j => { const i = I ? I[k + j] : k + j; return [P[i * 3], P[i * 3 + 1], P[i * 3 + 2]]; })); return T; };
+  const fns = { drawnColliders, drawnPoints, drawnTriangles: tris };
+  const row = (shape, draw) => checkDrawn({ bodies: [{ name: 'b', kind: 'fixed', shapes: [shape], draw: [draw] }] }, fns, { asDrawn: false })[0];
+  // (a ball the size of the drawn one, where it is drawn: exact, the drawing's facets off it)
+  assert.equal(row({ sphere: 0.1, at: [0, 0.2, 0] }, { sphere: 0.1, at: [0, 0.2, 0], segments: 16 }).exact, true);
+  // (a ball a tenth of the drawn one's size, 0.09 m inside it; one of its size 5 cm off it; a drawn half ball: findings)
+  const small = row({ sphere: 0.01 }, { sphere: 0.1, segments: 16 });
+  assert.ok(small && !small.exact && small.in > 0.08, JSON.stringify(small));
+  const off = row({ sphere: 0.1, at: [0.05, 0, 0] }, { sphere: 0.1, segments: 16 });
+  assert.ok(off && !off.exact && off.in > 0.04, JSON.stringify(off));
+  const half = row({ sphere: 0.1 }, { sphere: 0.1, theta: [0, Math.PI / 2], segments: 16 });
+  assert.ok(half && !half.exact, JSON.stringify(half));
+  // (a cylinder turned as drawn is exact; turned another way, not)
+  assert.equal(row({ cylinder: [0.1, 0.05], rotate: [90, 0, 0] }, { cylinder: [0.1, 0.05], rotate: [90, 0, 0], segments: 24 })?.exact ?? true, true);
+  const turned = row({ cylinder: [0.1, 0.05] }, { cylinder: [0.1, 0.05], rotate: [90, 0, 0], segments: 24 });
+  assert.ok(turned && !turned.exact, JSON.stringify(turned));
+});

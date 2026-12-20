@@ -224,9 +224,21 @@ export function checkDrawn(spec, { drawnColliders, drawnPoints, drawnTriangles }
     if (!S) continue;
     const T = pieces.map(({ pc }) => { const toBody = pieceFrame(pc); return drawnTriangles(pc).map(t => t.map(toBody)); }), outd = pieces.map(() => 0);
     for (const p of surface(S.sdfs, cap)) { let best = Infinity, at = -1; T.forEach((list, j) => { const d = nearest(p, list); if (d < best) { best = d; at = j; } }); if (at >= 0 && best < Infinity) outd[at] = Math.max(outd[at], best); }
+    // (exact: the body's one shape is the very primitive the piece would collide as, drawnColliders', of the same size, at
+    // the same place and turned the same way: the drawing is the faceted one. Anything else, a ball of another size or
+    // place among them, is measured as it is)
+    const near = (x, y, e = 1e-6) => (Array.isArray(x) ? Array.isArray(y) && x.length === y.length && x.every((v, i) => Math.abs(v - y[i]) <= e) : Math.abs(x - y) <= e);
+    const isExact = pc => {
+      if (shapes.length !== 1) return false;
+      let cols; try { cols = drawnColliders(pc, b.kind ?? 'dynamic'); } catch { return false; }
+      const c = cols.length === 1 ? cols[0] : null, s0 = shapes[0], prim = c && PRIMITIVE.find(x => c[x] !== undefined);
+      if (!prim || s0[prim] === undefined) return false;
+      const q0 = shapeQuat(s0), qc = c.quat ?? [0, 0, 0, 1], sameTurn = near(q0, qc) || near(q0, qc.map(x => -x));
+      return near(s0[prim], c[prim], 1e-9) && near(s0.at ?? [0, 0, 0], c.at ?? [0, 0, 0]) && sameTurn;
+    };
     pieces.forEach(({ pc, k }, j) => {
       const inn = inOf(pc, S.d), kind = Object.keys(pc).find(x => KINDS.includes(x));
-      const exact = shapes.length === 1 && PRIMITIVE.some(x => shapes[0][x] !== undefined && pc[x] !== undefined);
+      const exact = isExact(pc);
       if (inn > tol || outd[j] > tol) rows.push({ body: b.name, piece: k, ...(pc.name ? { name: pc.name } : {}), kind, in: +inn.toFixed(6), out: +outd[j].toFixed(6), colliders: shapes.length, from: 'shapes', ...(exact ? { exact: true } : {}) });
     });
   }

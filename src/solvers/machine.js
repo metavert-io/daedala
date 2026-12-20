@@ -265,7 +265,8 @@ export function createMachine(R, spec, opts = {}) {
       const cs = entry.cols.filter((c, i) => b.shapes[i].massGroup === gname && !c.isSensor()), vol = cs.reduce((a, c) => a + c.volume(), 0);
       if (vol > 0 && kg > 0) for (const c of cs) c.setDensity(kg / vol);
     }
-    if (b.mass > 0 && kind === 'dynamic') {
+    // (whatever kind it starts as: a body fixed or kinematic now may be let go by a rule)
+    if (b.mass > 0) {
       const vol = entry.cols.reduce((a, c) => a + (c.isSensor() ? 0 : c.volume()), 0);
       if (vol > 0) for (const c of entry.cols) if (!c.isSensor()) c.setDensity(b.mass / vol);
     }

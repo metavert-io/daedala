@@ -132,3 +132,12 @@ test('energy known to go in during a driven step is not taken off a later step t
   assert.equal(r.energy.ok, false, JSON.stringify(r.energy)); assert.ok(Math.abs(r.energy.maxExcessJ - 0.5) < 0.01, JSON.stringify(r.energy));
   w.free();
 });
+
+test('a body given its mass keeps that mass when a rule lets it go: one that starts fixed or kinematic', () => {
+  for (const kind of ['fixed', 'kinematic']) {
+    const M = createMachine(R, { checks: true, bodies: [{ name: 'weight', kind, at: [0, 1, 0], mass: 2, shapes: [{ box: [0.05, 0.05, 0.05] }] }], rules: [{ name: 'go', when: { at: 0.1 }, do: [{ release: 'weight' }] }] });
+    M.run(0.3); const mass = M.body('weight').rb.mass(), C = M.report().options.checks; M.free();
+    assert.ok(Math.abs(mass - 2) < 1e-6, `${kind}: ${mass} kg`);
+    assert.ok(C.mass.ok, JSON.stringify(C.mass));
+  }
+});

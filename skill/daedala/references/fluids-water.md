@@ -45,6 +45,16 @@ settings and functions in full.
   Pages pass `foam` to `createSWE` and read the fourth channel of `watA` (depth times foam). `sim.impact(i)` (TSL) is how hard
   the water in cell i runs into rock rising above it (m/s, and its direction); feed it to `particles.emitter(fn, { tries })`,
   whose tries each return `{ chance, at, velocity }` and take pool slots on the GPU only when they come up: spray off ledges.
+- **The surf zone (ported from Swash):** `shallow` with `sea: { layer, level, rate: 14, swell: { height, period, heading,
+  regular } }` forces the band with a cnoidal swell (Hs at the rim; `regular: 1` is one long-crested wave, height / sqrt 2
+  from crest to trough; ramped in over two periods), only where the bed is below the sea; give the band 6 m or more, weight
+  `((edge - x) / 6) ** 2`. `surf: {}` adds `surfFoam` (0..2), `bubbles`, `stirredSand`, `breaking`, `roller` and
+  `rollerSpeed` layers: bores found with rollers at the jump relation's speed, foam filled under them and shed behind.
+  `gauges: { at: [[x, z]], from }` measures the waves (`detail.shallow.gauges`: Hs, Hmean, Tmean). Pages: `createSWE(...,
+  { sea: { weight, level: swell.tsl.level, velocity: swell.tsl.velocity, seaOnly: true }, surf: {} })` with
+  `createSwell` from `daedala/solvers/swell` (`swell.setGain` ramps it; `swell.tsl.open(xz, t, footprint)` draws the same
+  sea beyond the rim, given `rim` and `normal`); `sim.surf.buffer` (vec4 a cell: foam, bubbles, sand, breaking) and
+  `sim.surf.rollerAt(i)`. A shallow solve has no dispersion: waves steepen and break sooner than real ones.
 - **The sea:** `ocean` gives a displaced grid at a time (wind, heading in degrees, fetch, swell [height, period, heading]); Hs
   follows JONSWAP growth. Pages import `daedala/solvers/ocean`: `createOcean({...})` has `heightAt`, `velocityAt`,
   `displacement`, `jacobian` on the CPU, `tsl.height(xz, t)` / `tsl.displacement(xz, t)` in shaders and compute passes, and

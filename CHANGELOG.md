@@ -89,6 +89,34 @@ breakable body now keeps its set mass and its gravity scale through its breaks (
     axes none of them is locked on), masses and inertias are ones a body can have and its shape and density give, and no
     frame loses motion to rounding. Reported in `detail.rigid.options` / `detail.machine.options` and
     as one of the scene's checks.
+- The surf zone, ported from Swash (MIT; its notice in THIRD_PARTY_NOTICES.md), all of it off unless asked for, so a
+  scene that gives none cooks as it did and keeps its cache key:
+  - The shallow op's `surf` (`daedala/solvers/surf`): where the water breaks (the surface rising fast for the local wave
+    speed and steep), the bores' fronts with a roller each, carried at the speed the shallow-water jump relation gives from
+    the water behind and the depth ahead, and the foam, bubbles and stirred sand they make: foam filled under a roller in
+    50 ms and shed into the current behind it, made where water breaks and at the advancing wet edge, gathering where the
+    flow converges, thick foam collapsing in a second or two and its lace lasting, sooner on sand. Layers `surfFoam`,
+    `bubbles`, `stirredSand`, `breaking`, `roller`, `rollerSpeed`; `detail.shallow.surf` lists the fronts. None is made
+    in the sea's band. A dam break onto 0.1 m of water sends its bore out at 6.175 m in 2 s against Stoker's 6.210 m, and
+    the roller on it runs at 3.22 m/s against the jump relation's 3.105 (Swash takes 1.5 cm off the jump: +2 % here).
+  - The shallow op's `sea.swell` (`daedala/solvers/swell`): Swash's swell forcing the band, a groundswell and a younger
+    swell crossing it, summed into one wave with the cnoidal profile its Ursell number asks for, forced only where the
+    bed lies below the sea's level and ramped in from calm (two periods). The same sea shoaled to deeper water beyond the
+    rim (`open()`, CPU and TSL) draws the open sea so it meets the band at the seam. A regular swell's height just inside
+    the band measured 0.415 m against the 0.424 m set; its run-up on 1:20 and 1:30 beaches 0.308 and 0.332 m against
+    Hunt's 0.301 and 0.276 m; a solitary wave's on a 1:19.85 beach 0.0844 m against Synolakis' 0.0861 m.
+  - The shallow op's `gauges` (`{ at: [[x, z], ...], from }`): the water's surface at points each frame, as statistics
+    in `detail.shallow.gauges` (mean, sd, Hs, the waves between zero up-crossings: Hmean, Hmax, Tmean).
+  - The rigid op's `water.forces: 'hull'` (`daedala/solvers/water-forces`; `addWaterBody` on `createRigidWorld`): each
+    piece's hull cut by the water's surface, buoyancy through the centroid of the part below, the sloping water's push,
+    pressure drag on its wet faces against a current slowed toward the bed, added mass, the bobbing it loses to the waves
+    it makes and the blow of going in. A box, a driftwood log and a float come to rest with 0.5854, 0.5073 and 0.1171 of
+    them under, their densities over the water's.
+  - The rigid op's third input, a height field, with `water.shallow` (the shallow op's settings): the shallow op runs on
+    it in step with the pieces, each piece's patch of water read on the GPU each frame (`daedala/solvers/surf-bodies`:
+    `coupleSurf`, `createProbes`, `heightfieldMesh` for the bed as a static collider); one way, the pieces do not push the
+    water. A log on the sand floats off on the rising tide 1.90 mm below the water's level (Archimedes: 1.95 mm); a float
+    in the surf is carried up the beach and left there.
 
 ### Changed
 

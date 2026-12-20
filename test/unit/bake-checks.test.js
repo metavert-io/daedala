@@ -104,3 +104,10 @@ test("masses as the colliders give them now: a machine's body given its mass, an
   const B = W.broken, D = W.options().checks; W.free();
   assert.ok(B > 0, `${B} broke off`); assert.ok(D.mass.ok && D.mass.bodies >= 2, JSON.stringify(D.mass));
 });
+
+test("a body's own gravity scale: one with none rising at a steady speed makes no energy", () => {
+  // (gravity scale 0: nothing pulls it down, so it keeps its speed and its height's m g h is not its energy)
+  const M = createMachine(R, { checks: true, bodies: [{ name: 'balloon', at: [0, 1, 0], gravityScale: 0, velocity: [0, 1, 0], canSleep: false, shapes: [{ box: [0.05, 0.05, 0.05] }] }] });
+  M.run(1); const C = M.report().options.checks; M.free();
+  assert.ok(C.energy.ok, JSON.stringify(C.energy));
+});

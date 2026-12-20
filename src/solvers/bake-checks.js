@@ -1,8 +1,8 @@
 // A rigid bake's self-checks: what its own numbers must say whatever the scene, so a run that broke its physics says so
 // instead of looking right. Measured as the world steps (createBakeChecks), reported at the end:
 //
-//   energy: the steps never make energy. Each step's change of the bodies' energy (1/2 m v^2 + 1/2 w.I.w + m g h, the
-//     bodies that are dynamic), less what is known to go in during it (the position pass's lift, inject()), summed over
+//   energy: the steps never make energy. Each step's change of the bodies' energy (1/2 m v^2 + 1/2 w.I.w + m g s h, s a
+//     body's gravity scale, the bodies that are dynamic), less what is known to go in during it (the position pass's lift, inject()), summed over
 //     the run: its most, maxExcessJ, is under `energy` (0.01: chosen) of the most energy the bodies had. What changes the
 //     energy between steps (a rule's kick, a body let go or fixed, air drag) is not the steps' doing and is not counted;
 //     a step during which something outside drives the bodies (a force a caller put on a body, a moving kinematic body
@@ -34,14 +34,14 @@ export function createBakeChecks(R, world, o = {}) {
   const P = { steps: 0, groups: 0, bodies: 0, worstRel: 0, worstAt: 0, over: 0 }, massBad = []; let massChecked = 0;
   const outside = new Set();
   const live = r => world.bodies.get(r.body.handle) === r.body;
-  // (a body's energy, J: kinetic, turning, and m g (y - datum) at its centre of mass)
+  // (a body's energy, J: kinetic, turning, and m g s (y - datum) at its centre of mass, s its gravity scale)
   function energyOf(b) {
     const v = b.linvel(), w = b.angvel(), m = b.mass(), I = b.principalInertia(), f = b.principalInertiaLocalFrame(), r = b.rotation(), c = b.worldCom();
     const q = [r.w * f.x + r.x * f.w + r.y * f.z - r.z * f.y, r.w * f.y - r.x * f.z + r.y * f.w + r.z * f.x, r.w * f.z + r.x * f.y - r.y * f.x + r.z * f.w, r.w * f.w - r.x * f.x - r.y * f.y - r.z * f.z];
     // (w into the principal frame: turned by q's inverse)
     const x = -q[0], y = -q[1], z = -q[2], tx = 2 * (y * w.z - z * w.y), ty = 2 * (z * w.x - x * w.z), tz = 2 * (x * w.y - y * w.x);
     const lx = w.x + q[3] * tx + (y * tz - z * ty), ly = w.y + q[3] * ty + (z * tx - x * tz), lz = w.z + q[3] * tz + (x * ty - y * tx);
-    return (0.5 * m * (v.x * v.x + v.y * v.y + v.z * v.z) + 0.5 * (I.x * lx * lx + I.y * ly * ly + I.z * lz * lz)) / (K * K) + m * g * (c.y / K - datum);
+    return (0.5 * m * (v.x * v.x + v.y * v.y + v.z * v.z) + 0.5 * (I.x * lx * lx + I.y * ly * ly + I.z * lz * lz)) / (K * K) + m * g * b.gravityScale() * (c.y / K - datum);
   }
   function total() { let E = 0; for (const r of recs.values()) if (live(r) && r.body.isDynamic()) E += energyOf(r.body); return E; }
   function checkMass(b, inf) {

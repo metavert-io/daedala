@@ -330,3 +330,16 @@ test("a sensor's own mass on a body with solid shapes is not given it, whatever 
     assert.equal(C.mass.ok, true, JSON.stringify(C.mass.bad));
   }
 });
+
+test("with density 0, a mass given a body is shared by its rounded boxes' own volumes", async () => {
+  // (a 4 cm box and a 4 cm cube rounded by 1 cm, both of density 0, the body given 1 kg: Rapier's inner box made them
+  // equal, 0.5 kg each; by their volumes 6.4e-5 and 2.02e-4 m^3, 0.241 and 0.759 kg)
+  const vb = 6.4e-5, vr = 6.4e-5 + 8 * 0.01 * 3 * 4e-4 + 2 * Math.PI * 1e-4 * 0.06 + 4 / 3 * Math.PI * 1e-6;
+  for (const scale of [1, 100]) {
+    const { getRapier } = await import('../../src/host/physics.js'), Rp = await getRapier();
+    const M = createMachine(Rp, { scale, checks: true, bodies: [{ name: 'b', at: [0, 1, 0], mass: 1, shapes: [{ box: [0.02, 0.02, 0.02], density: 0 }, { roundBox: [0.02, 0.02, 0.02, 0.01], density: 0, at: [0.1, 0, 0] }] }] });
+    const ms = M.body('b').cols.map(c => c.mass()), ok = M.report().options.checks.mass.ok; M.free();
+    assert.ok(Math.abs(ms[0] - vb / (vb + vr)) < 1e-4 && Math.abs(ms[1] - vr / (vb + vr)) < 1e-4, `at ${scale}: ${ms}`);
+    assert.equal(ok, true);
+  }
+});

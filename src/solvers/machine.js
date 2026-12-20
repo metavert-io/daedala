@@ -293,9 +293,10 @@ export function createMachine(R, spec, opts = {}) {
     // (each collider's volume as its mass was made: its density times the builder's exact volume (the mass guard), so Rapier's
     // own volume, which can lose a thin hull's fold, 17 % of a 3 mm plate's, is not what a set mass is spread by)
     const vols = [];
+    // (with density 0, a rounded box's own volume all the same, not Rapier's of its inner box)
     b.shapes.forEach((s, i) => {
       const c = makeCollider(b, s, rb, null, i), rho = (s.density ?? b.density ?? matOf(s.material ?? b.material).density ?? 1000) / K ** 3;
-      vols.push(rho > 0 ? c.mass() / rho : c.volume());
+      vols.push(rho > 0 ? c.mass() / rho : s.roundBox ? roundBoxVolume(s.roundBox) * K ** 3 : c.volume());
       if (s.mass > 0 && vols[i] > 0 && massive(b, s)) { c.setMass(s.mass); entry.massSet.add(i); }
       entry.cols.push(c); colOwner.set(c.handle, ownerOf(entry, i, s));
     });

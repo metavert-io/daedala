@@ -6,7 +6,7 @@
 // 8-sided post stays on top (on the post's own hull it sinks: a contact takes 4 corners of a face).
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { COLLIDER_RULES, hullFaces, rapierFaces, cutCorners, cutAspect, prismPieces, colliderPieces, colliderDescs, withDensity, checkHull, hullVolume, hullExtent, pieceDepth, meshOf, mergedHull } from '../../src/solvers/colliders.js';
+import { COLLIDER_RULES, hullFaces, rapierFaces, cutCorners, cutAspect, prismPieces, colliderPieces, colliderDescs, withDensity, checkHull, hullVolume, hullExtent, pieceDepth, meshOf, mergedHull, keepsVolume } from '../../src/solvers/colliders.js';
 import { getRapier } from '../../src/host/physics.js';
 
 const ngon = (n, r, phase = 0.5) => Array.from({ length: n }, (_, i) => [r * Math.cos(2 * Math.PI * (i + phase) / n), r * Math.sin(2 * Math.PI * (i + phase) / n)]);
@@ -51,6 +51,51 @@ test('a hull cut so that no face on its surface has more than 4 corners: prisms 
       assert.equal(inPieces, inPrism ? 1 : 0, `${n} sides: point ${p} in ${inPieces} pieces (in the prism: ${inPrism})`);
     }
   }
+});
+
+// (a hull's surface area, for the volume a layer over it holds)
+const areaOf = H => H.faces.reduce((s, f) => { let a = [0, 0, 0]; const P = f.poly.map(i => H.V[i]); for (let i = 1; i + 1 < P.length; i++) { const u = P[i].map((x, e) => x - P[0][e]), w = P[i + 1].map((x, e) => x - P[0][e]); a = [a[0] + u[1] * w[2] - u[2] * w[1], a[1] + u[2] * w[0] - u[0] * w[2], a[2] + u[0] * w[1] - u[1] * w[0]]; } return s + Math.hypot(...a) / 2; }, 0);
+const seeded = a => () => { a = a + 0x6D2B79F5 | 0; let t = Math.imul(a ^ a >>> 15, 1 | a); t = t + Math.imul(t ^ t >>> 7, 61 | t) ^ t; return ((t ^ t >>> 14) >>> 0) / 4294967296; };
+
+test('the 4-corner cut keeps the whole volume: 20,000 random prisms, their corners crowded to one side (seeded)', () => {
+  // Corners on a circle at random angles over 54 to 360 degrees, 5 to 12 of them: their mean lies far off the face's
+  // middle, and the slices through it and every second corner spanned more than 180 degrees (two planes through the mean
+  // then keep the narrower side: 391 of these 20,000 lost volume, the worst kept 68 %). Each prism's pieces hold its
+  // volume to within a layer COLLIDER_RULES.conserve thick over them, and the corners' moves onto a plane (moved) over its
+  // surface.
+  const rnd = seeded(1), layer = 1e-7;   // m: COLLIDER_RULES.conserve
+  let lost = 0, worst = 1, cut = 0;
+  for (let k = 0; k < 20000; k++) {
+    const N = 5 + Math.floor(rnd() * 8), span = (0.3 + 1.7 * rnd()) * Math.PI, a0 = rnd() * 2 * Math.PI;
+    const ang = Array.from({ length: N }, () => a0 + rnd() * span).sort((a, b) => a - b);
+    if (ang.some((a, i) => i && a - ang[i - 1] < 1e-3)) { k--; continue; }
+    const r = 0.01 + rnd(), h = r * (0.2 + 2 * rnd()), pts = [];
+    for (const y of [-h / 2, h / 2]) for (const a of ang) pts.push(r * Math.cos(a), y, r * Math.sin(a));
+    const H = hullFaces(pts), V = hullVolume(H), acc = { moved: 0, uncut: 0, made: 1 }, out = cutCorners(H, [], acc);
+    const S = out.reduce((t, K) => t + hullVolume(K), 0), allow = layer * out.reduce((t, K) => t + areaOf(K), 0) + acc.moved * areaOf(H);
+    if (out.length > 1) cut++;
+    if (Math.abs(S - V) > allow) { lost++; worst = Math.min(worst, S / V); }
+  }
+  assert.ok(cut > 10000, `${cut} of 20,000 cut (18,098 when written)`);
+  assert.equal(lost, 0, `${lost} of 20,000 prisms lost volume (the worst kept ${(worst * 100).toFixed(1)} %)`);
+  assert.equal(COLLIDER_RULES.conserve, layer);
+});
+
+test('a face whose corners crowd one side cut into slices that keep its volume; pieces that do not hold it are refused', () => {
+  // corners at 224.4, 253.9, 255.6, 255.8 and 281.3 degrees on a circle: the parallel strips and the fan leave slivers,
+  // and the slice from the first corner to the third spans over 180 degrees round the corners' mean: it kept 68 % of the
+  // prism in 3 pieces; now that slice is two, 4 pieces (the side faces 0.2 degrees apart, which Rapier takes as one face of
+  // 6 corners, are a curved surface's and not cut: curved)
+  const ang = [224.4, 253.9, 255.6, 255.8, 281.3].map(d => d * Math.PI / 180), pts = [];
+  for (const y of [-0.25, 0.25]) for (const a of ang) pts.push(Math.cos(a), y, Math.sin(a));
+  const H = hullFaces(pts), V = hullVolume(H), out = cutCorners(H);
+  assert.equal(out.length, 4, `cut into ${out.length}`);
+  assert.ok(Math.abs(out.reduce((t, K) => t + hullVolume(K), 0) - V) / V < 1e-9, `the volume kept: ${out.reduce((t, K) => t + hullVolume(K), 0) / V}`);
+  // and the check itself: the same pieces less one do not hold it
+  assert.equal(keepsVolume(out, V), true);
+  assert.equal(keepsVolume(out.slice(1), V), false);
+  const { report } = colliderPieces({ points: pts });
+  assert.deepEqual([report.pieces, report.refused, report.curved], [4, 0, 1]);
 });
 
 test('a slender piece cut across its length: no piece over COLLIDER_RULES.aspect, the volume kept', () => {

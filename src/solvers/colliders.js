@@ -40,6 +40,8 @@
 //                                    exactVolume (the pieces', in the world's units^3)
 //   withDensity(desc, density)     -> desc, its mass density x its exact volume (the mass guard), or Rapier's density
 //   pieceDepth(H, p)               -> how far p is inside H (its nearest face's plane), 0 outside
+//   keepsVolume(pieces, whole)     -> whether pieces cut from a solid hold its volume (every cut is checked so: a cut that
+//                                    does not is refused, or for the cut across a length an error)
 import { ConvexHull } from 'three/addons/math/ConvexHull.js';
 import { Vector3 } from 'three';
 
@@ -62,6 +64,9 @@ export const COLLIDER_RULES = Object.freeze({
   sliver: 0.1,             // no piece the 4-corner cut leaves is thinner than this share of the piece first given (chosen:
                            // cut pieces 15 um and 2 um thick lost 31 % and 68 % of their volume in Rapier)
   pieces: 4096,            // the most pieces one input may become (chosen: past it, over_limit)
+  conserve: 1e-7,          // m: a cut's pieces hold the volume of what was cut to within a layer this thick over their
+                           // faces, or the cut is refused (chosen: the 35,835 cuts tried on 20,000 random prisms held it
+                           // to 6.4 nm, a corner taken onto a face within hullFaces' 2 um; a slice's lost wedge was 32 %)
 });
 
 const dot = (a, b) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
@@ -158,6 +163,18 @@ export function hullVolume(H) {
   for (const f of H.faces) for (let i = 1; i + 1 < f.poly.length; i++) { const a = sub(H.V[f.poly[0]], o), b = sub(H.V[f.poly[i]], o), d = sub(H.V[f.poly[i + 1]], o); v += dot(a, cross(b, d)) / 6; }
   return v;
 }
+// a hull's surface area
+export function hullArea(H) {
+  let s = 0;
+  for (const f of H.faces) { let a = [0, 0, 0]; const P = f.poly.map(i => H.V[i]); for (let i = 1; i + 1 < P.length; i++) { const c = cross(sub(P[i], P[0]), sub(P[i + 1], P[0])); a = [a[0] + c[0], a[1] + c[1], a[2] + c[2]]; } s += len(a) / 2; }
+  return s;
+}
+// whether pieces cut from a solid of volume `whole` hold that volume: to within a layer COLLIDER_RULES.conserve thick over
+// the pieces' faces
+export function keepsVolume(pieces, whole) {
+  let v = 0, a = 0; for (const K of pieces) { v += hullVolume(K); a += hullArea(K); }
+  return whole > 0 && Math.abs(v - whole) <= COLLIDER_RULES.conserve * a;
+}
 // how far p is inside a hull: its nearest face's plane (0 outside)
 export function pieceDepth(H, p) {
   let d = Infinity;
@@ -215,6 +232,7 @@ const onCut = (planes, f) => planes.some(p => Math.abs(Math.abs(dot(p.m, f.n)) -
 // planes: the cuts already made (their faces are inside the part). The result's `moved`: how far a corner was moved onto a
 // plane (m).
 const FLAT = 0.01;   // rad (chosen: a star knob's top, three faces 0.002 rad apart that Rapier took as one of 8 corners, is cut)
+const SLICE_GAP = 1e-3;   // rad: a slice's angle must be under 180 degrees by this (chosen), else it is two
 export function cutCorners(H, planes = [], acc = { moved: 0, uncut: 0, made: 1 }, depth = 0, targets = null) {
   const most = COLLIDER_RULES.faceCorners;
   // (a face Rapier takes as one that is flat, its parts' normals within FLAT of its own: a curved surface's faces that
@@ -226,7 +244,7 @@ export function cutCorners(H, planes = [], acc = { moved: 0, uncut: 0, made: 1 }
   if (!targets) targets = over.map(f => ({ n: f.n, k: f.k }));
   const target = f => targets.some(t => dot(t.n, f.n) > 1 - 1e-9 && Math.abs(t.k - f.k) < 1e-7 * (1 + Math.abs(t.k)) + 1e-9);
   const big = over.filter(target).sort((a, b) => b.poly.length - a.poly.length)[0];
-  const done = out => Object.assign(out, { moved: acc.moved, uncut: acc.uncut, curved: acc.curved ?? 0 });
+  const done = out => Object.assign(out, { moved: acc.moved, uncut: acc.uncut, curved: acc.curved ?? 0, refused: acc.refused ?? 0 });
   if (!big || depth >= COLLIDER_RULES.depth) { if (big) acc.uncut++; return done([H]); }
   const P = big.poly.map(i => H.V[i]), n = big.n, TOL = COLLIDER_RULES.cornerMerge;
   let best = null; const edges = P.map((p, i) => sub(P[(i + 1) % P.length], p)), longest = Math.max(...edges.map(len));
@@ -258,7 +276,7 @@ export function cutCorners(H, planes = [], acc = { moved: 0, uncut: 0, made: 1 }
       if (i < best.cuts.length && K.V.length) K = clipHull(K, best.m, best.cuts[i]);
       if (K.V.length >= 4) pieces.push(K);
     }
-    cands.push({ pieces, own: best.cuts.map(d => ({ m: best.m, d })), moved });
+    cands.push({ pieces, own: best.cuts.map(d => ({ m: best.m, d })), moved, whole: hullVolume(G) });
   }
   const fan = fanCut(P, n);
   if (fan) {
@@ -269,14 +287,22 @@ export function cutCorners(H, planes = [], acc = { moved: 0, uncut: 0, made: 1 }
       if (i < fan.planes.length && K.V.length) K = clipHull(K, fan.planes[i], dot(fan.planes[i], fan.v0));
       if (K.V.length >= 4) pieces.push(K);
     }
-    cands.push({ pieces, own: fan.planes.map(m => ({ m, d: dot(m, fan.v0) })), moved: 0 });
+    cands.push({ pieces, own: fan.planes.map(m => ({ m, d: dot(m, fan.v0) })), moved: 0, whole: hullVolume(H) });
   }
   // (or slices round the face's middle: planes square to it through its centre and every second corner, a cake's cuts, each
   // slice's part of the face a quad of the centre and three corners: a finely drawn cylinder's end, 32 corners, whose
-  // parallel strips and fan's wedges by its rim were slivers)
+  // parallel strips and fan's wedges by its rim were slivers. A slice is what lies between two planes through the centre,
+  // which is its wedge only while the wedge's angle is under 180 degrees: past that the two half-spaces meet on the
+  // narrower side and leave out the rest (corners crowded to one side of the face, their mean far off its middle, kept 68 %
+  // of a prism). So where two rays a corner apart are not under 180 degrees apart (by SLICE_GAP), the corner between them
+  // is a ray too: two neighbouring corners always are, seen from inside a convex face.)
   if (P.length >= 5) {
-    const c = [0, 1, 2].map(e => P.reduce((a, p) => a + p[e], 0) / P.length), ms = [];
-    for (let j = 0; j < P.length; j += 2) { const u = sub(P[j], c), m0 = cross(n, u), l = len(m0); if (l > 0) ms.push(m0.map(x => x / l)); }
+    const c = [0, 1, 2].map(e => P.reduce((a, p) => a + p[e], 0) / P.length), u = P.map(p => sub(p, c));
+    const under = (i, j) => dot(cross(u[i], u[j]), n) > Math.sin(SLICE_GAP) * len(u[i]) * len(u[j]);
+    const rays = [];
+    for (let j = 0; j < P.length; j++) if (j % 2 === 0 || !under(j - 1, (j + 1) % P.length)) rays.push(j);
+    const ms = [];
+    for (const j of rays) { const m0 = cross(n, u[j]), l = len(m0); if (l > 0) ms.push(m0.map(x => x / l)); }
     if (ms.length >= 3) {
       const pieces = [];
       for (let j = 0; j < ms.length; j++) {
@@ -285,11 +311,14 @@ export function cutCorners(H, planes = [], acc = { moved: 0, uncut: 0, made: 1 }
         if (K.V.length) K = clipHull(K, b, dot(b, c));
         if (K.V.length >= 4) pieces.push(K);
       }
-      cands.push({ pieces, own: ms.map(m => ({ m, d: dot(m, c) })), moved: 0 });
+      cands.push({ pieces, own: ms.map(m => ({ m, d: dot(m, c) })), moved: 0, whole: hullVolume(H) });
     }
   }
   const ok = c => c.pieces.length > 1 && acc.made + c.pieces.length - 1 <= COLLIDER_RULES.cutPieces && c.pieces.every(K => hullExtent(K).thickness >= COLLIDER_RULES.sliver * thick0);
-  const pick = cands.filter(ok).sort((a, b) => a.pieces.length - b.pieces.length)[0];
+  // (and none whose pieces do not hold the volume of what they were cut from, the hull with its corners moved onto the
+  // planes: a cut that loses or adds any is refused, counted (refused), and the next one tried, or none)
+  const kept = c => { if (keepsVolume(c.pieces, c.whole)) return true; acc.refused = (acc.refused ?? 0) + 1; return false; };
+  const pick = cands.filter(c => ok(c) && kept(c)).sort((a, b) => a.pieces.length - b.pieces.length)[0];
   if (!pick) { acc.uncut++; return done([H]); }
   acc.made += pick.pieces.length - 1; acc.moved = Math.max(acc.moved, pick.moved);
   const out = [];
@@ -338,6 +367,7 @@ export function cutAspect(H, most = COLLIDER_RULES.aspect, planes = []) {
     if (i < n - 1 && K.V.length) K = clipHull(K, axis, cuts[i]);
     if (K.V.length >= 4) out.push(Object.assign(K, { planes: [...planes, ...own] }));
   }
+  if (!keepsVolume(out, hullVolume(H))) throw bad(`A piece ${length.toPrecision(3)} m long and ${thickness.toPrecision(3)} m thick, cut across into ${n} lengths, would not hold its volume (${out.reduce((t, K) => t + hullVolume(K), 0).toPrecision(6)} m^3 of ${hullVolume(H).toPrecision(6)}).`);
   return out;
 }
 
@@ -551,7 +581,7 @@ function hullOf2(Q) {
 // mergeGap, most (pieces, COLLIDER_RULES.pieces), work (a counter, { add(n) }: the points made into hulls counted on it) }
 // -> { pieces: [H], report: { from: 'hull' | 'prism', pieces, cornerCuts, aspectCuts, uncut (faces of over 4 corners left
 //      as they are: cutPieces reached), curved (faces of over 4 corners Rapier makes of a curved surface's, not cut),
-//      moved (corners moved, m), volume,
+//      refused (4-corner cuts tried and refused, their pieces not holding the volume cut), moved (corners moved, m), volume,
 //      thinnest (the least thickness of a piece, m), aspect (the most) } }
 export function colliderPieces(input, opts = {}) {
   const prev = WORK; WORK = opts.work ?? prev;
@@ -569,7 +599,7 @@ function colliderPieces1(input, opts) {
     if (!H.V.length) throw bad('A piece has no convex hull: its points are flat, on a line, or fewer than four.');
     base = [Object.assign(H, { planes: [] })];
   }
-  const acc = { moved: base.reduce((m, H) => Math.max(m, H.moved ?? 0), 0), uncut: 0, curved: 0, made: 1, base: Math.min(...base.map(H => hullExtent(H).thickness)) };
+  const acc = { moved: base.reduce((m, H) => Math.max(m, H.moved ?? 0), 0), uncut: 0, curved: 0, refused: 0, made: 1, base: Math.min(...base.map(H => hullExtent(H).thickness)) };
   let cornerCuts = 0, aspectCuts = 0, out = [];
   const push = list => { out.push(...list); if (out.length > most) throw Object.assign(bad(`A piece makes more than ${most} colliders (COLLIDER_RULES.pieces).`), { code: 'over_limit', hint: 'A simpler piece: fewer corners on its faces, or not so long and thin.' }); };
   for (const H of base) {
@@ -585,7 +615,7 @@ function colliderPieces1(input, opts) {
   }
   let volume = 0, thinnest = Infinity, worst = 0;
   for (const H of out) { volume += hullVolume(H); const e = hullExtent(H); thinnest = Math.min(thinnest, e.thickness); worst = Math.max(worst, e.length / e.thickness); }
-  return { pieces: out, report: { from, pieces: out.length, cornerCuts, aspectCuts, uncut: acc.uncut, curved: acc.curved, moved: acc.moved, volume, thinnest, aspect: worst } };
+  return { pieces: out, report: { from, pieces: out.length, cornerCuts, aspectCuts, uncut: acc.uncut, curved: acc.curved, refused: acc.refused, moved: acc.moved, volume, thinnest, aspect: worst } };
 }
 
 // ---------------------------------------------------------------- to Rapier

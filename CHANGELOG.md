@@ -22,14 +22,15 @@ may change the stable interface described in the README, and a patch version (0.
   still falling at the end, with when.
 - The rigid op's and `createRigidWorld`'s `faceCut` (off): a rigid piece's faces of more than 4 corners cut so none is.
 - Options for the rigid op's and the machine's Rapier worlds, each off unless a node (or, from edition 3, its project's
-  edition: `scale` 100, `predictionDistance` 0.5 mm, `air` and `checks`) asks for it, so a scene that gives none cooks as
+  edition: `scale` 100, `air` and `checks`) asks for it, so a scene that gives none cooks as
   it did and keeps its cache key:
   - `scale`: Rapier's units a metre. Its contacts between hulls under about 0.02 of its units across go wrong: a 1 cm
     cube dropped on a 2 cm hull block fell through it in 7 of 20 placements at 1 unit a metre, none at 3 or more.
     Positions, speeds, forces and masses read the same at any scale.
   - `predictionDistance` (m): how far apart two shapes may be and still get a contact. Rapier's own is 0.02 of the length
     unit (20 mm in a world sized in metres), and something narrow between two walls closer than that hovered on contacts
-    it never reached; under 0.3 mm a thin piece went through a thin wall face first.
+    it never reached; under 0.3 mm a thin piece went through a thin wall face first, and at 0.5 mm a 1 m block dropped at
+    6.3 m/s at 240 steps a second sank 23 mm into the ground in a step (0.07 mm at Rapier's own 21 mm). Left to Rapier at every edition.
   - `positionPass`: after each step, every body lying in another (or in a closed convex part of the static colliders) is
     moved back out, positions only but for, with `stopInto`, its speed into a fixed body it is pushed out of
     (`daedala/solvers/position-pass`: Gauss-Seidel position correction with shock

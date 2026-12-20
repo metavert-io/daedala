@@ -63,10 +63,12 @@ export function createRigidWorld(R, o) {
   const floaters = [], G = o.gravity ?? 9.81, DT = o.dt ?? 1 / 240;
   let clock = 0;
   let broken = 0, events = null, lastBroken = [];
-  const hullOf = p => {
-    if (!(gap > 0)) return p.local;
-    const h = Float32Array.from(p.local);
-    for (let j = 0; j < h.length; j += 3) { const l = Math.hypot(h[j], h[j + 1], h[j + 2]), k = l > 0 ? Math.max(1 - gap / l, 0.5) : 1; h[j] *= k; h[j + 1] *= k; h[j + 2] *= k; }
+  // (a piece's hull's points, shrunk by the gap: in Rapier's units, or in metres, from the points it was given)
+  const hullOf = (p, metres = false) => {
+    const L = metres ? p.metres ?? p.local : p.local, gp = metres ? gap / K : gap;
+    if (!(gp > 0)) return L;
+    const h = Float32Array.from(L);
+    for (let j = 0; j < h.length; j += 3) { const l = Math.hypot(h[j], h[j + 1], h[j + 2]), k = l > 0 ? Math.max(1 - gp / l, 0.5) : 1; h[j] *= k; h[j + 1] *= k; h[j + 2] *= k; }
     return h;
   };
   // (a piece's collider: the hull of its points as the shared builder makes it (solvers/colliders.js): its own corners, cut
@@ -80,7 +82,7 @@ export function createRigidWorld(R, o) {
     // them, over_limit, when they are past what the caller holds)
     let parts = null;
     // (the builder takes metres, its tolerances being in metres, and makes Rapier's shapes K units a metre, as the machine's)
-    if (!flat) try { parts = colliderPieces({ points: K === 1 ? hull : Float32Array.from(hull, x => x / K) }, { corners: faceCut, work: o.work }).pieces; shape = colliderDescs(R, parts, { place: false, scale: K })[0]; } catch (e) {
+    if (!flat) try { parts = colliderPieces({ points: K === 1 ? hull : hullOf(p, true) }, { corners: faceCut, work: o.work }).pieces; shape = colliderDescs(R, parts, { place: false, scale: K })[0]; } catch (e) {
       if (e?.name === 'DaedalaError') throw e;   // (a budget of the caller's, o.work, run out: not the piece's doing)
       const flatToo = e?.code !== 'over_limit' && /no convex hull/.test(e?.message);
       if (!flatToo && !fallback) { e.message = `Piece ${k}: ${e.message}`; e.piece = k; throw e; }
@@ -98,7 +100,7 @@ export function createRigidWorld(R, o) {
   const inUnits = p => {
     const local = K === 1 ? p.local : Float32Array.from(p.local, x => x * K); let r = 0;
     for (let j = 0; j < local.length; j += 3) r = Math.max(r, Math.hypot(local[j], local[j + 1], local[j + 2]));
-    return { ...p, local, r, ...(K === 1 ? {} : { density: (p.density ?? 1000) / K ** 3 }) };
+    return { ...p, local, metres: p.local, r, ...(K === 1 ? {} : { density: (p.density ?? 1000) / K ** 3 }) };
   };
   // (what the options keep of a body: its hull's area vectors for the air, the mass its pieces' hulls and densities give,
   // its farthest point from its centre of mass; ks its pieces)

@@ -199,9 +199,13 @@ export function createMachine(R, spec, opts = {}) {
       // 'all': the pot's shards in a bench machine, cut into compounds of thin parts at 1 unit a metre, struck the bench
       // and went 11.8 mm into it, against 3.7 mm uncut)
       const cut = spec.faceCut ?? 'fixed';
-      // (what the builder refuses names the body and shape: over_limit as it is, a collider Rapier would make wrongly as
-      // bad_machine)
-      try { ({ pieces } = colliderPieces({ points: s.hull }, { corners: cut === 'all' || (cut === 'fixed' && bodyKind === 'fixed') })); } catch (e) { if (e?.code === 'over_limit') throw Object.assign(new Error(`${who}: ${e.message}`), { code: 'over_limit', hint: e.hint }); const d = R.ColliderDesc.convexHull(Float32Array.from(s.hull, kU)); if (!d) fail(`${who}: a hull shape has no convex hull (flat, or fewer than four points).`); return d; }
+      // (what the builder refuses names the body and shape: over_limit as it is, anything else as bad_machine; only a hull
+      // flatter than it takes is given to Rapier's own hull, as the rigid world does)
+      try { ({ pieces } = colliderPieces({ points: s.hull }, { corners: cut === 'all' || (cut === 'fixed' && bodyKind === 'fixed') })); } catch (e) {
+        if (e?.code === 'over_limit') throw Object.assign(new Error(`${who}: ${e.message}`), { code: 'over_limit', hint: e.hint });
+        if (!/no convex hull/.test(e?.message ?? '')) return fail(`${who}: ${e?.message ?? e}`, e?.hint);
+        const d = R.ColliderDesc.convexHull(Float32Array.from(s.hull, kU)); if (!d) fail(`${who}: a hull shape has no convex hull (flat, or fewer than four points).`); return d;
+      }
       try { return colliderDescs(R, pieces, { place: false, scale: K })[0]; } catch (e) { if (e?.code !== 'bad_geometry') throw e; return fail(`${who}: ${e.message}`, e.hint); }
     }
     // (a triangle mesh in a scaled world with its internal edges fixed, as the rigid world's statics: rigid.js addStatic)

@@ -251,3 +251,22 @@ test("what the builder refuses of a machine's hull names the body and the shape,
   assert.throws(() => createMachine(R, { bodies }), e => e.code === 'over_limit' && /^Body 'track' shape 1 \('rail'\): A piece 10\.0 m long/.test(e.message));
   await assert.rejects(cook(graph('t', g => g.machine('run', [], { seconds: 0.1, bodies })), { cacheDir: tempDir() }), e => e.code === 'over_limit' && e.node === 'run' && /^Body 'track' shape 1 \('rail'\)/.test(e.message));
 });
+
+test("a machine's hull the builder refuses fails the run, naming the body and shape; only a flat hull goes to Rapier's own", async () => {
+  // (no hull in use trips the builder now, so its refusal is put in: the builder mocked in a child process, colliderPieces
+  // refusing the rail's hull as a cut that would not hold its volume)
+  const { execFileSync } = await import('node:child_process'), root = new URL('../../', import.meta.url).href;
+  const script = `import { mock } from 'node:test';
+const root = ${JSON.stringify(root)}, real = await import(root + 'src/solvers/colliders.js');
+mock.module(root + 'src/solvers/colliders.js', { namedExports: { ...real, colliderPieces: (input, opts) => { if (input.points?.[0] === -0.25) throw Object.assign(new Error('A piece 0.500 m long would not hold its volume.'), { code: 'bad_geometry' }); return real.colliderPieces(input, opts); } } });
+const { createMachine } = await import(root + 'src/solvers/machine.js'), { getRapier } = await import(root + 'src/host/physics.js'), R = await getRapier();
+const rail = []; for (const x of [-0.25, 0.25]) for (const y of [-0.01, 0.01]) for (const z of [-0.01, 0.01]) rail.push(x, y, z);
+try { createMachine(R, { bodies: [{ name: 'beam', kind: 'fixed', shapes: [{ box: [0.1, 0.1, 0.1] }, { hull: rail, name: 'rail' }] }] }); console.log(JSON.stringify({ made: true })); } catch (e) { console.log(JSON.stringify({ code: e.code, message: e.message })); }`;
+  const out = execFileSync(process.execPath, ['--experimental-test-module-mocks', '--no-warnings', '--input-type=module', '-e', script]).toString().trim().split('\n').pop();
+  assert.deepEqual(JSON.parse(out), { code: 'bad_machine', message: "Body 'beam' shape 1 ('rail'): A piece 0.500 m long would not hold its volume." });
+  // (a hull 1 um thick, flatter than the builder takes: Rapier's own hull of it, as before)
+  const R = await getRapier(), { createMachine } = await import('../../src/solvers/machine.js');
+  const sheet = []; for (const x of [-0.05, 0.05]) for (const y of [-5e-7, 5e-7]) for (const z of [-0.05, 0.05]) sheet.push(x, y, z);
+  const M = createMachine(R, { bodies: [{ name: 'sheet', kind: 'fixed', shapes: [{ hull: sheet }] }] });
+  assert.equal(M.body('sheet').cols[0].shape.type, 9, "Rapier's own hull of it"); M.free();
+});

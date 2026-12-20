@@ -34,7 +34,8 @@ test('a project without an edition is edition 1; a loose folder takes the newest
   assert.deepEqual([editionAt(join(two, 'scenes', 'm.ts')).edition], [2]);
   assert.deepEqual([editionAt(loose).edition, editionAt(loose).from], [LATEST_EDITION, 'loose']);
   assert.equal(validateManifest({ name: 'p', edition: 2 }).length, 0);
-  for (const bad of [0, 3, 1.5, '2']) assert.ok(validateManifest({ name: 'p', edition: bad }).some(p => p.path === 'edition'), `edition ${JSON.stringify(bad)}`);
+  assert.equal(validateManifest({ name: 'p', edition: 3 }).length, 0);
+  for (const bad of [0, LATEST_EDITION + 1, 1.5, '2']) assert.ok(validateManifest({ name: 'p', edition: bad }).some(p => p.path === 'edition'), `edition ${JSON.stringify(bad)}`);
 });
 
 test('op defaults resolve through the edition; explicit settings win; the resolved value is in the cache key', async () => {
@@ -63,8 +64,9 @@ test('loadGraph(file, { edition }) (what --dry-run uses) builds a scene at anoth
 
 test('describe shows each setting\'s default by edition', () => {
   const d = describeOp(registry.get('machine'));
-  assert.deepEqual(d.settings.collideAsDrawn.editions, { 1: null, 2: true });
-  assert.deepEqual(d.settings.ccd.editions, { 1: null, 2: 'auto' });
+  assert.deepEqual(d.settings.collideAsDrawn.editions, { 1: null, 2: true, 3: true });
+  assert.deepEqual(d.settings.ccd.editions, { 1: null, 2: 'auto', 3: 'auto' });
+  assert.deepEqual(d.settings.scale.editions, { 1: null, 2: null, 3: 100 });
   assert.equal(d.settings.seconds.editions, undefined);
 });
 

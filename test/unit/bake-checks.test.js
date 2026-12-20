@@ -46,13 +46,22 @@ test('a step that makes energy, or momentum from nowhere inside the world, is ca
 });
 
 test("a box 1/1500 as thick as it is long fails the mass check: Rapier's hull of it holds two thirds of its volume", () => {
+  // (Rapier's own hull, in a world of its own: the rigid world's colliders come from the collider builder, whose pieces
+  // keep their corners (cut across at 100 times their thickness) and whose masses are set from the exact volume, so a
+  // rigid world no longer makes such a body; the check is for any collider that does)
   const mass = asp => {
-    const W = createRigidWorld(R, { gravity: 0, size: 0.1, dt: 1 / 240, checks: true });
-    W.addPieces([{ local: box(0.5, 0.5 / asp, 0.5 / asp), c: [0, 1, 0], density: 1000 }]); W.step();
-    const m = W.options().checks.mass; W.free(); return m;
+    const w = new R.World({ x: 0, y: 0, z: 0 }), b = w.createRigidBody(R.RigidBodyDesc.dynamic().setTranslation(0, 1, 0));
+    w.createCollider(R.ColliderDesc.convexHull(box(0.5, 0.5 / asp, 0.5 / asp)).setDensity(1000), b);
+    const X = createBakeChecks(R, w, { dt: 1 / 240 }); X.add(b, { mass: 1000 * 1 * (1 / asp) ** 2, radius: Math.hypot(0.5, 0.5 / asp, 0.5 / asp) });
+    const m = X.report().mass; w.free(); return m;
   };
   assert.ok(mass(100).ok && mass(1000).ok, JSON.stringify(mass(1000)));
   const m = mass(1500); assert.equal(m.ok, false); assert.match(m.bad[0].why, /mass 0\.000296\d* kg, 0\.000444\d* kg/);
+  // (and the rigid world's own, from the builder: right)
+  const W = createRigidWorld(R, { gravity: 0, size: 0.1, dt: 1 / 240, checks: true });
+  W.addPieces([{ local: box(0.5, 0.5 / 1500, 0.5 / 1500), c: [0, 1, 0], density: 1000 }]); W.step();
+  const own = W.options().checks.mass; W.free();
+  assert.ok(own.ok, JSON.stringify(own));
 });
 
 test("a step driven from outside is not counted against the energy: a force on a body, a kinematic body's move", () => {

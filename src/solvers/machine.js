@@ -851,15 +851,28 @@ export function createMachine(R, spec, opts = {}) {
     return best;
   };
   const rbInvMass = rb => (rb && rb.isDynamic() ? rb.invMass() : 0);
+  // (a push that moves one body alone, off something that stays put or is left to its contacts, comes from outside the step
+  // for the checks: that body's momentum is not the world's to keep, and the energy the push puts in or takes out (m g s
+  // dy, s its gravity scale, and 1/2 m dv^2) is known. A push that moves both by their inverse masses keeps their
+  // momentum and their m g h, and takes only closing speed away)
+  const motionOf = rb => (X.checks && rb.isDynamic() ? { y: PW(rb.translation())[1], v: PW(rb.linvel()) } : null);
+  const pushedAlone = (rb, was) => {
+    if (!was) return;
+    const y = PW(rb.translation())[1], v = PW(rb.linvel()), m = rb.mass();
+    X.external(rb);
+    X.inject(m * G * rb.gravityScale() * (y - was.y) + 0.5 * m * (vdot(v, v) - vdot(was.v, was.v)), 'pieceContacts');
+  };
   // (moveB false: only A, a piece, is moved; B, a body of the machine's own that may hang on a joint or ride a guide with its
   // other axes locked, is left to its contacts, its closing speed still counted)
   const separate = (A, B, depth, n, moveB = true) => {
     const wA = rbInvMass(A), wB = moveB ? rbInvMass(B) : 0, W = wA + wB; if (W <= 0) return;
+    const alone = wA && wB ? null : wA ? A : B, was = alone && motionOf(alone);
     const k = depth / W;
     if (wA) A.setTranslation(PR(vadd(PW(A.translation()), vscale(n, k * wA))), true);
     if (wB) B.setTranslation(PR(vsub(PW(B.translation()), vscale(n, k * wB))), true);
     const vA = PW(A.linvel()), vB = B && B.isDynamic() ? PW(B.linvel()) : [0, 0, 0], vn = vdot(vsub(vA, vB), n);
     if (vn < 0) { const j = -vn / W; if (wA) A.setLinvel(PR(vadd(vA, vscale(n, j * wA))), true); if (wB) B.setLinvel(PR(vsub(vB, vscale(n, j * wB))), true); }
+    if (alone) pushedAlone(alone, was);
   };
   function pieceUnits() {
     const units = [];
@@ -928,8 +941,10 @@ export function createMachine(R, spec, opts = {}) {
         let t = vsub(off, vscale(n, vdot(off, n)));
         if (vlen(t) < 1e-5) { const up = Math.abs(n[1]) < 0.9 ? [0, 1, 0] : [1, 0, 0]; t = vsub(up, vscale(n, vdot(up, n))); }
         t = vnorm(t);
+        const was = motionOf(A.rb);
         A.rb.setTranslation(PR(vadd(PW(A.rb.translation()), vscale(t, Math.max(h1.depth, h2.depth)))), true);
         const v = PW(A.rb.linvel()); A.rb.setLinvel(PR(vsub(v, vscale(n, vdot(v, n)))), true);
+        pushedAlone(A.rb, was);
         moved = true;
       } else for (const h of hits) { separate(A.rb, h.rb, h.depth, h.n, false); moved = true; }
     }

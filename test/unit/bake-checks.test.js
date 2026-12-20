@@ -152,3 +152,27 @@ test('a breakable body broken into all its pieces leaves no empty body in the ch
     assert.ok(C.mass.ok, JSON.stringify(C.mass));
   }
 });
+
+test("what the pieces' own contacts do to one piece alone is not counted as the step's: the lift out of a bench", () => {
+  // (two glued slabs 2 cm thick set 1 cm into a fixed bench, breaking at the first touch: the pieces' own contacts lift them
+  // out, m g h that the step did not make)
+  const slab = (x0, t) => { const h = []; for (const x of [x0, x0 + 0.03]) for (const y of [0, t]) for (const z of [-0.015, 0.015]) h.push(x, y, z); return h; };
+  const M = createMachine(R, { rate: 600, pieceContacts: true, checks: true, bodies: [
+    { name: 'bench', kind: 'fixed', at: [0, -0.05, 0], shapes: [{ box: [0.2, 0.05, 0.2] }] },
+    { name: 'tile', at: [0, -0.01, 0], breakable: 1e-9, shapes: [{ hull: slab(-0.03, 0.02), name: 'tile.0' }, { hull: slab(0, 0.02), name: 'tile.1' }] }] }, { rate: 600 });
+  M.run(0.5); const E = M.report().options.checks.energy; M.free();
+  assert.ok(E.ok && E.injectedJ > 0, JSON.stringify(E));
+});
+
+test("what the pieces' own contacts do to one piece alone is not counted as the step's: the push off a body", () => {
+  // (a chip of two slabs between two blocks driven together in no gravity: pushed off them and squeezed out sideways, its
+  // pieces' momentum changes by what the blocks do not lose)
+  const chip = (x0, y0) => { const h = []; for (const x of [x0, x0 + 0.006]) for (const y of [y0, y0 + 0.02]) for (const z of [-0.01, 0.01]) h.push(x, y, z); return h; };
+  const S = createMachine(R, { rate: 960, gravity: 0, pieceContacts: true, checks: true, bodies: [
+    { name: 'left', at: [-0.022, 0, 0], velocity: [0.3, 0, 0], shapes: [{ box: [0.02, 0.02, 0.02] }], density: 8000 },
+    { name: 'right', at: [0.024, 0, 0], velocity: [-0.3, 0, 0], shapes: [{ box: [0.02, 0.02, 0.02] }], density: 8000 },
+    { name: 'chip', breakable: 1e-9, shapes: [{ hull: chip(-0.003, -0.01), name: 'chip.0' }, { hull: chip(-0.003, 0.0105), name: 'chip.1' }] }] }, { rate: 960 });
+  for (let k = 0; k < 200; k++) S.step();
+  const P = S.report().options.checks.momentum; S.free();
+  assert.ok(P.ok && P.groups > 0, JSON.stringify(P));
+});

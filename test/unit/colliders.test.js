@@ -63,7 +63,7 @@ test('the 4-corner cut keeps the whole volume: 20,000 random prisms, their corne
   // then keep the narrower side: 391 of these 20,000 lost volume, the worst kept 68 %). Each prism's pieces hold its
   // volume to within a layer COLLIDER_RULES.conserve thick over them, and the corners' moves onto a plane (moved) over its
   // surface.
-  const rnd = seeded(1), layer = 1e-7;   // m: COLLIDER_RULES.conserve
+  const rnd = seeded(1), layer = 1e-7;   // m: these prisms' faces are flat, and their cuts held 6.4 nm
   let lost = 0, worst = 1, cut = 0;
   for (let k = 0; k < 20000; k++) {
     const N = 5 + Math.floor(rnd() * 8), span = (0.3 + 1.7 * rnd()) * Math.PI, a0 = rnd() * 2 * Math.PI;
@@ -78,7 +78,8 @@ test('the 4-corner cut keeps the whole volume: 20,000 random prisms, their corne
   }
   assert.ok(cut > 10000, `${cut} of 20,000 cut (18,098 when written)`);
   assert.equal(lost, 0, `${lost} of 20,000 prisms lost volume (the worst kept ${(worst * 100).toFixed(1)} %)`);
-  assert.equal(COLLIDER_RULES.conserve, layer);
+  // (the builder's own check takes hullFaces' tolerance, 2 um: every one of the 391 lost more than that)
+  assert.equal(COLLIDER_RULES.conserve, 2e-6);
 });
 
 test('a face whose corners crowd one side cut into slices that keep its volume; pieces that do not hold it are refused', () => {
@@ -96,6 +97,19 @@ test('a face whose corners crowd one side cut into slices that keep its volume; 
   assert.equal(keepsVolume(out.slice(1), V), false);
   const { report } = colliderPieces({ points: pts });
   assert.deepEqual([report.pieces, report.refused, report.curved], [4, 0, 1]);
+});
+
+test('a slender piece twisted along its length, its long faces warped, is cut across and its lengths hold its volume', () => {
+  // (strips 0.2 and 1 m long, 2 by 0.1 mm and 6 by 0.04 mm, the far end turned 0.5 to 8 mrad: their lengths' hulls, each
+  // taking corners within 2 um of a face as on it, came to within 0.32 um of the volume over their faces in 135 such
+  // strips, and a check at 0.1 um refused 101 of them)
+  for (const L of [0.2, 1]) for (const [a, b] of [[1e-3, 5e-5], [3e-3, 2e-5]]) for (const th of [5e-4, 2e-3, 8e-3]) {
+    const pts = []; for (const x of [-L / 2, L / 2]) { const t = x > 0 ? th : 0; for (const [u, v] of [[-a, -b], [a, -b], [a, b], [-a, b]]) pts.push(x, u * Math.cos(t) - v * Math.sin(t), u * Math.sin(t) + v * Math.cos(t)); }
+    const H = mergedHull(hullFaces(pts)), lengths = cutAspect(H), v = lengths.reduce((t, K) => t + hullVolume(K), 0), want = hullVolume(H);
+    assert.ok(lengths.length > 1, `${L} m, ${th} rad: cut`);
+    assert.ok(keepsVolume(lengths, want), `${L} m, ${th} rad: ${v} against ${want}`);
+    assert.doesNotThrow(() => colliderPieces({ points: pts }), `${L} m, ${th} rad`);
+  }
 });
 
 test('a slender piece cut across its length: no piece over COLLIDER_RULES.aspect, the volume kept', () => {

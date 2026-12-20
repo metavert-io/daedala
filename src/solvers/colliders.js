@@ -64,9 +64,12 @@ export const COLLIDER_RULES = Object.freeze({
   sliver: 0.1,             // no piece the 4-corner cut leaves is thinner than this share of the piece first given (chosen:
                            // cut pieces 15 um and 2 um thick lost 31 % and 68 % of their volume in Rapier)
   pieces: 4096,            // the most pieces one input may become (chosen: past it, over_limit)
-  conserve: 1e-7,          // m: a cut's pieces hold the volume of what was cut to within a layer this thick over their
-                           // faces, or the cut is refused (chosen: the 35,835 cuts tried on 20,000 random prisms held it
-                           // to 6.4 nm, a corner taken onto a face within hullFaces' 2 um; a slice's lost wedge was 32 %)
+  conserve: 2e-6,          // m: a cut's pieces hold the volume of what was cut to within a layer this thick over their
+                           // faces, or the cut is refused (chosen: hullFaces' own tolerance, a corner within 2 um of a
+                           // face's plane taken onto it. Cuts of flat-faced prisms held 6.4 nm; the lengths of slender
+                           // strips twisted 0.5-8 mrad along their length, their long faces warped, 0.32 um, which 0.1 um
+                           // refused in 101 of 135; each of the 391 prisms a slice spanning over 180 degrees lost volume
+                           // from lost more than this, up to 32 %)
 });
 
 const dot = (a, b) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];

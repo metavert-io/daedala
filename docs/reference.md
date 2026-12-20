@@ -273,7 +273,7 @@ along one axis (a sweep), and makes a shape's surface points without making all 
 `daedala/solvers/colliders` is the one collider builder for every convex piece the machine and the rigid op hand Rapier
 (measured on Rapier 0.21, `COLLIDER_RULES`): a hull's faces as Rapier merges them (`rapierFaces`: faces within 0.0263 rad
 are one); a flat face of more than 4 corners cut until none is, by parallel planes, a fan of diagonals or slices round its
-middle, whichever makes fewest pieces and no sliver, and whose pieces hold the volume cut (to within a layer 0.1 um thick
+middle, whichever makes fewest pieces and no sliver, and whose pieces hold the volume cut (to within a layer 2 um thick, the builder's own corner tolerance,
 over them, `keepsVolume`; a cut that does not is refused and counted, `report.refused`; a slice is two where it would span
 180 degrees or more) (`cutCorners`: Rapier's contact takes 4 corners of a face, and a cube
 resting on a 6- to 24-sided post sank 19-41 % of its size into it; the machine cuts its fixed bodies' hull shapes and

@@ -24,7 +24,7 @@ lists what moving would change.
   is cut across (contacts were exact to 200, wrong from 300-500), a prism that is not convex is cut into its convex
   pieces, and each piece goes to Rapier as its own faces, checked outward and closed, Rapier's volume of it checked
   (Rapier's own hull of a slender box lost a third of its volume, or all of it). Every cut's pieces must hold the volume
-  cut, to within a layer 0.1 um thick over them (`keepsVolume`): a 4-corner cut that does not is refused and counted
+  cut, to within a layer 2 um thick over them, the builder's own corner tolerance (`keepsVolume`): a 4-corner cut that does not is refused and counted
   (`refused`), a cut across a length that does not is an error. A slice round a face's middle that would span 180
   degrees is two: corners crowded to one side of a face lost volume from 391 of 20,000 random prisms, up to 32 %.
 - `daedala check colliders <scene> [node...] [--json]`: a cube dropped on every face of a machine's fixed colliders as

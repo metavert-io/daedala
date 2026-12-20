@@ -296,7 +296,7 @@ export function createMachine(R, spec, opts = {}) {
     b.shapes.forEach((s, i) => {
       const c = makeCollider(b, s, rb, null, i), rho = (s.density ?? b.density ?? matOf(s.material ?? b.material).density ?? 1000) / K ** 3;
       vols.push(rho > 0 ? c.mass() / rho : c.volume());
-      if (s.mass > 0 && vols[i] > 0) { c.setMass(s.mass); entry.massSet.add(i); }
+      if (s.mass > 0 && vols[i] > 0 && massive(b, s)) { c.setMass(s.mass); entry.massSet.add(i); }
       entry.cols.push(c); colOwner.set(c.handle, ownerOf(entry, i, s));
     });
     // (a drawn piece's mass shared among the colliders made from it, by volume: shapes with the same massGroup, and the

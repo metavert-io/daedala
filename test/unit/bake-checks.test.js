@@ -321,3 +321,12 @@ test("a machine's sensor weighs nothing on a body with solid shapes; a body all 
     assert.equal(C.mass.ok, true, `${what} at ${scale}: ${JSON.stringify(C.mass.bad)}`);
   }
 });
+
+test("a sensor's own mass on a body with solid shapes is not given it, whatever the densities", async () => {
+  // (density 0 on the body: the sensor's own 0.2 kg was set on it, 0.7 kg in all against the 0.5 the check expects)
+  for (const body of [{ density: 0, shapes: [{ box: [0.02, 0.02, 0.02], mass: 0.5 }, { sphere: 0.03, sensor: true, mass: 0.2 }] }, { shapes: [{ box: [0.02, 0.02, 0.02], mass: 0.5 }, { sphere: 0.03, sensor: true, mass: 0.2, density: 0 }] }]) {
+    const { mass, C } = await weighed(body, 1);
+    assert.ok(Math.abs(mass - 0.5) < 1e-6, `${mass} kg`);
+    assert.equal(C.mass.ok, true, JSON.stringify(C.mass.bad));
+  }
+});

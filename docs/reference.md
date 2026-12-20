@@ -344,8 +344,11 @@ is pushed out of), from their own convex parts (a corner's depth to the body's o
 through the face it crossed, Gauss-Seidel with shock propagation); `daedala/solvers/air-drag` is the drag law
 (`dragFactor`, `areaAlong`, `hullAreaVectors`, `prismFaces`, `terminalSpeed`, `AIR`, `DRAG_COEFFICIENTS`);
 `daedala/solvers/rigid-motion` has `originFrame`, `freshHooks`/`markFresh`, `createMotionKeeper` (keepMotion, and the motion
-lost to rounding measured frame by frame) and `createRigidOptions`, which puts them round any world's step;
-`daedala/solvers/bake-checks` is `createBakeChecks` (energy, momentum, masses, motion). What they found is `options` in
+lost to rounding measured frame by frame) and `createRigidOptions`, which puts them round any world's step (a body's info
+in metres and kilograms at any scale; `skipPair(a, b)`: pairs the world's own contacts leave out, which the pass leaves
+too, the machine's `joined`); `daedala/solvers/bake-checks` is `createBakeChecks` (energy, momentum, masses, motion: a
+body's height energy is m g h times its gravity scale, momentum is checked along the axes no body of a group is locked
+on, and a machine's breakable body with every piece broken off leaves them). What they found is `options` in
 `detail.rigid` and `detail.machine` (and `options()` / `report().options` live); with `checks` it is one of the scene's
 checks.
 

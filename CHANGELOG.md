@@ -10,11 +10,11 @@ may change the stable interface described in the README, and a patch version (0.
 under Changed are bug fixes, so they apply to every project whatever its `"edition"`, and a machine whose run is chaotic
 (a chain reaction, a part balanced on an edge) can come out differently when it upgrades. Measured on a 32-stage
 chain-reaction machine: a jug struck by flying shards teetered on its cradle for 2.8 s before it poured, so the pour
-came 2.5 s later (15.38 s against 12.89 s) and every later stage 2.5 s later with it, each still inside its window (32
-of 32 checks pass on 0.1.4 and now). After upgrading, look at such a machine's stage times. A project keeps its old
-results until it moves the Daedala version it pins. Edition 3's defaults (`scale` 100, `air`, `checks`) apply only to a
-project that sets `"edition": 3`: `daedala init` now writes 3, and `daedala project edition --set 3 --dry-run` lists
-what moving would change.
+came 2.5 s later (15.38 s against 12.89 s) and every later stage 2.50 to 2.54 s later with it, each still inside its
+window (32 of 32 checks pass on 0.1.4 and now). After upgrading, look at such a machine's stage times. A project keeps
+its old results until it moves the Daedala version it pins. Edition 3's defaults (`scale` 100, `air`, `checks`) apply
+only to a project that sets `"edition": 3`: `daedala init` now writes 3, and `daedala project edition --set 3 --dry-run`
+lists what moving would change.
 
 ### Added
 
@@ -23,14 +23,23 @@ what moving would change.
   6- to 24-sided post sank 19-41 % of its size into it; cut, 0.06-0.10 %), a piece longer than 100 times its thickness
   is cut across (contacts were exact to 200, wrong from 300-500), a prism that is not convex is cut into its convex
   pieces, and each piece goes to Rapier as its own faces, checked outward and closed, Rapier's volume of it checked
-  (Rapier's own hull of a slender box lost a third of its volume, or all of it).
-- `daedala check colliders <scene> [node...] [--json]`: a cube dropped on every face of a machine's fixed colliders at
-  its own settings and a coarser step (how deep, held off at rest), its colliders against what it draws, bodies that
-  start inside each other; the settings it ran with in its result, `--prediction` to run at another prediction distance.
+  (Rapier's own hull of a slender box lost a third of its volume, or all of it). Every cut's pieces must hold the volume
+  cut, to within a layer 0.1 um thick over them (`keepsVolume`): a 4-corner cut that does not is refused and counted
+  (`refused`), a cut across a length that does not is an error. A slice round a face's middle that would span 180
+  degrees is two: corners crowded to one side of a face lost volume from 391 of 20,000 random prisms, up to 32 %.
+- `daedala check colliders <scene> [node...] [--json]`: a cube dropped on every face of a machine's fixed colliders as
+  its run makes them (its scale, prediction distance and `faceCut`), at its own settings and a coarser step (how deep,
+  held off the drawn surface at rest), its colliders against what it draws (a body's own shapes when it does not collide
+  as drawn), bodies that start inside each other; the settings it ran with in its result, `--prediction` to run at
+  another prediction distance.
 - `machine` `surroundings`: the room a machine stands in, given once as draw pieces; it collides as drawn at every
-  edition and machine.json gives it to the page. `detail.machine.fell`: a part that falls past every fixed body, or is
-  still falling at the end, with when.
-- Bodies held up only by contacts Rapier predicted ahead (at rest, a gap to everything they rest on): listed in
+  edition and machine.json gives it to the page once (`surroundings`; the body of its colliders, `__surroundings`, gives
+  no draw). `detail.machine.fell`: a part that falls past every fixed body, or is still falling at the end, with when,
+  looked at from when it was free to fall (a fixed body released by a rule, a piece broken off, nothing left holding it
+  on a joint or rope from something fixed).
+- Bodies held up only by contacts Rapier predicted ahead (at rest, a gap to everything they rest on: the least of what
+  its contacts read and a contact query's now, as a contact's distance is the one it was found at while Rapier keeps
+  it, and a cube that had settled onto a box from 0.5 mm read 0.52 mm off it): listed in
   `detail.machine.hovering` and `detail.rigid.hovering` with the gap and the run's `prediction`, and shown by
   `daedala check colliders`, which also drops a cube down every hole of a fixed body's drawn extrusion: a 2.55 mm cube was
   held 7.4 mm into a 4.85 mm bore at a prediction of 20 mm (the rigid op's for metre-sized pieces), and fell at 0.2 mm.
@@ -46,7 +55,8 @@ what moving would change.
     it never reached; under 0.3 mm a thin piece went through a thin wall face first, and at 0.5 mm a 1 m block dropped at
     6.3 m/s at 240 steps a second sank 23 mm into the ground in a step (0.07 mm at Rapier's own 21 mm). Left to Rapier at every edition.
   - `positionPass`: after each step, every body lying in another (or in a closed convex part of the static colliders) is
-    moved back out, positions only but for, with `stopInto`, its speed into a fixed body it is pushed out of
+    moved back out (but for pairs the world's contacts leave out, the machine's `joined`), positions only but for, with
+    `stopInto`, its speed into a fixed body it is pushed out of
     (`daedala/solvers/position-pass`: Gauss-Seidel position correction with shock
     propagation, Guendelman, Bridson and Fedkiw 2003; a corner deeper than `deepDepth`, 0.5 mm, comes back at once). Balls,
     capsules, cylinders and cones are parts too. In the worlds a body moved out of something fixed also loses its speed
@@ -58,9 +68,10 @@ what moving would change.
     the rigid op's `origin: 'pieces'` keeps Rapier's world about the pieces.
   - `air`: quadratic drag from each body's shadow along its motion (`daedala/solvers/air-drag`: rho 1.204 kg/m^3, cd 0.47
     for a ball and 1.05 for any other body, Hoerner 1965).
-  - `checks`: the run checks itself (`daedala/solvers/bake-checks`): its steps never make energy, momentum is conserved in
-    every group of bodies that touch only each other, masses and inertias are ones a body can have and its shape and
-    density give, and no frame loses motion to rounding. Reported in `detail.rigid.options` / `detail.machine.options` and
+  - `checks`: the run checks itself (`daedala/solvers/bake-checks`): its steps never make energy (a body's height energy
+    m g h times its gravity scale), momentum is conserved in every group of bodies that touch only each other (along the
+    axes none of them is locked on), masses and inertias are ones a body can have and its shape and density give, and no
+    frame loses motion to rounding. Reported in `detail.rigid.options` / `detail.machine.options` and
     as one of the scene's checks.
 
 ### Changed

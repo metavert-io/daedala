@@ -248,11 +248,16 @@ export function createMachine(R, spec, opts = {}) {
     const v = s.hull ?? s.mesh?.vertices; let r = 0; if (v) for (let i = 0; i < v.length; i += 3) r = Math.max(r, Math.hypot(v[i], v[i + 1], v[i + 2]));
     return r;
   };
+  // (a rounded box's own volume: its inner box grown by the rounding, as Rapier's round cuboid is (half-extents x, y, z and
+  // the radius r), whose mass Rapier takes from the inner box alone, a third of it for a cube rounded by half its size)
+  const roundBoxVolume = ([x, y, z, r]) => 8 * x * y * z + 8 * r * (x * y + y * z + z * x) + 2 * Math.PI * r * r * (x + y + z) + 4 / 3 * Math.PI * r ** 3;
   const makeCollider = (b, s, rb, offset = null, i = null) => {
     const m = matOf(s.material ?? b.material), d = shapeDesc(s, b.kind, `Body '${b.name}'${i !== null ? ` shape ${i}` : ''}${s.name ? ` ('${s.name}')` : ''}`, i !== null ? `${b.name}\u0000${i}` : null);
     const p = offset ?? s.at ?? [0, 0, 0], q = s.quat ? qnorm(s.quat) : s.rotate ? qeuler(s.rotate) : [0, 0, 0, 1];
     d.setTranslation(...p.map(kU)).setRotation(RQ(q)).setFriction(s.friction ?? b.friction ?? m.friction).setRestitution(s.restitution ?? b.restitution ?? m.restitution);
-    // (a hull's mass from its exact volume: the builder's mass guard; densities over K^3 so masses stay in kg)
+    // (a hull's mass from its exact volume: the builder's mass guard, and a rounded box's from its own; densities over K^3
+    // so masses stay in kg)
+    if (s.roundBox) d.exactVolume = roundBoxVolume(s.roundBox) * K ** 3;
     withDensity(d, (s.density ?? b.density ?? m.density ?? 1000) / K ** 3);
     if (s.sensor) d.setSensor(true);
     else d.setActiveEvents(R.ActiveEvents.CONTACT_FORCE_EVENTS).setContactForceEventThreshold(0);
@@ -1106,7 +1111,7 @@ export function createMachine(R, spec, opts = {}) {
   };
   const shapeVolume = s => {
     if (s.box) return 8 * s.box[0] * s.box[1] * s.box[2];
-    if (s.roundBox) { const [x, y, z, r] = s.roundBox; return 8 * x * y * z + 8 * r * (x * y + y * z + z * x) + 2 * Math.PI * r * r * (x + y + z) + 4 / 3 * Math.PI * r ** 3; }
+    if (s.roundBox) return roundBoxVolume(s.roundBox);
     if (s.sphere !== undefined) return 4 / 3 * Math.PI * s.sphere ** 3;
     if (s.cylinder) return 2 * Math.PI * s.cylinder[1] ** 2 * s.cylinder[0];
     if (s.cone) return 2 / 3 * Math.PI * s.cone[1] ** 2 * s.cone[0];

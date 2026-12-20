@@ -283,3 +283,23 @@ test('a body given its mass, a thin folded plate and a box, broken apart: each p
   assert.ok(broke >= 1, `${broke} broke`);
   assert.ok(C.mass.ok, JSON.stringify(C.mass));
 });
+
+// (a machine body of each kind dropped onto a floor with its checks, at 1 and 100 units a metre: its mass, and the check's)
+const weighed = async (body, scale) => {
+  const { getRapier } = await import('../../src/host/physics.js'), Rp = await getRapier();
+  const M = createMachine(Rp, { scale, checks: true, bodies: [{ name: 'floor', kind: 'fixed', shapes: [{ box: [1, 0.01, 1] }] }, { name: 'b', at: [0, 1, 0], ...body }] });
+  M.run(0.2);
+  const mass = M.body('b').rb.mass(), C = M.report().options.checks; M.free();
+  return { mass, C };
+};
+
+test("a machine's rounded box weighs its own volume, and the mass check agrees", async () => {
+  // (oak, 720 kg/m^3; a cube 4 cm inside rounded by 1 cm: Rapier's round cuboid took its mass from the inner box, 0.04608 kg,
+  // a third of the 0.1454 kg of its rounded volume)
+  const kg = 720 * (6.4e-5 + 8 * 0.01 * 3 * 4e-4 + 2 * Math.PI * 1e-4 * 0.06 + 4 / 3 * Math.PI * 1e-6);
+  for (const scale of [1, 100]) {
+    const { mass, C } = await weighed({ shapes: [{ roundBox: [0.02, 0.02, 0.02, 0.01] }] }, scale);
+    assert.ok(Math.abs(mass - kg) < 1e-4 * kg, `at ${scale}: ${mass} kg against ${kg}`);
+    assert.equal(C.mass.ok, true, `at ${scale}: ${JSON.stringify(C.mass.bad)}`);
+  }
+});

@@ -11,7 +11,9 @@
 // against, are counted on as the run goes, and each step the colliders of the bodies awake and not fixed:
 // geo/limits.js workCounter; mem: an account, { reserve(n, what) }, that what the run keeps as it
 // goes is counted on: its hits, events and loads). spec (all optional but bodies):
-//   gravity (9.81), rate (steps per second, 600), materials: { name: { friction, restitution, rolling, density } } (added to
+//   gravity (9.81), rate (steps per second, 600), faceCut ('fixed': a fixed body's hull shapes cut where a face has more than
+//   4 corners, as Rapier's contacts take 4 (solvers/colliders.js); 'all': every body's; 'none'), materials: { name: {
+//   friction, restitution, rolling, density } } (added to
 //   MACHINE_MATERIALS), bodies: [{ name, kind: 'dynamic' | 'fixed' | 'kinematic', at: [x, y, z], rotate: [x, y, z] degrees
 //   (applied x, then y, then z, about the world's axes) or quat: [x, y, z, w], material, density, mass (kg: overrides
 //   density), ccd (continuous collision, for small fast bodies), damping: [linear, angular], sleep (start asleep), velocity,
@@ -189,7 +191,11 @@ export function createMachine(R, spec, opts = {}) {
       // (a hull flatter than the builder takes, a few micrometres: a piece of a cut mesh lying in the cut; Rapier's hull of it, as
       // before, a collider of next to no volume)
       let pieces;
-      try { ({ pieces } = colliderPieces({ points: s.hull })); } catch (e) { if (e?.code === 'over_limit') throw e; const d = R.ColliderDesc.convexHull(Float32Array.from(s.hull, kU)); if (!d) fail('A hull shape has no convex hull (flat, or fewer than four points).'); return d; }
+      // (faces of more than 4 corners cut on fixed bodies' hulls, what things rest on; a moving body's only with faceCut
+      // 'all': the pot's shards in a bench machine, cut into compounds of thin parts at 1 unit a metre, struck the bench
+      // and went 11.8 mm into it, against 3.7 mm uncut)
+      const cut = spec.faceCut ?? 'fixed';
+      try { ({ pieces } = colliderPieces({ points: s.hull }, { corners: cut === 'all' || (cut === 'fixed' && bodyKind === 'fixed') })); } catch (e) { if (e?.code === 'over_limit') throw e; const d = R.ColliderDesc.convexHull(Float32Array.from(s.hull, kU)); if (!d) fail('A hull shape has no convex hull (flat, or fewer than four points).'); return d; }
       return colliderDescs(R, pieces, { place: false, scale: K })[0];
     }
     // (a triangle mesh in a scaled world with its internal edges fixed, as the rigid world's statics: rigid.js addStatic)

@@ -239,3 +239,22 @@ test('a piece broken off a fixed or kinematic body comes in with its energy: a s
     assert.ok(E.ok && E.injectedJ > 0, `${kind} at ${scale}: ${JSON.stringify(E)}`);
   }
 });
+
+test('bodies pulled up by their gravity: the energy check weighs an excess against their energy by its size, and still catches one', () => {
+  // (a slab with gravity scale -1 and one with 1 set 1 cm into each other, breaking at the first touch: their energy is below
+  // zero, and Rapier's own 25 uJ was a share of none)
+  const slab = w => { const h = []; for (const x of [-w, w]) for (const y of [0, 0.02]) for (const z of [-w, w]) h.push(x, y, z); return h; };
+  const M = createMachine(R, { rate: 600, pieceContacts: true, checks: true, bodies: [
+    { name: 'low', at: [0, 0, 0], gravityScale: -1, breakable: 1e-9, shapes: [{ hull: slab(0.03), name: 'low.0' }] },
+    { name: 'up', at: [0, 0.01, 0], breakable: 1e-9, shapes: [{ hull: slab(0.02), name: 'up.0' }] }] }, { rate: 600 });
+  M.run(0.05); const E = M.report().options.checks.energy; M.free();
+  assert.ok(E.startJ < 0 && E.ok, JSON.stringify(E));
+  // (a box with gravity scale -1 kicked by 0.5 J inside a step: caught)
+  const w = new R.World({ x: 0, y: -9.81, z: 0 }); w.timestep = 1 / 240;
+  const b = w.createRigidBody(R.RigidBodyDesc.dynamic().setTranslation(0, 1, 0).setGravityScale(-1)); w.createCollider(R.ColliderDesc.cuboid(0.05, 0.05, 0.05).setDensity(1000), b);
+  const C = createBakeChecks(R, w, { dt: 1 / 240 }); C.add(b, {});
+  C.before(); w.step(); C.after();
+  C.before(); w.step(); const v = b.linvel(), m = b.mass(); b.setLinvel({ x: Math.sqrt(2 * 0.5 / m), y: v.y, z: v.z }, true); C.after();
+  const r = C.report(); w.free();
+  assert.equal(r.energy.ok, false, JSON.stringify(r.energy)); assert.ok(Math.abs(r.energy.maxExcessJ - 0.5) < 0.01, JSON.stringify(r.energy));
+});

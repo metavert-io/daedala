@@ -3,7 +3,9 @@
 //
 //   energy: the steps never make energy. Each step's change of the bodies' energy (1/2 m v^2 + 1/2 w.I.w + m g s h, s a
 //     body's gravity scale, the bodies that are dynamic), less what is known to go in during it (the position pass's lift, inject()), summed over
-//     the run: its most, maxExcessJ, is under `energy` (0.01: chosen) of the most energy the bodies had. What changes the
+//     the run: its most, maxExcessJ, is under `energy` (0.01: chosen) of the most energy the bodies had, scaleJ (a body
+//     pulled up by its gravity, gravity scale below 0, counting its m g s h by its size: below zero, and the more so the
+//     higher it is, it would leave the bodies' energy at none or less, of which no share is small). What changes the
 //     energy between steps (a rule's kick, a body let go or fixed, air drag) is not the steps' doing and is not counted;
 //     a step during which something outside drives the bodies (a force a caller put on a body, a moving kinematic body
 //     or a driver a caller names: drive()) is not counted either, and says so (drivenSteps).
@@ -46,7 +48,19 @@ export function createBakeChecks(R, world, o = {}) {
     const lx = w.x + q[3] * tx + (y * tz - z * ty), ly = w.y + q[3] * ty + (z * tx - x * tz), lz = w.z + q[3] * tz + (x * ty - y * tx);
     return (0.5 * m * (v.x * v.x + v.y * v.y + v.z * v.z) + 0.5 * (I.x * lx * lx + I.y * ly * ly + I.z * lz * lz)) / (K * K) + m * g * b.gravityScale() * (c.y / K - datum);
   }
-  function total() { let E = 0; for (const r of recs.values()) if (live(r) && r.body.isDynamic()) E += energyOf(r.body); return E; }
+  // (the bodies' energy, J, and the energy the excess is a share of: each body's own, a body with a gravity scale below 0
+  // its kinetic and turning energy and its m g s h's size)
+  let scaleE = 0;
+  function total() {
+    let E = 0, S = 0;
+    for (const r of recs.values()) {
+      if (!live(r) || !r.body.isDynamic()) continue;
+      const b = r.body, e = energyOf(b), s = b.gravityScale(); E += e;
+      if (s < 0) { const h = b.mass() * g * s * (b.worldCom().y / K - datum); S += e - h + Math.abs(h); } else S += e;
+    }
+    scaleE = Math.max(scaleE, S);
+    return E;
+  }
   function checkMass(b, inf) {
     if (!b.isDynamic()) return;
     massChecked++;
@@ -135,10 +149,10 @@ export function createBakeChecks(R, world, o = {}) {
       outside.clear(); drivenNow = null; steps++;
     },
     report(motion = null) {
-      const scale = Math.max(peak, E0 ?? 0, 1e-30), eOk = maxExcess <= tolE * scale, pOk = P.over === 0, mOk = massBad.length === 0, vOk = !motion || motion.over === 0;
+      const scale = Math.max(peak, E0 ?? 0, scaleE, 1e-30), eOk = maxExcess <= tolE * scale, pOk = P.over === 0, mOk = massBad.length === 0, vOk = !motion || motion.over === 0;
       return {
         ok: eOk && pOk && mOk && vOk,
-        energy: { ok: eOk, steps, drivenSteps, driven: [...drivenWhy], startJ: +(E0 ?? 0).toPrecision(6), peakJ: +peak.toPrecision(6), maxExcessJ: +maxExcess.toPrecision(4), maxExcessShare: +(maxExcess / scale).toPrecision(4), atStep: maxAt, injectedJ: +injected.toPrecision(4), goneJ: +gone.toPrecision(4), tolerance: tolE },
+        energy: { ok: eOk, steps, drivenSteps, driven: [...drivenWhy], startJ: +(E0 ?? 0).toPrecision(6), peakJ: +peak.toPrecision(6), maxExcessJ: +maxExcess.toPrecision(4), maxExcessShare: +(maxExcess / scale).toPrecision(4), scaleJ: +scale.toPrecision(4), atStep: maxAt, injectedJ: +injected.toPrecision(4), goneJ: +gone.toPrecision(4), tolerance: tolE },
         momentum: { ok: pOk, steps: P.steps, groups: P.groups, bodies: P.bodies, worstRel: +P.worstRel.toPrecision(4), atStep: P.worstAt, over: P.over, tolerance: tolP, ...(P.worstGroup ? { worstGroup: P.worstGroup } : {}) },
         mass: { ok: mOk, bodies: massChecked, bad: massBad.filter(Boolean), badCount: massBad.length, tolerance: tolM },
         ...(motion ? { motion: { ok: vOk, ...motion } } : {}),

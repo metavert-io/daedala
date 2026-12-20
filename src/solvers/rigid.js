@@ -8,6 +8,8 @@
 //      velocity(k), bodyCount(), asleep(), broken, events (pieces that broke free on the last step), free(), world }
 // pieces: [{ local: Float32Array (points about c), c: [x, y, z], density }]; cluster: per piece, pieces with the same value
 // start glued into one body (null: every piece its own); velocity [x, y, z] for all of them (or per cluster: a function).
+import { colliderPieces, colliderDescs } from './colliders.js';
+
 export function rigidThickness(L) {
   // how far the points stand off the plane through three of them that are far apart: zero for a flat or straight piece
   const n = L.length / 3, at = i => [L[i * 3], L[i * 3 + 1], L[i * 3 + 2]], sub = (a, b) => [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
@@ -37,8 +39,13 @@ export function createRigidWorld(R, o) {
     for (let j = 0; j < h.length; j += 3) { const l = Math.hypot(h[j], h[j + 1], h[j + 2]), k = l > 0 ? Math.max(1 - gap / l, 0.5) : 1; h[j] *= k; h[j + 1] *= k; h[j + 2] *= k; }
     return h;
   };
+  // (a piece's collider: the hull of its points as the shared builder makes it (solvers/colliders.js): its own corners, cut
+  // where a face has more than 4 corners or it is long and thin, one compound collider of the pieces)
   const colliderFor = (k, body, offset) => {
-    const p = pieces[k], hull = hullOf(p), shape = rigidThickness(hull) > 1e-6 * Math.max(p.r, 1e-9) ? R.ColliderDesc.convexHull(hull) : null;
+    const p = pieces[k], hull = hullOf(p), flat = !(rigidThickness(hull) > 1e-6 * Math.max(p.r, 1e-9));
+    let shape = null;
+    // (a piece flatter than the builder takes, a few micrometres, Rapier's hull of it as before)
+    if (!flat) try { shape = colliderDescs(R, colliderPieces({ points: hull }).pieces, { place: false })[0]; } catch (e) { if (e?.code === 'over_limit' || !/no convex hull/.test(e?.message)) { e.message = `Piece ${k}: ${e.message}`; e.piece = k; throw e; } shape = R.ColliderDesc.convexHull(hull); }
     if (!shape) { const e = new Error(`Piece ${k}, ${hull.length / 3} points, has no convex hull: it is flat or a single point.`); e.code = 'bad_geometry'; e.piece = k; throw e; }
     shape.setDensity(p.density ?? 1000).setFriction(friction).setRestitution(restitution);
     if (offset) shape.setTranslation(offset[0], offset[1], offset[2]);

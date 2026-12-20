@@ -68,6 +68,7 @@
 // A shape may carry massGroup (a name) and its body massGroups: { name: kg }: that mass shared among the group's colliders by
 // volume (a drawn piece made into several colliders keeps the mass it was given).
 import { shapeSdf, surfacePoints } from './shape-sdf.js';
+import { colliderPieces, colliderDescs } from './colliders.js';
 const DEG = Math.PI / 180;
 
 // ---------------------------------------------------------------- small vector and quaternion helpers ([x, y, z], [x, y, z, w])
@@ -165,7 +166,15 @@ export function createMachine(R, spec, opts = {}) {
     if (s.cylinder) return R.ColliderDesc.cylinder(...s.cylinder);
     if (s.capsule) return R.ColliderDesc.capsule(...s.capsule);
     if (s.cone) return R.ColliderDesc.cone(...s.cone);
-    if (s.hull) { const d = R.ColliderDesc.convexHull(Float32Array.from(s.hull)); if (!d) fail('A hull shape has no convex hull (flat, or fewer than four points).'); return d; }
+    // (a hull as the shared builder makes it (solvers/colliders.js): its own corners, cut where a face has more than 4 corners
+    // or it is long and thin, one compound collider of the pieces, placed and turned as the shape says)
+    if (s.hull) {
+      // (a hull flatter than the builder takes, a few micrometres: a piece of a cut mesh lying in the cut; Rapier's hull of it, as
+      // before, a collider of next to no volume)
+      let pieces;
+      try { ({ pieces } = colliderPieces({ points: s.hull })); } catch (e) { if (e?.code === 'over_limit') throw e; const d = R.ColliderDesc.convexHull(Float32Array.from(s.hull)); if (!d) fail('A hull shape has no convex hull (flat, or fewer than four points).'); return d; }
+      return colliderDescs(R, pieces, { place: false })[0];
+    }
     if (s.mesh) { if (bodyKind !== 'fixed') fail('A mesh shape is for fixed bodies (scenery); give moving bodies boxes, spheres, cylinders, capsules or hulls.'); return R.ColliderDesc.trimesh(Float32Array.from(s.mesh.vertices), Uint32Array.from(s.mesh.indices)); }
     fail(`A shape has none of box, roundBox, sphere, cylinder, capsule, cone, hull or mesh: ${JSON.stringify(Object.keys(s))}.`);
   };
@@ -455,6 +464,10 @@ export function createMachine(R, spec, opts = {}) {
   // ---------------------------------------------------------------- state: time, contacts, hits, events
   let step = 0, time = 0;
   const events = [], hits = [], touching = new Set(), pairLast = new Map(), open = new Map(), normalForce = new Float64Array(bodies.length + 1024), loads = new Map(), timedLoads = [];
+  // (the force on each collider this step, from the contact force events: a breakable body's pieces are judged by it.
+  // Rapier reads back no contact impulses for a compound collider of several parts (contactPair gives its contacts with
+  // impulse 0), while its force events are right)
+  const colForce = new Map();
   const couplings = new Map(), firedRules = new Map(), kinematicMoves = [];
   const log = (kind, data) => { keep?.('the run\'s events'); const ev = { t: +time.toFixed(5), kind, ...data }; events.push(ev); return ev; };
   const pairKey = (a, b) => (a < b ? `${a}|${b}` : `${b}|${a}`);
@@ -691,9 +704,11 @@ export function createMachine(R, spec, opts = {}) {
   function detectHits(dtStep) {
     touching.clear();
     normalForce.fill(0);
+    colForce.clear();
     queue.drainContactForceEvents(ev => {
       const o1 = colOwner.get(ev.collider1()), o2 = colOwner.get(ev.collider2());
       const F = ev.totalForceMagnitude();
+      for (const h of [ev.collider1(), ev.collider2()]) colForce.set(h, (colForce.get(h) ?? 0) + F);
       const a = o1?.body ?? null, b = o2?.body ?? null;
       if (a) normalForce[a.index] += F;
       if (b) normalForce[b.index] += F;
@@ -726,9 +741,9 @@ export function createMachine(R, spec, opts = {}) {
       if (!e.pieces || !(e.spec.breakable > 0)) continue;
       for (const pc of e.pieces) {
         if (pc.free) continue;
-        // the force on this piece this step (its collider's contacts)
+        // the force on this piece this step (its colliders' contacts, from the force events)
         let F = 0;
-        for (const col of pc.cols ?? [pc.col]) world.contactPairsWith(col, other => { world.contactPair(col, other, m => { for (let i = 0; i < m.numContacts(); i++) F += m.contactImpulse(i) / dt; }); });
+        for (const col of pc.cols ?? [pc.col]) F += colForce.get(col.handle) ?? 0;
         if (F < e.spec.breakable) continue;
         // (a piece of several parts: a body of its own where its body is now, moving as it does there, every part on it as before)
         if (pc.cols) {

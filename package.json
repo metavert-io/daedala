@@ -401,6 +401,10 @@
       "types": "./types/modules.d.ts",
       "default": "./src/solvers/mpm-bodies.js"
     },
+    "./solvers/colliders": {
+      "types": "./types/modules.d.ts",
+      "default": "./src/solvers/colliders.js"
+    },
     "./solvers/machine-drawn": {
       "types": "./types/modules.d.ts",
       "default": "./src/solvers/machine-drawn.js"

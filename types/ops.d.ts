@@ -1851,6 +1851,8 @@ export interface RigidSettings {
   glue?: string;
   /** Newtons: a glued piece breaks free when a contact pushes on it harder than this (a resting body pushes on the ground with its weight, m g). 0: the glue never breaks. Default: 0. */
   glueStrength?: number;
+  /** Edition 3: true. true: a piece the collider builder refuses (one Rapier would take wrongly: its volume off, or too thin for its length) fails the cook. Left out (editions 1 and 2) or false: that piece collides as Rapier's own hull of it, as before the builder, and detail.rigid.colliderFallback lists it ({ count, pieces }). */
+  strictColliders?: boolean;
   /** true: a piece's faces of more than 4 corners are cut so none has (daedala/solvers/colliders), each piece one compound collider of its parts: Rapier's contact takes 4 corners of a face. Off by default: on the destruction example's glued, stacked stones it made the temple fall down by itself (1,430 pieces moved, 30 glue bonds broken, against 11 and none). Default: false. */
   faceCut?: boolean;
   /** Shrink each body's collision shape toward its centre by this much (m), so pieces that fit exactly (from fracture) start apart instead of overlapping by rounding and being thrown off. The drawn pieces are not shrunk. A millimetre or two. Default: 0. */

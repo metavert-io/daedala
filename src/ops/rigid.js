@@ -48,6 +48,7 @@ const rigid = {
     size: { type: 'number', default: 0, min: 0, doc: 'The typical size of the pieces in metres, which sets contact tolerances (0: the median piece size).' },
     glue: { type: 'string', default: '', doc: 'An attribute (point or prim): pieces with the same value start glued into one body. Empty: every piece on its own.' },
     glueStrength: { type: 'number', default: 0, min: 0, doc: 'Newtons: a glued piece breaks free when a contact pushes on it harder than this (a resting body pushes on the ground with its weight, m g). 0: the glue never breaks.' },
+    strictColliders: { type: 'bool', editions: { 3: true }, doc: "Edition 3: true. true: a piece the collider builder refuses (one Rapier would take wrongly: its volume off, or too thin for its length) fails the cook. Left out (editions 1 and 2) or false: that piece collides as Rapier's own hull of it, as before the builder, and detail.rigid.colliderFallback lists it ({ count, pieces })." },
     faceCut: { type: 'bool', default: false, doc: "true: a piece's faces of more than 4 corners are cut so none has (daedala/solvers/colliders), each piece one compound collider of its parts: Rapier's contact takes 4 corners of a face. Off by default: on the destruction example's glued, stacked stones it made the temple fall down by itself (1,430 pieces moved, 30 glue bonds broken, against 11 and none)." },
     gap: { type: 'number', default: 0, min: 0, doc: 'Shrink each body\'s collision shape toward its centre by this much (m), so pieces that fit exactly (from fracture) start apart instead of overlapping by rounding and being thrown off. The drawn pieces are not shrunk. A millimetre or two.' },
     bakeFps: { type: 'int', max: 1000, default: 0, min: 0, doc: 'Frames recorded per second (0 = only the final state). Must divide fps.' },
@@ -128,7 +129,7 @@ const rigid = {
     // (origin 'pieces': the middle of the pieces' bounds)
     let origin = null;
     if (s.origin === 'pieces') { const lo = [Infinity, Infinity, Infinity], hi = [-Infinity, -Infinity, -Infinity]; for (let i = 0; i < n; i++) for (let e = 0; e < 3; e++) { lo[e] = Math.min(lo[e], P[i * 3 + e]); hi[e] = Math.max(hi[e], P[i * 3 + e]); } origin = lo.map((x, e) => (x + hi[e]) / 2); }
-    const world = createRigidWorld(R, { gravity: s.gravity, size, dt: 1 / (s.fps * s.substeps), friction: s.friction, restitution: s.restitution, linearDamping: s.linearDamping, angularDamping: s.angularDamping, gap: s.gap, faceCut: s.faceCut, glueStrength: s.glue && s.glueStrength > 0 ? s.glueStrength : 0, ...rigidOptions(s), ...(origin ? { origin } : {}) });
+    const world = createRigidWorld(R, { gravity: s.gravity, size, dt: 1 / (s.fps * s.substeps), friction: s.friction, restitution: s.restitution, linearDamping: s.linearDamping, angularDamping: s.angularDamping, gap: s.gap, faceCut: s.faceCut, fallback: s.strictColliders !== true, glueStrength: s.glue && s.glueStrength > 0 ? s.glueStrength : 0, ...rigidOptions(s), ...(origin ? { origin } : {}) });
     if (statics?.primCount) {
       // (the colliders' triangles, their points and corners, here and in the physics engine)
       const { tri } = triangulate(statics);
@@ -156,10 +157,11 @@ const rigid = {
         velocity: v0 ? (c, members) => { let vx = 0, vy = 0, vz = 0, cnt = 0; for (const k of members) for (const i of pieces[k].idx) { vx += v0[i * 3]; vy += v0[i * 3 + 1]; vz += v0[i * 3 + 2]; cnt++; } return [vx / cnt, vy / cnt, vz / cnt]; } : null,
       });
     } catch (e) {
-      if (e.code !== 'bad_geometry') throw e;
+      if ((e.code !== 'bad_geometry' && e.code !== 'over_limit') || e.piece === undefined) throw e;
       const p = pieces[e.piece];
-      // (the collider builder's own reason, when it is not a flat piece: solvers/colliders.js)
-      if (!/no convex hull/.test(e.message)) ctx.fail('bad_geometry', `Piece ${e.piece}${s.piece ? ` (${s.piece} = ${pid[p.idx[0]]})` : ''}: ${e.message.replace(/^Piece \d+: /, '')}`, { hint: e.hint ?? 'A piece too thin or too long for Rapier: drawn thicker, or in shorter pieces.' });
+      // (the collider builder's own reason, when it is not a flat piece: solvers/colliders.js; with strictColliders, edition
+      // 3's)
+      if (e.code === 'over_limit' || !/no convex hull/.test(e.message)) ctx.fail(e.code, `Piece ${e.piece}${s.piece ? ` (${s.piece} = ${pid[p.idx[0]]})` : ''}: ${e.message.replace(/^Piece \d+: /, '')}`, { hint: `${e.hint ?? 'A piece too thin or too long for Rapier: drawn thicker, or in shorter pieces.'} strictColliders: false gives it Rapier's own hull, as before the collider builder.` });
       ctx.fail('bad_geometry', `Piece ${e.piece}${s.piece ? ` (${s.piece} = ${pid[p.idx[0]]})` : ''}, ${p.idx.length} points, has no convex hull: it is flat or a single point.`, { hint: 'Rigid bodies need some thickness: remove flat pieces (blast) or extrude them.' });
     }
 
@@ -218,7 +220,9 @@ const rigid = {
     // (bodies at rest held up only by Rapier's predicted contacts: rigid.js restingOnAir, with the prediction it used, m)
     const prediction = world.world.integrationParameters.normalizedPredictionDistance * world.world.lengthUnit / (s.scale ?? 1);
     const hovering = world.restingOnAir(1e-4).map(h => ({ ...h, ...(s.piece && pid ? { id: pid[pieces[h.piece].idx[0]] } : {}) }));
-    g.detail.rigid = { bodies: bodies.length, pieces: pieces.length, broken: world.broken, seconds: steps / s.fps, substeps: s.substeps, size: +size.toPrecision(4), asleep, maxSpeed: +maxSpeed.toPrecision(4), prediction: +prediction.toPrecision(4), hovering, ...(hovering.length ? { hoveringHint: `held off what they rest on by contacts predicted ${(prediction * 1000).toPrecision(3)} mm ahead (Rapier's 0.02 of the size unless predictionDistance is given): set predictionDistance (m) under the gaps they sit in` } : {}), ...(Object.keys(opts).length ? { options: opts } : {}) };
+    // (pieces the collider builder refused, given Rapier's own hull of them: listed, by their ids where the node names them)
+    const fb = world.fallbacks(), colliderFallback = fb.length ? { count: fb.length, pieces: fb.slice(0, 100).map(f => (s.piece && pid ? pid[pieces[f.piece].idx[0]] : f.piece)), why: fb[0].why } : null;
+    g.detail.rigid = { bodies: bodies.length, pieces: pieces.length, broken: world.broken, seconds: steps / s.fps, substeps: s.substeps, size: +size.toPrecision(4), asleep, maxSpeed: +maxSpeed.toPrecision(4), prediction: +prediction.toPrecision(4), hovering, ...(hovering.length ? { hoveringHint: `held off what they rest on by contacts predicted ${(prediction * 1000).toPrecision(3)} mm ahead (Rapier's 0.02 of the size unless predictionDistance is given): set predictionDistance (m) under the gaps they sit in` } : {}), ...(colliderFallback ? { colliderFallback } : {}), ...(Object.keys(opts).length ? { options: opts } : {}) };
     world.free();
     return g;
   },

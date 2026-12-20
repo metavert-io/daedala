@@ -70,15 +70,15 @@ test('describe shows each setting\'s default by edition', () => {
   assert.equal(d.settings.seconds.editions, undefined);
 });
 
-test("the manifest schema says what edition 3 changes, and only that: the worlds' scale, air drag and self-checks", () => {
+test("the manifest schema says what edition 3 changes, and only that: the worlds' scale, air drag, self-checks and strict colliders", () => {
   const schema = JSON.parse(readFileSync(new URL('../../schema/daedala.schema.json', import.meta.url), 'utf8')), desc = schema.properties.edition.description;
   for (const op of ['rigid', 'machine']) {
     const s = describeOp(registry.get(op)).settings;
     const changed = Object.entries(s).filter(([, v]) => v.editions && JSON.stringify(v.editions[3]) !== JSON.stringify(v.editions[2])).map(([k]) => k).sort();
-    assert.deepEqual(changed, ['air', 'checks', 'scale'], op);
+    assert.deepEqual(changed, op === 'rigid' ? ['air', 'checks', 'scale', 'strictColliders'] : ['air', 'checks', 'scale'], op);
     assert.equal(s.predictionDistance.editions, undefined, `${op}: the prediction distance has no edition default`);
   }
-  assert.match(desc, /centimetre units/); assert.match(desc, /air drag/); assert.match(desc, /self-checks/);
+  assert.match(desc, /centimetre units/); assert.match(desc, /air drag/); assert.match(desc, /self-checks/); assert.match(desc, /collider builder refuses fails the cook/);
   assert.doesNotMatch(desc, /\d mm prediction distance/, 'no prediction distance set by edition 3');
 });
 

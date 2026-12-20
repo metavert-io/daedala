@@ -184,7 +184,7 @@ body's piece meshes and for `draw` in `machine.json`).
 |---|---|
 | 1 | Daedala 0.1's defaults |
 | 2 | `machine`: `collideAsDrawn`, `clothContacts`, `ropeContacts`, `contain`, `wakeOnRule` true, `ccd: 'auto'`, `audit: { limit: 0.003 }` |
-| 3 | `rigid`, `machine`: `scale: 100`, `air: true`, `checks: true` |
+| 3 | `rigid`, `machine`: `scale: 100`, `air: true`, `checks: true`; `rigid`: `strictColliders: true` |
 
 ## Environment variables
 

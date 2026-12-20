@@ -270,3 +270,36 @@ try { createMachine(R, { bodies: [{ name: 'beam', kind: 'fixed', shapes: [{ box:
   const M = createMachine(R, { bodies: [{ name: 'sheet', kind: 'fixed', shapes: [{ hull: sheet }] }] });
   assert.equal(M.body('sheet').cols[0].shape.type, 9, "Rapier's own hull of it"); M.free();
 });
+
+test("the rigid op at editions 1 and 2 gives a piece the builder refuses Rapier's own hull, listed; edition 3 fails it", async () => {
+  // (the builder's refusal put in: mocked in a child process, refusing the cube (as wide as it is long, at any scale), the
+  // other piece not. A dense Voronoi survey at edition 1, 36 fractures of 69,000 pieces, found one piece it refuses, below)
+  const { execFileSync } = await import('node:child_process'), root = new URL('../../', import.meta.url).href, { tempDir } = await import('./helpers.js');
+  const script = edition => `import { mock } from 'node:test';
+const root = ${JSON.stringify(root)}, real = await import(root + 'src/solvers/colliders.js');
+mock.module(root + 'src/solvers/colliders.js', { namedExports: { ...real, colliderPieces: (input, opts) => { const p = input.points, ext = e => { let lo = Infinity, hi = -Infinity; for (let j = e; j < p.length; j += 3) { lo = Math.min(lo, p[j]); hi = Math.max(hi, p[j]); } return hi - lo; }; if (Math.abs(ext(0) - ext(1)) < 1e-6 * ext(0)) throw Object.assign(new Error('Rapier makes collider piece 0 with 40.0 % of its volume off.'), { code: 'bad_geometry' }); return real.colliderPieces(input, opts); } } });
+const { graph, cook } = await import(root + 'src/index.js');
+try {
+  const r = await cook(graph('t', g => { const a = g.box('a', { size: [0.2, 0.2, 0.2], center: [0, 0.5, 0] }), b = g.box('b', { size: [0.3, 0.2, 0.2], center: [1, 0.5, 0] }), ground = g.box('ground', { size: [4, 0.2, 2], center: [0, -0.1, 0] }); g.rigid('run', [g.merge('pieces', [a, b]), ground], { seconds: 0.2 }); }, { edition: ${edition} }), { cacheDir: ${JSON.stringify(tempDir())} });
+  const d = r.values.get('run').detail.rigid; console.log(JSON.stringify({ fallback: d.colliderFallback ?? null, pieces: d.pieces }));
+} catch (e) { console.log(JSON.stringify({ code: e.code, message: e.message })); }`;
+  const run = edition => JSON.parse(execFileSync(process.execPath, ['--experimental-test-module-mocks', '--no-warnings', '--input-type=module', '-e', script(edition)]).toString().trim().split('\n').pop());
+  for (const edition of [1, 2]) {
+    const r = run(edition);
+    assert.equal(r.pieces, 2, JSON.stringify(r));
+    assert.deepEqual([r.fallback?.count, r.fallback?.pieces?.length], [1, 1], `edition ${edition}: ${JSON.stringify(r)}`);
+  }
+  const strict = run(3);
+  assert.equal(strict.code, 'bad_geometry', JSON.stringify(strict)); assert.match(strict.message, /40\.0 % of its volume off/);
+});
+
+test('a dense Voronoi fracture at edition 1 cooks: the one piece the builder refuses collides as Rapier\'s own hull of it', async () => {
+  // (a plank 2 m by 1 cm by 10 cm cut into 3,000 pieces, seed 2: piece 587, a sliver whose hull the builder does not close
+  // (an edge with one face), was an error; of the survey's 36 fractures, 69,000 pieces, the only one)
+  const { graph, cook } = await import('../../src/index.js'), { tempDir } = await import('./helpers.js');
+  const r = await cook(graph('s', g => { const plank = g.box('plank', { size: [2, 0.01, 0.1], center: [0, 1, 0] }), ground = g.box('ground', { size: [10, 0.2, 10], center: [0, -0.1, 0] }); g.rigid('run', [g.fracture('cut', plank, { count: 3000, seed: 2 }), ground], { seconds: 0.02, fps: 50, substeps: 1 }); }, { edition: 1 }), { cacheDir: tempDir() });
+  const d = r.values.get('run').detail.rigid;
+  assert.equal(d.pieces, 3000);
+  assert.deepEqual([d.colliderFallback?.count, d.colliderFallback?.pieces], [1, [587]], JSON.stringify(d.colliderFallback));
+  assert.match(d.colliderFallback.why, /not closed/);
+});

@@ -4,7 +4,9 @@
 //
 // createRigidWorld(R, { gravity, size (typical piece size, m), dt (s per step), friction, restitution, linearDamping,
 // angularDamping, glueStrength (N; 0: glue never breaks), gap (m the shapes are shrunk by), faceCut (true: a piece's faces
-// of more than 4 corners cut so none is, as Rapier's contacts take 4; off: each piece one convex mesh of its own faces), and,
+// of more than 4 corners cut so none is, as Rapier's contacts take 4; off: each piece one convex mesh of its own faces),
+// fallback (true: a piece the collider builder refuses collides as Rapier's own hull of it, as before the builder, and is
+// listed, fallbacks(); off: the builder's error stands), and,
 // each Rapier's own or off unless given (rigid-motion.js): scale (Rapier's units a metre, 1: its contacts between hulls
 // under about 0.02 of its units across go wrong, so centimetre pieces want 100), predictionDistance (m: how far apart two
 // shapes may be and still get a contact, Rapier's 0.02 of the size), origin ([x, y, z]: Rapier's world about that point,
@@ -13,7 +15,7 @@
 // -> { addStatic(V: Float32Array, I: Uint32Array), addPieces(pieces, { cluster, velocity, angular }), step(), transform(k),
 //      velocity(k), bodyCount(), asleep(), broken, events (pieces that broke free on the last step), frame() (a frame is
 //      kept: the motion over it measured), options() (what the options measured: { positionPass, motion, checks }),
-//      free(), world }
+//      fallbacks() ([{ piece, why }]: the pieces given Rapier's own hull, with fallback), free(), world }
 // pieces: [{ local: Float32Array (points about c), c: [x, y, z], density }]; cluster: per piece, pieces with the same value
 // start glued into one body (null: every piece its own); velocity [x, y, z] for all of them (or per cluster: a function).
 import { colliderPieces, colliderDescs, withDensity } from './colliders.js';
@@ -54,7 +56,7 @@ export function createRigidWorld(R, o) {
   // (faceCut: a piece's faces of more than 4 corners cut so none is (solvers/colliders.js cutCorners), one compound of the
   // parts. Off unless asked for: on the destruction example's glued, stacked stones it made the temple fall down by itself
   // (1,430 pieces moved, 30 glue bonds broken, against 11 and none), the parts' shared faces catching what rests on them)
-  const faceCut = o.faceCut === true;
+  const faceCut = o.faceCut === true, fallback = o.fallback === true, fellBack = new Map();
   const pieces = [], bodyOf = [], colOf = [], pieceOfHandle = new Map(), originOf = [], roped = new Set();
   // floating pieces (buoyancy and drag on sample points against a water function), and the world's clock for the water
   const floaters = [], G = o.gravity ?? 9.81, DT = o.dt ?? 1 / 240;
@@ -72,7 +74,13 @@ export function createRigidWorld(R, o) {
     const p = pieces[k], hull = hullOf(p), flat = !(rigidThickness(hull) > 1e-6 * Math.max(p.r, 1e-9));
     let shape = null;
     // (a piece flatter than the builder takes, a few micrometres, Rapier's hull of it as before)
-    if (!flat) try { shape = colliderDescs(R, colliderPieces({ points: hull }, { corners: faceCut }).pieces, { place: false })[0]; } catch (e) { if (e?.code === 'over_limit' || !/no convex hull/.test(e?.message)) { e.message = `Piece ${k}: ${e.message}`; e.piece = k; throw e; } shape = R.ColliderDesc.convexHull(hull); }
+    // (one the builder refuses: an error, or with fallback Rapier's own hull of it, listed)
+    if (!flat) try { shape = colliderDescs(R, colliderPieces({ points: hull }, { corners: faceCut }).pieces, { place: false })[0]; } catch (e) {
+      const flatToo = e?.code !== 'over_limit' && /no convex hull/.test(e?.message);
+      if (!flatToo && !fallback) { e.message = `Piece ${k}: ${e.message}`; e.piece = k; throw e; }
+      if (!flatToo && !fellBack.has(k)) fellBack.set(k, { piece: k, why: String(e?.message ?? e) });
+      shape = R.ColliderDesc.convexHull(hull);
+    }
     if (!shape) { const e = new Error(`Piece ${k}, ${hull.length / 3} points, has no convex hull: it is flat or a single point.`); e.code = 'bad_geometry'; e.piece = k; throw e; }
     withDensity(shape, p.density ?? 1000).setFriction(friction).setRestitution(restitution);
     if (offset) shape.setTranslation(offset[0], offset[1], offset[2]);
@@ -251,6 +259,7 @@ export function createRigidWorld(R, o) {
     bodyCount() { return new Set(bodyOf).size; },
     asleep() { return this.bodies().filter(b => b.isSleeping()).length; },
     pieceCount: () => pieces.length,
+    fallbacks: () => [...fellBack.values()],
     get broken() { return broken; }, get events() { return lastBroken; },
     free() { world.free(); },
   };

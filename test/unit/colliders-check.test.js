@@ -156,3 +156,18 @@ test("without collideAsDrawn a body's one primitive is exact only when it is the
   const turned = row({ cylinder: [0.1, 0.05] }, { cylinder: [0.1, 0.05], rotate: [90, 0, 0], segments: 24 });
   assert.ok(turned && !turned.exact, JSON.stringify(turned));
 });
+
+test("an exact primitive turned another way its symmetry cannot show is still exact: a ball, a cylinder end for end, a cone about its axis", () => {
+  const tris = pc => { const g = drawnGeometry(pc), P = g.getAttribute('position').array, I = g.index ? g.index.array : null, n = I ? I.length : P.length / 3, T = []; for (let k = 0; k < n; k += 3) T.push([0, 1, 2].map(j => { const i = I ? I[k + j] : k + j; return [P[i * 3], P[i * 3 + 1], P[i * 3 + 2]]; })); return T; };
+  const fns = { drawnColliders, drawnPoints, drawnTriangles: tris };
+  const row = (shape, draw) => checkDrawn({ bodies: [{ name: 'b', kind: 'fixed', shapes: [shape], draw: [draw] }] }, fns, { asDrawn: false })[0];
+  // (the drawing's facets stand over 0.1 mm off each: the rows are there, and exact)
+  assert.equal(row({ sphere: 0.1 }, { sphere: 0.1, rotate: [0, 45, 0], segments: 16 })?.exact, true, 'a ball turned');
+  assert.equal(row({ cylinder: [0.1, 0.05], rotate: [0, 0, 90] }, { cylinder: [0.1, 0.05], rotate: [0, 0, -90], segments: 24 })?.exact, true, 'a cylinder end for end');
+  assert.equal(row({ cylinder: [0.1, 0.05] }, { cylinder: [0.1, 0.05], rotate: [0, 15, 0], segments: 24 })?.exact, true, 'a cylinder about its axis');
+  assert.equal(row({ capsule: [0.1, 0.03], rotate: [180, 0, 0] }, { capsule: [0.1, 0.03], segments: 16 })?.exact, true, 'a capsule end for end');
+  assert.equal(row({ cone: [0.1, 0.05] }, { cone: [0.1, 0.05], rotate: [0, 30, 0], segments: 24 })?.exact, true, 'a cone about its axis');
+  // (a cone turned end for end is another solid: measured, not exact)
+  const flipped = row({ cone: [0.1, 0.05], rotate: [180, 0, 0] }, { cone: [0.1, 0.05], segments: 24 });
+  assert.ok(flipped && !flipped.exact && flipped.in > 0.04, JSON.stringify(flipped));   // (48.5 mm measured)
+});

@@ -305,8 +305,8 @@ export function fallen({ parts, fps, lowest = null }) {
 }
 // When each part was free to fall (s), as the run went: a body that is not fixed, from the start, a fixed one from when a
 // rule released it (its first release), a piece from when it broke off its body if that came first; and not while it hung,
-// through joints and ropes not yet cut, from a body fixed for the whole run or the world (a pendulum's bob, a weight on a
-// rope over a pulley): from when the last of those holds was cut, never if one holds it at the end.
+// through joints and ropes not yet cut, from the world or a body still fixed (a pendulum's bob, a weight on a rope over a
+// pulley, a lamp on a hook released later): from when the last of those holds went, never if one holds it at the end.
 //   fallFrom({ parts: [{ name, body, piece (-1: the whole body) }], bodies: [{ name, kind }], events (the machine's: release,
 //   break { body, piece (name) }, cut { joint | rope }), joints: [{ name, a, b (null: the world) }], ropes: [{ name, ends:
 //   [body name | null (the world)] }] }) -> { from: [s, one a part (Infinity: never)], anchors: Set (bodies fixed throughout) }
@@ -316,13 +316,15 @@ export function fallFrom({ parts, bodies, events = [], joints = [], ropes = [] }
   const released = new Map(bodies.map(b => [b.name, first('release', e => e.body === b.name)]));
   const anchors = new Set(bodies.filter(b => kind.get(b.name) === 'fixed' && released.get(b.name) === Infinity).map(b => b.name));
   const links = [...joints.map(j => ({ ends: [j.a, j.b ?? null], cut: first('cut', e => e.joint === j.name) })), ...ropes.map(r => ({ ends: r.ends, cut: first('cut', e => e.rope === r.name) }))];
-  // (held at t: joined to an anchor or the world by links not cut by t; links are only ever cut, so a body's hold goes once)
+  // (held at t: joined to the world, or to a body fixed then (fixed from the start and not yet released), by links not cut
+  // by t; links are only ever cut and fixed bodies only released, so a body's hold goes once)
   const heldUntil = new Map(), names = bodies.map(b => b.name), WORLD = '\u0000world';
-  const times = [0, ...[...new Set(links.map(l => l.cut).filter(Number.isFinite))].sort((x, y) => x - y)];
+  const fixedUntil = names.filter(x => kind.get(x) === 'fixed').map(x => [x, released.get(x)]);
+  const times = [0, ...[...new Set([...links.map(l => l.cut), ...fixedUntil.map(([, t]) => t)].filter(Number.isFinite))].sort((x, y) => x - y)];
   for (const t of times) {
     const root = new Map(), find = x => { let r = x; while (root.has(r) && root.get(r) !== r) r = root.get(r); return r; }, join = (x, y) => { const a = find(x), b = find(y); if (a !== b) root.set(a, b); };
     for (const x of [...names, WORLD]) root.set(x, x);
-    for (const a of anchors) join(a, WORLD);
+    for (const [x, until] of fixedUntil) if (until > t) join(x, WORLD);
     for (const l of links) if (l.cut > t) { const ends = l.ends.map(e => e ?? WORLD).filter(e => root.has(e)); for (let i = 1; i < ends.length; i++) join(ends[0], ends[i]); }
     const w = find(WORLD);
     for (const x of names) if (!heldUntil.has(x) && find(x) !== w) heldUntil.set(x, t);

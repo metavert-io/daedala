@@ -80,3 +80,16 @@ test('a fixed body a rule releases, and a piece broken off a fixed body, are rep
   const broken = await run({ bodies: [bench, shelf, steel] });
   assert.deepEqual(broken.fell.map(f => f.part).sort(), ['shelf.1', 'steel']);
 });
+
+test('a part hanging from a body fixed until a rule releases it is held until then', async () => {
+  // (a bob on a string from a hook fixed 1 m up, beside the bench and below its lowest point, 0.38 m; the hook released at
+  // 0.5 s: the bob is looked at from then, not from the start)
+  const hook = { name: 'hook', kind: 'fixed', at: [1, 1, 0], shapes: [{ box: [0.02, 0.02, 0.02] }] };
+  const bob = { name: 'bob', at: [1, 0.2, 0], shapes: [{ sphere: 0.03 }], material: 'steel' };
+  const ropes = [{ name: 'string', ends: [{ body: 'hook', at: [1, 0.98, 0] }, { body: 'bob', at: [1, 0.23, 0] }] }];
+  const held = await run({ bodies: [bench, hook, bob], ropes });
+  assert.deepEqual(held.fell, []);
+  const let_go = await run({ bodies: [bench, hook, bob], ropes, rules: [{ name: 'let', when: { at: 0.5 }, do: [{ release: 'hook' }] }] });
+  const b = let_go.fell.find(f => f.part === 'bob');
+  assert.ok(b && b.why === 'below' && b.t === 0.5, JSON.stringify(let_go.fell));
+});

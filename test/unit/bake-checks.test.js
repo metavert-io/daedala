@@ -338,6 +338,26 @@ test("what is left of a breakable machine body once its solid pieces are all off
   }
 });
 
+test("a rounded box with a half-extent and a radius of 0 has no volume: no mass, a finite inertia, nothing NaN after a step", async () => {
+  // (a flat square of no thickness, [0.1, 0, 0.1, 0]: its own inertia divided by its volume, 0, and set NaN on the body;
+  // on its own the body read NaN, and with a 4 cm box it stood still in the air, its inertia read 0, 0, 0)
+  const { getRapier } = await import('../../src/host/physics.js'), Rp = await getRapier();
+  const finite = v => [v.x, v.y, v.z].every(Number.isFinite);
+  for (const scale of [1, 100]) for (const [what, shapes] of [['alone', [{ roundBox: [0.1, 0, 0.1, 0] }]], ['with a box', [{ roundBox: [0.1, 0, 0.1, 0] }, { box: [0.02, 0.02, 0.02], at: [0.2, 0, 0] }]]]) {
+    const M = createMachine(Rp, { scale, checks: true, bodies: [{ name: 'floor', kind: 'fixed', shapes: [{ box: [1, 0.01, 1] }] }, { name: 'b', at: [0, 0.3, 0], shapes }] });
+    const rb = M.body('b').rb, J0 = rb.principalInertia(), m = rb.mass();
+    M.run(0.25);
+    const J = rb.principalInertia(), all = [J0, J, rb.invPrincipalInertia(), rb.translation(), rb.linvel(), rb.angvel()], y = M.pose('b').p[1], C = M.report().options.checks; M.free();
+    assert.ok(all.every(finite), `${what} at ${scale}: ${JSON.stringify(all)}`);
+    if (what === 'alone') assert.equal(m, 0, `${what} at ${scale}: ${m} kg`);
+    else {
+      assert.ok(Math.abs(m - 720 * 6.4e-5) < 1e-6 && J.x > 0, `${what} at ${scale}: ${m} kg, inertia ${JSON.stringify(J)}`);
+      assert.ok(y < 0.1, `${what} at ${scale}: it fell to the floor: ${y}`);
+      assert.equal(C.mass.ok, true, JSON.stringify(C.mass.bad));
+    }
+  }
+});
+
 test("a rounded plate, rod or ball (a half-extent of 0) turns as its own shape does; a body with a mass and no inertia is flagged", async () => {
   // (Rapier's inner box has no volume, so a mass set on it had no inertia: the rod landed upright and never tipped)
   const kg = r => 720 * (8 * r[0] * r[1] * r[2] + 8 * r[3] * (r[0] * r[1] + r[1] * r[2] + r[2] * r[0]) + 2 * Math.PI * r[3] ** 2 * (r[0] + r[1] + r[2]) + 4 / 3 * Math.PI * r[3] ** 3);

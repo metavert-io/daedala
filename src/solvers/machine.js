@@ -257,10 +257,12 @@ export function createMachine(R, spec, opts = {}) {
   const roundBoxVolume = ([x, y, z, r]) => 8 * x * y * z + 8 * r * (x * y + y * z + z * x) + 2 * Math.PI * r * r * (x + y + z) + 4 / 3 * Math.PI * r ** 3;
   // (a rounded box with a half-extent of 0, a rounded plate, rod or ball: Rapier's inner box has no volume, and its
   // inertia, scaled to any mass, is none, so it would never turn. Its own principal inertias for mass m, in Rapier's units:
-  // the second moments of its core, face slabs, edge quarter-cylinders and corner eighth-balls, exactly)
-  const flatRoundBox = s => !!s.roundBox && s.roundBox.slice(0, 3).some(v => !(v > 0));
+  // the second moments of its core, face slabs, edge quarter-cylinders and corner eighth-balls, exactly. One with a radius
+  // of 0 as well has no volume at all, so no mass: it is left to Rapier, as any other shape is)
+  const flatRoundBox = s => !!s.roundBox && s.roundBox.slice(0, 3).some(v => !(v > 0)) && roundBoxVolume(s.roundBox) > 0;
   const roundBoxInertia = ([x, y, z, r], m) => {
     const h = [x, y, z], A = Math.PI * r * r / 4, V = roundBoxVolume([x, y, z, r]), S = [0, 0, 0];
+    if (!(V > 0) || !(m > 0)) return { x: 0, y: 0, z: 0 };
     for (let k = 0; k < 3; k++) {
       const a = h[k], o = h.filter((_, j) => j !== k), [p, q] = o;
       S[k] = 8 / 3 * a ** 3 * p * q                                                     // the core

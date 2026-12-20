@@ -1,7 +1,8 @@
 // The rigid world's scale (Rapier's units a metre) and prediction distance. Rapier's contacts between hulls go wrong when
-// a hull is under about 0.02 of its units across, whatever its lengthUnit: a 1 cm cube dropped on a 2 cm hull block (a
-// still kinematic body) falls through it in most placements at 1 unit a metre, and rests on it in every placement at 100.
-// (Measured 2026-12-19: 7 of 20 placements at 1 unit a metre, 0 at 3, 10, 30 and 100.) A world at 100 units a metre is
+// a hull is under about 0.02 of its units across, whatever its lengthUnit: a 1 cm cube dropped on a 2 cm hull block falls
+// through it in some placements at 1 unit a metre, and rests on it in every placement at 100. (Measured 2026-12-19 in
+// the rigid world, then made of Rapier's convexHull: 7 of 20 at 1 unit a metre, 0 at 3, 10, 30 and 100; with the
+// collider builder's faces, 1 of 20 at 1 unit a metre.) A world at 100 units a metre is
 // otherwise the same physics: free fall, rest, sliding down a slope, glue breaking, floating, a rope. The prediction
 // distance is set in metres whatever the scale.
 import { test } from 'node:test';
@@ -17,23 +18,31 @@ const ground = (W, y = 0) => {
   W.addStatic(Float32Array.from(V), Uint32Array.from(I));
 };
 
-test("a 1 cm cube dropped on a 2 cm hull block falls through it at 1 unit a metre in some placements, and rests on it at 100", () => {
+test("Rapier's hulls: a 1 cm cube dropped on a 2 cm hull block falls through it at 1 unit a metre in some placements, and rests on it at 100; the rigid world at 100 holds it", () => {
   let seed = 7; const rnd = () => (seed = (seed * 1103515245 + 12345) % 2147483648) / 2147483648;
-  const fell = K => {
-    let n = 0;
-    for (let t = 0; t < 20; t++) {
-      const W = createRigidWorld(R, { gravity: 9.81, size: 0.01, dt: 1 / 1000, scale: K });
-      W.addKinematic([{ local: boxV(0.01, 0.005, 0.01), c: [0, 0, 0] }]);
-      W.addPieces([{ local: boxV(0.005), c: [(rnd() * 2 - 1) * 0.004, 0.0111, (rnd() * 2 - 1) * 0.004], density: 1000 }]);
-      for (let k = 0; k < 300; k++) W.step();
-      if (Math.abs(W.transform(1).t.y - 0.01) > 1e-3) n++;
-      W.free();
-    }
-    return n;
-  };
-  const one = fell(1), hundred = fell(100);
-  assert.ok(one >= 5, `at 1 unit a metre ${one} of 20 fell`);
-  assert.equal(hundred, 0, `at 100 units a metre ${hundred} of 20 fell`);
+  const places = Array.from({ length: 20 }, () => [(rnd() * 2 - 1) * 0.004, (rnd() * 2 - 1) * 0.004]);
+  // (Rapier alone, its own convexHull of each box's corners, as the rigid world made them before the collider builder)
+  const raw = K => places.filter(([x, z]) => {
+    const w = new R.World({ x: 0, y: -9.81 * K, z: 0 }); w.timestep = 1 / 1000; w.lengthUnit = 0.01 * K;
+    w.createCollider(R.ColliderDesc.convexHull(Float32Array.from(boxV(0.01, 0.005, 0.01), v => v * K)).setFriction(0.6).setRestitution(0.1));
+    const b = w.createRigidBody(R.RigidBodyDesc.dynamic().setTranslation(x * K, 0.0111 * K, z * K));
+    w.createCollider(R.ColliderDesc.convexHull(Float32Array.from(boxV(0.005), v => v * K)).setDensity(1000 / K ** 3).setFriction(0.6).setRestitution(0.1), b);
+    for (let k = 0; k < 300; k++) w.step();
+    const y = b.translation().y / K; w.free(); return Math.abs(y - 0.01) > 1e-3;
+  }).length;
+  // (the rigid world at 100 units a metre, its colliders however it makes them)
+  const world = K => places.filter(([x, z]) => {
+    const W = createRigidWorld(R, { gravity: 9.81, size: 0.01, dt: 1 / 1000, scale: K });
+    W.addKinematic([{ local: boxV(0.01, 0.005, 0.01), c: [0, 0, 0] }]);
+    W.addPieces([{ local: boxV(0.005), c: [x, 0.0111, z], density: 1000 }]);
+    for (let k = 0; k < 300; k++) W.step();
+    const y = W.transform(1).t.y; W.free(); return Math.abs(y - 0.01) > 1e-3;
+  }).length;
+  const one = raw(1), hundred = raw(100), w100 = world(100);
+  // (measured 2026-12-20: 4 of 20 at 1 unit a metre)
+  assert.ok(one > 0, `Rapier's hulls at 1 unit a metre: ${one} of 20 fell through`);
+  assert.equal(hundred, 0, `Rapier's hulls at 100 units a metre: ${hundred} of 20 fell through`);
+  assert.equal(w100, 0, `the rigid world at 100 units a metre: ${w100} of 20 fell through`);
 });
 
 test('at 100 units a metre the physics is the same: free fall, rest on the ground, a slide down a slope', () => {

@@ -289,7 +289,7 @@ test('pieces struck into a post of three parts at 2000 Hz x 4: no corner is left
   // along a face; splinters 1-1.5 x 6-15 x 1-1.5 mm and chunks 4-12 mm, 2,400 kg/m^3, struck at its face at 1-6 m/s from
   // 8 mm off it, spinning up to 200 rad/s, in a world at 100 units a metre. A corner the pass's own move put in, or one
   // struck through the thin slab into the next, came in through a face it was outside of: before 2026-12-20 both were left
-  // to Rapier for good (83 corner-passes on these 20), and the pass, still correcting the body's other corners, could hold it in)
+  // to Rapier for good (299 corner-passes on these 20), and the pass, still correcting the body's other corners, could hold it in)
   const S = 100, lo = [0, 0.154, -0.02], hi = [0.04, 1.154, 0.02];
   const hull = (a, b) => { const P = []; for (const x of [a[0], b[0]]) for (const y of [a[1], b[1]]) for (const z of [a[2], b[2]]) P.push(x * S, y * S, z * S); return Float32Array.from(P); };
   let seed = 7; const rnd = () => { seed = (seed * 16807) % 2147483647; return (seed - 1) / 2147483646; };
@@ -300,18 +300,19 @@ test('pieces struck into a post of three parts at 2000 Hz x 4: no corner is left
     const spin = [0, 1, 2].map(() => (rnd() - 0.5) * 2 * 200), ax = [rnd() - 0.5, rnd() - 0.5, rnd() - 0.5], th = rnd() * Math.PI, l = Math.hypot(...ax), q = { x: ax[0] / l * Math.sin(th / 2), y: ax[1] / l * Math.sin(th / 2), z: ax[2] / l * Math.sin(th / 2), w: Math.cos(th / 2) };
     const corner = [], h = size.map(x => x / 2); for (const sx of [-1, 1]) for (const sy of [-1, 1]) for (const sz of [-1, 1]) corner.push([sx * h[0], sy * h[1], sz * h[2]]);
     const far = Math.max(...corner.map(c => rot(q, c)[0])), y = lo[1] + (hi[1] - lo[1]) * (0.6 + rnd() * 0.3), z = (rnd() - 0.5) * 0.04 * 0.6, v = [1 + rnd() * 5, (rnd() - 0.5) * 4, (rnd() - 0.5) * 2];
-    const W = createRigidWorld(R, { gravity: 9.81, size: 1, scale: S, dt: 1 / 2000, friction: 0.6, restitution: 0.15, angularDamping: 0.2 });
-    W.world.integrationParameters.numSolverIterations = 4; W.world.integrationParameters.normalizedAllowedLinearError = 2.5e-4;
-    const post = W.world.createRigidBody(R.RigidBodyDesc.fixed());
-    for (const [a, b] of [[lo, [0.002, hi[1], hi[2]]], [[0.002, lo[1], lo[2]], [0.038, hi[1], hi[2]]], [[0.038, lo[1], lo[2]], hi]]) W.world.createCollider(R.ColliderDesc.convexHull(hull(a, b)).setFriction(0.6).setRestitution(0.15), post);
-    W.addPieces([{ local: Float32Array.from(corner.flat()), c: [lo[0] - far - 0.008, y, z], density: 2400 }], { velocity: v });
-    const b = W.bodies()[0]; b.setRotation(q, true); b.setAngvel({ x: spin[0], y: spin[1], z: spin[2] }, true); b.enableCcd(true);
-    const pass = createPositionPass(R, W.world, { K: S }); pass.add(post); pass.add(b);
-    for (let s = 0; s < 200; s++) { W.world.step(); pass.run(1 / 2000); }
-    W.world.step();   // (the colliders carried to where the pass left the body)
+    // (Rapier's own world and hulls, not a solver's colliders: what the pass is given is what this measures)
+    const w = new R.World({ x: 0, y: -9.81 * S, z: 0 }); w.timestep = 1 / 2000; w.lengthUnit = S;
+    w.integrationParameters.numSolverIterations = 4; w.integrationParameters.normalizedAllowedLinearError = 2.5e-4;
+    const post = w.createRigidBody(R.RigidBodyDesc.fixed());
+    for (const [a, b] of [[lo, [0.002, hi[1], hi[2]]], [[0.002, lo[1], lo[2]], [0.038, hi[1], hi[2]]], [[0.038, lo[1], lo[2]], hi]]) w.createCollider(R.ColliderDesc.convexHull(hull(a, b)).setFriction(0.6).setRestitution(0.15), post);
+    const c0 = [lo[0] - far - 0.008, y, z], b = w.createRigidBody(R.RigidBodyDesc.dynamic().setTranslation(c0[0] * S, c0[1] * S, c0[2] * S).setRotation(q).setLinvel(v[0] * S, v[1] * S, v[2] * S).setAngvel({ x: spin[0], y: spin[1], z: spin[2] }).setAngularDamping(0.2).setCcdEnabled(true));
+    w.createCollider(R.ColliderDesc.convexHull(Float32Array.from(corner.flat(), x => x * S)).setDensity(2400 / S ** 3).setFriction(0.6).setRestitution(0.15), b);
+    const pass = createPositionPass(R, w, { K: S }); pass.add(post); pass.add(b);
+    for (let s = 0; s < 200; s++) { w.step(); pass.run(1 / 2000); }
     const st = pass.stats(); untrusted += st.untrusted; crossed += st.crossedInPass;
-    for (const c of corner) { const [X, Y, Z] = W.pointOf(0, c); if (Y > lo[1] && Y < hi[1]) endMost = Math.max(endMost, Math.min(X - lo[0], hi[0] - X, Z - lo[2], hi[2] - Z)); }
-    W.free();
+    const t = b.translation(), r = b.rotation();
+    for (const c of corner) { const [X, Y, Z] = rot(r, c).map((x, e) => x + [t.x, t.y, t.z][e] / S); if (Y > lo[1] && Y < hi[1]) endMost = Math.max(endMost, Math.min(X - lo[0], hi[0] - X, Z - lo[2], hi[2] - Z)); }
+    w.free();
   }
   assert.equal(untrusted, 0, `corners left to Rapier: ${untrusted}`);
   assert.ok(crossed > 0, `corners found to have crossed a face the pass's move or a thin part hid: ${crossed}`);

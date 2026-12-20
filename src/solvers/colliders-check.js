@@ -10,7 +10,7 @@
 //   spec: the machine's spec with every body's shapes made (the machine op's, its draw pieces made into colliders);
 //   opts: { cells: [{ rate, iterations }] (default: the machine's own, then a quarter of its rate at Rapier's 4 iterations),
 //   prediction (m: the contact prediction distance, when given; else the machine's own, spec.predictionDistance; else
-//   Rapier's, 0.02 lengthUnit), cube (the most a cube's
+//   Rapier's, 0.02 lengthUnit), scale (Rapier's units a metre: the machine's own unless given), cube (the most a cube's
 //   side may be, m: 0.008), seconds (0.3), limit (m: a drop deeper than this is listed, 0.001), hoverTol (m: 0.0001),
 //   places (1: each face's middle; 5: and four places towards its corners), most (faces a body at most, 400), work }
 // Every chosen number is labelled: the cube (8 mm, a third of the face's narrower width where that is less), the drops (flat
@@ -65,7 +65,7 @@ export function checkMachineColliders(R, spec, opts = {}) {
   const cubeMax = opts.cube ?? 0.008, seconds = opts.seconds ?? 0.3, limit = opts.limit ?? 0.001, hoverTol = opts.hoverTol ?? 1e-4, places = opts.places ?? 1, most = opts.most ?? 400;
   // (the prediction distance: given here, else the machine's own (spec.predictionDistance), else Rapier's, read from a
   // world: its normalizedPredictionDistance times lengthUnit, 0.02 in Rapier 0.21; the scale, the machine's own)
-  const prediction = opts.prediction ?? spec.predictionDistance ?? null, scale = spec.scale ?? 1;
+  const prediction = opts.prediction ?? spec.predictionDistance ?? null, scale = opts.scale ?? spec.scale ?? 1;
   const w0 = new R.World({ x: 0, y: 0, z: 0 }), np = w0.integrationParameters.normalizedPredictionDistance; w0.free();
   const settings = { rate: rate0, iterations: iter0, lengthUnit: lu, scale, gravity: g, prediction: prediction ?? np * lu, predictionFrom: opts.prediction != null ? 'given' : spec.predictionDistance != null ? "the machine's" : `Rapier's: ${+np.toPrecision(3)} lengthUnit`, cube: cubeMax, seconds, limit, hoverTol };
   const out = { settings, cells, faces: 0, drops: 0, skipped: 0, worst: { depth: 0, hover: 0 }, over: [], hovering: [], moving: 0 };

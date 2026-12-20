@@ -55,7 +55,8 @@ const HELP = `daedala ${pkg.version}: procedural 3D and physics simulation for a
   daedala check colliders <scene> [node...]  a machine's colliders checked: a cube dropped on every face of its fixed
                                        bodies' colliders at its own settings and a coarser step (how deep, held off at
                                        rest), its bodies' colliders against what they draw, bodies starting inside each
-                                       other; --cells 600x8,150x4 --prediction <m> --cube <m> --places 1|5 --limit <m>
+                                       other; --cells 600x8,150x4 --prediction <m> --scale <units a metre> --cube <m>
+                                       --places 1|5 --limit <m>
   daedala doctor                       check Node, the GPU and WebGPU; says what to do when something is missing
   daedala project list                 the registered projects (a folder that is gone is marked missing)
   daedala project add <dir>            register a project (it trusts nothing: project trust does); remove <dir|name>
@@ -359,7 +360,7 @@ async function command(args) {
       need(2, 'colliders and a scene file');
       const num = (k, lo, hi) => { if (args[k] === undefined) return undefined; const v = Number(args[k]); if (!(v >= lo && v <= hi)) throw usage(`--${k} needs a number from ${lo} to ${hi}`); return v; };
       const cells = args.cells === undefined ? undefined : String(args.cells).split(',').map(c => { const m = /^(\d+)x(\d+)$/.exec(c.trim()); if (!m || !(+m[1] >= 30 && +m[1] <= 100000 && +m[2] >= 1 && +m[2] <= 256)) throw usage('--cells takes steps a second x solver iterations, e.g. --cells 600x8,150x4'); return { rate: +m[1], iterations: +m[2] }; });
-      const opts = { cells, prediction: num('prediction', 0, 1), cube: num('cube', 1e-4, 1), places: num('places', 1, 5), limit: num('limit', 0, 1) };
+      const opts = { cells, prediction: num('prediction', 0, 1), scale: num('scale', 0.01, 1e4), cube: num('cube', 1e-4, 1), places: num('places', 1, 5), limit: num('limit', 0, 1) };
       const g = await loadGraph(sceneTrusted(rest[1]));
       const { checkColliders, collidersText } = await import('./check-colliders.js');
       const r = await checkColliders(g, rest.slice(2), Object.fromEntries(Object.entries(opts).filter(([, v]) => v !== undefined)));

@@ -284,7 +284,8 @@ as its own faces (a convex mesh), checked outward and closed, Rapier's volume of
 every face of every fixed body's colliders, flat and tipped, at the machine's own settings and a coarser step (`--cells
 600x8,150x4`): how deep it went and whether it came to rest on the face or held off it; every body's colliders against what
 it draws (0.1 mm; a ball, capsule, cone or plain cylinder is exact, its drawing faceted); and bodies that start inside each
-other. Its JSON says the settings it ran with; `--prediction <m>` runs it at another contact prediction distance.
+other. Its JSON says the settings it ran with; `--prediction <m>` and `--scale <units a metre>` run it at another contact
+prediction distance or world scale (edition 3's: `--scale 100 --prediction 0.0005`).
 A machine's `surroundings` (draw pieces in the world's frame: a floor, walls, a bench and its legs) are the room it stands
 in, given once: they collide as drawn at every edition and machine.json gives them to the page, which draws the room from
 the same numbers. A room the page draws by itself is not there for the machine (give it as `surroundings`, `scenery` or

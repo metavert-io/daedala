@@ -184,8 +184,10 @@ export function createMachine(R, spec, opts = {}) {
   const getBody = (name, what) => { const b = byName.get(name); if (!b) fail(`${what ?? 'A rule'} names a body '${name}' the machine does not have.`, `Bodies: ${[...byName.keys()].slice(0, 40).join(', ')}${byName.size > 40 ? ', ...' : ''}.`); return b; };
   const kinds = { dynamic: () => R.RigidBodyDesc.dynamic(), fixed: () => R.RigidBodyDesc.fixed(), kinematic: () => R.RigidBodyDesc.kinematicPositionBased() };
   const kU = x => x * K;   // (scale: sizes and places in Rapier's units, K a metre)
-  const counted = new WeakSet();   // (hulls whose cut parts were told to opts.built: a piece made again when it breaks is not)
-  const shapeDesc = (s, bodyKind, who = 'A shape') => {
+  // (each hull shape's parts, made once, by its body and index: a piece broken off is made again from them, nothing cut,
+  // counted or held to the room left again; two shapes sharing one hull are each made and counted)
+  const partsOf = new Map();
+  const shapeDesc = (s, bodyKind, who = 'A shape', key = null) => {
     if (s.box) return R.ColliderDesc.cuboid(...s.box.map(kU));
     if (s.roundBox) return R.ColliderDesc.roundCuboid(...s.roundBox.map(kU));
     if (s.sphere !== undefined) return R.ColliderDesc.ball(kU(s.sphere));
@@ -206,13 +208,18 @@ export function createMachine(R, spec, opts = {}) {
       // flatter than it takes is given to Rapier's own hull, as the rigid world does)
       // (what cutting it makes is counted as it is made: the work on opts.work.shapes, and the parts and their points told to
       // opts.built, which may refuse them: past the machine's colliders or its memory)
-      const most = opts.room ? Math.max(1, Math.min(COLLIDER_RULES.pieces, opts.room())) : COLLIDER_RULES.pieces;
-      try { ({ pieces } = colliderPieces({ points: s.hull }, { corners: cut === 'all' || (cut === 'fixed' && bodyKind === 'fixed'), work: opts.work?.shapes, most })); } catch (e) {
-        if (e?.code === 'over_limit') throw Object.assign(new Error(`${who}: ${e.message}${most < COLLIDER_RULES.pieces ? ` The machine has room for ${most} more (MACHINE_LIMITS.colliders).` : ''}`), { code: 'over_limit', hint: e.hint });
-        if (!/no convex hull/.test(e?.message ?? '')) return fail(`${who}: ${e?.message ?? e}`, e?.hint);
-        const d = R.ColliderDesc.convexHull(Float32Array.from(s.hull, kU)); if (!d) fail(`${who}: a hull shape has no convex hull (flat, or fewer than four points).`); return d;
+      pieces = key !== null ? partsOf.get(key) : undefined;
+      if (pieces === undefined) {
+        const most = opts.room ? Math.max(1, Math.min(COLLIDER_RULES.pieces, opts.room())) : COLLIDER_RULES.pieces;
+        try { ({ pieces } = colliderPieces({ points: s.hull }, { corners: cut === 'all' || (cut === 'fixed' && bodyKind === 'fixed'), work: opts.work?.shapes, most })); } catch (e) {
+          if (e?.code === 'over_limit') throw Object.assign(new Error(`${who}: ${e.message}${most < COLLIDER_RULES.pieces ? ` The machine has room for ${most} more (MACHINE_LIMITS.colliders).` : ''}`), { code: 'over_limit', hint: e.hint });
+          if (!/no convex hull/.test(e?.message ?? '')) return fail(`${who}: ${e?.message ?? e}`, e?.hint);
+          pieces = null;
+        }
+        if (key !== null) partsOf.set(key, pieces);
+        if (pieces?.length > 1) opts.built?.(pieces.length, pieces.reduce((t, H) => t + H.V.length, 0), s.hull.length / 3, who);
       }
-      if (pieces.length > 1 && !counted.has(s.hull)) { counted.add(s.hull); opts.built?.(pieces.length, pieces.reduce((t, H) => t + H.V.length, 0), s.hull.length / 3, who); }
+      if (pieces === null) { const d = R.ColliderDesc.convexHull(Float32Array.from(s.hull, kU)); if (!d) fail(`${who}: a hull shape has no convex hull (flat, or fewer than four points).`); return d; }
       try { return colliderDescs(R, pieces, { place: false, scale: K })[0]; } catch (e) { if (e?.code !== 'bad_geometry') throw e; return fail(`${who}: ${e.message}`, e.hint); }
     }
     // (a triangle mesh in a scaled world with its internal edges fixed, as the rigid world's statics: rigid.js addStatic)
@@ -239,7 +246,7 @@ export function createMachine(R, spec, opts = {}) {
     return r;
   };
   const makeCollider = (b, s, rb, offset = null, i = null) => {
-    const m = matOf(s.material ?? b.material), d = shapeDesc(s, b.kind, `Body '${b.name}'${i !== null ? ` shape ${i}` : ''}${s.name ? ` ('${s.name}')` : ''}`);
+    const m = matOf(s.material ?? b.material), d = shapeDesc(s, b.kind, `Body '${b.name}'${i !== null ? ` shape ${i}` : ''}${s.name ? ` ('${s.name}')` : ''}`, i !== null ? `${b.name}\u0000${i}` : null);
     const p = offset ?? s.at ?? [0, 0, 0], q = s.quat ? qnorm(s.quat) : s.rotate ? qeuler(s.rotate) : [0, 0, 0, 1];
     d.setTranslation(...p.map(kU)).setRotation(RQ(q)).setFriction(s.friction ?? b.friction ?? m.friction).setRestitution(s.restitution ?? b.restitution ?? m.restitution);
     // (a hull's mass from its exact volume: the builder's mass guard; densities over K^3 so masses stay in kg)
@@ -809,7 +816,7 @@ export function createMachine(R, spec, opts = {}) {
           const t = PW(e.rb.translation()), q = Q(e.rb.rotation()), c0 = PW(pc.col.translation()), v = velAt(e, c0), om = V(e.rb.angvel());
           const nb = world.createRigidBody(R.RigidBodyDesc.dynamic().setTranslation(...t.map(x => x * K)).setRotation(RQ(q)).setLinvel(...v.map(x => x * K)).setAngvel(RV(om)).setCcdEnabled(true).setGravityScale(e.rb.gravityScale()));
           pc.cols = pc.idx.map((si, j) => {
-            const sh = e.spec.shapes[si], c = makeCollider(e.spec, sh, nb);
+            const sh = e.spec.shapes[si], c = makeCollider(e.spec, sh, nb, null, si);
             if (e.massSet.has(si)) c.setMass(pc.cols[j].mass());
             colOwner.delete(pc.cols[j].handle); world.removeCollider(pc.cols[j], true);
             colOwner.set(c.handle, ownerOf(e, si, sh, { piece: pc }));
@@ -824,7 +831,7 @@ export function createMachine(R, spec, opts = {}) {
         const t = PW(pc.col.translation()), q = Q(pc.col.rotation()), v = velAt(e, t), om = V(e.rb.angvel());
         const sh = e.spec.shapes[e.pieces.indexOf(pc)];
         const nb = world.createRigidBody(R.RigidBodyDesc.dynamic().setTranslation(...t.map(x => x * K)).setRotation(RQ(q)).setLinvel(...v.map(x => x * K)).setAngvel(RV(om)).setCcdEnabled(true).setGravityScale(e.rb.gravityScale()));
-        const c = makeCollider(e.spec, { ...sh, at: [0, 0, 0], rotate: undefined, quat: undefined }, nb, [0, 0, 0]);
+        const c = makeCollider(e.spec, { ...sh, at: [0, 0, 0], rotate: undefined, quat: undefined }, nb, [0, 0, 0], e.pieces.indexOf(pc));
         if (e.massSet.has(e.pieces.indexOf(pc))) c.setMass(pc.col.mass());
         colOwner.delete(pc.col.handle); world.removeCollider(pc.col, true);
         pc.col = c; pc.rb = nb; pc.free = true; colOwner.set(c.handle, ownerOf(e, e.pieces.indexOf(pc), sh, { rs: shapeRadius(sh), piece: pc }));

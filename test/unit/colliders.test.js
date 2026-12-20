@@ -324,3 +324,28 @@ test("what the builder cuts is counted: a machine's hull parts against its colli
   W.addPieces([{ local: Float32Array.from(strip), c: [0, 1, 0], density: 1000 }]); W.free();
   assert.equal(told.length, 1); assert.ok(told[0][0] >= 3, `cut into ${told[0][0]}`); assert.ok(rw > 0);
 });
+
+test("a machine's cut hull is made once: a piece broken off is made from its parts, not cut or counted again", async () => {
+  // (a fixed breakable shelf of two 32-sided posts, each cut into P parts, in a machine filled to MACHINE_LIMITS.colliders
+  // with tiny boxes; a steel ball breaks the shelf. Made again from scratch, a broken piece was held to the room left, one
+  // collider, and the run failed as it broke)
+  const { graph, cook } = await import('../../src/index.js'), { MACHINE_LIMITS } = await import('../../src/solvers/machine-limits.js'), { tempDir } = await import('./helpers.js');
+  const post = (x) => prismPoints(ngon(32, 0.02), 0.02).map((v, i) => (i % 3 === 0 ? v + x : v)), P = colliderPieces({ points: post(0) }, { corners: true }).pieces.length;
+  assert.ok(P > 1, `${P} parts`);
+  const N = MACHINE_LIMITS.colliders - 2 * P - 1, boxes = Array.from({ length: N }, (_, i) => ({ box: [0.001, 0.001, 0.001], at: [(i % 256) * 0.003, 0, Math.floor(i / 256) * 0.003] }));
+  const r = await cook(graph('t', g => g.machine('run', [], { seconds: 0.6, bodies: [
+    { name: 'grid', kind: 'fixed', at: [5, -1, 0], shapes: boxes },
+    { name: 'shelf', kind: 'fixed', at: [0, 0.4, 0], breakable: 1, shapes: [{ hull: post(-0.025) }, { hull: post(0.025) }] },
+    { name: 'ball', at: [-0.025, 0.6, 0], shapes: [{ sphere: 0.02 }], material: 'steel' }], measures: [{ name: 'y', kind: 'height', of: 'ball' }] }), { edition: 1 }), { cacheDir: tempDir() });
+  // (the shelf broke and the ball went through it)
+  const d = r.values.get('run').detail.machine;
+  assert.ok(d.measures.y.final < 0.35, `the ball at ${d.measures.y.final}`);
+});
+
+test('two shapes sharing one hull array are each cut and counted; a body made from a copy of a shape too', async () => {
+  const R = await getRapier(), { createMachine } = await import('../../src/solvers/machine.js'), told = [];
+  const hull = prismPoints(ngon(32, 0.02), 0.02), sh = { hull };
+  const M = createMachine(R, { bodies: [{ name: 'a', kind: 'fixed', shapes: [sh, sh] }, { name: 'b', kind: 'fixed', at: [1, 0, 0], shapes: [{ ...sh }] }] }, { built: (parts, points, hullPoints, who) => told.push(who) });
+  M.free();
+  assert.deepEqual(told, ["Body 'a' shape 0", "Body 'a' shape 1", "Body 'b' shape 0"]);
+});

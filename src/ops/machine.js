@@ -927,6 +927,9 @@ const machineOp = {
     };
     const t0 = Date.now();
     record(0);
+    // (what the machine refuses as it runs, a rule naming a body it does not have or a limit reached, is reported as the
+    // machine's own error, not as a crash)
+    try {
     for (let f = 1; f < frames; f++) {
       stepCloths(M.time);
       for (const r of regions) if (r.state === 'running') await stepRegion(r); else if (r.state === 'standin') for (const [name, v, over] of r.ramps ?? []) M.setMeasure(name, v * Math.min(1, (M.time - r.t0) / over));
@@ -940,6 +943,7 @@ const machineOp = {
       record(f);
       if (ctx.progress && f % 60 === 0) ctx.progress(f / frames);
     }
+    } catch (e) { if (e?.name !== 'DaedalaError' && (e?.code === 'bad_machine' || e?.code === 'over_limit')) ctx.fail(e.code, `${e.message} (at ${+M.time.toFixed(4)} s)`, { hint: e.hint ?? 'See `daedala describe machine` and `daedala catalog solvers/machine`.' }); throw e; }
     for (const r of regions) stopRegion(r);
     const ms = Date.now() - t0;
 

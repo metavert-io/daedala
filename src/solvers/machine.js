@@ -212,7 +212,10 @@ export function createMachine(R, spec, opts = {}) {
       if (pieces === undefined) {
         const most = opts.room ? Math.max(1, Math.min(COLLIDER_RULES.pieces, opts.room())) : COLLIDER_RULES.pieces;
         try { ({ pieces } = colliderPieces({ points: s.hull }, { corners: cut === 'all' || (cut === 'fixed' && bodyKind === 'fixed'), work: opts.work?.shapes, most })); } catch (e) {
-          if (e?.code === 'over_limit') throw Object.assign(new Error(`${who}: ${e.message}${most < COLLIDER_RULES.pieces ? ` The machine has room for ${most} more (MACHINE_LIMITS.colliders).` : ''}`), { code: 'over_limit', hint: e.hint });
+          // (a budget the caller counts on, WORK_LIMITS.machineShapes, run out: that error, the shape named; the builder's own
+          // limit, its pieces, or the machine's room for colliders where that was what it hit)
+          if (e?.name === 'DaedalaError') { e.message = `${who}: ${e.message}`; throw e; }
+          if (e?.code === 'over_limit') throw Object.assign(new Error(`${who}: ${e.message}${/makes more than/.test(e.message) && most < COLLIDER_RULES.pieces ? ` The machine has room for ${most} more (MACHINE_LIMITS.colliders).` : ''}`), { code: 'over_limit', hint: e.hint });
           if (!/no convex hull/.test(e?.message ?? '')) return fail(`${who}: ${e?.message ?? e}`, e?.hint);
           pieces = null;
         }

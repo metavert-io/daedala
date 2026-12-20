@@ -349,3 +349,16 @@ test('two shapes sharing one hull array are each cut and counted; a body made fr
   M.free();
   assert.deepEqual(told, ["Body 'a' shape 0", "Body 'a' shape 1", "Body 'b' shape 0"]);
 });
+
+test('what a machine refuses as it runs is its own error, not a crash: a rule naming a body it does not have', async () => {
+  const { graph, cook } = await import('../../src/index.js'), { tempDir } = await import('./helpers.js');
+  await assert.rejects(cook(graph('t', g => g.machine('run', [], { seconds: 0.3, bodies: [{ name: 'bench', kind: 'fixed', shapes: [{ box: [0.3, 0.02, 0.2] }] }, { name: 'ball', at: [0, 0.1, 0], shapes: [{ sphere: 0.02 }] }], rules: [{ name: 'r', when: { at: 0.1 }, do: [{ release: 'nope' }] }] }), { edition: 1 }), { cacheDir: tempDir() }),
+    e => e.code === 'bad_machine' && /names a body 'nope'.*at 0\.1 s/.test(e.message));
+});
+
+test("a machine's shapes budget run out while cutting a hull is that budget's error, the shape named, not the colliders' room", async () => {
+  const R = await getRapier(), { createMachine } = await import('../../src/solvers/machine.js'), { workCounter } = await import('../../src/geo/limits.js');
+  const shapes = workCounter({ work: 1e-7 }, 'machineShapes', { where: 'machine: making its colliders', product: 'points made into hulls' });
+  assert.throws(() => createMachine(R, { bodies: [{ name: 'post', kind: 'fixed', shapes: [{ hull: prismPoints(ngon(32, 0.02), 0.02) }] }] }, { work: { shapes }, room: () => 100 }),
+    e => e.name === 'DaedalaError' && e.code === 'over_limit' && /^Body 'post' shape 0: .*WORK_LIMITS\.machineShapes/.test(e.message) && !/room for/.test(e.message));
+});

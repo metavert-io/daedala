@@ -21,6 +21,31 @@ may change the stable interface described in the README, and a patch version (0.
   edition and machine.json gives it to the page. `detail.machine.fell`: a part that falls past every fixed body, or is
   still falling at the end, with when.
 - `createRigidWorld`'s `faceCut` (off): a rigid piece's faces of more than 4 corners cut so none is.
+- Options for the rigid op's and the machine's Rapier worlds, each off unless a node (or, from edition 3, its project's
+  edition: `scale` 100, `predictionDistance` 0.5 mm, `air` and `checks`) asks for it, so a scene that gives none cooks as
+  it did and keeps its cache key:
+  - `scale`: Rapier's units a metre. Its contacts between hulls under about 0.02 of its units across go wrong: a 1 cm
+    cube dropped on a 2 cm hull block fell through it in 7 of 20 placements at 1 unit a metre, none at 3 or more.
+    Positions, speeds, forces and masses read the same at any scale.
+  - `predictionDistance` (m): how far apart two shapes may be and still get a contact. Rapier's own is 0.02 of the length
+    unit (20 mm in a world sized in metres), and something narrow between two walls closer than that hovered on contacts
+    it never reached; under 0.3 mm a thin piece went through a thin wall face first.
+  - `positionPass`: after each step, every body lying in another (or in a closed convex part of the static colliders) is
+    moved back out, positions only (`daedala/solvers/position-pass`: Gauss-Seidel position correction with shock
+    propagation, Guendelman, Bridson and Fedkiw 2003; a corner deeper than `deepDepth`, 0.5 mm, comes back at once). Balls,
+    capsules, cylinders and cones are parts too. In the worlds a body moved out of something fixed also loses its speed
+    into it (`stopInto`) and one resting within 1 mm of something fixed stands on it (`groundMargin`): without them a
+    pane's shards on a floor, one pressed down by a neighbour crossing it edge to edge, sank 30 mm.
+  - `fresh`: a pair's contacts are found again once they move 1e-3 of Rapier's units, not kept while they move under 5 %
+    of the length unit.
+  - `keepMotion`: single precision's rounding of each substep's move no longer adds up (`daedala/solvers/rigid-motion`);
+    the rigid op's `origin: 'pieces'` keeps Rapier's world about the pieces.
+  - `air`: quadratic drag from each body's shadow along its motion (`daedala/solvers/air-drag`: rho 1.204 kg/m^3, cd 0.47
+    for a ball and 1.05 for any other body, Hoerner 1965).
+  - `checks`: the run checks itself (`daedala/solvers/bake-checks`): its steps never make energy, momentum is conserved in
+    every group of bodies that touch only each other, masses and inertias are ones a body can have and its shape and
+    density give, and no frame loses motion to rounding. Reported in `detail.rigid.options` / `detail.machine.options` and
+    as one of the scene's checks.
 
 ### Changed
 

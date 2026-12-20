@@ -308,6 +308,20 @@ density, 0.62 of packed) instead of standing as a loose foam. Every folder these
 MCP, the server's root; a region's name is one plain name. Tracks, caches and timelines from elsewhere are checked against
 `TRACKS_LIMITS`, `CACHE_LIMITS` and `TIMELINE_LIMITS` before anything is fetched, unpacked or allocated.
 
+The rigid op's and the machine's Rapier worlds take options that are off unless a node asks (or its edition gives them):
+`scale` (Rapier's units a metre), `predictionDistance` (m), `positionPass`, `fresh`, `keepMotion`, `air` and `checks`, and
+the rigid op's `origin: 'pieces'`; pages and bakes have them in `createRigidWorld(R, { ... })` and a machine's spec.
+`daedala/solvers/position-pass` (`createPositionPass(R, world, { K, slop, iterations, beta, maxSpeed, deepDepth, shock,
+trustDepth, skip })`: `add(body, parts?)`, `run(dt)`, `stats()`; `partsOfBody`, `meshParts`) moves bodies out of what they
+lie in after each step, positions only, from their own convex parts (a corner's depth to the body's outer faces, pushed out
+through the face it crossed, Gauss-Seidel with shock propagation); `daedala/solvers/air-drag` is the drag law
+(`dragFactor`, `areaAlong`, `hullAreaVectors`, `prismFaces`, `terminalSpeed`, `AIR`, `DRAG_COEFFICIENTS`);
+`daedala/solvers/rigid-motion` has `originFrame`, `freshHooks`/`markFresh`, `createMotionKeeper` (keepMotion, and the motion
+lost to rounding measured frame by frame) and `createRigidOptions`, which puts them round any world's step;
+`daedala/solvers/bake-checks` is `createBakeChecks` (energy, momentum, masses, motion). What they found is `options` in
+`detail.rigid` and `detail.machine` (and `options()` / `report().options` live); with `checks` it is one of the scene's
+checks.
+
 No node's output may be larger than `GEO_LIMITS` (`src/geo/limits.js`: 2^24 points and prims, 2^26 vertices, 2^28
 values, counting attribute values, field layers and recorded frames, and 2^28 characters of str attributes), unless its own
 settings ask for more (an op's `limits(settings)`: scatter's `count`, never past `GEO_CEILING`); `cook(graph, { limits })`

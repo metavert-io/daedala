@@ -21,6 +21,7 @@ import { clothArrays, clothWork } from './cloth.js';
 import { LIQUID_READ, jetFrame, liquidMemory, liquidWork } from './liquid.js';
 import { mpmBuffers, mpmWork } from './sim.js';
 import * as SH from './shapes.js';
+import { RIGID_OPTION_SETTINGS, rigidOptions, checksReport } from './rigid-options.js';
 import { geoToDrawPieces } from '../geo/pieces.js';
 
 const list = (name, doc) => ({ type: 'array', default: [], doc, check: (v, key, op, node) => { v.forEach((x, k) => { if (!x || typeof x !== 'object' || Array.isArray(x)) fail('setting_type', `${op.name} ${key}[${k}] (node '${node}') must be an object.`, { node, op: op.name }); }); return structuredClone(v); } });
@@ -179,6 +180,8 @@ const machineOp = {
     ccd: { type: 'enum', values: ['listed', 'auto'], editions: { 2: 'auto' }, doc: "Continuous collision: 'listed', the bodies that say ccd: true; 'auto', those and every small dynamic body (its colliders within 15 mm of its centre), which can move further than its own size in a step. Edition 2: 'auto'." },
     audit: { type: 'object', editions: { 2: { limit: 0.003 } }, check: SH.shaped(SH.obj({ limit: SH.num(0, 1), impact: SH.vec(2, 0, 1e4), particles: SH.bool, every: SH.int(1, 1e4) })), doc: "The interpenetration audit, reported as detail.machine.penetration (each finding { pair, depth, at, point: the world point of its deepest overlap, from, to, fails }) and checked with the scene's checks: over every frame and halfway between, every part against every other (their colliders: with collideAsDrawn, what is drawn), cloth and ropes against the bodies, and the liquid's and sand's particles inside bodies. { limit (m: deeper fails, 0.003), impact: [m, frames] (a hard strike may dent this deep for at most this many frames, [0.004, 3]), particles (true), every (frames between particle checks, 3) }. Pairs made to touch are left out: those in `joined`, two bodies a joint joins, and gears and racks in mesh. Edition 2: { limit: 0.003 }." },
     wakeOnRule: { type: 'bool', editions: { 2: true }, doc: "A body a rule acts on (release, fix, wake, move, impulse, load, cut, a motor or unlock on its joint), a fuse burning through a rope it hangs on, or a coupling starting with it (its walls, fills, measures and keeps) wakes, and with it everything attached to it through joints, gears, racks and ropes: a part that only moves late in a run needs no canSleep: false. Edition 2: true; edition 1: only the body an action names wakes." },
+    // (the world's options, rigid-options.js)
+    ...RIGID_OPTION_SETTINGS,
     joined: { type: 'array', check: SH.shaped(SH.listOf(SH.either(SH.listOf(NAME, 2, 2), SH.obj({ a: NAME, b: NAME, why: SH.str(4096) }, { required: ['a', 'b'] })), 4096)), doc: "Pairs of bodies made to touch: they never collide with each other, and the audit leaves them out: [[a, b], ...] or [{ a, b, why }] (a pin in its bracket, a lever hinged in a tap, wheels in mesh). Name a body and every piece of it is meant." },
   },
   reads: ['pieces: P, prim piece', 'scenery: polygons'], writes: ['points: one per part, where it ended (name, body)', 'detail.machine', '(files in out)'],
@@ -243,9 +246,11 @@ const machineOp = {
   // (graph/cook.js), so a run whose audit failed fails every `daedala test` that reads it, not only the one that cooked it.
   reports(g, s) {
     const A = g.detail?.machine?.penetration;
-    if (!s.audit || !A) return [];
+    // (the world's self-checks, when asked for)
+    const C = s.checks ? checksReport(g.detail?.machine?.options?.checks) : [];
+    if (!s.audit || !A) return C;
     const limit = A.limit ?? s.audit.limit ?? 0.003;
-    return [{ ok: !!A.ok, checks: [{ expect: `nothing passes through anything by more than ${limit * 1000} mm (detail.machine.penetration)${A.stopped ? `: the audit stopped (${A.stopped})` : ''}`, ok: !!A.ok }], values: { worst: A.worst, failing: A.failing, ...(A.stopped ? { stopped: A.stopped } : {}) } }];
+    return [...C, { ok: !!A.ok, checks: [{ expect: `nothing passes through anything by more than ${limit * 1000} mm (detail.machine.penetration)${A.stopped ? `: the audit stopped (${A.stopped})` : ''}`, ok: !!A.ok }], values: { worst: A.worst, failing: A.failing, ...(A.stopped ? { stopped: A.stopped } : {}) } }];
   },
   async cook(ctx, inputs, s) {
     const [piecesGeo, scenery] = inputs;
@@ -423,11 +428,18 @@ const machineOp = {
       let n = 0, words = 0;
       for (const b of bodies) for (const sh of b.shapes ?? []) { n++; words += 64 + (sh.hull ? 15 * sh.hull.length / 3 : 0) + (sh.mesh ? 3 * sh.mesh.vertices.length / 3 + 12 * sh.mesh.indices.length / 3 : 0); }
       mem.reserve(words, `the ${n} colliders in the physics world`);
+      // (the world's options: the position pass's parts, 16 values a hull's point and 64 a collider (a primitive's corners
+      // and planes); the air's area vectors, 6 values a hull's point and 64 a collider's samples a body; the checks' and
+      // keepMotion's records, 64 values a body)
+      let pts = 0; for (const b of bodies) for (const sh of b.shapes ?? []) pts += (sh.hull?.length ?? 0) / 3;
+      if (s.positionPass) mem.reserve(16 * pts + 64 * n, "the position pass's parts");
+      if (s.air) mem.reserve(6 * pts + 64 * n, "the air's area vectors");
+      if (s.checks || s.keepMotion) mem.reserve(64 * bodies.length, "the checks' records");
     }
     // ---- continuous collision for small dynamic bodies (ccd: 'auto')
     const reach = sh => { const a = vlen(sh.at ?? [0, 0, 0]); if (sh.box) return a + vlen(sh.box); if (sh.roundBox) return a + vlen(sh.roundBox.slice(0, 3)) + sh.roundBox[3]; if (sh.sphere !== undefined) return a + sh.sphere; if (sh.cylinder) return a + Math.hypot(...sh.cylinder); if (sh.capsule) return a + sh.capsule[0] + sh.capsule[1]; if (sh.cone) return a + Math.hypot(...sh.cone); const v = sh.hull ?? sh.mesh?.vertices ?? []; let r = 0; for (let k = 0; k < v.length; k += 3) r = Math.max(r, Math.hypot(v[k], v[k + 1], v[k + 2])); return r; };
     if (s.ccd === 'auto') for (let i = 0; i < bodies.length; i++) { const b = bodies[i]; if ((b.kind ?? 'dynamic') === 'dynamic' && !b.ccd && (b.shapes ?? []).length && Math.max(...b.shapes.map(reach)) <= 0.015) bodies[i] = { ...b, ccd: true }; }
-    const spec = { joined: s.joined, ...(s.collideAsDrawn ? { pieceContacts: true } : {}), ...(s.wakeOnRule ? { wakeOnRule: true } : {}), gravity: s.gravity, rate: s.rate, iterations: s.iterations, materials: s.materials, bodies, joints: s.joints, ropes: s.ropes, gears: s.gears, racks: s.racks, fuses: s.fuses, heat: s.heat, bellows: s.bellows, water: s.water, triggers: s.triggers, rules: s.rules, stages: s.stages, measures: s.measures, events: s.events,
+    const spec = { joined: s.joined, ...rigidOptions(s), ...(s.collideAsDrawn ? { pieceContacts: true } : {}), ...(s.wakeOnRule ? { wakeOnRule: true } : {}), gravity: s.gravity, rate: s.rate, iterations: s.iterations, materials: s.materials, bodies, joints: s.joints, ropes: s.ropes, gears: s.gears, racks: s.racks, fuses: s.fuses, heat: s.heat, bellows: s.bellows, water: s.water, triggers: s.triggers, rules: s.rules, stages: s.stages, measures: s.measures, events: s.events,
       couplingMeasures: [...s.liquids, ...s.sands].flatMap(r => (r.measures ?? []).map(m => m.name)) };
     // (the run's steps, every one of them: before the machine is made, what every step does whatever moves, Rapier's over every
     // collider (at least STEP_FLOOR), the rules' and stages' conditions, the measures, joints, gears and racks, fuses against
@@ -548,7 +560,7 @@ const machineOp = {
             if (lt > 1e-12) { const cut = Math.min(1, touch.mu * k.depth / lt); Pp[i * 3] -= vt[0] * cut; Pp[i * 3 + 1] -= vt[1] * cut; Pp[i * 3 + 2] -= vt[2] * cut; }
             // the body takes the point's push: its mass times the change in its velocity, the other way
             const a = touch.push.get(k.body) ?? { force: [0, 0, 0], torque: [0, 0, 0] }, F = vscale(mv, -mass(i) / (h * h));
-            const w = M.body(k.body).rb.worldCom(), com = [w.x, w.y, w.z];
+            const com = M.fromRapier(M.body(k.body).rb.worldCom());
             a.force = vadd(a.force, F); a.torque = vadd(a.torque, vcross(vsub(k.at, com), F));
             touch.push.set(k.body, a);
           }
@@ -582,7 +594,7 @@ const machineOp = {
           if (!c.pinBody[i]) continue;
           const F = [c.sim.reactions[i * 3], c.sim.reactions[i * 3 + 1], c.sim.reactions[i * 3 + 2]], p = [c.sim.P[i * 3], c.sim.P[i * 3 + 1], c.sim.P[i * 3 + 2]];
           let a = per.get(c.pinBody[i]); if (!a) per.set(c.pinBody[i], a = { force: [0, 0, 0], torque: [0, 0, 0] });
-          const com = (() => { const w = M.body(c.pinBody[i]).rb.worldCom(); return [w.x, w.y, w.z]; })();
+          const com = M.fromRapier(M.body(c.pinBody[i]).rb.worldCom());
           a.force = vadd(a.force, F); a.torque = vadd(a.torque, vcross(vsub(p, com), F));
         }
         // (smoothed over a few frames: the cloth's pull is a stiff spring handed over a frame late, which a light body such as
@@ -630,13 +642,13 @@ const machineOp = {
         const e = M.body(name), bp = M.pose(name);
         e.spec.shapes.forEach((sh, si) => {
           // (contain: a breakable body's pieces, once broken off, are where they are, not where the body was)
-          const pc = s.contain && e.pieces ? (e.pieces.find(x => x.idx?.includes(si)) ?? e.pieces[si]) : null, { p, q } = pc?.free ? { p: [pc.rb.translation().x, pc.rb.translation().y, pc.rb.translation().z], q: [pc.rb.rotation().x, pc.rb.rotation().y, pc.rb.rotation().z, pc.rb.rotation().w] } : bp;
+          const pc = s.contain && e.pieces ? (e.pieces.find(x => x.idx?.includes(si)) ?? e.pieces[si]) : null, { p, q } = pc?.free ? { p: M.fromRapier(pc.rb.translation()), q: [pc.rb.rotation().x, pc.rb.rotation().y, pc.rb.rotation().z, pc.rb.rotation().w] } : bp;
           // (contain: a body's shapes that do not come within two cells of the region's box are left out: the region never sees
           // them, and a turned urn has hundreds)
           if (s.contain && r.autoWalls?.includes(name)) { const c0 = vadd(qrot(q, sh.hull || sh.mesh ? [0, 0, 0] : (sh.at ?? [0, 0, 0])), p), rr = reach({ ...sh, at: undefined }) + 2 * (r.dx ?? 0.006); if (c0[0] + rr < r.min[0] || c0[0] - rr > r.max[0] || c0[1] + rr < r.min[1] || c0[1] - rr > r.max[1] || c0[2] + rr < r.min[2] || c0[2] - rr > r.max[2]) return; }
           if ((sh.hull || sh.cone) && boxOfPoints) {
             const b = hullBox(sh); if (!b) return;
-            const c = vadd(qrot(q, b.centre), p), rb = pc?.free ? pc.rb : e.rb, w = rb.angvel(), v = rb.linvel(), m = rb.worldCom(), vel = [v.x + w.y * (c[2] - m.z) - w.z * (c[1] - m.y), v.y + w.z * (c[0] - m.x) - w.x * (c[2] - m.z), v.z + w.x * (c[1] - m.y) - w.y * (c[0] - m.x)];
+            const c = vadd(qrot(q, b.centre), p), rb = pc?.free ? pc.rb : e.rb, w = rb.angvel(), [vx, vy, vz] = M.fromRapier(rb.linvel()), [mx, my, mz] = M.fromRapier(rb.worldCom()), vel = [vx + w.y * (c[2] - mz) - w.z * (c[1] - my), vy + w.z * (c[0] - mx) - w.x * (c[2] - mz), vz + w.x * (c[1] - my) - w.y * (c[0] - mx)];
             out.push({ body: name, position: c, quaternion: qmul(q, b.quat), halfExtents: b.half, radius: 0, velocity: vel, angular: [w.x, w.y, w.z] });
             return;
           }
@@ -681,7 +693,7 @@ const machineOp = {
       const per = new Map();
       boxes.forEach((b, k) => {
         const f = forces[k]; if (!f) return;
-        const e = M.body(b.body), w = e.rb.worldCom(), com = [w.x, w.y, w.z];
+        const e = M.body(b.body), com = M.fromRapier(e.rb.worldCom());
         let a = per.get(b.body); if (!a) per.set(b.body, a = { force: [0, 0, 0], torque: [0, 0, 0] });
         a.force = vadd(a.force, f.force); a.torque = vadd(a.torque, vadd(f.torque, vcross(vsub(b.position, com), f.force)));
       });
@@ -836,12 +848,12 @@ const machineOp = {
             // shape's own distance function: Rapier's point queries go wrong for some small hulls)
             const pt = { x: P[i * stride], y: P[i * stride + 1], z: P[i * stride + 2] };
             near.length = 0;
-            M.world.collidersWithAabbIntersectingAabb(pt, tiny, col => { near.push(col); return true; });
+            M.world.collidersWithAabbIntersectingAabb(M.scale === 1 ? pt : M.toRapier([pt.x, pt.y, pt.z]), M.scale === 1 ? tiny : M.toRapier([tiny.x, tiny.y, tiny.z]), col => { near.push(col); return true; });
             particleAudit.work.add(near.length);
             for (const col of near) {
               const own = M.ownerOf(col); if (!own?.sdf) continue;
               particleAudit.work.add(own.sdf.cost);
-              const c = col.translation(), q = col.rotation(), lp = qrot([-q.x, -q.y, -q.z, q.w], [pt.x - c.x, pt.y - c.y, pt.z - c.z]), sd = own.sdf.d(lp);
+              const [cx, cy, cz] = M.fromRapier(col.translation()), q = col.rotation(), lp = qrot([-q.x, -q.y, -q.z, q.w], [pt.x - cx, pt.y - cy, pt.z - cz]), sd = own.sdf.d(lp);
               if (sd >= 0) continue;
               const d = -sd, name = own.body.name;
               const w = per.get(name) ?? { depth: 0, t: M.time, count: 0, over: 0 };
@@ -920,6 +932,7 @@ const machineOp = {
         for (const r of regions) if (r.state === 'waiting' && M.couplings.has(r.startName)) await startRegion(r);
       }
       stepChains();
+      M.frame();
       record(f);
       if (ctx.progress && f % 60 === 0) ctx.progress(f / frames);
     }

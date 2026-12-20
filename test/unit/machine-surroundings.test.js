@@ -93,3 +93,21 @@ test('a part hanging from a body fixed until a rule releases it is held until th
   const b = let_go.fell.find(f => f.part === 'bob');
   assert.ok(b && b.why === 'below' && b.t === 0.5, JSON.stringify(let_go.fell));
 });
+
+test('a part on a slider that is not level, with no limits, has nothing holding it up; on a level one it hangs', async () => {
+  // (a weight beside the bench on a slider to the world along y, free: it falls past the bench; along x, below the bench's
+  // lowest point, it hangs where it is)
+  const weight = { name: 'weight', at: [1, 1, 0], shapes: [{ box: [0.05, 0.05, 0.05] }] };
+  const rail = axis => [{ name: 'rail', kind: 'slider', a: 'weight', at: [1, 1, 0], axis }];
+  const down = await run({ bodies: [bench, weight], joints: rail([0, 1, 0]) });
+  assert.equal(down.fell.length, 1, JSON.stringify(down.fell)); assert.equal(down.fell[0].part, 'weight');
+  // (from 1 m: its centre passes 0.38 m after 0.36 s)
+  assert.ok(down.fell[0].t > 0.3 && down.fell[0].t < 0.4, `${down.fell[0].t}`);
+  const level = await run({ bodies: [bench, { ...weight, at: [1, 0.2, 0] }], joints: [{ name: 'rail', kind: 'slider', a: 'weight', at: [1, 0.2, 0], axis: [1, 0, 0] }] });
+  assert.deepEqual(level.fell, []);
+  // (limited along y it is held, until a rule unlocks it)
+  const limited = await run({ bodies: [bench, weight], joints: [{ ...rail([0, 1, 0])[0], limits: [-0.05, 0.05] }] });
+  assert.deepEqual(limited.fell, []);
+  const unlocked = await run({ bodies: [bench, weight], joints: [{ ...rail([0, 1, 0])[0], limits: [-0.05, 0.05] }], rules: [{ name: 'free', when: { at: 0.4 }, do: [{ unlock: 'rail' }] }] });
+  assert.equal(unlocked.fell.length, 1, JSON.stringify(unlocked.fell)); assert.ok(unlocked.fell[0].t > 0.4, `${unlocked.fell[0].t}`);
+});

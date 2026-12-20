@@ -962,7 +962,7 @@ const machineOp = {
       const { fallen, fallFrom, lowestFixed } = await import('../solvers/machine-audit.js');
       const { from, anchors } = fallFrom({
         parts, bodies, events: M.events,
-        joints: M.joints.map(j => ({ name: j.name, a: j.A.name, b: j.B?.name ?? null })),
+        joints: M.joints.map(j => ({ name: j.name, a: j.A.name, b: j.B?.name ?? null, kind: j.kind, axis: j.axis, limits: j.spec.limits ?? null, motor: !!j.spec.motor, friction: j.spec.friction ?? 0 })),
         ropes: M.ropes.map(r => ({ name: r.name, ends: [...r.ends.map(e => (e.kind === 'drum' || e.kind === 'body' ? e.body.name : null)), ...(r.over?.length ? [null] : [])] })),
       });
       const byName = new Map(M.bodies.map(e => [e.name, e]));

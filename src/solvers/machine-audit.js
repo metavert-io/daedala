@@ -308,14 +308,20 @@ export function fallen({ parts, fps, lowest = null }) {
 // through joints and ropes not yet cut, from the world or a body still fixed (a pendulum's bob, a weight on a rope over a
 // pulley, a lamp on a hook released later): from when the last of those holds went, never if one holds it at the end.
 //   fallFrom({ parts: [{ name, body, piece (-1: the whole body) }], bodies: [{ name, kind }], events (the machine's: release,
-//   break { body, piece (name) }, cut { joint | rope }), joints: [{ name, a, b (null: the world) }], ropes: [{ name, ends:
-//   [body name | null (the world)] }] }) -> { from: [s, one a part (Infinity: never)], anchors: Set (bodies fixed throughout) }
+//   break { body, piece (name) }, cut { joint | rope }, unlock { joint }), joints: [{ name, a, b (null: the world), kind,
+//   axis (world, at the start), limits, motor (any), friction }], ropes: [{ name, ends: [body name | null (the world)] }] })
+//   -> { from: [s, one a part (Infinity: never)], anchors: Set (bodies fixed throughout) }
+const LEVEL = 1e-6;   // a slider's axis rising more than this share of its length is not level (chosen)
 export function fallFrom({ parts, bodies, events = [], joints = [], ropes = [] }) {
   const kind = new Map(bodies.map(b => [b.name, b.kind ?? 'dynamic']));
   const first = (k, f) => { for (const e of events) if (e.kind === k && f(e)) return e.t; return Infinity; };
   const released = new Map(bodies.map(b => [b.name, first('release', e => e.body === b.name)]));
   const anchors = new Set(bodies.filter(b => kind.get(b.name) === 'fixed' && released.get(b.name) === Infinity).map(b => b.name));
-  const links = [...joints.map(j => ({ ends: [j.a, j.b ?? null], cut: first('cut', e => e.joint === j.name) })), ...ropes.map(r => ({ ends: r.ends, cut: first('cut', e => e.rope === r.name) }))];
+  // (a joint holds a part up unless it lets it fall: a slider whose axis is not level, with no limits, motor or friction, a
+  // limited one from when a rule unlocks it)
+  const slides = j => j.kind === 'slider' && Array.isArray(j.axis) && Math.abs(j.axis[1]) > LEVEL * Math.hypot(...j.axis) && !j.motor && !(j.friction > 0);
+  const jointLinks = joints.flatMap(j => { const cut = first('cut', e => e.joint === j.name); if (!slides(j)) return [{ ends: [j.a, j.b ?? null], cut }]; return j.limits ? [{ ends: [j.a, j.b ?? null], cut: Math.min(cut, first('unlock', e => e.joint === j.name)) }] : []; });
+  const links = [...jointLinks, ...ropes.map(r => ({ ends: r.ends, cut: first('cut', e => e.rope === r.name) }))];
   // (held at t: joined to the world, or to a body fixed then (fixed from the start and not yet released), by links not cut
   // by t; links are only ever cut and fixed bodies only released, so a body's hold goes once)
   const heldUntil = new Map(), names = bodies.map(b => b.name), WORLD = '\u0000world';

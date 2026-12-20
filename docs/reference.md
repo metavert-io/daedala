@@ -297,8 +297,9 @@ the room from the same numbers. A room the page draws by itself is not there for
 fixed bodies with `draw`). A part that falls past every fixed body, or is still falling at the end, is reported:
 `detail.machine.fell` (`{ part, body, why: 'below' | 'falling', t, y }`) with `detail.machine.lowestFixed` (of the bodies
 fixed for the whole run). A part is looked at from when it was free to fall: a fixed body from when a rule released it,
-a piece from when it broke off, and never while it hangs on a joint or rope from something fixed or the world (from when
-the last of those is cut).
+a piece from when it broke off, and never while it hangs on a joint or rope from the world or a body still fixed (from
+when the last of those is cut or that body released). A slider whose axis is not level, with no limits, motor or friction,
+holds nothing up (a limited one from when a rule unlocks it).
 Which prediction distance each world uses: Rapier's own, 0.02 of its length unit, at every edition (edition 3 changes the
 scale, not this): the machine's length unit is 0.05 m, so 1 mm; the rigid op's is its pieces' typical size (`size`, or
 their median), so 20 mm for metre-sized pieces and 0.2 mm for centimetre ones. Set `predictionDistance` (m) when something

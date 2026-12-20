@@ -11,6 +11,9 @@
 //   2026-12-11  order 2: Manning friction down to the dry depth (the original's 1 cm floor stays in order 1).
 //   2026-12-12  the fourth channel (the original's sediment, carried as zero) carries foam when o.foam is set: depth times
 //               the share of the surface it covers, moved upwind with the water's flux like the sediment was.
+//   2026-12-20  the surf zone (o.surf: breaking, rollers on bores and their foam, src/solvers/surf.js, ported from Swash);
+//               the sea band forced only where the bed lies below the sea's level (o.sea.seaOnly, Swash's rim); a bed the
+//               caller moves (o.bedBuffer) and water exchanged with the ground (o.seep), both off unless given.
 //
 // Shallow water on a heightfield, first-order finite volumes on the GPU: Rusanov flux with hydrostatic reconstruction, so a
 // lake at rest stays at rest over any bed and fronts run over dry ground without negative depths. State per cell:
@@ -23,6 +26,13 @@
 // their water (the fourth channel is depth times coverage), so it gathers in lines along currents and eddies.
 // readback() then returns foam (0..1) too. impact(i) is a TSL function of a cell index: how hard the water there runs into
 // ground rising above its surface ahead of it, for spray (see particles' emitter).
+//
+// The surf zone (o.surf = { foamGain, foamLife }, src/solvers/surf.js): once per step(), after the substeps, where the water
+// breaks, the bores' fronts with rollers carried at their speed by the jump relation, and the foam, bubbles and stirred sand
+// they make (sim.surf.buffer, vec4 per cell; sim.surf.roller per block of cells). It reads the water; nothing feeds back.
+// A moving bed (o.bedBuffer: an instancedArray of NN floats the caller writes between steps, used as the bed) and water
+// exchanged with the ground (o.seep: i => a TSL float, m/s added to cell i's water each substep, negative soaking in; the
+// depth never goes below zero).
 //
 // Spill (2026-12-12, from a garden waterfall's bake): where water leaves over an edge, the brink: a wet cell whose bed falls
 // away by more than `drop` metres to the next cell its water flows into, and which is not itself on the face of a drop
@@ -39,6 +49,8 @@
 import {
   Fn, If, float, int, vec2, vec4, instancedArray, instanceIndex, uniform, max, min, clamp, select, sqrt, abs, length, pow, sign, mix, smoothstep, exp,
 } from 'three/tsl';
+
+import { createSurf } from './surf.js';
 
 const G = 9.81;
 
@@ -77,7 +89,8 @@ export function createSWE(renderer, o) {
   const init = new Float32Array(NN * 4);
   for (let i = 0; i < NN; i++) { init[i * 4] = o.water[i]; init[i * 4 + 1] = o.hu?.[i] ?? 0; init[i * 4 + 2] = o.hv?.[i] ?? 0; }
   const watA = instancedArray(init, 'vec4'), watB = instancedArray(NN, 'vec4');
-  const bed = instancedArray(Float32Array.from(o.bed), 'float').toReadOnly();
+  const bed = o.bedBuffer ?? instancedArray(Float32Array.from(o.bed), 'float').toReadOnly();
+  const seep = o.seep ? i => o.seep(i) : null;   // (m/s, per cell: water from the ground, or into it when negative)
   // per cell, in one buffer (a pass may bind only eight): water added (m/s, sources) and the depth a held cell is kept at
   // (negative: not held)
   const cellIn = new Float32Array(NN * 2);
@@ -141,7 +154,8 @@ export function createSWE(renderer, o) {
     const fE = face(h, v.x, v.y, zb, c, E.h, E.v.x, E.v.y, E.z, E.c, true), fW = face(Wn.h, Wn.v.x, Wn.v.y, Wn.z, Wn.c, h, v.x, v.y, zb, c, false);
     const fS = face(h, v.y, v.x, zb, c, S.h, S.v.y, S.v.x, S.z, S.c, true), fN = face(Nn.h, Nn.v.y, Nn.v.x, Nn.z, Nn.c, h, v.y, v.x, zb, c, false);
     const k = U.dt.div(cell);
-    const hn = max(h.sub(k.mul(fE.x.sub(fW.x).add(fS.x).sub(fN.x))).add(cellAt.element(instanceIndex).x.mul(U.dt)), 0.0).toVar();
+    const inflow = seep ? cellAt.element(instanceIndex).x.add(seep(instanceIndex)) : cellAt.element(instanceIndex).x;
+    const hn = max(h.sub(k.mul(fE.x.sub(fW.x).add(fS.x).sub(fN.x))).add(inflow.mul(U.dt)), 0.0).toVar();
     const q = vec2(W.y.sub(k.mul(fE.y.sub(fW.y).add(fS.z).sub(fN.z))), W.z.sub(k.mul(fE.z.sub(fW.z).add(fS.y).sub(fN.y)))).toVar();
     // friction (Manning, implicit) and a dry cell holds no momentum
     const sp = length(q).div(max(hn, 1e-3));
@@ -204,7 +218,8 @@ export function createSWE(renderer, o) {
     const srcX = fe.x.add(fw.x).mul(-0.5 * G).mul(bedOf(fe).sub(bedOf(fw)));
     const srcZ = fs.x.add(fn.x).mul(-0.5 * G).mul(bedOf(fs).sub(bedOf(fn)));
     const k = U.dt.div(cell);
-    const hn = max(W0.x.sub(k.mul(fE.x.sub(fW.x).add(fS.x).sub(fN.x))).add(cellAt.element(instanceIndex).x.mul(U.dt)), 0.0).toVar();
+    const inflow = seep ? cellAt.element(instanceIndex).x.add(seep(instanceIndex)) : cellAt.element(instanceIndex).x;
+    const hn = max(W0.x.sub(k.mul(fE.x.sub(fW.x).add(fS.x).sub(fN.x))).add(inflow.mul(U.dt)), 0.0).toVar();
     const q = vec2(W0.y.sub(k.mul(fE.y.sub(fW.y).add(fS.z).sub(fN.z).sub(srcX))), W0.z.sub(k.mul(fE.z.sub(fW.z).add(fS.y).sub(fN.y).sub(srcZ)))).toVar();
     // Manning friction, implicit (stable at any depth), down to the dry depth: thin sheets of rain on a road are 1 to 3 mm
     // (the original floors of 1 cm and 1 mm made their friction 8 times too weak)
@@ -268,7 +283,9 @@ export function createSWE(renderer, o) {
     If(w.greaterThan(0), () => {
       const xz = vec2(float(ix()).add(0.5).mul(cell).add(org[0]), float(iz()).add(0.5).mul(cell).add(org[1]));
       const level = U.seaLevel.add(o.sea.level ? o.sea.level(xz, U.time) : float(0)), b = bed.element(instanceIndex), st = watA.element(instanceIndex);
-      const hT = max(level.sub(b), 0), k = clamp(w.mul(U.seaRate).mul(U.dt), 0, 1);
+      // (o.sea.seaOnly: only where the bed lies below the sea's level, as Swash's rim: where a beach runs across the band,
+      // forcing the sea's level onto the sand would lay a sheet of water along it)
+      const hT = max(level.sub(b), 0), k = clamp(w.mul(U.seaRate).mul(U.dt), 0, 1).mul(o.sea.seaOnly ? smoothstep(0.1, 0.6, U.seaLevel.sub(b)) : float(1));
       const vT = o.sea.velocity ? o.sea.velocity(xz, U.time, hT) : vec2(0);
       st.assign(vec4(mix(st.x, hT, k), mix(st.y, hT.mul(vT.x), k), mix(st.z, hT.mul(vT.y), k), mix(st.w, 0, k)));   // (the band's own churn makes no foam)
     });
@@ -277,8 +294,28 @@ export function createSWE(renderer, o) {
   function step(dt, substeps = 4) {
     U.dt.value = dt / substeps;
     const extra = [...(seaPass ? [seaPass] : []), ...(foamPass ? [foamPass] : []), ...(rec ? [recPass] : [])];
-    if (o.order === 2) { for (let s = 0; s < substeps; s++) { renderer.compute(extra.length ? [...order2, ...extra] : order2); U.time.value += dt / substeps; } return; }
-    for (let s = 0; s < substeps; s += 2) { renderer.compute(extra.length ? [sweAB, sweBA, ...extra, ...extra] : [sweAB, sweBA]); U.time.value += 2 * dt / substeps; }
+    if (o.order === 2) { for (let s = 0; s < substeps; s++) { renderer.compute(extra.length ? [...order2, ...extra] : order2); U.time.value += dt / substeps; } }
+    else for (let s = 0; s < substeps; s += 2) { renderer.compute(extra.length ? [sweAB, sweBA, ...extra, ...extra] : [sweAB, sweBA]); U.time.value += 2 * dt / substeps; }
+    if (surf) surf.update(dt);
+    if (gaugePass && gaugeAt < gaugeFrames) { U.gaugeFrame.value = gaugeAt++; renderer.compute(gaugePass); }
+  }
+  // gauges (o.gauges: [[x, z], ...] in world units; o.gaugeFrames: the most steps kept): after each step(), the water's
+  // surface and depth at each, bilinear between the cells' centres. readGauges() -> [{ eta, depth }] Float32Arrays a step each
+  const GA = o.gauges ?? [], gaugeFrames = GA.length ? Math.max(1, o.gaugeFrames ?? 0) : 0;
+  let gaugeAt = 0;
+  U.gaugeFrame = uniform(0, 'int');
+  const gaugeBuf = GA.length ? instancedArray(gaugeFrames * GA.length, 'vec2') : null;
+  const gaugePos = GA.length ? instancedArray(Float32Array.from(GA.flatMap(([x, z]) => [(x - (o.origin?.[0] ?? 0)) / cell, (z - (o.origin?.[1] ?? 0)) / cell])), 'vec2').toReadOnly() : null;
+  const gaugePass = GA.length ? Fn(() => {
+    const p = gaugePos.element(instanceIndex), fx = p.x.sub(0.5), fz = p.y.sub(0.5), x0 = int(fx.floor()), z0 = int(fz.floor()), tx = fx.sub(fx.floor()), tz = fz.sub(fz.floor());
+    const hb = (x, z) => { const j = at(x, z); return vec2(watA.element(j).x, bed.element(j)); };
+    const v = mix(mix(hb(x0, z0), hb(x0.add(1), z0), tx), mix(hb(x0, z0.add(1)), hb(x0.add(1), z0.add(1)), tx), tz);
+    gaugeBuf.element(U.gaugeFrame.mul(GA.length).add(int(instanceIndex))).assign(vec2(v.x.add(v.y), v.x));
+  })().compute(GA.length) : null;
+  async function readGauges() {
+    if (!gaugeBuf) return [];
+    const a = new Float32Array(await renderer.getArrayBufferAsync(gaugeBuf.value)), n = gaugeAt;
+    return GA.map((_, g) => { const eta = new Float32Array(n), depth = new Float32Array(n); for (let k = 0; k < n; k++) { eta[k] = a[(k * GA.length + g) * 2]; depth[k] = a[(k * GA.length + g) * 2 + 1]; } return { eta, depth }; });
   }
   async function readRecord() {
     if (!rec) return null;
@@ -348,5 +385,9 @@ export function createSWE(renderer, o) {
   }
   // set the per-cell inputs again (rain, drains, held depth) while running: source in m/s and held depth (< 0: not held)
   function setInputs(source, hold) { const a = cellAt.value.array; for (let i = 0; i < NN; i++) { if (source) a[i * 2] = source[i]; if (hold) a[i * 2 + 1] = hold[i]; } cellAt.value.needsUpdate = true; }
-  return { NX, NZ, NN, cell, U, watA, bed, step, readback, drainedTotal, setInputs, readRecord, impact, spill };
+  const sim = { NX, NZ, NN, cell, U, watA, bed, step, readback, drainedTotal, setInputs, readRecord, readGauges, impact, spill, surf: null };
+  // the surf zone (o.surf): breaking, rollers and foam, read from the water once per step (src/solvers/surf.js)
+  const surf = o.surf ? createSurf(renderer, sim, { ...(o.surf === true ? {} : o.surf), band: seaW }) : null;
+  sim.surf = surf;
+  return sim;
 }

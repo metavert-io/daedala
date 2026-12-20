@@ -129,6 +129,14 @@
       "types": "./types/modules.d.ts",
       "default": "./src/solvers/ocean.js"
     },
+    "./solvers/swell": {
+      "types": "./types/modules.d.ts",
+      "default": "./src/solvers/swell.js"
+    },
+    "./solvers/surf": {
+      "types": "./types/modules.d.ts",
+      "default": "./src/solvers/surf.js"
+    },
     "./solvers/strands": {
       "types": "./types/modules.d.ts",
       "default": "./src/solvers/strands.js"

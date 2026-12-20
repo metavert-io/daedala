@@ -96,3 +96,16 @@ test("predictionDistance: Rapier's normalized distance set from metres at any sc
   }
   const W = createRigidWorld(R, { size: 1 }); assert.ok(Math.abs(W.world.integrationParameters.normalizedPredictionDistance - 0.002) < 1e-9 || W.world.integrationParameters.normalizedPredictionDistance > 0); W.free();
 });
+
+test("the collider builder works in metres at any scale: a face out of flat by 1 um is cut the same, a refused piece told in metres", () => {
+  // (a hexagonal prism 4 cm across, its faces of six corners cut so none has more than four, one top corner 1 um high: within
+  // the builder's flatness, so its top is one face at 1 unit a metre, and must be at 100)
+  const L = []; for (let i = 0; i < 6; i++) { const a = i * Math.PI / 3, x = 0.02 * Math.cos(a), z = 0.02 * Math.sin(a); L.push(x, -0.005, z, x, 0.005 + (i === 0 ? 1e-6 : 0), z); }
+  const parts = scale => { const seen = []; const W = createRigidWorld(R, { gravity: 0, size: 0.04, scale, faceCut: true, built: n => seen.push(n) }); W.addPieces([{ local: Float32Array.from(L), c: [0, 1, 0] }]); W.free(); return seen; };
+  assert.deepEqual(parts(100), parts(1));
+  // (a thin piece, 16 points of a plate 40 mm square and 0.42 mm thick turned at random, whose hull Rapier makes a quarter
+  // off: refused at both scales, its length given in metres)
+  const P = [-0.0046353, 0.016561, 0.00877679, 0.0150681, 0.000389803, 0.0174536, 0.00922706, -0.00697345, 0.00421429, -0.00151459, 0.00812207, 0.00493776, -0.00831788, 0.0100108, -0.000476712, 0.00943212, -0.0127083, -0.000603271, 0.00200095, -0.0125362, -0.00826995, 0.00433506, 0.0106664, 0.0147605, 0.00673634, -0.00692983, 0.00204932, -0.0107865, 0.0026111, -0.00981714, 0.0140428, 0.0039777, 0.0194164, 0.0130397, -0.00895599, 0.00691177, 0.00386413, -0.00884221, -0.00289559, -0.00946846, 0.00587422, -0.00542315, -0.00775507, -0.00966784, -0.0178656, -0.0101117, 0.013145, -0.000608585];
+  const why = scale => { const W = createRigidWorld(R, { gravity: 0, size: 0.04, scale, fallback: true }); W.addPieces([{ local: Float32Array.from(P), c: [0, 1, 0] }]); const f = W.fallbacks(); W.free(); return f.map(x => x.why); };
+  const w1 = why(1); assert.equal(w1.length, 1); assert.deepEqual(why(100), w1);
+});

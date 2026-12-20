@@ -79,7 +79,8 @@ export function createRigidWorld(R, o) {
     // (what cutting it makes is counted: the work on o.work, and the parts and their points told to o.built, which may refuse
     // them, over_limit, when they are past what the caller holds)
     let parts = null;
-    if (!flat) try { parts = colliderPieces({ points: hull }, { corners: faceCut, work: o.work }).pieces; shape = colliderDescs(R, parts, { place: false })[0]; } catch (e) {
+    // (the builder takes metres, its tolerances being in metres, and makes Rapier's shapes K units a metre, as the machine's)
+    if (!flat) try { parts = colliderPieces({ points: K === 1 ? hull : Float32Array.from(hull, x => x / K) }, { corners: faceCut, work: o.work }).pieces; shape = colliderDescs(R, parts, { place: false, scale: K })[0]; } catch (e) {
       if (e?.name === 'DaedalaError') throw e;   // (a budget of the caller's, o.work, run out: not the piece's doing)
       const flatToo = e?.code !== 'over_limit' && /no convex hull/.test(e?.message);
       if (!flatToo && !fallback) { e.message = `Piece ${k}: ${e.message}`; e.piece = k; throw e; }

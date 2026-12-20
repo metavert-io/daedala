@@ -5,8 +5,8 @@
 // createRigidWorld(R, { gravity, size (typical piece size, m), dt (s per step), friction, restitution, linearDamping,
 // angularDamping, glueStrength (N; 0: glue never breaks), gap (m the shapes are shrunk by), faceCut (true: a piece's faces
 // of more than 4 corners cut so none is, as Rapier's contacts take 4; off: each piece one convex mesh of its own faces),
-// fallback (true: a piece the collider builder refuses collides as Rapier's own hull of it, as before the builder, and is
-// listed, fallbacks(); off: the builder's error stands), work (a counter, { add(n) }: what making the colliders takes),
+// fallback (true, the default: a piece the collider builder refuses collides as Rapier's own hull of it, as before the
+// builder, and is listed, fallbacks(); false: the builder's error stands, code bad_geometry and the piece's index), work (a counter, { add(n) }: what making the colliders takes),
 // built(parts, points, hullPoints, piece) (told of each piece cut into several parts; it may refuse them), and,
 // each Rapier's own or off unless given (rigid-motion.js): scale (Rapier's units a metre, 1: its contacts between hulls
 // under about 0.02 of its units across go wrong, so centimetre pieces want 100), predictionDistance (m: how far apart two
@@ -57,7 +57,7 @@ export function createRigidWorld(R, o) {
   // (faceCut: a piece's faces of more than 4 corners cut so none is (solvers/colliders.js cutCorners), one compound of the
   // parts. Off unless asked for: on the destruction example's glued, stacked stones it made the temple fall down by itself
   // (1,430 pieces moved, 30 glue bonds broken, against 11 and none), the parts' shared faces catching what rests on them)
-  const faceCut = o.faceCut === true, fallback = o.fallback === true, fellBack = new Map(), counted = new Set();
+  const faceCut = o.faceCut === true, fallback = o.fallback !== false, fellBack = new Map(), counted = new Set();
   const pieces = [], bodyOf = [], colOf = [], pieceOfHandle = new Map(), originOf = [], roped = new Set();
   // floating pieces (buoyancy and drag on sample points against a water function), and the world's clock for the water
   const floaters = [], G = o.gravity ?? 9.81, DT = o.dt ?? 1 / 240;

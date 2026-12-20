@@ -225,3 +225,17 @@ test("what the pieces' own contacts do to two pieces at once is not counted as t
   M.run(0.05); const E = M.report().options.checks.energy; M.free();
   assert.ok(E.ok && E.injectedJ > 0, JSON.stringify(E));
 });
+
+test('a piece broken off a fixed or kinematic body comes in with its energy: a shelf broken by a dropped ball', () => {
+  // (a shelf of two oak boxes 1 m over a floor, glued with 5 N, a steel ball dropped 0.3 m onto it: both boxes break off and
+  // fall, their m g h brought into the world by the break, not made by the step; at 1 and 100 units a metre)
+  for (const kind of ['fixed', 'kinematic']) for (const scale of [1, 100]) {
+    const M = createMachine(R, { checks: true, scale, bodies: [
+      { name: 'floor', kind: 'fixed', at: [0, -0.05, 0], shapes: [{ box: [1, 0.05, 1] }] },
+      { name: 'shelf', kind, at: [0, 1, 0], breakable: 5, shapes: [{ box: [0.05, 0.01, 0.05], at: [-0.05, 0, 0] }, { box: [0.05, 0.01, 0.05], at: [0.05, 0, 0] }] },
+      { name: 'ball', at: [0, 1.3, 0], material: 'steel', shapes: [{ sphere: 0.02 }] }] });
+    M.run(1); const E = M.report().options.checks.energy, broke = M.events.filter(e => e.kind === 'break').length; M.free();
+    assert.equal(broke, 2, `${kind} at ${scale}: ${broke} broke`);
+    assert.ok(E.ok && E.injectedJ > 0, `${kind} at ${scale}: ${JSON.stringify(E)}`);
+  }
+});

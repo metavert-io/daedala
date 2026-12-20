@@ -796,9 +796,11 @@ export function createMachine(R, spec, opts = {}) {
     }
   }
   // (a piece broken off is a body for the options to check and correct, and the body it left has what is left of it; once
-  // none of its solid shapes is left on it, it is no longer one: its mass, now none, its energy with it)
+  // none of its solid shapes is left on it, it is no longer one: its mass, now none, its energy with it. A piece broken off
+  // a fixed or kinematic body comes into the world with its energy: the checks are told it went in)
   function pieceOff(e, pc, nb) {
     X.addBody(nb, optionInfo(e, pc));
+    if (!e.rb.isDynamic()) X.arrive(nb);
     let solid = false; for (let c = 0; c < e.rb.numColliders(); c++) if (!e.rb.collider(c).isSensor()) solid = true;
     if (solid) X.addBody(e.rb, optionInfo(e)); else { e.rb.recomputeMassPropertiesFromColliders(); X.removeBody(e.rb); }
   }

@@ -24,7 +24,9 @@
 //   momentum, mass (the tolerances above), every (steps between momentum checks, 1) })
 // -> { add(body, { mass, radius, name }), remove(body) (leaves the world: its energy counted as gone), driver(body) (a
 //      kinematic body whose moving drives the step), datum(y) (m, Rapier's frame: the height energies are measured
-//      from), inject(J, why), drive(why) (this step is driven), external(body) (this step something outside pushed it),
+//      from), inject(J, why), arrive(body) (a body that came into the world during this step from outside it, a piece broken
+//      off a fixed body: its energy, as the checks count it, went in), drive(why) (this step is driven), external(body) (this
+//      step something outside pushed it),
 //      before(), after(), report(motion) -> { ok, energy, momentum, mass, motion } }
 export const CHECK_TOLERANCES = Object.freeze({ energy: 0.01, momentum: 1e-3, mass: 0.01 });
 
@@ -65,6 +67,7 @@ export function createBakeChecks(R, world, o = {}) {
     datum(y) { datum = y; },
     // (energy known to go in during this step: taken off the step's change, unless the step is driven and not counted)
     inject(J) { injected += J; stepInjected += J; },
+    arrive(body) { if (body.isDynamic()) { const E = energyOf(body); injected += E; stepInjected += E; } },
     drive(why) { drivenNow = why ?? 'driven'; },
     external(body) { outside.add(body.handle); },
     before() {

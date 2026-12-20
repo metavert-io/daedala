@@ -111,3 +111,15 @@ test('a body that settled onto what it rests on is not held off: a tipped cube d
   assert.equal(r.drops, 24); assert.equal(r.moving, 0);
   assert.deepEqual(r.hovering, []);
 });
+
+test('daedala check colliders: a sensor in a bore is nothing the cube meets', async () => {
+  // (the drawn bore of the test above, its colliders as the body's own shapes, and a sensor (a trigger) in the bore half way
+  // down: the cube dropped at a short prediction distance goes down the bore past it)
+  const R = await getRapier();
+  const hole = Array.from({ length: n }, (_, i) => [R0 * Math.cos(2 * Math.PI * (i + 0.5) / n), R0 * Math.sin(2 * Math.PI * (i + 0.5) / n)]).reverse();
+  const pc = { extrude: { outline: [[-0.015, -0.015], [0.015, -0.015], [0.015, 0.015], [-0.015, 0.015]], holes: [hole], depth: L }, rotate: [90, 0, 0] };
+  const body = { name: 'post', kind: 'fixed', at: [0, L / 2, 0], draw: [pc], shapes: [...drawnColliders(pc, 'fixed'), { cylinder: [0.005, 0.002], sensor: true }] };
+  const r = checkMachineColliders(R, { rate: 2000, iterations: 8, scale: 100, lengthUnit: 1, bodies: [body] }, { cells: [{ rate: 2000, iterations: 8 }], cube: 0.008, prediction: 0.0002 });
+  assert.equal(r.hollows.length, 2);
+  assert.ok(r.hollows.every(h => h.in > 0.05), JSON.stringify(r.hollows));
+});

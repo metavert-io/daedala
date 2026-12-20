@@ -115,7 +115,8 @@ export function checkMachineColliders(R, spec, opts = {}) {
     const toW = v => vadd(qrot(bq, vadd(qrot(pq, v), pat)), b.at ?? [0, 0, 0]);
     let ax = qrot(bq, qrot(pq, [0, 0, 1])), end = pc.extrude.depth / 2;
     if (ax[1] < 0) { ax = ax.map(x => -x); end = -end; }
-    const sdfs = (b.shapes ?? []).map(x => ({ x, f: shapeSdf(x) })).filter(x => x.f), bp = { p: b.at ?? [0, 0, 0], q: bq };
+    // (the body's solid shapes: a sensor, a trigger in the bore, is nothing a cube meets)
+    const solid = (b.shapes ?? []).filter(x => !x.sensor), sdfs = solid.map(x => ({ x, f: shapeSdf(x) })).filter(x => x.f), bp = { p: b.at ?? [0, 0, 0], q: bq };
     const sdfMany = w => Math.min(...sdfs.map(({ x, f }) => sdfAt(f, x, bp)(w)));
     pc.extrude.holes.forEach((hole, hi) => {
       const m = [0, 1].map(e => hole.reduce((a, p) => a + p[e], 0) / hole.length), r = Math.min(...hole.map(p => Math.hypot(p[0] - m[0], p[1] - m[1])));
@@ -123,7 +124,7 @@ export function checkMachineColliders(R, spec, opts = {}) {
       if (!(side >= 1e-4)) { out.skipped++; return; }
       const spot = toW([m[0], m[1], end]);
       for (const cell of cells) for (const tipped of [false, true]) {
-        const rr = drop(R, { spec, b, shapes: b.shapes, nW: ax, spot, side, cell, tipped, g, lu, prediction, scale, seconds, sdf: sdfMany });
+        const rr = drop(R, { spec, b, shapes: solid, nW: ax, spot, side, cell, tipped, g, lu, prediction, scale, seconds, sdf: sdfMany });
         out.drops++;
         const row = { body: b.name, piece: k, hole: hi, cube: +side.toFixed(5), in: +Math.max(0, rr.went - side / 2).toFixed(5), rate: cell.rate, iterations: cell.iterations, tipped };
         out.hollows.push(row);

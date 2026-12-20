@@ -164,11 +164,24 @@ const shallow = {
         return { at: v.at.map(p => p.slice()), from: v.from ?? 0 };
       },
     },
+    sand: {
+      type: 'object', default: {}, doc: "Wet sand under the water (daedala/solvers/wetsand, ported from Swash): the bed moves with the water (bed load, Meyer-Peter and Mueller over Shields' threshold for the grain, by the Exner equation; slopes past the angle of repose slump), water soaks into the sand and seeps out of it to and from a ground water table (a Boussinesq aquifer), and the sand's surface keeps its moisture, its film of water and the swash marks the up-rush leaves where it stops: { grain: 0.3 (mm), table: 'resting' (Swash's resting table behind the still waterline, from the sea's level or the water's), a level (m) or a layer's name, floor: '' (a layer of heights the bed may not be cut below: rock), conductivity: 5e-4 (m/s), aquifer: 3 (m), transport: 1, dry: 3600 (s: evaporation dries the surface by e), film: 6 (s) }. Writes height (the moved bed), moisture, film, marks, table, dryFor (s since water covered each cell) and erosion (ground removed, negative where laid down); detail.shallow.sand. {} is off.",
+      check: (v, key, op, node) => {
+        if (!Object.keys(v).length) return {};
+        const bad = m => fail('setting_type', `sand ${m} (node '${node}').`, { node, op: op.name });
+        for (const k of Object.keys(v)) if (!['grain', 'table', 'floor', 'conductivity', 'aquifer', 'transport', 'dry', 'film'].includes(k)) bad(`has no '${k}'`);
+        const pos = (k, lo, hi) => { if (v[k] !== undefined && !(Number.isFinite(v[k]) && v[k] >= lo && v[k] <= hi)) bad(`${k} must be a number from ${lo} to ${hi}`); };
+        pos('grain', 0.06, 8); pos('conductivity', 1e-7, 0.1); pos('aquifer', 0.1, 100); pos('transport', 0, 100); pos('dry', 1, 1e7); pos('film', 0.1, 1e4);
+        if (v.table !== undefined && !(Number.isFinite(v.table) || typeof v.table === 'string')) bad("table must be 'resting', a level (m) or a layer's name");
+        if (v.floor !== undefined && typeof v.floor !== 'string') bad("floor must be a layer's name");
+        return { grain: v.grain ?? 0.3, table: v.table ?? 'resting', floor: v.floor ?? '', conductivity: v.conductivity ?? 5e-4, aquifer: v.aquifer ?? 3, transport: v.transport ?? 1, dry: v.dry ?? 3600, film: v.film ?? 6 };
+      },
+    },
     order: { type: 'enum', values: [1, 2], default: 2, doc: '2: second-order reconstruction and time steps (sharper waves and fronts, 5 GPU passes a substep). 1: the original first-order scheme (1 pass, smears waves).' },
     manning: { type: 'number', default: 0.03, min: 0, max: 1, doc: "Manning's roughness n in s/m^(1/3): 0 is frictionless, 0.03 a natural channel, 0.1 dense brush." },
     dry: { type: 'number', default: 1e-4, min: 1e-7, max: 0.1, doc: 'Depth in metres below which a cell holds no momentum. Larger stops thin sheets sooner and holds fronts back (2 mm, the original demo value, costs a dam-break front about 10%).' },
   },
-  reads: ['field: height, water, u?, v?'], writes: ['field: water, u, v, speed, foam?', 'field (with surf): surfFoam, bubbles, stirredSand, breaking, roller, rollerSpeed', 'points (with spill): P, dir, out, speed, depth, q, drop, cell', 'detail.shallow'],
+  reads: ['field: height, water, u?, v?'], writes: ['field: water, u, v, speed, foam?', 'field (with sand): height (moved), moisture, film, marks, table, dryFor, erosion', 'field (with surf): surfFoam, bubbles, stirredSand, breaking, roller, rollerSpeed', 'points (with spill): P, dir, out, speed, depth, q, drop, cell', 'detail.shallow'],
   example: "g.shallow('flood', lake, { seconds: 5, manning: 0.03 })",
   pitfalls: [
     'The edges of the field are walls: water piles up against them.',
@@ -193,7 +206,8 @@ export async function cookShallow(ctx, src, s, hooks = null) {
   const [nx, nz] = f.dims, n = nx * nz, dx = f.dx, h0 = f.layer('water');
   // (what the field comes out with, the layers it has and the ones the run adds, one number a cell each: held to the node's
   // limits before anything is made or the GPU is asked for)
-  const adds = ['u', 'v', 'speed', ...(Object.keys(s.foam).length ? ['foam'] : []), ...(s.record ? ['wetTime', 'runLength'] : []), ...(s.surf ? SURF_LAYERS : [])].filter(k => !f.layers.has(k)).length;
+  const sandOn = Object.keys(s.sand).length > 0;
+  const adds = ['u', 'v', 'speed', ...(Object.keys(s.foam).length ? ['foam'] : []), ...(s.record ? ['wetTime', 'runLength'] : []), ...(s.surf ? SURF_LAYERS : []), ...(sandOn ? ['moisture', 'film', 'marks', 'table', 'dryFor', 'erosion'] : [])].filter(k => !f.layers.has(k)).length;
   plannedFits(ctx.limits, { values: (f.layers.size + adds) * n }, `shallow (${f.layers.size + adds} layers of ${nx} x ${nz} cells)`);
   // (its own arrays, one number a cell each, counted with the node's memory as each is made)
   const mem = ctx.alloc ? ctx : nodeMemory(ctx.limits, 'shallow'), cellArray = what => mem.alloc(Float32Array, n, what);
@@ -308,7 +322,32 @@ export async function cookShallow(ctx, src, s, hooks = null) {
       sea.swell = { model: swell, ramp };
     }
   }
-  let h = h0, hu = null, hv = null, foam = null, drained = 0, drainedBefore = null, recorded = null, surfRead = null, gaugeRead = null;
+  // wet sand (sand): where its ground water starts (Swash's resting table behind the still waterline, a level, or a layer; never
+  // above the sand: under water the sand is saturated to its surface) and
+  // the floor the bed may not be cut below (a layer, and every obstacle: rock and walls do not wear)
+  let sandIn = null;
+  if (sandOn) {
+    const { restingTable } = await import('../solvers/wetsand.js');
+    const table = cellArray('the starting ground water'), floor = cellArray("the sand's floor").fill(-1e9);
+    if (typeof s.sand.table === 'string' && s.sand.table !== 'resting') { const t = layerOf('sand.table', s.sand.table); for (let i = 0; i < n; i++) table[i] = Math.min(t[i], bed[i]); }
+    else if (Number.isFinite(s.sand.table)) { for (let i = 0; i < n; i++) table[i] = Math.min(s.sand.table, bed[i]); }
+    else {
+      // the still water's level: the sea's, else the wet cells' median surface; inland: each cell's distance from it (a
+      // chamfer distance over the grid from the cells under water at the start)
+      const wet = []; for (let i = 0; i < n; i++) if (h0[i] > 1e-3) wet.push(bed[i] + h0[i]);
+      if (!s.sea.layer && !wet.length) ctx.fail('setting_range', "sand's table 'resting' needs water to start from (a sea, or water in the field), and there is none.", { hint: 'Give sand.table as a level (m) or a layer.' });
+      const level = s.sea.layer ? s.sea.level : wet.sort((a, b) => a - b)[wet.length >> 1];
+      const dist = cellArray('the distance inland'); for (let i = 0; i < n; i++) dist[i] = (h0[i] > 1e-3 || bed[i] < level) ? 0 : 1e9;
+      const c1 = dx, c2 = dx * Math.SQRT2;
+      for (let z = 0; z < nz; z++) for (let x = 0; x < nx; x++) { const i = z * nx + x; let v = dist[i]; if (x > 0) v = Math.min(v, dist[i - 1] + c1); if (z > 0) { v = Math.min(v, dist[i - nx] + c1); if (x > 0) v = Math.min(v, dist[i - nx - 1] + c2); if (x < nx - 1) v = Math.min(v, dist[i - nx + 1] + c2); } dist[i] = v; }
+      for (let z = nz - 1; z >= 0; z--) for (let x = nx - 1; x >= 0; x--) { const i = z * nx + x; let v = dist[i]; if (x < nx - 1) v = Math.min(v, dist[i + 1] + c1); if (z < nz - 1) { v = Math.min(v, dist[i + nx] + c1); if (x < nx - 1) v = Math.min(v, dist[i + nx + 1] + c2); if (x > 0) v = Math.min(v, dist[i + nx - 1] + c2); } dist[i] = v; }
+      for (let i = 0; i < n; i++) table[i] = Math.min(restingTable(level, dist[i]), bed[i]);
+    }
+    if (s.sand.floor) { const fl = layerOf('sand.floor', s.sand.floor); for (let i = 0; i < n; i++) floor[i] = fl[i]; }
+    if (s.obstacles) { const ob = f.layer(s.obstacles); for (let i = 0; i < n; i++) if (ob[i] > 0) floor[i] = bed[i]; }
+    sandIn = { table, floor };
+  }
+  let h = h0, hu = null, hv = null, foam = null, drained = 0, drainedBefore = null, recorded = null, sandOut = null, sandWater = null, surfRead = null, gaugeRead = null;
   const foamOn = Object.keys(s.foam).length > 0;
   if (steps > 0) {
     // (the solver's buffers, the arrays three.js keeps of them and what is read back, counted with the rest of the node's
@@ -320,6 +359,17 @@ export async function cookShallow(ctx, src, s, hooks = null) {
     const { createSWE } = await import('../solvers/swe.js');
     const q = k => { if (!(u0 || v0)) return null; const a = cellArray('the starting momentum'); for (let i = 0; i < n; i++) a[i] = (k === 0 ? u0?.[i] ?? 0 : v0?.[i] ?? 0) * h0[i]; return a; };
     const sim = createSWE(gpu.renderer, { nx, nz, dx, bed, water: h0, hu: q(0), hv: q(1), manning: s.manning, dry: s.dry, order: s.order, source, hold, record: s.record, sea, origin: [f.origin[0], f.origin[2]], ...(s.surf ? { surf: s.surf } : {}), ...(s.gauges ? { gauges: s.gauges.at, gaugeFrames: steps } : {}), foam: foamOn ? s.foam : null });
+    // wet sand (sand): on the solver's own bed and water (wetsand.js moves both), its foam for the swash marks
+    let sand = null;
+    if (sandIn) {
+      for (const [v, what] of [[4 * n, 'surface'], [2 * n, 'ground water'], [2 * n, 'bed load'], [n, "cells' shares"], [n, 'floor'], [4 * n, 'texture']]) mem.reserve(2 * v, `the wet sand's ${what} (${nx} x ${nz} cells)`);
+      for (const [v, what] of [[4 * n, 'surface read back'], [n, 'table read back'], [n, 'bed read back'], [2 * n, 'bed load read back'], [5 * n, 'layers sorted from them']]) mem.reserve(v, `the wet sand's ${what}`);
+      const { createWetSand } = await import('../solvers/wetsand.js'), { float: fl, max: mx, select: sel } = await import('three/tsl');
+      const foamOf = sim.surf?.buffer ? (i => sim.surf.buffer.element(i).x.mul(0.5)) : foamOn ? (i => { const w = sim.watA.element(i); return sel(w.x.greaterThan(sim.U.dry), w.w.div(mx(w.x, 1e-6)), fl(0)); }) : null;
+      sand = createWetSand(gpu.renderer, { sim, origin: [f.origin[0], f.origin[2]], table: sandIn.table, floor: sandIn.floor, grain: s.sand.grain / 1000, conductivity: s.sand.conductivity, aquifer: s.sand.aquifer, transport: s.sand.transport, dry: s.sand.dry, film: s.sand.film, foam: foamOf });
+      let base = Infinity; for (const v of sandIn.table) base = Math.min(base, v);
+      sandWater = { start: { ...(await sand.totals(base)), base } };
+    }
     await trapGpuErrors(gpu, 'the shallow-water solver', async () => {
       if (hooks?.start) await hooks.start(sim, { gpu, field: f, bed, dx, origin: [f.origin[0], f.origin[2]], substeps: sub });
       // (the run waits for the GPU every 30 frames, and sooner when the substeps queued for it add up)
@@ -329,6 +379,7 @@ export async function cookShallow(ctx, src, s, hooks = null) {
         if (sea) sim.U.seaLevel.value = seaLevelAt(k / s.fps);
         if (sea?.swell) sea.swell.model.setGain(sea.swell.ramp > 0 ? Math.min(1, (k + 1) / s.fps / sea.swell.ramp) : 1);
         sim.step(1 / s.fps, sub);
+        if (sand) sand.step(1 / s.fps);
         if (hooks?.frame) await hooks.frame(k, sim);
         queued += sub;
         if (k % 30 === 29 || queued >= SETTLE_SUBSTEPS) { await settle(gpu); queued = 0; }
@@ -338,6 +389,7 @@ export async function cookShallow(ctx, src, s, hooks = null) {
       if (s.record) recorded = await sim.readRecord();
       if (s.surf) surfRead = await sim.surf.read();
       if (s.gauges) gaugeRead = await sim.readGauges();
+      if (sand) { sandOut = await sand.readback(); sandWater.end = await sand.totals(sandWater.start.base); sandOut.thetaC = sand.shields.critical; }
     });
   }
   const u = cellArray('the u layer'), v = cellArray('the v layer'), speed = cellArray('the speed layer');
@@ -357,6 +409,26 @@ export async function cookShallow(ctx, src, s, hooks = null) {
     for (const k of SURF_LAYERS) { const a = cellArray(`the ${k} layer`); if (surfRead) a.set(surfRead[from[k]]); f.setLayer(k, a); }
   }
   if (s.record) { f.setLayer('wetTime', recorded?.wet ?? cellArray('the wetTime layer')); f.setLayer('runLength', recorded?.run ?? cellArray('the runLength layer')); }
+  let sandDetail = null;
+  if (sandOn) {
+    // the moved bed (the obstacles taken off again), what moved, and the sand's own layers
+    const ground = f.layer('height'), moved = cellArray('the height layer'), erosion = cellArray('the erosion layer');
+    let eroded = 0, laid = 0, before = 0, after = 0;
+    const ob = s.obstacles ? f.layer(s.obstacles) : null;
+    for (let i = 0; i < n; i++) {
+      const b = sandOut ? sandOut.bed[i] - (ob ? Math.max(0, ob[i]) : 0) : ground[i];
+      moved[i] = b; erosion[i] = ground[i] - b; if (erosion[i] > 0) eroded += erosion[i]; else laid -= erosion[i];
+      before += ground[i]; after += b;
+      if (!Number.isFinite(b)) ctx.fail('sim_diverged', `The sand's bed became ${b} at cell ${i}.`, { hint: 'Use more frames a second (fps), or lower sand.transport.' });
+    }
+    const layer = (k, what) => { const a = cellArray(`the ${what} layer`); if (sandOut) a.set(sandOut[k]); return a; };
+    f.setLayer('height', moved); f.setLayer('erosion', erosion);
+    f.setLayer('moisture', layer('moisture', 'moisture')); f.setLayer('film', layer('film', 'film')); f.setLayer('marks', layer('marks', 'marks'));
+    f.setLayer('table', sandOut ? layer('table', 'table') : (() => { const a = cellArray('the table layer'); a.set(sandIn.table); return a; })()); f.setLayer('dryFor', layer('since', 'dryFor'));
+    const cellA = dx * dx;
+    sandDetail = { grain: s.sand.grain, shields: sandOut?.thetaC ?? null, eroded: eroded * cellA, deposited: laid * cellA, volume0: before * cellA, volume: after * cellA,
+      water: sandWater?.end ? { surface0: sandWater.start.surface, surface: sandWater.end.surface, ground0: sandWater.start.ground, ground: sandWater.end.ground } : null };
+  }
   let spilled = null;
   if (s.spill.drop) {
     if (g.pointCount > 0) ctx.fail('setting_range', 'spill adds points to the result, but the input already has points.', { hint: 'Blast the points first (or sample the field), or take the spill from a field without points.' });
@@ -382,6 +454,7 @@ export async function cookShallow(ctx, src, s, hooks = null) {
     let foamMax = 0, rollerMax = 0; if (surfRead) for (let i = 0; i < n; i++) { foamMax = Math.max(foamMax, surfRead.foam[i]); rollerMax = Math.max(rollerMax, surfRead.roller[i]); }
     g.detail.shallow.surf = { block: surfBlock(dx), fronts: fr.length, rollers: strong.length, foamMax: +foamMax.toFixed(4), rollerMax: +rollerMax.toFixed(4), frontList: fr.slice(0, 64).map(q => ({ x: +(f.origin[0] + q.x * dx).toFixed(3), z: +(f.origin[2] + q.z * dx).toFixed(3), height: +q.height.toFixed(4), speed: +q.speed.toFixed(4), strength: +q.strength.toFixed(4), heading: +(q.angle * 180 / Math.PI).toFixed(2) })) };
   }
+  if (sandDetail) g.detail.shallow.sand = sandDetail;
   return g;
 }
 

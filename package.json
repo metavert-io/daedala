@@ -173,6 +173,14 @@
       "types": "./types/modules.d.ts",
       "default": "./src/solvers/wet.js"
     },
+    "./solvers/wetsand": {
+      "types": "./types/modules.d.ts",
+      "default": "./src/solvers/wetsand.js"
+    },
+    "./solvers/windwaves": {
+      "types": "./types/modules.d.ts",
+      "default": "./src/solvers/windwaves.js"
+    },
     "./solvers/ripples": {
       "types": "./types/modules.d.ts",
       "default": "./src/solvers/ripples.js"

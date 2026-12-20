@@ -121,6 +121,8 @@ const ALLOWED = {
   'src/solvers/ripples.js': { why: PAGE('daedala/solvers/ripples'), typed: 12, from: 4, array: 2, gpu: 9 },
   'src/solvers/urbanfire.js': { why: PAGE('daedala/solvers/urbanfire'), typed: 16, from: 5, array: 1 },
   'src/solvers/wet.js': { why: PAGE('daedala/solvers/wet'), typed: 7, from: 2, gpu: 5, texture: 2 },
+  'src/solvers/wetsand.js': { why: "ops/water.js (shallow's sand) reserves its buffers on the GPU and in the arrays three.js keeps of them, its texture and its read-backs (one to five values a cell of the shallow grid) before it makes one; otherwise a page's (daedala/solvers/wetsand)", typed: 6, from: 5, array: 1, gpu: 6, texture: 1 },
+  'src/solvers/windwaves.js': { why: "ops/ocean.js (windwaves) reserves its modes, initial amplitudes, transforms, foam and read-backs before it makes one, their size an enum (at most 512 x 512 texels, 4 cascades) and a band list of at most four; otherwise a page's (daedala/solvers/windwaves)", typed: 17, array: 1, gpu: 7, texture: 2 },
 
   // ------------------------------------------------------------------ not yet counted (see NOT_YET_COUNTED)
   'src/ops/blades.js': { why: "the empty input's placeholder is fixed (the blades' points, attributes and quads go through ctx.alloc after plannedFits)", typed: 1 },

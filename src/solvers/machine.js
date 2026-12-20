@@ -269,17 +269,19 @@ export function createMachine(R, spec, opts = {}) {
     if (!(b.shapes?.length)) fail(`Body '${b.name}' has no shapes.`);
     const entry = { name: b.name, index: bodies.length, kind, spec: b, rb, p0, q0, cols: [], pieces: null, mat: b.material ?? 'oak' };
     // (a shape's mass, kg, sets its density from its volume: a vessel's walls drawn thin but made thick for the water)
-    b.shapes.forEach((s, i) => { const c = makeCollider(b, s, rb, null, i); if (s.mass > 0 && c.volume() > 0) c.setDensity(s.mass / c.volume()); entry.cols.push(c); colOwner.set(c.handle, ownerOf(entry, i, s)); });
+    // (the shapes whose mass was set so, not from their density: a piece of them broken off carries the mass it had)
+    entry.massSet = new Set();
+    b.shapes.forEach((s, i) => { const c = makeCollider(b, s, rb, null, i); if (s.mass > 0 && c.volume() > 0) { c.setDensity(s.mass / c.volume()); entry.massSet.add(i); } entry.cols.push(c); colOwner.set(c.handle, ownerOf(entry, i, s)); });
     // (a drawn piece's mass shared among the colliders made from it, by volume: shapes with the same massGroup, and the
     // body's massGroups: { group: kg })
     if (b.massGroups) for (const [gname, kg] of Object.entries(b.massGroups)) {
       const cs = entry.cols.filter((c, i) => b.shapes[i].massGroup === gname && !c.isSensor()), vol = cs.reduce((a, c) => a + c.volume(), 0);
-      if (vol > 0 && kg > 0) for (const c of cs) c.setDensity(kg / vol);
+      if (vol > 0 && kg > 0) for (const c of cs) { c.setDensity(kg / vol); entry.massSet.add(entry.cols.indexOf(c)); }
     }
     // (whatever kind it starts as: a body fixed or kinematic now may be let go by a rule)
     if (b.mass > 0) {
       const vol = entry.cols.reduce((a, c) => a + (c.isSensor() ? 0 : c.volume()), 0);
-      if (vol > 0) for (const c of entry.cols) if (!c.isSensor()) c.setDensity(b.mass / vol);
+      if (vol > 0) entry.cols.forEach((c, i) => { if (!c.isSensor()) { c.setDensity(b.mass / vol); entry.massSet.add(i); } });
     }
     const mm = matOf(b.material);
     entry.rolling = b.rolling ?? mm.rolling ?? 0;
@@ -808,6 +810,7 @@ export function createMachine(R, spec, opts = {}) {
           const nb = world.createRigidBody(R.RigidBodyDesc.dynamic().setTranslation(...t.map(x => x * K)).setRotation(RQ(q)).setLinvel(...v.map(x => x * K)).setAngvel(RV(om)).setCcdEnabled(true).setGravityScale(e.rb.gravityScale()));
           pc.cols = pc.idx.map((si, j) => {
             const sh = e.spec.shapes[si], c = makeCollider(e.spec, sh, nb);
+            if (e.massSet.has(si)) c.setMass(pc.cols[j].mass());
             colOwner.delete(pc.cols[j].handle); world.removeCollider(pc.cols[j], true);
             colOwner.set(c.handle, ownerOf(e, si, sh, { piece: pc }));
             return c;
@@ -822,6 +825,7 @@ export function createMachine(R, spec, opts = {}) {
         const sh = e.spec.shapes[e.pieces.indexOf(pc)];
         const nb = world.createRigidBody(R.RigidBodyDesc.dynamic().setTranslation(...t.map(x => x * K)).setRotation(RQ(q)).setLinvel(...v.map(x => x * K)).setAngvel(RV(om)).setCcdEnabled(true).setGravityScale(e.rb.gravityScale()));
         const c = makeCollider(e.spec, { ...sh, at: [0, 0, 0], rotate: undefined, quat: undefined }, nb, [0, 0, 0]);
+        if (e.massSet.has(e.pieces.indexOf(pc))) c.setMass(pc.col.mass());
         colOwner.delete(pc.col.handle); world.removeCollider(pc.col, true);
         pc.col = c; pc.rb = nb; pc.free = true; colOwner.set(c.handle, ownerOf(e, e.pieces.indexOf(pc), sh, { rs: shapeRadius(sh), piece: pc }));
         if (X.on) pieceOff(e, pc, nb);

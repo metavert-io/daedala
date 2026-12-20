@@ -8,6 +8,9 @@ import assert from 'node:assert/strict';
 import { getGpu, closeGpu } from '../../src/host/gpu.js';
 import { createWetSand, bedLoad, criticalShields, strickler, retained, band } from '../../src/solvers/wetsand.js';
 import { instancedArray, uniform } from 'three/tsl';
+import { spawnSync } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
+import { tempDir } from './helpers.js';
 
 let gpu = null, gpuReason = null;
 try { gpu = await getGpu(); } catch (e) { gpuReason = `no WebGPU here: ${e.message}`; }
@@ -143,4 +146,38 @@ gpuTest('the surface: soaked under water, then drains to the damp band the table
   }
   assert.ok(r.film[5] < 0.01, 'the film has gone');
   assert.ok(r.marks[11] > 0, 'the mark stays');
+});
+
+gpuTest('the ground water and the water above it change together, the same on every run: no cell reads a depth another is writing', async () => {
+  // standing water 2 to 52 mm deep on sand saturated to its surface, its bed and so its heads uneven, on a grid wide enough for
+  // many workgroups: 30 steps of the exchange, twice. The water above and in the sand kept within 1e-8 of what there was
+  // (chosen: float rounding), and the two runs' water the same to the last bit
+  const run = async () => {
+    const nx = 256, nz = 256, dx = 0.1, n = nx * nz, bed = new Float32Array(n), state = new Float32Array(n * 4);
+    let seed = 7; const rnd = () => (seed = (seed * 16807) % 2147483647) / 2147483647;
+    for (let i = 0; i < n; i++) { bed[i] = 0.02 * Math.sin(i * 0.37) + 0.01 * rnd(); state[i * 4] = 0.002 + 0.05 * rnd(); }
+    const sim = fakeWater(nx, nz, dx, bed, state), sand = createWetSand(gpu.renderer, { sim, table: Float32Array.from(bed), conductivity: 1e-3, aquifer: 3, drainable: 0.3, floor: bed, transport: 0 });
+    const before = await sand.totals(-1);
+    for (let k = 0; k < 30; k++) sand.step(1 / 60);
+    const after = await sand.totals(-1), w = new Float32Array(await gpu.renderer.getArrayBufferAsync(sim.watA.value));
+    return { drift: Math.abs(after.total - before.total) / before.total, depths: Array.from({ length: n }, (_, i) => w[i * 4]) };
+  };
+  const a = await run(), b = await run();
+  assert.ok(a.drift < 1e-8 && b.drift < 1e-8, `water kept to ${a.drift} and ${b.drift}`);
+  let differ = 0; for (let i = 0; i < a.depths.length; i++) if (a.depths[i] !== b.depths[i]) differ++;
+  assert.equal(differ, 0, `${differ} cells' water differs between two runs`);
+});
+
+test("the sand's substeps are counted before it runs: a field of tenth-millimetre cells is refused, not run", () => {
+  // 20 x 20 cells of 0.1 mm, a second at one frame: its bed would take 41.7 million substeps in the frame (slumping's explicit
+  // diffusion), its ground water 2.5 million; past shallow's work. Run in a child with a time limit: before the substeps were
+  // counted it tried to queue them all
+  const index = fileURLToPath(new URL('../../src/index.js', import.meta.url));
+  const r = spawnSync(process.execPath, ['--max-old-space-size=2048', '--input-type=module', '-e', `import { graph, cook } from ${JSON.stringify(index)};
+let out = { code: 'cooked' };
+try { await cook(graph('tiny', g => { const f = g.heightfield('f', { size: [0.002, 0.002], dx: 1e-4, layers: { height: 0, water: 0 } }); g.shallow('s', f, { seconds: 1, fps: 1, sand: { table: -1 } }); }), { cacheDir: process.argv[1] }); } catch (e) { out = { code: e.code ?? String(e), message: e.message }; }
+console.log(JSON.stringify(out)); process.exit(0);`, tempDir()], { encoding: 'utf8', timeout: 60000 });
+  assert.equal(r.status, 0, `stopped: ${r.signal ?? r.status} ${r.stderr.slice(-300)}`);
+  const out = JSON.parse(r.stdout.trim().split('\n').pop());
+  assert.equal(out.code, 'over_limit', JSON.stringify(out));
 });

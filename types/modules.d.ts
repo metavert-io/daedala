@@ -2035,6 +2035,8 @@ declare module "daedala/solvers/wetsand" {
   export function restingTable(sea: any, inland: any): any;
   /** The share of the pores filled with water at a height `above` the ground water, m (Hallin et al. 2023, the drying branch of a North Sea beach's retention curve: van Genuchten with alpha 0.035/cm, n 4.5, m 0.42). Swash's sandsim_retained. */
   export function retained(above: any): any;
+  /** The substeps a step of dt seconds takes on cells dx wide: { bed: slumping's explicit diffusion of the bed, slump dt / ((1 - porosity) dx^2) <= 0.2; ground: the ground water's, K D dt / (S_y dx^2) <= 0.2 (chosen: 80 % of the 2-D explicit limit, 0.25) }. */
+  export function sandSubsteps(options: { dt?: any; dx?: any; slump?: any; porosity?: any; conductivity?: any; aquifer?: any; drainable?: any; [key: string]: any }): any;
   /** Manning's n of a bed of grains d (m) alone (Strickler 1923: d^(1/6) / 21.1): the skin friction that moves them, without the drag of ripples and bars. */
   export function strickler(d: any): any;
 }
@@ -2058,7 +2060,7 @@ declare module "daedala/solvers/windwaves" {
   export function groupVelocity(k: any, d?: any, g?: any): any;
   /** JONSWAP's growth law for the significant height (as ocean.js scales its sea): g Hs / U^2 = 0.0016 (g F / U^2)^(1/2) */
   export function growthHs(U: any, F: any, g?: any): any;
-  /** Bands of the cascades (Swash's layoutBands): [{ patch (m), turn, from, to (rad/m) }]. */
+  /** Bands of the cascades (Swash's layoutBands): [{ patch (m), turn, from, to (rad/m) }]. Every band is cut to the waves shorter than the cutoff (k >= 2 pi / cutoff); a band the cutoff leaves nothing of has from = to: no modes, no energy. */
   export function layoutBands(size: any, cascades: any, cutoff: any): any;
   /** Tile edges in metres (Swash): ratios deliberately odd, so the tiles never line up. */
   export const PATCHES: any;

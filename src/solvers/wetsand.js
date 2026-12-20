@@ -15,6 +15,11 @@
 //               equation with a donor-cell flux limited by the sand a cell has above a hard floor, and slopes past the angle
 //               of repose slump within the same flux (Swash: a separate slide); swash marks (lines laid where the up-rush
 //               stops, from the foam it carries) are Daedala's own.
+//   2026-12-20  (review) slumping by face: each face's slope between its two cells, not a cell's central difference, so a
+//               wall or rock (which gives no sand) is never part of a sand cell's slope and digs no trench beside it; the
+//               faces' fluxes kept in their own buffer before the bed changes; the ground water read from a snapshot and
+//               the water's new depths committed in a pass of their own (no cell reads a neighbour another is writing);
+//               the ground water in substeps short enough for its explicit diffusion; the passes looped, not listed.
 //
 // Wet sand under the swash, on the GPU, coupled to a shallow-water solver (createSWE): each step it reads the water's depth
 // and flow, moves the sand they carry (and the bed the water sees with it), exchanges water between the surface and the
@@ -69,13 +74,22 @@ export function bedLoad(u, h, { d = 3e-4, s = 2.65, n = strickler(d), thetaC = c
   return rate * limit / (rate + limit + 1e-12);
 }
 
+/** The substeps a step of dt seconds takes on cells dx wide: { bed: slumping's explicit diffusion of the bed, slump dt / ((1 -
+ *  porosity) dx^2) <= 0.2; ground: the ground water's, K D dt / (S_y dx^2) <= 0.2 (chosen: 80 % of the 2-D explicit limit,
+ *  0.25) }. */
+export function sandSubsteps({ dt, dx, slump = 0.05, porosity = 0.4, conductivity = 5e-4, aquifer = 3, drainable = 0.3 }) {
+  const bed = slump > 0 ? Math.max(1, Math.ceil(dt * slump / (0.2 * (1 - porosity) * dx * dx))) : 1;
+  const ground = Math.max(1, Math.ceil(conductivity * aquifer * dt / (drainable * dx * dx) / 0.2));
+  return { bed, ground };
+}
+
 export function createWetSand(renderer, o) {
   const sim = o.sim, NX = sim.NX, NZ = sim.NZ, NN = NX * NZ, dx = sim.cell;
   const W = sim.watA, BED = storage(sim.bed.value, 'float', NN);   // (the solver's own bed buffer, written here: it reads it read-only)
   const d = o.grain ?? 3e-4, s = o.density ?? 2.65, nu = o.viscosity ?? 1.0e-6;
   const thetaC = criticalShields(d, s, nu), nGrain = o.roughness ?? strickler(d);
   const U = {
-    dt: uniform(1 / 60), dtBed: uniform(1 / 60), time: uniform(0), transport: uniform(o.transport ?? 1), porosity: uniform(o.porosity ?? 0.4), drainable: uniform(o.drainable ?? 0.3),
+    dt: uniform(1 / 60), dtBed: uniform(1 / 60), dtGround: uniform(1 / 60), time: uniform(0), transport: uniform(o.transport ?? 1), porosity: uniform(o.porosity ?? 0.4), drainable: uniform(o.drainable ?? 0.3),
     K: uniform(o.conductivity ?? 5e-4), aquifer: uniform(o.aquifer ?? 3), seepage: uniform(o.seepage ?? 0.02), repose: uniform(o.repose ?? 0.675), slump: uniform(o.slump ?? 0.05),
     dryRate: uniform(1 / (o.dry ?? 3600)), filmLife: uniform(o.film ?? 6), markLife: uniform(Number.isFinite(o.marks?.life) ? 1 / o.marks.life : 0), markMake: uniform(o.marks?.make ?? 1),
     thetaC: uniform(thetaC),
@@ -109,17 +123,23 @@ export function createWetSand(renderer, o) {
       const qs = rate.mul(limit).div(rate.add(limit).add(1e-12)).mul(smoothstep(0.0006, 0.004, h)).mul(smoothstep(1.15, 0.55, h)).mul(U.transport);
       q.assign(u.div(max(sp, 1e-6)).mul(qs));
     });
-    // slumping: down the bed's slope where it is steeper than the sand stands (half as steep where ground water seeps out of it)
-    const gx = BED.element(at(x.add(1), z)).sub(BED.element(at(x.sub(1), z))).div(2 * dx), gz = BED.element(at(x, z.add(1))).sub(BED.element(at(x, z.sub(1)))).div(2 * dx);
-    const gl = length(vec2(gx, gz)), tableOut = T[0].element(instanceIndex).sub(zb).greaterThan(-0.005).and(h.lessThan(0.01));
-    const crit = U.repose.mul(select(tableOut, float(0.46), float(1)));
-    q.subAssign(vec2(gx, gz).div(max(gl, 1e-6)).mul(max(gl.sub(crit), 0)).mul(U.slump));
     Q.element(instanceIndex).assign(q);
   })().compute(NN);
 
-  // face flux between a cell and its neighbour along +x or +z: the mean of the two cells' loads (the donor gives it)
-  const faceX = (x, z) => Q.element(at(x, z)).x.add(Q.element(at(x.add(1), z)).x).mul(0.5);
-  const faceZ = (x, z) => Q.element(at(x, z)).y.add(Q.element(at(x, z.add(1))).y).mul(0.5);
+  // ---- 1b. each cell's faces toward +x and +z (zero through the grid's edges): the mean of the two cells' loads, and slumping
+  // down the face's own slope where it is steeper than the sand stands (half as steep where ground water seeps out of either
+  // cell). By face, so a wall or a rock beside a sand cell is never part of that cell's slope: it gives no sand (it has none
+  // above its floor), and sand slumps only down slopes of sand. Kept in F before the bed changes.
+  const F = instancedArray(NN, 'vec2');
+  const reposeOf = j => U.repose.mul(select(T[0].element(j).sub(BED.element(j)).greaterThan(-0.005).and(W.element(j).x.lessThan(0.01)), float(0.46), float(1)));
+  const slumpFace = (a, b) => { const g = BED.element(b).sub(BED.element(a)).div(dx), crit = min(reposeOf(a), reposeOf(b)); return g.sign().negate().mul(max(abs(g).sub(crit), 0)).mul(U.slump); };
+  const facesPass = Fn(() => {
+    const x = ix(), z = iz(), me = Q.element(instanceIndex), e = at(x.add(1), z), so = at(x, z.add(1));
+    const fx = select(x.lessThan(NX - 1), me.x.add(Q.element(e).x).mul(0.5).add(slumpFace(instanceIndex, e)), float(0));
+    const fz = select(z.lessThan(NZ - 1), me.y.add(Q.element(so).y).mul(0.5).add(slumpFace(instanceIndex, so)), float(0));
+    F.element(instanceIndex).assign(vec2(fx, fz));
+  })().compute(NN);
+  const faceX = (x, z) => F.element(at(x, z)).x, faceZ = (x, z) => F.element(at(x, z)).y;
   // ---- 2. what a cell can give: its outflow scaled so it never cuts the bed below the floor
   const limitPass = Fn(() => {
     const x = ix(), z = iz();
@@ -147,13 +167,16 @@ export function createWetSand(renderer, o) {
   // in and drained by what seeps out, each taken from (or given to) the water above, so water is conserved. Where water stands
   // on sand saturated to its surface, the head is the water's surface and what flows in or out through the ground is added to
   // or taken from that water (its storage, the water itself).
+  // (this pass only reads the water; the new depths go to WN and are committed by commitWater, so no cell reads a depth
+  // another is writing)
+  const WN = instancedArray(NN, 'float');
   const saturated = j => W.element(j).x.greaterThan(dry).and(T[0].element(j).greaterThanEqual(BED.element(j).sub(1e-4)));
   const headOf = j => select(saturated(j), BED.element(j).add(W.element(j).x), T[0].element(j));
   const groundPass = Fn(() => {
     const x = ix(), z = iz(), w = W.element(instanceIndex), h = w.x, zb = BED.element(instanceIndex), eta = T[0].element(instanceIndex), H = headOf(instanceIndex);
     const nb = (dx_, dz_) => { const X = x.add(dx_), Z = z.add(dz_); return select(inGrid(X, Z), headOf(at(X, Z)), H); };
     // what the ground carries in a step, m of water over the cell (zero through the grid's edges)
-    const inflow = nb(1, 0).add(nb(-1, 0)).add(nb(0, 1)).add(nb(0, -1)).sub(H.mul(4)).mul(U.K.mul(U.aquifer).mul(U.dt).div(dx * dx));
+    const inflow = nb(1, 0).add(nb(-1, 0)).add(nb(0, 1)).add(nb(0, -1)).sub(H.mul(4)).mul(U.K.mul(U.aquifer).mul(U.dtGround).div(dx * dx));
     const next = eta.toVar(), water = h.toVar(), sat = saturated(instanceIndex).toVar();
     If(sat, () => {
       // under standing water: the table at the sand's surface; what was above it and what flows in join the water
@@ -167,17 +190,21 @@ export function createWetSand(renderer, o) {
       // filling the pores below until the table reaches the surface; all the water there at most
       If(h.greaterThan(dry).and(next.lessThan(zb)), () => {
         const unsat = max(zb.sub(next), 0.02);
-        const f = min(min(U.K.mul(float(1).add(h.div(unsat))).mul(U.dt), h), zb.sub(next).mul(U.drainable));
+        const f = min(min(U.K.mul(float(1).add(h.div(unsat))).mul(U.dtGround), h), zb.sub(next).mul(U.drainable));
         water.subAssign(f); next.addAssign(f.div(U.drainable));
       });
       // seepage: ground water above the sand leaves it at K times its head over the seepage length, at most 12 mm/s (Swash)
       If(next.greaterThan(zb), () => {
-        const out = min(min(U.K.mul(next.sub(zb)).div(U.seepage), 0.012).mul(U.dt), next.sub(zb).mul(U.drainable));
+        const out = min(min(U.K.mul(next.sub(zb)).div(U.seepage), 0.012).mul(U.dtGround), next.sub(zb).mul(U.drainable));
         water.addAssign(out); next.subAssign(out.div(U.drainable));
       });
     });
     T[1].element(instanceIndex).assign(next);
-    // the water's new depth, its momentum and foam kept in proportion (its speed unchanged)
+    WN.element(instanceIndex).assign(water);
+  })().compute(NN);
+  // the water's new depth, its momentum and foam kept in proportion (its speed unchanged)
+  const commitWater = Fn(() => {
+    const w = W.element(instanceIndex), h = w.x, water = WN.element(instanceIndex);
     If(water.notEqual(h), () => {
       const k = select(h.greaterThan(1e-9), water.div(max(h, 1e-9)), float(0));
       W.element(instanceIndex).assign(vec4(water, w.y.mul(k), w.z.mul(k), w.w.mul(k)));
@@ -223,19 +250,24 @@ export function createWetSand(renderer, o) {
     textureStore(tex, ivec2(x, z), vec4(m, film, marks, clamp(above, -1, 4)));
   })().compute(NN);
 
+  const bedPasses = [flux, facesPass, limitPass, exner], groundPasses = [groundPass, commitWater, copyTable];
   // a buffer read back (before the first step, the values it was made with)
   const read = async buf => { try { return new Float32Array(await renderer.getArrayBufferAsync(buf.value)); } catch { return Float32Array.from(buf.value.array); } };
   return {
     U, texture: tex, shields: { critical: thetaC }, NX, NZ, dx,
     buffers: { surface: S, table: T[0], load: Q, bed: BED },
-    /** One step of dt seconds (after the water's own step): bed load and the bed, the ground water, the surface. */
+    /** The substeps a step of dt seconds takes: { bed, ground } (sandSubsteps). */
+    plan(dt) { return sandSubsteps({ dt, dx, slump: U.slump.value, porosity: U.porosity.value, conductivity: U.K.value, aquifer: U.aquifer.value, drainable: U.drainable.value }); },
+    /** One step of dt seconds (after the water's own step): bed load and the bed, the ground water, the surface, each in its
+     *  own substeps (plan(dt)). Returns the passes' substeps, { bed, ground }. */
     step(dt) {
       U.dt.value = dt; U.time.value += dt;
-      // (the bed in substeps short enough for slumping, explicit diffusion of the bed: slump dt / ((1 - porosity) dx^2) <= 0.2)
-      const slump = U.slump.value, n = slump > 0 ? Math.max(1, Math.ceil(dt * slump / (0.2 * (1 - U.porosity.value) * dx * dx))) : 1;
-      U.dtBed.value = dt / n;
-      const bedPasses = [flux, limitPass, exner];
-      renderer.compute([...Array.from({ length: n }, () => bedPasses).flat(), groundPass, copyTable, surface]);
+      const p = this.plan(dt);
+      U.dtBed.value = dt / p.bed; U.dtGround.value = dt / p.ground;
+      for (let k = 0; k < p.bed; k++) renderer.compute(bedPasses);
+      for (let k = 0; k < p.ground; k++) renderer.compute(groundPasses);
+      renderer.compute(surface);
+      return p;
     },
     /** Water in the sand and on it, m^3: { surface (the depth's sum), ground (the drainable porosity times the table's height
      *  above `base`), total }. Conserved by the exchange (the shallow solver's sources, sea and edges aside). */

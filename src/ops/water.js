@@ -21,8 +21,8 @@ export function shallowWork(cells, frames, substeps) {
 // array three.js keeps of it; the second order's stage and slopes (three vec4s), in the arrays three.js keeps of them and,
 // at order 2, on the GPU (order 1 never binds them). Read back: the state and the three or four layers sorted from it, what
 // held cells drained, and the record and its two layers.
-export function sweBuffers(n, { order = 2, record = false, sea = false, surf = false, dx = 1 } = {}) {
-  const nb = surf ? Math.ceil(n / surfBlock(dx) ** 2) + Math.ceil(Math.sqrt(n)) * 2 : 0;   // (the surf's blocks, rounded up along the edges)
+export function sweBuffers(n, { order = 2, record = false, sea = false, surf = false, dx = 1, nx = n, nz = 1 } = {}) {
+  const B = surfBlock(dx), nb = surf ? Math.ceil(nx / B) * Math.ceil(nz / B) : 0;   // (the surf's blocks, as createSurf makes them)
   const both = (v, what) => [[v, `${what} on the GPU`], [v, `${what} (the array three.js keeps of it)`]];
   return [
     ...both(4 * n, "the water's state"), ...both(4 * n, "the state's second buffer"), ...both(n, 'bed'), ...both(2 * n, 'sources and held depths'), ...both(n, 'drained water'),
@@ -251,11 +251,21 @@ export async function cookShallow(ctx, src, s, hooks = null) {
   }
 
   const steps = Math.round(s.seconds * s.fps);
-  // the work, before anything else is done or the GPU is asked for (shallowWork); and the cells its sources look at, every
-  // cell for each source, however short the run
-  const work = shallowWork(n, steps, sub);
+  // the wet sand's own substeps a frame (wetsand.js sandSubsteps: its bed's and its ground water's explicit diffusion), each a
+  // few passes over every cell, counted with the solver's: a fine grid asks for them as 1 / dx^2
+  let sandSub = { bed: 0, ground: 0 };
+  if (sandOn) {
+    const { sandSubsteps } = await import('../solvers/wetsand.js');
+    sandSub = sandSubsteps({ dt: 1 / s.fps, dx, conductivity: s.sand.conductivity, aquifer: s.sand.aquifer });
+  }
+  // the work, before anything else is done or the GPU is asked for (shallowWork; with sand, its substeps too); and the cells
+  // its sources look at, every cell for each source, however short the run
+  const work = shallowWork(n, steps, sub + sandSub.bed + sandSub.ground);
   plannedWork(ctx.limits, 'shallow', work.units, { where: 'shallow', product: work.product, ask: 'Fewer seconds or frames per second, fewer substeps (or a larger dx, which needs fewer), or a smaller field' });
+  for (const [k, what] of [['bed', "its bed's"], ['ground', "its ground water's"]]) if (sandSub[k] > SUBSTEPS_MAX) ctx.fail('too_big', `shallow's sand would need ${sandSub[k]} of ${what} substeps a frame at fps ${s.fps} for cells of ${dx} m, more than the ${SUBSTEPS_MAX} a frame may have.`, { hint: 'Larger cells (dx), a higher fps, or a lower sand.conductivity or aquifer.' });
   plannedWork(ctx.limits, 'sourceCells', s.sources.length * n, { where: 'shallow', product: `cells looked at for its sources (${s.sources.length} sources x ${n} cells)`, ask: 'Fewer sources, or a smaller field' });
+  // gauges: each inside the field (the solver would read the nearest edge cell for one outside it)
+  if (s.gauges) for (const [x, z] of s.gauges.at) if (!(x >= f.origin[0] && x <= f.origin[0] + nx * dx && z >= f.origin[2] && z <= f.origin[2] + nz * dx)) ctx.fail('setting_range', `The gauge at (${x}, ${z}) lies outside the field (x from ${f.origin[0]} to ${f.origin[0] + nx * dx}, z from ${f.origin[2]} to ${f.origin[2] + nz * dx}).`, { hint: 'Put every gauge on the field.' });
   // (and the list of a source's cells, at most every cell, one at a time)
   if (s.sources.length) mem.reserve(2 * n, "a source's cells (a plain list)");
   // sources: each one's flow spread evenly over the cells whose centres lie in its disc
@@ -352,7 +362,7 @@ export async function cookShallow(ctx, src, s, hooks = null) {
   if (steps > 0) {
     // (the solver's buffers, the arrays three.js keeps of them and what is read back, counted with the rest of the node's
     // memory before the GPU is asked for: sweBuffers)
-    for (const [v, what] of sweBuffers(n, { order: s.order, record: s.record, sea: !!sea, surf: !!s.surf, dx })) mem.reserve(v, `the shallow-water solver's ${what} (${nx} x ${nz} cells)`);
+    for (const [v, what] of sweBuffers(n, { order: s.order, record: s.record, sea: !!sea, surf: !!s.surf, dx, nx, nz })) mem.reserve(v, `the shallow-water solver's ${what} (${nx} x ${nz} cells)`);
     // (the gauges' records: two values a frame each, on the GPU, in three.js's array and read back, sorted into two arrays)
     if (s.gauges) mem.reserve(8 * steps * s.gauges.at.length, `the gauges' records (${s.gauges.at.length} gauges, ${steps} frames)`);
     const gpu = await ctx.gpu();
@@ -362,7 +372,7 @@ export async function cookShallow(ctx, src, s, hooks = null) {
     // wet sand (sand): on the solver's own bed and water (wetsand.js moves both), its foam for the swash marks
     let sand = null;
     if (sandIn) {
-      for (const [v, what] of [[4 * n, 'surface'], [2 * n, 'ground water'], [2 * n, 'bed load'], [n, "cells' shares"], [n, 'floor'], [4 * n, 'texture']]) mem.reserve(2 * v, `the wet sand's ${what} (${nx} x ${nz} cells)`);
+      for (const [v, what] of [[4 * n, 'surface'], [2 * n, 'ground water'], [2 * n, 'bed load'], [2 * n, "faces' fluxes"], [n, "cells' shares"], [n, "water's new depths"], [n, 'floor'], [4 * n, 'texture']]) mem.reserve(2 * v, `the wet sand's ${what} (${nx} x ${nz} cells)`);
       for (const [v, what] of [[4 * n, 'surface read back'], [n, 'table read back'], [n, 'bed read back'], [2 * n, 'bed load read back'], [5 * n, 'layers sorted from them']]) mem.reserve(v, `the wet sand's ${what}`);
       const { createWetSand } = await import('../solvers/wetsand.js'), { float: fl, max: mx, select: sel } = await import('three/tsl');
       const foamOf = sim.surf?.buffer ? (i => sim.surf.buffer.element(i).x.mul(0.5)) : foamOn ? (i => { const w = sim.watA.element(i); return sel(w.x.greaterThan(sim.U.dry), w.w.div(mx(w.x, 1e-6)), fl(0)); }) : null;
@@ -381,7 +391,7 @@ export async function cookShallow(ctx, src, s, hooks = null) {
         sim.step(1 / s.fps, sub);
         if (sand) sand.step(1 / s.fps);
         if (hooks?.frame) await hooks.frame(k, sim);
-        queued += sub;
+        queued += sub + sandSub.bed + sandSub.ground;
         if (k % 30 === 29 || queued >= SETTLE_SUBSTEPS) { await settle(gpu); queued = 0; }
       }
       ({ h, hu, hv, foam = null } = await sim.readback());
@@ -420,6 +430,7 @@ export async function cookShallow(ctx, src, s, hooks = null) {
       moved[i] = b; erosion[i] = ground[i] - b; if (erosion[i] > 0) eroded += erosion[i]; else laid -= erosion[i];
       before += ground[i]; after += b;
       if (!Number.isFinite(b)) ctx.fail('sim_diverged', `The sand's bed became ${b} at cell ${i}.`, { hint: 'Use more frames a second (fps), or lower sand.transport.' });
+      if (sandOut && !Number.isFinite(sandOut.table[i])) ctx.fail('sim_diverged', `The sand's ground water became ${sandOut.table[i]} at cell ${i}.`, { hint: 'Use more frames a second (fps), or a lower sand.conductivity.' });
     }
     const layer = (k, what) => { const a = cellArray(`the ${what} layer`); if (sandOut) a.set(sandOut[k]); return a; };
     f.setLayer('height', moved); f.setLayer('erosion', erosion);
@@ -433,7 +444,8 @@ export async function cookShallow(ctx, src, s, hooks = null) {
   if (s.spill.drop) {
     if (g.pointCount > 0) ctx.fail('setting_range', 'spill adds points to the result, but the input already has points.', { hint: 'Blast the points first (or sample the field), or take the spill from a field without points.' });
     const { spillPoints } = await import('../solvers/swe.js');
-    spilled = spillPoints({ nx, nz, dx, origin: [f.origin[0], f.origin[2]], bed, h, u, v, drop: s.spill.drop, depth: s.spill.depth, brink: s.spill.brink, mem });
+    // (over the bed as the water last saw it: with sand, the one it moved, obstacles and all)
+    spilled = spillPoints({ nx, nz, dx, origin: [f.origin[0], f.origin[2]], bed: sandOut ? sandOut.bed : bed, h, u, v, drop: s.spill.drop, depth: s.spill.depth, brink: s.spill.brink, mem });
     // (the points it adds, fourteen numbers each, held with the field's layers to the node's limits before they are made)
     let held = 14 * spilled.points.length;
     for (const t of [g.verts, g.prims]) for (const a of t.map.values()) held += a.data.length;

@@ -6,7 +6,9 @@
 // and a cube was held off a bore's walls by contacts predicted 20 mm ahead.
 //
 // checkMachineColliders(R, spec, opts) -> { settings, cells, faces, drops, worst: { depth, hover }, over (drops deeper than
-//   limit), hovering (at rest more than hoverTol off the face), drawn: [{ body, piece, out, in }], born: [{ a, b, depth }] }
+//   limit), hovering (at rest more than hoverTol off the face, or held up only by contacts Rapier predicted: predicted),
+//   hint (with hovering: the prediction distance to try), hollows (a cube down each hole of a fixed body's drawn extrusion:
+//   how far in it went, m), drawn: [{ body, piece, out, in }], born: [{ a, b, depth }] }
 //   spec: the machine's spec with every body's shapes made (the machine op's, its draw pieces made into colliders);
 //   opts: { cells: [{ rate, iterations }] (default: the machine's own, then a quarter of its rate at Rapier's 4 iterations),
 //   prediction (m: the contact prediction distance, when given; else the machine's own, spec.predictionDistance; else
@@ -93,17 +95,49 @@ export function checkMachineColliders(R, spec, opts = {}) {
           out.worst.depth = Math.max(out.worst.depth, r.depth);
           if (r.depth > limit) out.over.push({ ...at, depth: +r.depth.toFixed(6) });
           if (r.hover === null) out.moving++;
-          else { out.worst.hover = Math.max(out.worst.hover, r.hover); if (r.hover > hoverTol) out.hovering.push({ ...at, gap: +r.hover.toFixed(6) }); }
+          else {
+            out.worst.hover = Math.max(out.worst.hover, r.hover);
+            // (held off the face at rest: by its drawn surface's gap, or by Rapier holding it on contacts it only predicted)
+            if (r.hover > hoverTol || r.held !== null) out.hovering.push({ ...at, gap: +Math.max(r.hover, r.held ?? 0).toFixed(6), ...(r.held !== null ? { predicted: true } : {}) });
+          }
         }
       }
     }
   }
+  // (a cube into each hole of a fixed body's drawn extrusion (a bore), down its axis from its upper end, the cube as wide as
+  // the hole's narrowest radius (8 mm at most): it should go in; held at the mouth, it shows a prediction distance wider
+  // than the gaps round it, as a 2.55 mm cube was held over a 4.85 mm bore at 20 mm)
+  out.hollows = [];
+  for (const b of fixed) for (const [k, pc] of (b.draw ?? []).entries()) {
+    if (!pc.extrude?.holes?.length || pc.collide === false) continue;
+    const bq = bodyQuat(b), pq = pc.quat ? qnorm(pc.quat) : pc.rotate ? qeuler(pc.rotate) : [0, 0, 0, 1], pat = pc.at ?? [0, 0, 0];
+    const toW = v => vadd(qrot(bq, vadd(qrot(pq, v), pat)), b.at ?? [0, 0, 0]);
+    let ax = qrot(bq, qrot(pq, [0, 0, 1])), end = pc.extrude.depth / 2;
+    if (ax[1] < 0) { ax = ax.map(x => -x); end = -end; }
+    const sdfs = (b.shapes ?? []).map(x => ({ x, f: shapeSdf(x) })).filter(x => x.f), bp = { p: b.at ?? [0, 0, 0], q: bq };
+    const sdfMany = w => Math.min(...sdfs.map(({ x, f }) => sdfAt(f, x, bp)(w)));
+    pc.extrude.holes.forEach((hole, hi) => {
+      const m = [0, 1].map(e => hole.reduce((a, p) => a + p[e], 0) / hole.length), r = Math.min(...hole.map(p => Math.hypot(p[0] - m[0], p[1] - m[1])));
+      const side = Math.min(cubeMax, r);
+      if (!(side >= 1e-4)) { out.skipped++; return; }
+      const spot = toW([m[0], m[1], end]);
+      for (const cell of cells) for (const tipped of [false, true]) {
+        const rr = drop(R, { spec, b, shapes: b.shapes, nW: ax, spot, side, cell, tipped, g, lu, prediction, scale, seconds, sdf: sdfMany });
+        out.drops++;
+        const row = { body: b.name, piece: k, hole: hi, cube: +side.toFixed(5), in: +Math.max(0, rr.went - side / 2).toFixed(5), rate: cell.rate, iterations: cell.iterations, tipped };
+        out.hollows.push(row);
+        // (one that stays at the mouth, at rest: held, on its drawn surface's gap or on contacts Rapier only predicted)
+        if (rr.hover !== null && rr.went < side && (rr.held !== null || rr.hover > hoverTol)) out.hovering.push({ body: b.name, shape: -1, piece: k, hole: hi, face: ax.map(x => +(-x).toFixed(3)), at: spot.map(x => +x.toFixed(4)), cube: +side.toFixed(5), rate: cell.rate, iterations: cell.iterations, tipped, gap: +Math.max(rr.hover, rr.held ?? 0).toFixed(6), ...(rr.held !== null ? { predicted: true } : {}) });
+      }
+    });
+  }
+  if (out.hovering.length) out.hint = `cubes held off a face at rest: a prediction distance (${(settings.prediction * 1000).toPrecision(3)} mm here) wider than the gaps they sit over holds them on contacts never reached; try --prediction <m> under those gaps, and the machine's predictionDistance setting to match`;
   return out;
 }
 
 // one cube dropped on a face: the cube on the face's normal, gravity turned into the face, the static body with this shape
 // alone; -> { depth (deepest any corner went in, m), hover (its gap to the face at rest, m; null if still moving) }
-function drop(R, { spec, b, s, nW, spot, side, cell, tipped, g, lu, prediction, scale, seconds, sdf }) {
+function drop(R, { spec, b, s, shapes = null, nW, spot, side, cell, tipped, g, lu, prediction, scale, seconds, sdf }) {
   const h = side / 2, lift = tipped ? 5e-4 : 5e-5;
   // (its turn: square to the face, then turned 0.3 rad about the normal and tipped 1.5 degrees when tipped)
   let q = quatTo(nW);
@@ -113,7 +147,7 @@ function drop(R, { spec, b, s, nW, spot, side, cell, tipped, g, lu, prediction, 
   const M = createMachine(R, {
     gravity: 0, rate: cell.rate, lengthUnit: lu, iterations: cell.iterations, materials: spec.materials, ...(scale !== 1 ? { scale } : {}), ...(prediction !== null ? { predictionDistance: prediction } : {}),
     bodies: [
-      { name: '__static', kind: 'fixed', at: b.at ?? [0, 0, 0], quat: bodyQuat(b), shapes: [{ ...s, sensor: false }] },
+      { name: '__static', kind: 'fixed', at: b.at ?? [0, 0, 0], quat: bodyQuat(b), shapes: (shapes ?? [s]).map(x => ({ ...x, sensor: false })) },
       { name: '__cube', at, quat: q, ccd: true, canSleep: false, shapes: [{ box: [h, h, h], density: 1000, friction: 0.6, restitution: 0.15 }] },
     ],
   }, { rate: cell.rate });
@@ -138,7 +172,11 @@ function drop(R, { spec, b, s, nW, spot, side, cell, tipped, g, lu, prediction, 
         hover = Math.min(hover, Math.max(0, sdf(M.toWorld('__cube', l))));
       }
     }
-    return { depth: Math.max(0, depth), hover };
+    // (and whether Rapier holds it up only by contacts predicted ahead, every one a gap: machine.js restingOnAir)
+    const held = typeof M.restingOnAir === 'function' ? M.restingOnAir(1e-4).find(h => h.body === '__cube') ?? null : null;
+    // (how far it went along the drop: its centre's travel against the face's normal)
+    const went = vdot(vsub(at, M.toWorld('__cube', [0, 0, 0])), nW);
+    return { depth: Math.max(0, depth), hover, held: held ? held.gap : null, went };
   } finally { M.free(); }
 }
 

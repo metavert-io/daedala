@@ -55,7 +55,7 @@ export function createRigidWorld(R, o) {
   // parts. Off unless asked for: on the destruction example's glued, stacked stones it made the temple fall down by itself
   // (1,430 pieces moved, 30 glue bonds broken, against 11 and none), the parts' shared faces catching what rests on them)
   const faceCut = o.faceCut === true;
-  const pieces = [], bodyOf = [], colOf = [], pieceOfHandle = new Map(), originOf = [];
+  const pieces = [], bodyOf = [], colOf = [], pieceOfHandle = new Map(), originOf = [], roped = new Set();
   // floating pieces (buoyancy and drag on sample points against a water function), and the world's clock for the water
   const floaters = [], G = o.gravity ?? 9.81, DT = o.dt ?? 1 / 240;
   let clock = 0;
@@ -175,6 +175,7 @@ export function createRigidWorld(R, o) {
       let body2, anchor2;
       if (Array.isArray(to)) { const r3 = F.toR(to); body2 = world.createRigidBody(R.RigidBodyDesc.fixed().setTranslation(r3.x, r3.y, r3.z)); anchor2 = { x: 0, y: 0, z: 0 }; }
       else { const j = to.piece; body2 = bodyOf[j]; anchor2 = { x: (pieces[j].c[0] + to.at[0] - originOf[j][0]) * K, y: (pieces[j].c[1] + to.at[1] - originOf[j][1]) * K, z: (pieces[j].c[2] + to.at[2] - originOf[j][2]) * K }; }
+      roped.add(bodyOf[k]); if (!Array.isArray(to)) roped.add(body2);
       return world.createImpulseJoint(R.JointData.rope(length * K, anchor1, anchor2), bodyOf[k], body2, true);
     },
     // where a point of a piece is now (its frame, about its centre)
@@ -222,6 +223,22 @@ export function createRigidWorld(R, o) {
     velocity(k) { const v = bodyOf[k].linvel(); return K === 1 ? v : { x: v.x / K, y: v.y / K, z: v.z / K }; },
     volume(k) { return colOf[k].volume ? colOf[k].volume() / K ** 3 : 0; },
     bodies() { return [...new Set(bodyOf)]; },
+    // bodies at rest (slower than 1 cm/s) held up only by Rapier's predicted contacts, every contact of theirs a gap more
+    // than tol (m): what holds them is a contact predicted ahead (0.02 of the size, or predictionDistance), not one they
+    // touch. Bodies on a rope, kinematic or floating are left out. -> [{ piece (the first of the body's), gap (m), pieces }]
+    restingOnAir(tol = 1e-4) {
+      const out = [], by = new Map();
+      bodyOf.forEach((b, k) => { let l = by.get(b); if (!l) by.set(b, l = []); l.push(k); });
+      const floating = new Set(floaters.map(f => bodyOf[f.k]));
+      for (const [b, ks] of by) {
+        if (!b.isDynamic() || roped.has(b) || floating.has(b)) continue;
+        const v = b.linvel(); if (Math.hypot(v.x, v.y, v.z) / K > 0.01) continue;
+        let gap = Infinity;
+        for (const k of ks) world.contactPairsWith(colOf[k], other => world.contactPair(colOf[k], other, m => { for (let i = 0; i < m.numContacts(); i++) gap = Math.min(gap, m.contactDist(i) / K); }));
+        if (Number.isFinite(gap) && gap > tol) out.push({ piece: ks[0], gap: +gap.toFixed(6), pieces: ks.length });
+      }
+      return out;
+    },
     bodyCount() { return new Set(bodyOf).size; },
     asleep() { return this.bodies().filter(b => b.isSleeping()).length; },
     pieceCount: () => pieces.length,

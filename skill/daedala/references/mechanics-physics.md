@@ -87,7 +87,10 @@ settings and functions in full.
   each other. Colliders come from `daedala/solvers/colliders` (faces of more than 4 corners cut, long thin pieces cut
   across, prisms with notches cut into convex pieces). Rapier's hull contacts go wrong for parts under about 0.02 units
   across (half-extent): centimetre parts at one unit a metre are in that range. Never measure a surface with Rapier's ray
-  casts (out by about 1e-3 of the coordinates' scale): use the pieces' own planes.
+  casts (out by about 1e-3 of the coordinates' scale): use the pieces' own planes. Contacts are predicted 0.02 of the length
+  unit ahead (a machine: 1 mm; the rigid op: 0.02 of the pieces' size, 20 mm for metre pieces): a body resting in a gap
+  narrower than that can be held off on predicted contacts (`detail.machine.hovering` / `detail.rigid.hovering`); set
+  `predictionDistance` under the gap.
 - **A replay of a quick moment:** `createDirector({ ..., options: { replays: [{ from, to, at, speed: 0.2, shot, focus }] } })`
   plays `from`..`to` again from another angle once the run reaches `at` (`at(r).replay` is its index there).
 - **A camera that follows a run:** `daedala/director`'s `createDirector({ stages: [{ name, t, done, focus: [x, y, z] |

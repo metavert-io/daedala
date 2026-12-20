@@ -292,6 +292,18 @@ in, given once: they collide as drawn at every edition and machine.json gives th
 the same numbers. A room the page draws by itself is not there for the machine (give it as `surroundings`, `scenery` or
 fixed bodies with `draw`). A part that falls past every fixed body, or is still falling at the end, is reported:
 `detail.machine.fell` (`{ part, body, why: 'below' | 'falling', t, y }`) with `detail.machine.lowestFixed`.
+Which prediction distance each world uses: Rapier's own, 0.02 of its length unit, at every edition (edition 3 changes the
+scale, not this): the machine's length unit is 0.05 m, so 1 mm; the rigid op's is its pieces' typical size (`size`, or
+their median), so 20 mm for metre-sized pieces and 0.2 mm for centimetre ones. Set `predictionDistance` (m) when something
+narrow sits between surfaces closer than that: a body at rest held up only by contacts Rapier predicted ahead, a gap to
+everything it rests on, is listed in `detail.machine.hovering` / `detail.rigid.hovering` (`{ body or piece, gap, on }`, with
+`hoveringHint` and the run's `prediction`), and `daedala check colliders` drops a cube down every hole of a fixed body's
+drawn extrusion and shows one held at its mouth (`predicted: true`; `--prediction <m>` to try a shorter one). Measured: a
+2.55 mm cube held 7.4 mm into a 4.85 mm bore at 20 mm, falling freely at 0.2 mm; under 0.3 mm a fast thin tile went
+through a thin wall at 240 to 960 steps a second, so 0.3-1 mm is the range for small parts in narrow gaps. Shorter is not
+free: at a fixed 0.5 mm a 1 m block dropped 2 m at 240 steps a second sank
+22.85 mm into the ground in a step (0.07 mm at Rapier's 20.6 mm), and a contact found at exactly that distance was kept
+stale while the body fell 2.7 mm through it (`fresh` refreshes it).
 Known limits of Rapier 0.21 these come from: its ray casts on hulls are converged to about 1e-3 of the coordinates' scale
 (at one unit a metre, rays down a 30 mm post were out by up to a millimetre), so no check here asks Rapier where a surface
 is (they use the pieces' own planes, or a world scaled up); its hull contacts go wrong for pieces under about 0.02 units

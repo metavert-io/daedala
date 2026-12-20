@@ -215,7 +215,10 @@ const rigid = {
     pieces.forEach((p, k) => { const lv = world.velocity(k); for (const i of p.idx) { v[i * 3] = lv.x; v[i * 3 + 1] = lv.y; v[i * 3 + 2] = lv.z; } });
     if (every) { const data = new Float32Array(frames.length * n * 3); frames.forEach((f, k) => data.set(f, k * n * 3)); g.frames = { fps: s.bakeFps, times: Float32Array.from(times), attribs: new Map([['P', { size: 3, data }]]) }; }
     const opts = world.options();
-    g.detail.rigid = { bodies: bodies.length, pieces: pieces.length, broken: world.broken, seconds: steps / s.fps, substeps: s.substeps, size: +size.toPrecision(4), asleep, maxSpeed: +maxSpeed.toPrecision(4), ...(Object.keys(opts).length ? { options: opts } : {}) };
+    // (bodies at rest held up only by Rapier's predicted contacts: rigid.js restingOnAir, with the prediction it used, m)
+    const prediction = world.world.integrationParameters.normalizedPredictionDistance * world.world.lengthUnit / (s.scale ?? 1);
+    const hovering = world.restingOnAir(1e-4).map(h => ({ ...h, ...(s.piece && pid ? { id: pid[pieces[h.piece].idx[0]] } : {}) }));
+    g.detail.rigid = { bodies: bodies.length, pieces: pieces.length, broken: world.broken, seconds: steps / s.fps, substeps: s.substeps, size: +size.toPrecision(4), asleep, maxSpeed: +maxSpeed.toPrecision(4), prediction: +prediction.toPrecision(4), hovering, ...(hovering.length ? { hoveringHint: `held off what they rest on by contacts predicted ${(prediction * 1000).toPrecision(3)} mm ahead (Rapier's 0.02 of the size unless predictionDistance is given): set predictionDistance (m) under the gaps they sit in` } : {}), ...(Object.keys(opts).length ? { options: opts } : {}) };
     world.free();
     return g;
   },

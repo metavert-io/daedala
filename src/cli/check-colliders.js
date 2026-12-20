@@ -54,7 +54,8 @@ export function collidersText(r) {
     lines.push(`  ${n.faces} faces of fixed bodies' colliders, ${n.drops} drops (${n.skipped} skipped, ${n.moving} still moving at the end); deepest ${mm(n.worst.depth)} mm, held off a face at rest at most ${mm(n.worst.hover)} mm`);
     for (const o of n.over.slice(0, 20)) lines.push(`  in ${mm(o.depth)} mm: ${o.body} shape ${o.shape}${o.name ? ` (${o.name})` : ''} face ${o.face.join(',')} at ${o.at.join(',')}, ${o.rate}x${o.iterations}${o.tipped ? ' tipped' : ''}`);
     if (n.over.length > 20) lines.push(`  ... ${n.over.length - 20} more over the limit (--json lists them)`);
-    for (const o of n.hovering.slice(0, 20)) lines.push(`  held ${mm(o.gap)} mm off: ${o.body} shape ${o.shape}${o.name ? ` (${o.name})` : ''} face ${o.face.join(',')} at ${o.at.join(',')}, ${o.rate}x${o.iterations}${o.tipped ? ' tipped' : ''}`);
+    for (const o of n.hovering.slice(0, 20)) lines.push(`  held ${mm(o.gap)} mm off${o.predicted ? ' (on predicted contacts only)' : ''}: ${o.body} shape ${o.shape}${o.name ? ` (${o.name})` : ''} face ${o.face.join(',')} at ${o.at.join(',')}, ${o.rate}x${o.iterations}${o.tipped ? ' tipped' : ''}`);
+    if (n.hint) lines.push(`  ${n.hint}`);
     if (n.hovering.length > 20) lines.push(`  ... ${n.hovering.length - 20} more held off (--json lists them)`);
     for (const d of n.drawn.slice(0, 20)) lines.push(`  ${d.body} draw[${d.piece}]${d.name ? ` (${d.name})` : ''} ${d.kind}: drawn outside its colliders ${mm(d.in)} mm, colliders off the drawing ${mm(d.out)} mm${d.exact ? ' (it collides as the exact shape; the drawing is faceted)' : ''}`);
     if (n.drawn.length > 20) lines.push(`  ... ${n.drawn.length - 20} more pieces off their drawing (--json lists them)`);

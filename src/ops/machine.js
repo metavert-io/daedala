@@ -948,6 +948,13 @@ const machineOp = {
       outsideMax: r.keep?.length ? +(r.outside?.max ?? 0).toFixed(5) : -1, outsideFinal: r.keep?.length ? +(r.outside?.final ?? 0).toFixed(5) : -1, outsideAt: r.keep?.length ? +(r.outside?.tMax ?? 0).toFixed(4) : -1 }]));
     report.cloths = Object.fromEntries(cloths.map(c => [c.name, { points: c.n, stretch: +c.sim.stretch().toFixed(4) }]));
     report.ms = ms;
+    // (bodies at rest held up only by contacts Rapier predicted ahead, every one a gap: machine.js restingOnAir)
+    {
+      const p = M.world.integrationParameters.normalizedPredictionDistance * M.world.lengthUnit / (M.scale ?? 1);
+      report.hovering = M.restingOnAir(1e-4).map(h => ({ ...h, at: +M.time.toFixed(4) }));
+      report.prediction = +p.toPrecision(4);
+      if (report.hovering.length) report.hoveringHint = `held off what they rest on by contacts predicted ${(p * 1000).toPrecision(3)} mm ahead (Rapier's 0.02 lengthUnit unless predictionDistance is given): set predictionDistance (m) under the gaps they sit in, as daedala check colliders --prediction <m> shows`;
+    }
     // (parts that fell away: below the lowest point of every fixed body, or still falling at the end: machine-audit.js fallen)
     {
       const { fallen, lowestFixed } = await import('../solvers/machine-audit.js'), kindOf = new Map(bodies.map(b => [b.name, b.kind ?? 'dynamic']));

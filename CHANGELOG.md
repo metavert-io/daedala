@@ -20,6 +20,10 @@ may change the stable interface described in the README, and a patch version (0.
 - `machine` `surroundings`: the room a machine stands in, given once as draw pieces; it collides as drawn at every
   edition and machine.json gives it to the page. `detail.machine.fell`: a part that falls past every fixed body, or is
   still falling at the end, with when.
+- Bodies held up only by contacts Rapier predicted ahead (at rest, a gap to everything they rest on): listed in
+  `detail.machine.hovering` and `detail.rigid.hovering` with the gap and the run's `prediction`, and shown by
+  `daedala check colliders`, which also drops a cube down every hole of a fixed body's drawn extrusion: a 2.55 mm cube was
+  held 7.4 mm into a 4.85 mm bore at a prediction of 20 mm (the rigid op's for metre-sized pieces), and fell at 0.2 mm.
 - The rigid op's and `createRigidWorld`'s `faceCut` (off): a rigid piece's faces of more than 4 corners cut so none is.
 - Options for the rigid op's and the machine's Rapier worlds, each off unless a node (or, from edition 3, its project's
   edition: `scale` 100, `air` and `checks`) asks for it, so a scene that gives none cooks as

@@ -1103,6 +1103,38 @@ export function createMachine(R, spec, opts = {}) {
     };
   }
 
+  // ---------------------------------------------------------------- held off by predicted contacts
+  // Bodies at rest (slower than 1 cm/s) held up only by Rapier's predicted contacts: every contact of theirs is a gap,
+  // more than `tol` (m), so what holds them is a contact predicted ahead (0.02 lengthUnit, or the predictionDistance
+  // given), not one they touch: a 2.55 mm cube held 7.4 mm into a 4.85 mm bore, its walls 0.6-1.2 mm away, in a world
+  // whose lengthUnit was a metre (a prediction of 20 mm); with 0.2 mm it fell down the bore. A body on a joint, a rope, a
+  // gear or a rack, or floating, is left out (those hold it). -> [{ body, piece, gap (m: its nearest contact's), on: [names] }]
+  function restingOnAir(tol = 1e-4) {
+    const held = new Set();
+    for (const j of joints) if (j.alive) { held.add(j.A); if (j.B) held.add(j.B); }
+    for (const g of [...gears, ...racks]) { held.add(g.A); held.add(g.B); }
+    for (const r of ropes) if (r.alive) for (const x of r.ends) if (x.body) held.add(x.body);
+    for (const f of floaters) held.add(f.e ?? f.body);
+    const out = [];
+    const look = (e, rb, cols, piece) => {
+      if (!rb.isDynamic() || held.has(e)) return;
+      const v = rb.linvel(); if (Math.hypot(v.x, v.y, v.z) / K > 0.01) return;
+      let gap = Infinity; const on = new Set();
+      for (const c of cols) world.contactPairsWith(c, other => world.contactPair(c, other, m => {
+        for (let i = 0; i < m.numContacts(); i++) { const d = m.contactDist(i) / K; if (d < gap) gap = d; }
+        if (m.numContacts()) on.add(colOwner.get(other.handle)?.body?.name ?? 'scenery');
+      }));
+      if (Number.isFinite(gap) && gap > tol) out.push({ body: e.name, ...(piece !== null ? { piece } : {}), gap: +gap.toFixed(6), on: [...on].sort() });
+    };
+    for (const e of bodies) {
+      if (!e.pieces) { look(e, e.rb, e.cols, null); continue; }
+      const whole = e.pieces.filter(pc => !pc.free).flatMap(pc => pc.cols ?? [pc.col]);
+      if (whole.length) look(e, e.rb, whole, null);
+      e.pieces.forEach(pc => { if (pc.free) look(e, pc.rb, pc.cols ?? [pc.col], pc.name); });
+    }
+    return out;
+  }
+
   return {
     // (scale: Rapier's units a metre; a position or speed read from Rapier in metres, and one in metres for Rapier)
     scale: K, fromRapier: PW, toRapier: PR,
@@ -1110,7 +1142,7 @@ export function createMachine(R, spec, opts = {}) {
     get time() { return time; }, get steps() { return step; }, stages,
     body: name => getBody(name), joint: name => getJoint(name), rope: name => getRope(name),
     pose: name => pose(getBody(name)), partPose: k => parts[k].pose(), toWorld: (name, l) => toWorld(getBody(name), l), toLocal: (name, w) => toLocal(getBody(name), w),
-    velAt: (name, w) => velAt(getBody(name), w), jointValue: name => jointValue(getJoint(name)), jetAt, holds,
+    velAt: (name, w) => velAt(getBody(name), w), jointValue: name => jointValue(getJoint(name)), jetAt, holds, restingOnAir,
     ropeLength, ropePoints: r => (r.alive ? [endPoint(r.ends[0]), ...r.over, endPoint(r.ends[1])] : null), endPoint,
     // contacts for cloth and ropes (probe: see above), and who owns a collider
     near, probe, ownerOf: col => colOwner.get(col.handle) ?? null,

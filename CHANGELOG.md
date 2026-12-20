@@ -109,10 +109,11 @@ breakable body now keeps its set mass and its gravity scale through its breaks (
   its mass from the inner box: an oak cube 4 cm inside rounded by 1 cm weighed 0.046 kg instead of 0.145), and a sensor
   on a body with solid shapes weighs nothing (a 3 cm sensor ball added 0.081 kg to a 4 cm oak box); a body that is all
   sensors carries its mass on them, a mass given it spread over them, and so do the sensors left on a breakable body
-  once its solid pieces are all off. A rounded box with a half-extent of 0 (a rounded plate, rod or ball) turns with its
-  own inertia, not none; with density 0 its volume shares a mass given its body; a sensor's own mass is not given it on
-  a body with solid shapes. The mass check agrees, and flags a body with a mass and no inertia. Bug fixes, at every
-  edition.
+  once its solid pieces are all off (the checks count the energy they bring in as going in). A rounded box with a
+  half-extent of 0 (a rounded plate, rod or ball) turns with its own inertia, not none (one with a radius of 0 as well
+  has no volume, and no mass, as before); with density 0 its volume shares a mass given its body; a sensor's own mass is
+  not given it on a body with solid shapes. The mass check agrees, and flags a body with a mass and no inertia. Bug
+  fixes, at every edition.
 - The liquid op's floating bodies the collider builder refuses take Rapier's own hull at every edition, listed in
   `detail.liquid.colliderFallback` (a 40 mm floating piece 0.42 mm thick stopped an edition-1 cook as op_crashed).
 - The checks (`checks`): a piece broken off a body that is not dynamic brings its energy in; two pieces the pieces'

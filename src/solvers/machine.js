@@ -801,10 +801,11 @@ export function createMachine(R, spec, opts = {}) {
         if (F < e.spec.breakable) continue;
         // (what strikes a piece that breaks off: its contacts go with the piece's colliders, so the checks cannot see them)
         if (X.on) for (const col of pc.cols ?? [pc.col]) world.contactPairsWith(col, other => { const b = other.parent(); if (b) X.external(b); });
+        // (a piece broken off falls as its body did: its gravity scale goes with it)
         // (a piece of several parts: a body of its own where its body is now, moving as it does there, every part on it as before)
         if (pc.cols) {
           const t = PW(e.rb.translation()), q = Q(e.rb.rotation()), c0 = PW(pc.col.translation()), v = velAt(e, c0), om = V(e.rb.angvel());
-          const nb = world.createRigidBody(R.RigidBodyDesc.dynamic().setTranslation(...t.map(x => x * K)).setRotation(RQ(q)).setLinvel(...v.map(x => x * K)).setAngvel(RV(om)).setCcdEnabled(true));
+          const nb = world.createRigidBody(R.RigidBodyDesc.dynamic().setTranslation(...t.map(x => x * K)).setRotation(RQ(q)).setLinvel(...v.map(x => x * K)).setAngvel(RV(om)).setCcdEnabled(true).setGravityScale(e.rb.gravityScale()));
           pc.cols = pc.idx.map((si, j) => {
             const sh = e.spec.shapes[si], c = makeCollider(e.spec, sh, nb);
             colOwner.delete(pc.cols[j].handle); world.removeCollider(pc.cols[j], true);
@@ -819,7 +820,7 @@ export function createMachine(R, spec, opts = {}) {
         // it leaves its body: a body of its own, moving as that point of the old one did
         const t = PW(pc.col.translation()), q = Q(pc.col.rotation()), v = velAt(e, t), om = V(e.rb.angvel());
         const sh = e.spec.shapes[e.pieces.indexOf(pc)];
-        const nb = world.createRigidBody(R.RigidBodyDesc.dynamic().setTranslation(...t.map(x => x * K)).setRotation(RQ(q)).setLinvel(...v.map(x => x * K)).setAngvel(RV(om)).setCcdEnabled(true));
+        const nb = world.createRigidBody(R.RigidBodyDesc.dynamic().setTranslation(...t.map(x => x * K)).setRotation(RQ(q)).setLinvel(...v.map(x => x * K)).setAngvel(RV(om)).setCcdEnabled(true).setGravityScale(e.rb.gravityScale()));
         const c = makeCollider(e.spec, { ...sh, at: [0, 0, 0], rotate: undefined, quat: undefined }, nb, [0, 0, 0]);
         colOwner.delete(pc.col.handle); world.removeCollider(pc.col, true);
         pc.col = c; pc.rb = nb; pc.free = true; colOwner.set(c.handle, ownerOf(e, e.pieces.indexOf(pc), sh, { rs: shapeRadius(sh), piece: pc }));

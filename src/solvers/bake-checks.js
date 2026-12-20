@@ -14,9 +14,9 @@
 //     put on them, no damping, none asleep after the step) changes its momentum by gravity's m g dt alone, along the axes
 //     none of them has its translation locked on (a lock holds a body from outside), within
 //     `momentum` (1e-3: chosen) of what it had plus that: worstRel. Single precision's own error is near 1e-7.
-//   mass: every dynamic body has a finite positive mass, principal inertias that a body can have (each no more than the
-//     sum of the other two, within 1e-3 of the largest, and no more than m r^2 for r its farthest point from its centre
-//     of mass), and the mass it should have (given: density times its shape's own volume) within `mass` (0.01: chosen):
+//   mass: every dynamic body has a finite positive mass, principal inertias that a body can have (not all 0, each no more
+//     than the sum of the other two, within 1e-3 of the largest, and no more than m r^2 for r its farthest point from its
+//     centre of mass), and the mass it should have (given: density times its shape's own volume) within `mass` (0.01: chosen):
 //     Rapier's hull of a sliver can lose corners (a 1 m box 1/1500 as thick held at two thirds of its volume) and set a
 //     density 1e11 times too large.
 //   motion: what single precision lost of each body's motion over a frame (rigid-motion.js's createMotionKeeper):

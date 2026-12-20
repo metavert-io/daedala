@@ -280,14 +280,16 @@ resting on a 6- to 24-sided post sank 19-41 % of its size into it; the machine c
 drawn pieces, a moving body's with `faceCut: 'all'`, and the rigid op its pieces only with `faceCut`); a piece longer than 100 times its thickness cut across (`cutAspect`, an error if its lengths do not hold its volume); a prism
 that is not convex (an extrusion with notches or holes) cut into its convex pieces (`prismPieces`); and each piece given
 as its own faces (a convex mesh), checked outward and closed, Rapier's volume of it checked against what it was given
-(`colliderDescs`; a compound collider when a piece is several). `colliderPieces(input, opts)` is the entry point. A drawn
+(`colliderDescs`; a compound collider when a piece is several; a hull's slivers, three corners in a row, join the face
+they lie in, so a float32 hull closes). `colliderPieces(input, opts)` is the entry point. A drawn
 `roundBox` collides as its drawn hull, an `extrude` that is not convex as its convex pieces.
 `daedala check colliders <scene> [node...] [--json]` checks a machine's colliders as its run makes them: a cube dropped on
 every face of every fixed body's colliders, flat and tipped, at the machine's own settings and a coarser step (`--cells
 600x8,150x4`): how deep it went and whether it came to rest on the face or held off it; every body's colliders against what
-it draws (0.1 mm, by the surface of their union; a ball, capsule, cone or plain cylinder is exact, its drawing faceted;
-without collideAsDrawn, a body's own shapes against its drawing, a primitive exact only at the drawn one's size, place
-and turn); and bodies that start inside each
+it draws (0.1 mm, by the surface of their union, a face two of them share facing the same way on it; a ball, capsule,
+cone or plain cylinder is exact, its drawing faceted; without collideAsDrawn, a body's own shapes against its drawing, a
+primitive exact only at the drawn one's size and place, turned the same way as far as its symmetry shows); and bodies
+that start inside each
 other. Its JSON says the settings it ran with; `--prediction <m>` and `--scale <units a metre>` run it at another contact
 prediction distance or world scale (edition 3's: `--scale 100`; `--prediction 0.0005` for a machine of small parts in
 narrow gaps).

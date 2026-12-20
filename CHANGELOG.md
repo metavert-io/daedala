@@ -16,8 +16,8 @@ its old results until it moves the Daedala version it pins. Edition 3's defaults
 rigid op's `strictColliders`) apply only to a project that sets `"edition": 3`: `daedala init` now writes 3, and
 `daedala project edition --set 3 --dry-run` lists what moving would change. At editions 1 and 2 a rigid piece the
 collider builder refuses collides as Rapier's own hull of it, as before, and `detail.rigid.colliderFallback` lists it (a
-survey of dense Voronoi fractures, 69,000 pieces, found one); at edition 3 it is an error. A machine's breakable body
-now keeps its set mass and its gravity scale through its breaks (see Changed).
+survey of dense Voronoi fractures at edition 1, 69,000 pieces, found none); at edition 3 it is an error. A machine's
+breakable body now keeps its set mass and its gravity scale through its breaks (see Changed).
 
 ### Added
 
@@ -30,22 +30,26 @@ now keeps its set mass and its gravity scale through its breaks (see Changed).
   cut, to within a layer 2 um thick over them, the builder's own corner tolerance (`keepsVolume`): a 4-corner cut that
   does not is refused and counted (`refused`), a cut across a length that does not is an error. A slice round a face's
   middle that would span 180 degrees is two: corners crowded to one side of a face lost volume from 391 of 20,000 random
-  prisms, up to 32 %. A machine's hull the builder refuses fails the run, naming the body and shape (only a hull flatter
-  than it takes goes to Rapier's own hull). What cutting makes counts against the ops' limits: a machine's hull parts
-  against `MACHINE_LIMITS.colliders` and its memory, the work on `WORK_LIMITS.machineShapes` and, for the rigid op, the
-  new `WORK_LIMITS.rigidShapes`.
+  prisms, up to 32 %. Slivers less than 2 um high lying in a face (three corners in a row) join it, so a float32 hull
+  closes. A machine's hull the builder refuses fails the run, naming the body and shape (only a hull flatter than it
+  takes goes to Rapier's own hull). What cutting makes counts against the ops' limits, once for each shape (a piece
+  broken off is made from its parts again, nothing counted twice): a machine's hull parts against
+  `MACHINE_LIMITS.colliders` and its memory, the work on `WORK_LIMITS.machineShapes` and, for the rigid op, the new
+  `WORK_LIMITS.rigidShapes`. What a machine refuses as it runs (a rule naming a body it does not have) is its own error,
+  not a crash.
 - `daedala check colliders <scene> [node...] [--json]`: a cube dropped on every face of a machine's fixed colliders as
   its run makes them (its scale, prediction distance and `faceCut`), at its own settings and a coarser step (how deep,
-  held off the drawn surface at rest), its colliders against what it draws (the surface of their union; a body's own
-  shapes when it does not collide as drawn, a primitive exact only at the drawn one's size, place and turn), bodies that
-  start inside each other; the settings it ran with in its result, `--prediction` to run at another prediction
-  distance, `--places` (1 to 5) for drops towards a face's corners.
+  held off the drawn surface at rest; down a drawn bore too, sensors left out), its colliders against what it draws (the
+  surface of their union, faces they share facing the same way on it; a body's own shapes when it does not collide as
+  drawn, a primitive exact only at the drawn one's size and place, turned the same way as far as its symmetry shows),
+  bodies that start inside each other; the settings it ran with in its result, `--prediction` to run at another
+  prediction distance, `--places` (1 to 5) for drops towards a face's corners.
 - `machine` `surroundings`: the room a machine stands in, given once as draw pieces; it collides as drawn at every
   edition and machine.json gives it to the page once (`surroundings`; the body of its colliders, `__surroundings`, gives
   no draw). `detail.machine.fell`: a part that falls past every fixed body, or is still falling at the end, with when,
-  looked at from when it was free to fall (a fixed body released by a rule, a piece broken off, nothing left holding it
-  on a joint or rope from the world or a body still fixed; a slider whose axis is not level, with no limits, motor or
-  friction, holds nothing up).
+  read from its recorded motion: it falls where nothing holds it, its vertical acceleration within a quarter of g of
+  free fall (times its gravity scale) for 50 ms or more (chosen); a joint, rope, motor, slider's friction, kinematic
+  body or ramp that holds it shows in its motion, and one too weak to (friction holding a tenth of a weight) does not.
 - Bodies held up only by contacts Rapier predicted ahead (at rest, a gap to everything they rest on: the least of what
   its contacts read and a contact query's now, as a contact's distance is the one it was found at while Rapier keeps
   it, and a cube that had settled onto a box from 0.5 mm read 0.52 mm off it): listed in
@@ -95,8 +99,17 @@ now keeps its set mass and its gravity scale through its breaks (see Changed).
 - A breakable machine body's pieces are judged by the contact force events (Rapier reads back no impulses for a compound
   of several parts).
 - A machine's breakable body keeps the mass it is given (`mass`, `massGroups` or a shape's own `mass`) through its
-  breaks: a 5 kg tile of three boxes ended as 0.864 kg of pieces once all three broke off; now 5 kg. A piece broken off
-  keeps its body's gravity scale (it fell at 1 from a body at 0). Bug fixes, at every edition.
+  breaks: a 5 kg tile of three boxes ended as 0.864 kg of pieces once all three broke off; now 5 kg. A set mass is spread
+  over the body's colliders by their exact volumes, not Rapier's (a 3 mm plate folded 0.012 rad beside a box of the same
+  volume held 0.4545 kg of a 1 kg body). A piece broken off keeps its body's gravity scale (it fell at 1 from a body at
+  0), damping, allowed motions, whether it may sleep and its dominance group (a damped tile turning only about y lost its
+  damping, fell 4 m and tumbled). Bug fixes, at every edition.
+- The liquid op's floating bodies the collider builder refuses take Rapier's own hull at every edition, listed in
+  `detail.liquid.colliderFallback` (a 40 mm floating piece 0.42 mm thick stopped an edition-1 cook as op_crashed).
+- The checks (`checks`): a piece broken off a body that is not dynamic brings its energy in; two pieces the pieces'
+  contacts push apart are weighed as one group for momentum; and an excess of energy is a share of `scaleJ`, the most
+  energy the bodies had with a body pulled up by its gravity counted by its size (two slabs, one with gravity scale -1,
+  read Rapier's own 25 uJ as 2.5e25 times the energy).
 
 ## [0.1.4] - 2026-12-19
 

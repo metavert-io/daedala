@@ -75,17 +75,28 @@ export function createCloth(o) {
       for (const v of [a, b, c]) for (let k = 0; k < 3; k++) F[v * 3 + k] += f * nn[k];
     }
     // rain lands on the parts that face up; water runs downhill along the edges; free edges spill what is over capacity
-    if (o.rain) {
-      const vn = new Float64Array(n);
-      for (let t = 0; t < nt; t++) for (let k = 0; k < 3; k++) vn[tris[t * 3 + k]] += Math.abs(triN[t * 3 + 1]);   // either side catches the rain
-      for (let i = 0; i < n; i++) if (vn[i] > 0) water[i] += o.rain * area[i] * Math.min(1, vn[i] / 3) * dt;
-      const flow = (o.flow ?? 25) * dt, moved = new Float64Array(n);
-      for (const [a, b, , , kind] of C) {
+    if (o.rain || water.some(m => m > 0)) {
+      // Reuse the rain catchment scratch space for outgoing flow fractions.
+      const requested = new Float64Array(n), moved = new Float64Array(n);
+      if (o.rain) {
+        for (let t = 0; t < nt; t++) for (let k = 0; k < 3; k++) requested[tris[t * 3 + k]] += Math.abs(triN[t * 3 + 1]);
+        for (let i = 0; i < n; i++) water[i] += o.rain * area[i] * Math.min(1, requested[i] / 3) * dt;
+        requested.fill(0);
+      }
+      // At a peak several edges can each request half of the same water. Scale
+      // them together, using the inventory at the beginning of this step.
+      const flow = (o.flow ?? 25) * dt;
+      for (let pass = 0; pass < 2; pass++) for (const [a, b, , , kind] of C) {
         if (kind) continue;
         const dy = P[a * 3 + 1] - P[b * 3 + 1];
         if (Math.abs(dy) < 1e-5) continue;
-        const [hi, lo] = dy > 0 ? [a, b] : [b, a], q = water[hi] * Math.min(0.5, flow * Math.min(1, Math.abs(dy) * 20));
-        moved[hi] -= q; moved[lo] += q;
+        const hi = dy > 0 ? a : b, lo = dy > 0 ? b : a;
+        const fraction = Math.min(0.5, flow * Math.min(1, Math.abs(dy) * 20));
+        if (!pass) requested[hi] += fraction;
+        else {
+          const q = water[hi] * fraction / Math.max(1, requested[hi]);
+          moved[hi] -= q; moved[lo] += q;
+        }
       }
       for (let i = 0; i < n; i++) water[i] = Math.max(0, water[i] + moved[i]);
       const cap = o.capacity ?? 2;

@@ -1,0 +1,23 @@
+{
+  "name": "daedala-plugin-rainworks",
+  "version": "1.0.0",
+  "type": "module",
+  "license": "MIT",
+  "daedala": {
+    "plugin": true
+  },
+  "peerDependencies": {
+    "daedala": ">=0.1.1"
+  },
+  "exports": {
+    ".": "./index.js",
+    "./solvers": "./physics.js",
+    "./instrument": "./instrument.js",
+    "./tune": "./tune.js",
+    "./cascade": "./cascade.js"
+  },
+  "types": "./index.d.ts",
+  "scripts": {
+    "test": "daedala plugin test && node --test \"test/*.test.js\""
+  }
+}

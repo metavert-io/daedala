@@ -6,81 +6,30 @@ may change the stable interface described in the README, and a patch version (0.
 
 ## [Unreleased]
 
-**Upgrading from 0.1.4:** colliders now match their drawings at every edition, not only at edition 3. The collider fixes
-under Changed are bug fixes, so they apply to every project whatever its `"edition"`, and a machine whose run is chaotic
-(a chain reaction, a part balanced on an edge) can come out differently when it upgrades. Measured on a 32-stage
-chain-reaction machine: a jug struck by flying shards teetered on its cradle for 2.9 s before it poured, so the pour
-came 2.6 s later (15.49 s against 12.89 s) and every later stage 2.61 to 2.66 s later with it, each still inside its
-window (32 of 32 checks pass on 0.1.4 and now). After upgrading, look at such a machine's stage times. A project keeps
-its old results until it moves the Daedala version it pins. Edition 3's defaults (`scale` 100, `air`, `checks`, the
-rigid op's `strictColliders`) apply only to a project that sets `"edition": 3`: `daedala init` now writes 3, and
-`daedala project edition --set 3 --dry-run` lists what moving would change. At editions 1 and 2 a rigid piece the
-collider builder refuses collides as Rapier's own hull of it, as before, and `detail.rigid.colliderFallback` lists it (a
-survey of dense Voronoi fractures at edition 1, 69,000 pieces, found none); at edition 3 it is an error. A machine's
-breakable body now keeps its set mass and its gravity scale through its breaks (see Changed).
+## [0.1.5] - 2026-12-21
+
+**Upgrading from 0.1.4:** what changes without asking is how things collide. Colliders now match their drawings at every
+edition, not only at edition 3: the collider fixes under Changed are bug fixes, so they apply to every project whatever
+its `"edition"`, and a machine whose run is chaotic (a chain reaction, a part balanced on an edge) can come out
+differently when it upgrades. Measured on a 26-stage chain-reaction machine (32 checks): a jug struck by flying shards
+teetered on its cradle for 2.9 s before it poured, so the pour came 2.6 s later (15.49 s against 12.89 s) and every
+later stage 2.61 to 2.66 s later with it, each still inside its window (all 32 checks pass on 0.1.4 and now). After
+upgrading, look at such a machine's stage times. A machine's breakable body now keeps its set mass and its gravity scale
+through its breaks (see Changed). Edition 3's new defaults (`scale` 100, `air`, `checks` and the rigid op's
+`strictColliders`) apply only to a project that sets `"edition": 3`: `daedala init` now writes 3, and
+`daedala project edition --set 3 --dry-run` lists what moving would change. With `strictColliders` a rigid piece the
+collider builder refuses fails the cook; at editions 1 and 2 it collides as Rapier's own hull of it, as before, and
+`detail.rigid.colliderFallback` lists it (a survey of dense Voronoi fractures at edition 1, 69,000 pieces, found none).
+The surf solvers are new settings that change nothing unless a scene sets them: the shallow op's `surf`, `sea.swell`,
+`gauges` and `sand`, the rigid op's water `forces: 'hull'`, its third input with `water.shallow`, ocean's `cutoff` and
+the `windwaves` op. A project keeps its old results until it moves the Daedala version it pins; cache keys change
+(Daedala's code is part of every key), so each scene cooks once more, and `daedala cache --prune --stale` removes what
+0.1.4 made.
 
 ### Added
 
-- Surf solvers ported from Swash (https://github.com/Zicore/swash, MIT, Copyright (c) 2026 Zicore; each ported file names
-  what it took in its `Origin:` header, the licence is in THIRD_PARTY_NOTICES.md), all of it off unless asked for, so a
-  scene that gives none cooks as it did and keeps its cache key:
-  - The shallow op's `surf` (`daedala/solvers/surf`): where the water breaks (the surface rising fast for the local wave
-    speed and steep), the bores' fronts with a roller each, carried at the speed the shallow-water jump relation gives from
-    the water behind and the depth ahead, and the foam, bubbles and stirred sand they make: foam filled under a roller in
-    50 ms and shed into the current behind it, made where water breaks and at the advancing wet edge, gathering where the
-    flow converges, thick foam collapsing in a second or two and its lace lasting, sooner on sand. Layers `surfFoam`,
-    `bubbles`, `stirredSand`, `breaking`, `roller`, `rollerSpeed`; `detail.shallow.surf` lists the fronts. None is made
-    in the sea's band. A dam break onto 0.1 m of water sends its bore out at 6.175 m in 2 s against Stoker's 6.210 m, and
-    the roller on it runs at 3.22 m/s against the jump relation's 3.105 (Swash takes 1.5 cm off the jump: +2 % here).
-  - The shallow op's `sea.swell` (`daedala/solvers/swell`): Swash's swell forcing the band, a groundswell and a younger
-    swell crossing it, summed into one wave with the cnoidal profile its Ursell number asks for, forced only where the
-    bed lies below the sea's level and ramped in from calm (two periods). The same sea shoaled to deeper water beyond the
-    rim (`open()`, CPU and TSL) draws the open sea so it meets the band at the seam. A regular swell's height just inside
-    the band measured 0.415 m against the 0.424 m set; its run-up on 1:20 and 1:30 beaches 0.308 and 0.332 m against
-    Hunt's 0.301 and 0.276 m; a solitary wave's on a 1:19.85 beach 0.0844 m against Synolakis' 0.0861 m.
-  - The shallow op's `gauges` (`{ at: [[x, z], ...], from }`): the water's surface at points each frame, as statistics
-    in `detail.shallow.gauges` (mean, sd, Hs, the waves between zero up-crossings: Hmean, Hmax, Tmean).
-  - The rigid op's `water.forces: 'hull'` (`daedala/solvers/water-forces`; `addWaterBody` on `createRigidWorld`): each
-    piece's hull cut by the water's surface, buoyancy through the centroid of the part below, the sloping water's push,
-    pressure drag on its wet faces against a current slowed toward the bed, added mass, the bobbing it loses to the waves
-    it makes and the blow of going in. A box, a driftwood log and a float come to rest with 0.5854, 0.5073 and 0.1171 of
-    them under, their densities over the water's.
-  - The rigid op's third input, a height field, with `water.shallow` (the shallow op's settings): the shallow op runs on
-    it in step with the pieces, each piece's patch of water read on the GPU each frame (`daedala/solvers/surf-bodies`:
-    `coupleSurf`, `createProbes`, `heightfieldMesh` for the bed as a static collider); one way, the pieces do not push the
-    water. A log on the sand floats off on the rising tide 1.90 mm below the water's level (Archimedes: 1.95 mm); a float
-    in the surf is carried up the beach and left there.
-  - `daedala/solvers/windwaves` and the `windwaves` op: the wind sea shorter than a cutoff (8 m) as an inverse FFT over three
-    or four turned periodic tiles (Swash's cascades, 61.7, 10.13 and 1.637 m at 256 texels, waves down to 2 cm), each frame on
-    the GPU: displacement, fold, slope at the displaced point and whitecaps (Monahan and O'Muircheartaigh's cover, the crest
-    threshold from the band's statistics). Drawn from ocean's own JONSWAP spectrum (cos^2 spreading, scaled to the growth
-    law), every mode on the dispersion relation of gravity-capillary waves at the depth. `ocean`'s and `createOcean`'s new
-    `cutoff` keeps the Gerstner waves longer than it, carrying the spectrum's share below its frequency, so the two make one
-    sea (left out, ocean is as it was). Its waves are all longer than the cutoff (the tile grows to 16 cutoffs where it is
-    smaller), and a cutoff longer than about 27 m in deep water (its frequency under 1.5 rad/s) starts them from half its
-    frequency: for a 15 m/s wind over 200 km, their energy's mean frequency came out 4.9 % over JONSWAP's below the cutoff
-    at 40 m and within 0.4 % at 60 and 100 m (eight seeds' mean), against 19, 16 and 11 % over from 0.75 rad/s. Every cascade is cut to waves shorter than the cutoff,
-    one it leaves nothing of carrying nothing; the one carrying the most of the wind waves makes the whitecaps, the share
-    of them breaking at once carried over from the largest tile's by their period (a crest dwells over a point about that
-    long): under 0.6 and 0.97 m cutoffs, 8 % under and 1 % over Monahan's cover at 14 m/s. Measured: the two together carry the growth law's Hs within 1 % (winds 6 to 12
-    m/s, deep and 5 m water), each cascade its band's share of the spectrum within 3.3 %, whitecaps 4 % and 10 % over
-    Monahan's cover at 10 and 14 m/s; the GPU's transform is the direct sum over its modes to 1e-6 of a band's spread.
-  - `shallow`'s `sand` and `daedala/solvers/wetsand`: wet sand under the water (off unless asked: `{}` is off, so no
-    project's results change). The bed moves by the Exner equation with Meyer-Peter and Mueller's bed load over Shields'
-    threshold for the grain (Soulsby and Whitehouse 1997; the grains' own roughness by Strickler), never below a floor
-    (a layer, and every obstacle), slumping past the angle of repose (half of it where ground water seeps out of a face),
-    the slope's whole magnitude taken at each face from sand cells only, so a wall or a rock, which gives no sand, digs no
-    trench beside it, and a ridge slumps alike along the grid or across it;
-    water soaks into the sand and seeps out of it to and from a ground water table, a Boussinesq aquifer, conserved; the
-    surface's moisture follows the water and then the capillary band over the table (Hallin et al. 2023's retention curve,
-    dry above 0.9 m as Schmutz and Namikas measured), a glassy film fades after the water leaves, and swash marks are laid
-    where the up-rush stops, from the foam it carries. Writes `height` (moved), `moisture`, `film`, `marks`, `table`,
-    `dryFor`, `erosion`; `detail.shallow.sand`. Measured: a tide's range and lag in a beach's water table within 0.2 % and
-    0.003 rad of Nielsen's (1990) solution, a step in the table within 1e-4 m of erfc, bed load at Meyer-Peter and Mueller's
-    rate (to 0.1 %), none under the threshold, a lake at rest leaving its sand untouched to the last bit. The bed and the
-    ground water each step in substeps short enough for their explicit diffusion, counted in shallow's work before it
-    runs (a field of tenth-millimetre cells is refused, not queued); the ground water reads the water from a snapshot and
-    its new depths are written after, so the exchange keeps every drop (to 1e-8) and comes out the same on every run.
+Collisions and rigid bodies (the machine and the rigid op):
+
 - `daedala/solvers/colliders`: one collider builder for every convex piece the machine and the rigid op hand Rapier.
   A face of more than 4 corners is cut until none is (Rapier's contact takes 4 corners of a face: a cube resting on a
   6- to 24-sided post sank 19-41 % of its size into it; cut, 0.06-0.10 %), a piece longer than 100 times its thickness
@@ -149,6 +98,69 @@ breakable body now keeps its set mass and its gravity scale through its breaks (
     axes none of them is locked on), masses and inertias are ones a body can have and its shape and density give, and no
     frame loses motion to rounding. Reported in `detail.rigid.options` / `detail.machine.options` and
     as one of the scene's checks.
+
+Water, the surf and the sea:
+
+- Surf solvers ported from Swash (https://github.com/Zicore/swash, MIT, Copyright (c) 2026 Zicore; each ported file names
+  what it took in its `Origin:` header, the licence is in THIRD_PARTY_NOTICES.md), all of it off unless asked for, so a
+  scene that gives none cooks as it did and keeps its cache key:
+  - The shallow op's `surf` (`daedala/solvers/surf`): where the water breaks (the surface rising fast for the local wave
+    speed and steep), the bores' fronts with a roller each, carried at the speed the shallow-water jump relation gives from
+    the water behind and the depth ahead, and the foam, bubbles and stirred sand they make: foam filled under a roller in
+    50 ms and shed into the current behind it, made where water breaks and at the advancing wet edge, gathering where the
+    flow converges, thick foam collapsing in a second or two and its lace lasting, sooner on sand. Layers `surfFoam`,
+    `bubbles`, `stirredSand`, `breaking`, `roller`, `rollerSpeed`; `detail.shallow.surf` lists the fronts. None is made
+    in the sea's band. A dam break onto 0.1 m of water sends its bore out at 6.175 m in 2 s against Stoker's 6.210 m, and
+    the roller on it runs at 3.22 m/s against the jump relation's 3.105 (Swash takes 1.5 cm off the jump: +2 % here).
+  - The shallow op's `sea.swell` (`daedala/solvers/swell`): Swash's swell forcing the band, a groundswell and a younger
+    swell crossing it, summed into one wave with the cnoidal profile its Ursell number asks for, forced only where the
+    bed lies below the sea's level and ramped in from calm (two periods). The same sea shoaled to deeper water beyond the
+    rim (`open()`, CPU and TSL) draws the open sea so it meets the band at the seam. A regular swell's height just inside
+    the band measured 0.415 m against the 0.424 m set; its run-up on 1:20 and 1:30 beaches 0.308 and 0.332 m against
+    Hunt's 0.301 and 0.276 m; a solitary wave's on a 1:19.85 beach 0.0844 m against Synolakis' 0.0861 m.
+  - The shallow op's `gauges` (`{ at: [[x, z], ...], from }`): the water's surface at points each frame, as statistics
+    in `detail.shallow.gauges` (mean, sd, Hs, the waves between zero up-crossings: Hmean, Hmax, Tmean).
+  - The rigid op's `water.forces: 'hull'` (`daedala/solvers/water-forces`; `addWaterBody` on `createRigidWorld`): each
+    piece's hull cut by the water's surface, buoyancy through the centroid of the part below, the sloping water's push,
+    pressure drag on its wet faces against a current slowed toward the bed, added mass, the bobbing it loses to the waves
+    it makes and the blow of going in. A box, a driftwood log and a float come to rest with 0.5854, 0.5073 and 0.1171 of
+    them under, their densities over the water's.
+  - The rigid op's third input, a height field, with `water.shallow` (the shallow op's settings): the shallow op runs on
+    it in step with the pieces, each piece's patch of water read on the GPU each frame (`daedala/solvers/surf-bodies`:
+    `coupleSurf`, `createProbes`, `heightfieldMesh` for the bed as a static collider); one way, the pieces do not push the
+    water. A log on the sand floats off on the rising tide 1.90 mm below the water's level (Archimedes: 1.95 mm); a float
+    in the surf is carried up the beach and left there.
+  - `daedala/solvers/windwaves` and the `windwaves` op: the wind sea shorter than a cutoff (8 m) as an inverse FFT over three
+    or four turned periodic tiles (Swash's cascades, 61.7, 10.13 and 1.637 m at 256 texels, waves down to 2 cm), each frame on
+    the GPU: displacement, fold, slope at the displaced point and whitecaps (Monahan and O'Muircheartaigh's cover, the crest
+    threshold from the band's statistics). Drawn from ocean's own JONSWAP spectrum (cos^2 spreading, scaled to the growth
+    law), every mode on the dispersion relation of gravity-capillary waves at the depth. `ocean`'s and `createOcean`'s new
+    `cutoff` keeps the Gerstner waves longer than it, carrying the spectrum's share below its frequency, so the two make one
+    sea (left out, ocean is as it was). Its waves are all longer than the cutoff (the tile grows to 16 cutoffs where it is
+    smaller), and a cutoff longer than about 27 m in deep water (its frequency under 1.5 rad/s) starts them from half its
+    frequency: for a 15 m/s wind over 200 km, their energy's mean frequency came out 4.9 % over JONSWAP's below the cutoff
+    at 40 m and within 0.4 % at 60 and 100 m (eight seeds' mean), against 19, 16 and 11 % over from 0.75 rad/s. Every cascade is cut to waves shorter than the cutoff,
+    one it leaves nothing of carrying nothing; the one carrying the most of the wind waves makes the whitecaps, the share
+    of them breaking at once carried over from the largest tile's by their period (a crest dwells over a point about that
+    long): under 0.6 and 0.97 m cutoffs, 8 % under and 1 % over Monahan's cover at 14 m/s. Measured: the two together carry the growth law's Hs within 1 % (winds 6 to 12
+    m/s, deep and 5 m water), each cascade its band's share of the spectrum within 3.3 %, whitecaps 4 % and 10 % over
+    Monahan's cover at 10 and 14 m/s; the GPU's transform is the direct sum over its modes to 1e-6 of a band's spread.
+  - `shallow`'s `sand` and `daedala/solvers/wetsand`: wet sand under the water (off unless asked: `{}` is off, so no
+    project's results change). The bed moves by the Exner equation with Meyer-Peter and Mueller's bed load over Shields'
+    threshold for the grain (Soulsby and Whitehouse 1997; the grains' own roughness by Strickler), never below a floor
+    (a layer, and every obstacle), slumping past the angle of repose (half of it where ground water seeps out of a face),
+    the slope's whole magnitude taken at each face from sand cells only, so a wall or a rock, which gives no sand, digs no
+    trench beside it, and a ridge slumps alike along the grid or across it;
+    water soaks into the sand and seeps out of it to and from a ground water table, a Boussinesq aquifer, conserved; the
+    surface's moisture follows the water and then the capillary band over the table (Hallin et al. 2023's retention curve,
+    dry above 0.9 m as Schmutz and Namikas measured), a glassy film fades after the water leaves, and swash marks are laid
+    where the up-rush stops, from the foam it carries. Writes `height` (moved), `moisture`, `film`, `marks`, `table`,
+    `dryFor`, `erosion`; `detail.shallow.sand`. Measured: a tide's range and lag in a beach's water table within 0.2 % and
+    0.003 rad of Nielsen's (1990) solution, a step in the table within 1e-4 m of erfc, bed load at Meyer-Peter and Mueller's
+    rate (to 0.1 %), none under the threshold, a lake at rest leaving its sand untouched to the last bit. The bed and the
+    ground water each step in substeps short enough for their explicit diffusion, counted in shallow's work before it
+    runs (a field of tenth-millimetre cells is refused, not queued); the ground water reads the water from a snapshot and
+    its new depths are written after, so the exchange keeps every drop (to 1e-8) and comes out the same on every run.
   - Limits: the water moves the bodies but the bodies do not push the water; the drag coefficients on hulls are Swash's
     (1.1 on faces into the current, 0.35 on faces away: about 0.73 for a ball, where 0.47 is measured), not tested against
     drag data; shallow water is hydrostatic, without dispersion, so waves steepen and break sooner than real ones (a
@@ -1895,7 +1907,8 @@ version runs; browsers sign in once more (old sessions have no key, and `/login?
 - Tested on macOS on Apple Silicon. Linux and Windows run the CPU parts; the GPU solvers need a WebGPU adapter through
   Dawn and are untested there. `daedala doctor` explains what is missing and what to do.
 
-[Unreleased]: https://github.com/metavert-io/daedala/compare/v0.1.4...HEAD
+[Unreleased]: https://github.com/metavert-io/daedala/compare/v0.1.5...HEAD
+[0.1.5]: https://github.com/metavert-io/daedala/releases/tag/v0.1.5
 [0.1.4]: https://github.com/metavert-io/daedala/releases/tag/v0.1.4
 [0.1.3]: https://github.com/metavert-io/daedala/releases/tag/v0.1.3
 [0.1.2]: https://github.com/metavert-io/daedala/releases/tag/v0.1.2

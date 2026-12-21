@@ -129,6 +129,22 @@
       "types": "./types/modules.d.ts",
       "default": "./src/solvers/ocean.js"
     },
+    "./solvers/swell": {
+      "types": "./types/modules.d.ts",
+      "default": "./src/solvers/swell.js"
+    },
+    "./solvers/surf": {
+      "types": "./types/modules.d.ts",
+      "default": "./src/solvers/surf.js"
+    },
+    "./solvers/water-forces": {
+      "types": "./types/modules.d.ts",
+      "default": "./src/solvers/water-forces.js"
+    },
+    "./solvers/surf-bodies": {
+      "types": "./types/modules.d.ts",
+      "default": "./src/solvers/surf-bodies.js"
+    },
     "./solvers/strands": {
       "types": "./types/modules.d.ts",
       "default": "./src/solvers/strands.js"
@@ -156,6 +172,14 @@
     "./solvers/wet": {
       "types": "./types/modules.d.ts",
       "default": "./src/solvers/wet.js"
+    },
+    "./solvers/wetsand": {
+      "types": "./types/modules.d.ts",
+      "default": "./src/solvers/wetsand.js"
+    },
+    "./solvers/windwaves": {
+      "types": "./types/modules.d.ts",
+      "default": "./src/solvers/windwaves.js"
     },
     "./solvers/ripples": {
       "types": "./types/modules.d.ts",

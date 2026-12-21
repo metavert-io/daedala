@@ -121,6 +121,8 @@ const ALLOWED = {
   'src/solvers/ripples.js': { why: PAGE('daedala/solvers/ripples'), typed: 12, from: 4, array: 2, gpu: 9 },
   'src/solvers/urbanfire.js': { why: PAGE('daedala/solvers/urbanfire'), typed: 16, from: 5, array: 1 },
   'src/solvers/wet.js': { why: PAGE('daedala/solvers/wet'), typed: 7, from: 2, gpu: 5, texture: 2 },
+  'src/solvers/wetsand.js': { why: "ops/water.js (shallow's sand) reserves its buffers on the GPU and in the arrays three.js keeps of them, its texture and its read-backs (one to five values a cell of the shallow grid; the faces' fluxes and the water's new depths too) before it makes one; otherwise a page's (daedala/solvers/wetsand)", typed: 6, from: 5, gpu: 8, texture: 1 },
+  'src/solvers/windwaves.js': { why: "ops/ocean.js (windwaves) reserves its modes, initial amplitudes, transforms, foam and read-backs before it makes one, their size an enum (at most 512 x 512 texels, 4 cascades) and a band list of at most four; otherwise a page's (daedala/solvers/windwaves)", typed: 17, array: 1, gpu: 7, texture: 2 },
 
   // ------------------------------------------------------------------ not yet counted (see NOT_YET_COUNTED)
   'src/ops/blades.js': { why: "the empty input's placeholder is fixed (the blades' points, attributes and quads go through ctx.alloc after plannedFits)", typed: 1 },
@@ -164,7 +166,11 @@ const ALLOWED = {
   'src/solvers/snowpack.js': { why: "ops/snow.js reserves every buffer on the GPU and in the array three.js keeps of it, the texture (on the GPU only) and both read-backs (snowpackBuffers) before it makes one; readDepth is a page's", typed: 15, from: 1, gpu: 11, texture: 1 },
   'src/solvers/strands.js': { why: "ops/strands.js reserves the nodes' and strands' buffers on the GPU and in the arrays three.js keeps of them and the end's read-backs (strandsBuffers) before it makes one; the tips a vec4", typed: 3, from: 1, gpu: 4 },
   'src/solvers/succession.js': { why: "its patches, bands, herbs, seed banks, sites, herb history, and each species' tables, kernel spectra, seed grids and histories are reserved first by ops/succession.js (successionArrays); the records ever made, the snags and morels, build()'s pools and the arrays read from them are counted on its account (mem) as they are made; the FFT tables at most 256 x 256; a crown's stamp, a year's sums and the years' counts a few values", typed: 103, dynamic: 1, from: 5, array: 5 },
-  'src/solvers/swe.js': { why: "ops/water.js reserves every buffer on the GPU and in the array three.js keeps of it and the read-backs (sweBuffers) before it makes one; spill() is a page's", typed: 12, from: 2, gpu: 11 },
+  'src/solvers/swe.js': { why: "ops/water.js reserves every buffer on the GPU and in the array three.js keeps of it and the read-backs (sweBuffers) before it makes one, and the gauges' records (8 values a gauge a frame); the gauges' places at most 64; spill() is a page's", typed: 15, from: 3, gpu: 13 },
+  'src/solvers/surf.js': { why: "ops/water.js reserves the surf's buffers (foam twice, fronts and rollers a block each), on the GPU and in the arrays three.js keeps of them, and its read-backs (sweBuffers with surf) before createSWE makes them", typed: 7, gpu: 6 },
+  'src/solvers/swell.js': { why: 'fixed: the spreading and spectrum quantiles\' 721 and 401 values', typed: 2 },
+  'src/solvers/water-forces.js': { why: "fixed: a clipped face's 12 values; a hull's shape (corners, their indices and face normals, from the hull's faces) from ops/rigid.js, which reserves it for each piece with water forces", typed: 4 },
+  'src/solvers/surf-bodies.js': { why: "the probes at most PROBE_LIMITS.bodies (256) bodies, 12 values each, read back; the bed's mesh (heightfieldMesh) reserved by ops/rigid.js before it is made, or a page's own field", typed: 3, array: 1, gpu: 1 },
   'src/solvers/wind.js': { why: "ops/wind.js and ops/snow.js reserve the box's buffers on the GPU and in the arrays three.js keeps of them and the texture (on the GPU only) first, and the wind op its read-backs and helper layers (windSolverBuffers); the placeholder with no obstacles is one value", typed: 7, from: 2, gpu: 10, texture: 1 },
 };
 

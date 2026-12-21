@@ -64,6 +64,13 @@ settings and functions in full.
   drag toward the water) and `moorings: [{ at, anchor, length }]` ties them with lines that only pull. Pages use the rigid
   world: `addFloater(k, { points, volumes, heights, water(x, z, t), flow(x, y, z, t) })`, `addRope(k, at, to, length)` (to a
   world point or `{ piece, at }`), `addKinematic([...])` + `moveKinematic(k, position)` for a float riding the tide.
+- **Water forces on hulls, and bodies in the surf (ported from Swash):** `rigid` with `water: { level, current, waves,
+  forces: 'hull' }` floats each piece by its hull cut by the surface (exact draft for a convex hull), with the slope's push,
+  pressure drag on its wet faces, added mass and the bobbing it loses. With a height field as the third input and
+  `water: { shallow: { sea, surf, manning } }` the shallow op runs on it in step with the pieces (the field's ground is a
+  static collider; the result carries the field), for driftwood lifted by the tide or carried up a beach. Pages:
+  `world.addWaterBody(k, { water })` on `createRigidWorld`, or `coupleSurf(renderer, sim, world, [{ piece }])` from
+  `daedala/solvers/surf-bodies` (`sync()`, `sim.step`, `await read(t)`, then the world's steps). Single pieces, one way.
 - **A machine that collides as it is drawn (edition 2):** give each body `draw: [pieces]` instead of `shapes` (a piece is
   box, roundBox, sphere, cylinder, capsule, cone, torus, tube, lathe, extrude or mesh, at, rotate | quat, material, look,
   mass, collide), and draw the page from them with `daedala/solvers/machine-drawn`'s `drawnGeometry(piece)` and

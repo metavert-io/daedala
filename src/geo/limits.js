@@ -105,6 +105,7 @@ export const WORK_LIMITS = Object.freeze({
   smooth: 2 ** 36,          // smooth: point reads, passes x (points + two neighbours an edge)
   treeskeleton: 2 ** 29,    // treeskeleton: node moves, smoothIterations x nodes
   ocean: 2 ** 29,           // ocean: wave terms, the grid's points x its waves (components and swell)
+  windwaves: 2 ** 36,       // windwaves: texel passes, its steps x texels x cascades x (2 log2 size + 2), and the grid's points x (cascades + its Gerstner waves)
   uplift: 2 ** 33,          // uplift: cell tests, cells x (16 + plates + every spine's segments)
   glacier: 1.2e10,          // glacier: cell steps, its time steps x max(cells, 1,024), every run's (counted as they go)
   settle: 2 ** 35,          // settle: its tries (eight, and one a sphere placed) and looks in its hash (one a cell, one a sphere in it) (counted as they go)

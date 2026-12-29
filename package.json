@@ -193,6 +193,34 @@
       "types": "./types/modules.d.ts",
       "default": "./src/solvers/caustics.js"
     },
+    "./solvers/turned": {
+      "types": "./types/modules.d.ts",
+      "default": "./src/solvers/turned.js"
+    },
+    "./solvers/hotglass": {
+      "types": "./types/modules.d.ts",
+      "default": "./src/solvers/hotglass.js"
+    },
+    "./solvers/piecefield": {
+      "types": "./types/modules.d.ts",
+      "default": "./src/solvers/piecefield.js"
+    },
+    "./solvers/glassoptics": {
+      "types": "./types/modules.d.ts",
+      "default": "./src/solvers/glassoptics.js"
+    },
+    "./solvers/glasscaustics": {
+      "types": "./types/modules.d.ts",
+      "default": "./src/solvers/glasscaustics.js"
+    },
+    "./solvers/glasslight": {
+      "types": "./types/modules.d.ts",
+      "default": "./src/solvers/glasslight.js"
+    },
+    "./solvers/lightbake": {
+      "types": "./types/modules.d.ts",
+      "default": "./src/solvers/lightbake.js"
+    },
     "./solvers/medium": {
       "types": "./types/modules.d.ts",
       "default": "./src/solvers/medium.js"
@@ -320,6 +348,10 @@
     "./perf": {
       "types": "./types/modules.d.ts",
       "default": "./src/perf/dynres.js"
+    },
+    "./perf/shaderlets": {
+      "types": "./types/modules.d.ts",
+      "default": "./src/perf/shaderlets.js"
     },
     "./nodes/fish": {
       "types": "./types/modules.d.ts",
@@ -556,6 +588,10 @@
     "./nodes/fur": {
       "types": "./types/modules.d.ts",
       "default": "./src/nodes/fur.js"
+    },
+    "./nodes/glass": {
+      "types": "./types/modules.d.ts",
+      "default": "./src/nodes/glass.js"
     },
     "./nodes/surface": {
       "types": "./types/modules.d.ts",

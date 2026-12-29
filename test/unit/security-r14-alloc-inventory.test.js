@@ -110,6 +110,13 @@ const ALLOWED = {
   'src/solvers/tectonics.js': { why: 'ops/tectonics.js reserves its four layers and both warp lattices before it runs', typed: 6 },
 
   // ------------------------------------------------------------------ browser page modules
+  'src/solvers/glasscaustics.js': { why: PAGE('daedala/solvers/glasscaustics') + ' (its light points, a net of corners each, with one place more a corner where what lands on the inside of a hollow glass is asked for, and one sheet)', typed: 1, gpu: 6, texture: 1 },
+  'src/solvers/glasslight.js': { why: PAGE('daedala/solvers/glasslight') + ' (65 numbers a row of the mesh it is given, whose own arrays must be there for every row and layer it is said to have, which is checked first; at most 32 stretches of its hollow, and what each sees of the others; and its tables, 63 heats by 48 thicknesses)', typed: 28, array: 1 },
+  'src/solvers/glassoptics.js': { why: PAGE('daedala/solvers/glassoptics') + ' (41 wavelengths, and a small table a glass; a place for two glasses has one for each step of their mixture, at most 64 of them, which is checked first)', typed: 10, array: 2, texture: 1 },
+  'src/solvers/hotglass.js': { why: "a page, a worker or a project's own bake script calls it (daedala/solvers/hotglass); no op does: sized by its mesh, `along` x `across` quads (128 x 10 unless told otherwise): nine numbers a node, and one more for the turning with a hold's edge moved by a row (xe), three banded systems over the nodes, and a table a degree", typed: 43, from: 1, array: 3 },
+  'src/solvers/piecefield.js': { why: PAGE('daedala/solvers/piecefield') + ' (the outline of a mesh of `along` x `across` quads, its vertices, three textures of `res`, and at most 64 pieces of skin a square of `tile` texels)', typed: 7, array: 3, gpu: 2, texture: 2 },
+  'src/solvers/lightbake.js': { why: "a project's own bake script or page calls it (daedala/solvers/lightbake); no op does: sized by the set, the lights and the points it is given", typed: 13, buffer: 1, gpu: 4 },
+  'src/solvers/turned.js': { why: PAGE('daedala/solvers/turned') + ' (a profile of at most `most` pieces, 4,096 unless the page says otherwise, two textures of `res`, the 31 points of a lip\'s half round, and a number for each of the page\'s rings and parts in viewFactors)', typed: 8, array: 1, gpu: 2, texture: 1 },
   'src/solvers/body.js': { why: PAGE('daedala/solvers/body, and solvers/crowd.js'), typed: 8, from: 2 },
   'src/solvers/burnstate.js': { why: PAGE('daedala/solvers/burnstate'), typed: 13, from: 5 },
   'src/solvers/crowd.js': { why: PAGE('daedala/solvers/crowd'), typed: 2, array: 3 },

@@ -6,6 +6,33 @@ may change the stable interface described in the README, and a patch version (0.
 
 ## [Unreleased]
 
+### Added
+
+- Glass, traced live in a page: `daedala/solvers/turned` (turned shapes as a field), `daedala/nodes/glass` (the tracer: walls,
+  coats, canes, a white layer, metal flakes, a casing over a clear foot, seeds, a pipe's end, the sag of soft glass), `daedala/solvers/glassoptics` (colour and glow from measured
+  spectra, cooling, viscosity) and `daedala/solvers/glasscaustics` (the coloured light a glass throws, turning with it). White
+  canes are lit from both sides and from within, so they shine with the glow of a hot wall round them and a pattern melts into it.
+  How bright they are, what gets past them and how they glow follow light paths counted one by one, for canes whole, cut by the skin, or
+  wound so close that they are one layer, and a cane may turn clear in the heat (`canes.keeps`).
+  `viewFactors` tells how much light a hot piece throws on what it stands on, and the other way round.
+- `daedala/solvers/glasslight`: how bright it is inside hot glass, in its wall, where its own light runs to and fro between the skins, and in
+  its hollow. That is what mostly lights white canes in glass that glows (the node's `inside`, and part of its `light`). Plain JavaScript, about a millisecond a piece.
+- Glass while it is made: `daedala/solvers/hotglass` (hot glass on a turning pipe as the liquid it is: gathered, rolled, twisted, blown, broken off,
+  opened and spun out, its stiffness following its heat over eight powers of ten; every point keeps its own place in the piece, so colour laid
+  on it stays sharp however far it is drawn out) and `daedala/solvers/piecefield` (such a piece as textures made afresh every frame).
+  `daedala/nodes/glass` draws it (`fit()` after each change), with canes that begin and stop (`ends`), blur for what turns while the shutter is open
+  (`U.sweep`), its depth for solid things that stand on it (`deep`) and the pipe it hangs from (`core.meets`). Chips and lumps stand out of its
+  skin (`raised`), each a solid piece of coloured glass where a coat says how deep it goes (`under`); what laps the pipe may sit aside of it and tipped (`askew`). Weak
+  images of the glass in its own skin, the hot rim of an open bowl as a line thinner than a hair, can be left out (`U.itself`) or be as soft as handmade skin has them (`U.vague`). Bubbles
+  may be few, drawn out and bright by where they lie (`seeds.share`, `drawn`, `shine`), and a solid that stands in the glass may have a soft edge (`core.stands`),
+  as may the image of one outside it (`core.edged`). Metal lies in it as single flakes, as a crowd of plates wherever a map says (`flecks.within`), or as leaf that tears into islands as the glass under it is drawn out (`flecks.torn`); `glasscaustics` takes the shadow of the last two into the light on the ground. Light that is still in the wall when the bounces run out goes on through glass like what it has crossed so far (`U.leaves`): so in a heavy piece of hot
+  glass six bounces come up to a third nearer to what forty show than if that light were let out at once, and what is hot keeps its own light in a dark room.
+- `daedala/perf/shaderlets`: a page's big shaders on every browser. Safari refuses a shader whose variables take more than 8,192 bytes, and what wears it is not there; Chrome does not mind. `shaderLets(renderer)`
+  writes what a shader sets once as a value instead of a variable (three.js makes a variable of every step of a node graph): a glass bowl with coats, canes and chips went from 25,000 bytes to 5,800, and compiles in three quarters of the time.
+- `daedala/perf`: `createResolution`'s `reset(scale, most)` starts anew at a scale, for another view, and no step up goes past `most` until the next reset.
+- `daedala/solvers/lightbake`: light for a still set, path-traced on the GPU beforehand, each source kept apart so a page can dim or
+  flicker it on its own; a panel's beam can be narrowed (`focus`), as a grid over a lamp does. Jobs are kept to about 10 ms and leave room for whatever else the GPU is drawing.
+
 ## [0.1.5] - 2026-12-21
 
 **Upgrading from 0.1.4:** what changes without asking is how things collide. Colliders now match their drawings at every

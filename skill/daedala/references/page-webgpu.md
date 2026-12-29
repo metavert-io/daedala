@@ -1,6 +1,6 @@
 # Daedala: Pages: WebGPU, surfaces, ground, water, grass, sky, impostors, VAT and checking a page
 
-What is in here: three.js WebGPU performance (lights, warming materials), nodes/surface, nodes/ground, nodes/water, nodes/grass, nodes/sky, twilight, stars, sun shadows, impostors, forests, VAT, perf, collide/walk/pick, the camera path, daedala shot. Read SKILL.md first; `daedala describe <op>` and `daedala catalog <name>` give the
+What is in here: three.js WebGPU performance (lights, warming materials), nodes/surface, nodes/ground, nodes/water, nodes/grass, nodes/sky, twilight, stars, sun shadows, impostors, forests, VAT, glass, baked light, perf, collide/walk/pick, the camera path, daedala shot. Read SKILL.md first; `daedala describe <op>` and `daedala catalog <name>` give the
 settings and functions in full.
 
 - **A tour's camera path:** `daedala/solvers/path`: `makePath({ keys: [[t, eye, look], ...], clearance, relax })` makes a
@@ -134,9 +134,12 @@ settings and functions in full.
   storage buffers, only when the camera moves): give it the ground as drawn, a density that is 0 on streets, water and
   ploughed land, and the ground's own colour rules so the blades melt into the texture where they end; draw it only near
   the ground.
+- **Big shaders in Safari:** call `shaderLets(renderer)` (`daedala/perf/shaderlets`) once after `renderer.init()`. three.js makes a variable of every step of a node graph; Safari
+  refuses a shader with more than 8,192 bytes of them, and says so only in the console: the mesh is missing. Chrome draws it, so look at the page in Safari too. `privateBytes(wgsl)` counts them, for a test.
 - **Frame rate:** `daedala/perf`'s `createResolution({ apply: s => scenePass.setResolutionScale(s) })`, fed each frame's
   interval: down a step when frames run late, probing back up when they keep time. Turn it off for screenshot and
-  measuring tools. A sun shadow map need not be drawn every frame from the air: with `shadow.autoUpdate = false`, three
+  measuring tools. A page of short shots times each of them once before it begins, where it is heaviest, and calls
+  `reset(scale, most)` at every cut: a step up in the middle of a shot is a stutter. A sun shadow map need not be drawn every frame from the air: with `shadow.autoUpdate = false`, three
   reads the last map with the matrices it was drawn with, so still things keep exact shadows between redraws.
 - **Lights: never switch `castShadow` or `visible` at runtime.** three's WebGPU renderer builds every lit material for
   the lights drawn (which lights, and whether each casts a shadow), so turning either on or off on one light (a sun's
@@ -189,3 +192,30 @@ The solvers are browser-safe subpaths: `daedala/solvers/swe` (shallow water), `d
   `vatNodes({ vat, time, offset })` -> { position, normal } for one mesh (positionNode = position, normalNode =
   transformNormalToView(normal)), or `createVatInstances(vat, material, { capacity })` (`set(k, x, y, z, scale, yaw,
   offset, speed)`, `count`, `commit()`: every copy in one draw, each at its own time). No CPU work per frame.
+
+- **Glass (bowls, vases, bottles, a gather of molten glass):** `daedala/nodes/glass`. Give `wallProfile({ centre: [[r, y, thickness], ...] })`
+  or `solidProfile({ outline })` (`daedala/solvers/turned`) to `createTurnedField(renderer).set(profile).bake()`, then
+  `createGlass({ field, optics, surroundings, light, temperature, coats, canes, veil, flecks, seeds, core, warp, samples })` and add
+  `.mesh` to the scene (drawn over it, premultiplied). `optics` is `createGlassOptics(THREE, TSL, ['clear', 'cobalt', 'orange'])`
+  from `daedala/solvers/glassoptics`. `surroundings({ origin, dir, spread })` returns the light a ray that has left the glass meets, in
+  cd/m^2: intersect what stands close (the table) exactly and read a cube map of the room for the rest, its mip level from `spread`
+  (radians), or bright edges sparkle. Set `U.bright` to the brightest light the picture shows, and `U.hot` to 1 only while it glows.
+  Soft glass on a turning pipe sags toward the floor: leave the mesh still and turn `U.turn`; turn the mesh of a hard piece. Glass wound round a
+  pipe by hand is not true to it: `askew` sets what stands above a height a little aside and tipped (turn `U.askew.by` and `.tip` with the piece).
+  The hot rim of an open bowl, mirrored in the bowl's own wall, is a closed line that looks drawn: `U.itself` = 0.05 leaves such weak images out and keeps a window's.
+  `light({ point, normal })` is the light on a white surface there, over pi: count what the lit table throws up at the outer skin too, or
+  canes and chips there go dead (`viewFactors(profile, { radii, y, parts })` gives it, and the glow a hot piece throws on the table).
+  Colour is per metre of the real spectra: 0.1 mm of the cobalt is already blue, so thin a coat with its `strength`. An orange
+  over a dark room is brown: put a `veil` (white) between two coats. Goldstone or torn leaf: `flecks: [{ depth, around: 4096, along: 0.000065, size: [6e-5, 1.3e-4], colour, shine,
+  tilt, soft, body, within: ({ turn, s }) => 0 to 1 }]`, a crowd of plates wherever `within` says there is metal; it costs up to 1.6 times the glass, so make a second glass with it, `U: first.U`, and draw that in the first's place. Leaf: no `size` or `share`, but `torn: ({ turn, s }) => vec3(times as wide as when it was laid on, times as long, metres of wall per metre of s)`: it tears into islands as the glass is drawn out (`gold()` and `copper()` in solvers/glassoptics are their colours). Blue glass is dead in firelight: put a window behind it, low enough
+  that it still stands behind the glass from where the camera is. A lamp straight overhead flattens glass; hang it low, behind and to one side.
+- **The light under a glass:** `createGlassCaustics(renderer, { glass, sources: [{ name, points }], y, size })`, `.trace()` once, `.update(turn)` each frame, and multiply the surface's straight light
+  from each source by `.node(name, positionWorld)`; bounced light needs only a soft shadow. Hand-made glass has cords and ribs: give `createGlass`
+  a `relief`, and the lamp's source `lines: true`, or the pool under it looks printed. Wide sources can take turns: `.update(turn, ['lamp', next])`. One bowl in two glasses: `share` the first's sheet.
+  Glass of another shape, or stood elsewhere: `.fit(pose).trace()`.
+- **Light baked for a still room:** `daedala/solvers/lightbake`'s `createLightBaker(gpu, { positions, indices, material, albedo, lights, groups })` ->
+  `bake({ points, normals, samples, bounces })` gives lux per point for each group of lights (light-map texels through the `uv` op's
+  second uv set, `name: 'uv1'`, or vertices). In the page: colour * sum(level[g] * light[g]) / pi, a level per group to dim or flicker.
+  A point standing for a patch of light in a shine calculation is never nearer than the patch is wide: clamp the distance.
+- **Many materials in a still set:** one material that reads each thing's colour and roughness from a small table by a number on its
+  points compiles once; a material each took seconds on a first visit. WebGPU promises 16 textures a shader: pack light into sheets.

@@ -32,3 +32,23 @@ test('never below min; ignores a frame after the tab was hidden', () => {
   assert.equal(r.scale, 0.7);
   r.feed(5000); assert.equal(r.scale, 0.7);
 });
+
+test('a step up that brings dropped frames is taken back, though the median is good; frames that drop at every scale are not its fault', () => {
+  const run = dropsAt => { const r = createResolution({ min: 0.6, apply: () => {} }); r.reset(0.8); let k = 0; for (let t = 0; t < 12000;) { const dt = k++ % 25 === 0 && dropsAt(r.scale) ? 33.3 : 16.6; r.feed(dt); t += dt; } return r; };
+  const a = run(s => s > 0.85); assert.ok(a.history.some(h => h.why === 'probe' && h.to === 0.9), 'it tries 0.9'); assert.ok(a.history.some(h => h.why === 'drops' && h.from === 0.9), `and comes back: ${JSON.stringify(a.history)}`); assert.ok(!a.history.some(h => h.to === 1));
+  const b = run(() => true); assert.ok(!b.history.some(h => h.why === 'drops') && b.scale === 1, `something else on the machine drops them: ${JSON.stringify(b.history)}`);
+});
+
+test('with a most given to reset: no step up goes past it, a slow patch is still made up for, and the next reset lifts it', () => {
+  const r = createResolution({ min: 0.5 }); r.reset(0.8, 0.8);
+  run(s => 8 * s * s, 20, r);               // room to spare, and it stays
+  assert.equal(r.scale, 0.8); assert.equal(r.history.length, 0);
+  run(s => 40 * s * s, 6, r); const low = r.scale;
+  run(s => 8 * s * s, 60, r);               // down for a slow patch, and back, no farther
+  assert.ok(low < 0.8 && r.scale === 0.8, `down to ${low}, back to ${r.scale}`);
+  r.reset(0.8); run(s => 8 * s * s, 20, r);
+  assert.equal(r.scale, 1);
+  // (a page may keep to a share it worked out itself, which is no round number)
+  const odd = createResolution({ min: 0.5 }); odd.reset(0.8257546, 0.8257546); run(s => 8 * s * s, 20, odd); assert.deepEqual(odd.history, [], 'nor by a rounding');
+  odd.reset(0.6, 0.8257546); run(s => 8 * s * s, 30, odd); assert.equal(odd.scale, 0.825);
+});

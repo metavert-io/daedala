@@ -719,7 +719,7 @@ const liquid = {
         if (airM) {
           if (n > s.substeps) runWork.add((n - s.substeps) * airRead);
           for (let j = 0; j < n; j++) {
-            sim.step(1 / (s.fps * n), 1);
+            sim.step(1 / (s.fps * n), 1, { more: j > 0 });   // (a frame's substeps all told: what the bodies get, and the next frame's count)
             const a = airM.update(new Float32Array(await gpu.renderer.getArrayBufferAsync(sim.buffers.cells.value)), 1 / (s.fps * n));
             airR.updates++; airR.regions = Math.max(airR.regions, a.regions); airR.maxDp = Math.max(airR.maxDp, a.maxDp); airR.minDp = Math.min(airR.minDp, a.minDp);
             airR.maxJet = Math.max(airR.maxJet, a.maxJet); airR.maxSpeed = Math.max(airR.maxSpeed, a.maxSpeed); airR.first ??= a.mass; airR.last = a.mass; airR.stats = a;

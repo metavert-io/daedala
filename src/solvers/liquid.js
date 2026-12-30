@@ -863,19 +863,22 @@ export function createLiquid(renderer, o) {
   // substeps: a number, or 'auto': enough that the fastest particle of the last step moves at most cfl cells per substep
   // (between o.minSubsteps and o.maxSubsteps); the speed is read back without waiting, so it lags a step in a page
   function substepsFor(dt) { return Math.min(o.maxSubsteps ?? 24, Math.max(o.minSubsteps ?? 1, Math.ceil(lastSpeed * 1.1 * dt / ((o.cfl ?? 1) * dx)))); }
-  function step(dt, substeps = 1) {
+  // (more (opt-in): this call goes on with the frame the call before began: the bodies' force sums and the fastest speed are
+  // the whole frame's, as if its substeps had been one call's; for who needs the CPU between a frame's substeps)
+  function step(dt, substeps = 1, { more = false } = {}) {
     if (substeps === 'auto') substeps = substepsFor(dt);
     const key = `${hooks.afterForces.length},${hooks.afterProject.length},${hooks.afterMove.length}`;
     if (key !== cachedKey) { cached = substepPasses(); cachedKey = key; }
     U.dt.value = dt / substeps;
-    renderer.compute(MAXB ? [bodyClear, speedReset] : speedReset); touched = true;
+    if (!more) renderer.compute(MAXB ? [bodyClear, speedReset] : speedReset);
+    touched = true;
     for (const fn of hooks.perStep) fn(dt);
     for (let s = 0; s < substeps; s++) {
       for (const fn of hooks.substep) fn(dt / substeps);
       renderer.compute(cached);
       U.time.value += dt / substeps;
     }
-    substepCount = substeps; stepped = true;
+    substepCount = more ? substepCount + substeps : substeps; stepped = true;
     if (!speedPending && touched) { speedPending = true; renderer.getArrayBufferAsync(ctr.value).then(b => { lastSpeed = new Int32Array(b)[4] / 1000; speedPending = false; }); }
   }
 

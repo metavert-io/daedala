@@ -12,7 +12,7 @@ after(closeGpu);
 
 test('a block falls beside a box whose face lies on the grid, and rests on one', { skip: gpuReason ?? false }, async () => {
   const { renderer } = await getGpu(), dx = 1 / 256, sp = dx / 2, W = 8 * dx, R4 = 40;   // (exact in 32 bits)
-  // (a thousand times gravity for 20 us: on a filling as regular as this one, what 1 g adds in a step of 0.3 us rounds to nothing)
+  // (a thousand times gravity, so that 20 us are enough; 1 g itself is in mpm-solid-gravity.test.js)
   const g = 9810, T = 2e-5;
   const fall = async (box, half = [W / 2, W / 2, W / 2]) => {
     const f = fillSolid({ min: [0, 0, 0], max: [W, W, W], spacing: sp, inside: () => true, jitter: 0 }), n = f.mat.length;

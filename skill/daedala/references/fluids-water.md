@@ -204,7 +204,7 @@ Mesh cells of about a quarter of the shortest wave you want as shape are enough:
 
 **The surf zone:** the shallow op, or `createSWE` in a page, with `order: 2`, `limiter: 'mc'` (a swell keeps its height on the
 way in), `surf: { scale }` (1 a beach, 10 a reef under 4 m waves) and `dispersion: {}` (in a page `true`). Without `dispersion` waves break far too early
-(at 0.32 of the depth, not 0.71). Lay `laceFoam` on the run's foam
+(at 0.32 of the depth, not 0.71). A run without a `sea` that starts dry must say its still level (`dispersion: { level: 12 }`). Lay `laceFoam` on the run's foam
 with its velocity as `flow`. A height field never overturns: this gives spilling waves, bores and run-up, not a tube.
 
 **A wave that overturns** is a recording: a 3D liquid solved offline in a box set into the shallow run, stored as frames.

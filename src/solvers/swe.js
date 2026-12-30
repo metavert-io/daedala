@@ -86,12 +86,22 @@ export function spillPoints({ nx, nz, dx, origin = [0, 0], bed, h, u, v, drop = 
   return { points, flow };
 }
 
+/** The level (m) water at rest stands at, from what a run starts with: the mean of its surface over the water, each cell by its depth, so that
+ *  thin water on high ground does not count. Water that starts at two levels (a dam) has none of its own: give dispersion.level. */
+export function stillLevel(bed, water) {
+  let sum = 0, all = 0;
+  for (let i = 0; i < bed.length; i++) { const h = water?.[i] ?? 0; if (h > 0) { sum += h * (bed[i] + h); all += h; } }
+  if (!(all > 0)) throw new Error('createSWE: dispersion needs the level the still water stands at, and the run starts dry without a sea: give dispersion.level (m)');
+  return sum / all;
+}
+
 /** createSWE's options checked: an option it does not know, or dispersion asked of a scheme that has none (order 1), throws
  *  rather than running another sea without a word. Returns o: createSWE(renderer, checkSWE({ ... })). */
 export function checkSWE(o) {
   known(o, ['nx', 'nz', 'dx', 'bed', 'water', 'hu', 'hv', 'origin', 'order', 'limiter', 'dispersion', 'manning', 'dry', 'source', 'hold', 'foam', 'sea', 'surf', 'gauges', 'gaugeFrames', 'record', 'wetDepth'], 'createSWE');
   if (o.dispersion && o.order !== 2) throw new Error(`createSWE: dispersion needs order 2, got order ${o.order ?? 1}`);
-  if (o.dispersion && o.dispersion !== true) known(o.dispersion, ['B', 'onset', 'min', 'crest', 'face', 'smooth', 'steep', 'split'], 'createSWE dispersion');
+  if (o.dispersion && o.dispersion !== true) known(o.dispersion, ['B', 'onset', 'min', 'crest', 'face', 'smooth', 'steep', 'split', 'level'], 'createSWE dispersion');
+  if (o.dispersion?.level != null && o.sea) throw new Error("createSWE dispersion: with a sea the still water stands at the sea's own level (sea.mean): no level beside it");
   if (o.sea) known(o.sea, ['weight', 'mean', 'rate', 'level', 'velocity', 'seaOnly'], 'createSWE sea');
   if (o.surf && o.surf !== true) { known(o.surf, ['scale', 'foamGain', 'foamLife', 'solverBreaking'], 'createSWE surf'); if (o.surf.solverBreaking && !o.dispersion) throw new Error('createSWE surf: solverBreaking needs dispersion (its breaking memory)'); }
   if (o.foam && o.foam !== true) known(o.foam, ['make', 'life', 'froude', 'slope'], 'createSWE foam');
@@ -293,7 +303,7 @@ export function createSWE(renderer, o) {
   // (U.seaLevel, the tide, plus o.sea.level(xz, t), any TSL function such as an ocean's waves) and toward its flow
   // (o.sea.velocity(xz, t, depth), optional), at o.sea.rate per second at full weight. Waves made there run in, steepen, break and
   // run up; what comes back is damped in the band. Cell centres in world units need o.origin ([x, z] of the grid's corner).
-  U.time = uniform(0); U.seaLevel = uniform(o.sea?.mean ?? 0); U.seaRate = uniform(o.sea?.rate ?? 2);
+  U.time = uniform(0); U.seaLevel = uniform(o.sea ? o.sea.mean ?? 0 : o.dispersion && o.order === 2 ? o.dispersion.level ?? stillLevel(o.bed, o.water) : 0); U.seaRate = uniform(o.sea?.rate ?? 2);
   const seaW = o.sea ? instancedArray(Float32Array.from(o.sea.weight), 'float').toReadOnly() : null, org = o.origin ?? [0, 0];
   const seaPass = seaW ? Fn(() => {
     const w = seaW.element(instanceIndex);
@@ -312,7 +322,8 @@ export function createSWE(renderer, o) {
   // (1992, Coastal Engineering 18, B = 1/15), so a swell keeps its shape and speed in water a wavelength deep and shoals as a
   // wave rather than steepening at once into a bore: for the discharge P (and Q alike, along z)
   //   [P - (B + 1/3) d^2 P_xx]_t = (the shallow-water equations' own terms) + B g d^3 (eta_xxx + eta_xzz)
-  // d the still water's depth (the sea's mean level less the bed). Each substep the shallow-water step is taken as before;
+  // d the still water's depth (the sea's mean level less the bed; without a sea dispersion.level, m, or the starting water's own,
+  // stillLevel). Each substep the shallow-water step is taken as before;
   // its change to P, with dt times the third-derivative term added, is then put through (1 - (B + 1/3) d^2 d_xx), solved
   // along each row (and for Q along each column) by the Thomas algorithm. Left out: the cross terms in the time derivative
   // (Q_xzt; Celeris keeps them explicit) and the slope terms in d's gradient (the equations' mild-slope form).
@@ -379,10 +390,11 @@ export function createSWE(renderer, o) {
     const coef = instancedArray(NN, 'vec4');
     // (coef holds a toward the west and north faces, coefB a toward the east and south ones)
     const coefB = instancedArray(NN, 'vec2');
+    // (the walls mirror what is read past them; a grid one cell wide has only that cell there)
+    const mir = (q, n) => (n < 2 ? int(0) : select(q.lessThan(0), q.negate().sub(1), select(q.greaterThanEqual(n), int(2 * n - 1).sub(q), q)));
     const coefPass = src => Fn(() => {
       const x = ix(), z = iz(), c = int(instanceIndex), d = still(c);
       const wetAt = q => src.element(q).x.greaterThan(U.dry), etaC = q => src.element(q).x.add(bed.element(q));
-      const mir = (q, n) => select(q.lessThan(0), q.negate().sub(1), select(q.greaterThanEqual(n), int(2 * n - 1).sub(q), q));
       const idx = (dx2, dz2) => mir(z.add(dz2), NZ).mul(NX).add(mir(x.add(dx2), NX));
       const e = (dx2, dz2) => etaC(idx(dx2, dz2)), w = (dx2, dz2) => wetAt(idx(dx2, dz2));
       const kx = keepAt(c).mul(select(wetAt(c).and(w(-1, 0)).and(w(1, 0)), float(1), float(0)));
@@ -400,7 +412,6 @@ export function createSWE(renderer, o) {
     // breaks the coefficients are coefPass's to the last bit, whatever the card's compiler makes of a longer shader)
     const facePass = src => Fn(() => {
       const x = ix(), z = iz(), c = int(instanceIndex), d = still(c);
-      const mir = (q, n) => select(q.lessThan(0), q.negate().sub(1), select(q.greaterThanEqual(n), int(2 * n - 1).sub(q), q));
       const idx = (dx2, dz2) => mir(z.add(dz2), NZ).mul(NX).add(mir(x.add(dx2), NX));
       const e = (dx2, dz2) => src.element(idx(dx2, dz2)).x.add(bed.element(idx(dx2, dz2))), w = (dx2, dz2) => src.element(idx(dx2, dz2)).x.greaterThan(U.dry);
       coefB.element(instanceIndex).assign(coef.element(instanceIndex).xz);

@@ -92,7 +92,7 @@ gpuTest("an emitter's tries that come up take the next slots, one each, and wrap
 gpuTest('resetHistory: runs with different pasts, set to the same water, go on alike after it (and not without it)', async () => {
   // a dam break with the dispersive terms (their breaking memory) and the surf zone (foam, rollers): A runs 1 s, B 0.3 s;
   // both are then set to A's water and run on 0.5 s
-  const mk = () => createSWE(gpu.renderer, { nx: NX, nz: NZ, dx: DX, order: 2, manning: 0.01, bed: new Float32Array(N).fill(-1), water: Float32Array.from({ length: N }, (_, i) => ((i % NX) + 0.5) * DX < 10 ? 2 : 1.1), dispersion: { split: true }, surf: {} });
+  const mk = () => createSWE(gpu.renderer, { nx: NX, nz: NZ, dx: DX, order: 2, manning: 0.01, bed: new Float32Array(N).fill(-1), water: Float32Array.from({ length: N }, (_, i) => ((i % NX) + 0.5) * DX < 10 ? 2 : 1.1), dispersion: { split: true, level: 0 }, surf: {} });
   const set = (sim, w, t) => { const a = sim.watA.value.array; for (let i = 0; i < N; i++) { a[i * 4] = w.h[i]; a[i * 4 + 1] = w.hu[i]; a[i * 4 + 2] = w.hv[i]; a[i * 4 + 3] = 0; } sim.watA.value.needsUpdate = true; sim.U.time.value = t; };
   const pair = async reset => {
     const A = mk(), B = mk(); run(A, 1); run(B, 0.3);
@@ -108,7 +108,7 @@ gpuTest('resetHistory: runs with different pasts, set to the same water, go on a
 });
 
 gpuTest('readHistory and setHistory: runs with different pasts, restored from the same saved water and history, go on exactly alike', async () => {
-  const mk = () => createSWE(gpu.renderer, { nx: NX, nz: NZ, dx: DX, order: 2, manning: 0.01, bed: new Float32Array(N).fill(-1), water: Float32Array.from({ length: N }, (_, i) => ((i % NX) + 0.5) * DX < 10 ? 2 : 1.1), dispersion: { split: true }, surf: {} });
+  const mk = () => createSWE(gpu.renderer, { nx: NX, nz: NZ, dx: DX, order: 2, manning: 0.01, bed: new Float32Array(N).fill(-1), water: Float32Array.from({ length: N }, (_, i) => ((i % NX) + 0.5) * DX < 10 ? 2 : 1.1), dispersion: { split: true, level: 0 }, surf: {} });
   const set = (sim, w, t) => { const a = sim.watA.value.array; for (let i = 0; i < N; i++) { a[i * 4] = w.h[i]; a[i * 4 + 1] = w.hu[i]; a[i * 4 + 2] = w.hv[i]; a[i * 4 + 3] = 0; } sim.watA.value.needsUpdate = true; sim.U.time.value = t; };
   // the key: a run's water and history at 0.8 s
   const K = mk(); run(K, 0.8); const w = await K.readback(), hist = await K.readHistory(), t = K.U.time.value;

@@ -184,13 +184,14 @@ const shallow = {
     },
     order: { type: 'enum', values: [1, 2], default: 2, doc: '2: second-order reconstruction and time steps (sharper waves and fronts, 5 GPU passes a substep). 1: the original first-order scheme (1 pass, smears waves).' },
     dispersion: {
-      type: 'object', doc: "Order 2: Madsen and Sørensen's weakly dispersive (Boussinesq-type) terms, so a swell keeps its speed and shape in water up to about its own length deep and shoals as a wave rather than steepening at once into a bore, breaking where it should; where the surface rises faster than onset sqrt(g h) the water is breaking and the terms are let go (Kennedy et al. 2000), so the bore runs on as the shallow-water equations have it. { B: 1/15, onset: 0.65, min (m: still water shallower than this is left hydrostatic): 0.3, split: false (true: the dispersive correction once a frame over the frame's whole step instead of in every stage of every substep: a quarter of the solves or fewer, as accurate for swell; for pages) }. Over a level bed the correction makes no momentum, so a bore runs at the jump relation's speed; over a slope the terms' own change with the depth gives or takes a little. It solves a tridiagonal system along every row and every column. Left out: off (the shallow-water equations).",
+      type: 'object', doc: "Order 2: Madsen and Sørensen's weakly dispersive (Boussinesq-type) terms, so a swell keeps its speed and shape in water up to about its own length deep and shoals as a wave rather than steepening at once into a bore, breaking where it should; where the surface rises faster than onset sqrt(g h) the water is breaking and the terms are let go (Kennedy et al. 2000), so the bore runs on as the shallow-water equations have it. { B: 1/15, onset: 0.65, min (m: still water shallower than this is left hydrostatic): 0.3, split: false (true: the dispersive correction once a frame over the frame's whole step instead of in every stage of every substep: a quarter of the solves or fewer, as accurate for swell; for pages), level (m: where the still water stands, which the terms' depth is taken from: the sea's own with a sea, else left out the mean surface of the starting water; give it for water that starts at two levels, as behind a dam, and for a run that starts dry) }. Over a level bed the correction makes no momentum, so a bore runs at the jump relation's speed; over a slope the terms' own change with the depth gives or takes a little. It solves a tridiagonal system along every row and every column. Left out: off (the shallow-water equations).",
       check: (v, key, op, node) => {
         const bad = m => fail('setting_type', `dispersion ${m} (node '${node}').`, { node, op: op.name });
-        if (!v || typeof v !== 'object' || Array.isArray(v)) bad('must be an object: {} or { B, onset, min, split }');
-        for (const k of Object.keys(v)) if (!['B', 'onset', 'min', 'split'].includes(k)) bad(`has no '${k}'`);
+        if (!v || typeof v !== 'object' || Array.isArray(v)) bad('must be an object: {} or { B, onset, min, split, level }');
+        for (const k of Object.keys(v)) if (!['B', 'onset', 'min', 'split', 'level'].includes(k)) bad(`has no '${k}'`);
         if (v.split !== undefined && typeof v.split !== 'boolean') bad('split must be true or false');
         for (const k of ['B', 'onset', 'min']) if (v[k] !== undefined && !(Number.isFinite(v[k]) && v[k] >= 0)) bad(`${k} must be a number >= 0`);
+        if (v.level !== undefined && !Number.isFinite(v.level)) bad('level must be a number (m)');
         return { ...v };
       },
     },
@@ -375,6 +376,8 @@ export async function cookShallow(ctx, src, s, hooks = null) {
     if (s.obstacles) { const ob = f.layer(s.obstacles); for (let i = 0; i < n; i++) if (ob[i] > 0) floor[i] = bed[i]; }
     sandIn = { table, floor };
   }
+  if (s.dispersion && s.order === 2 && s.dispersion.level !== undefined && s.sea.layer) ctx.fail('setting_range', "dispersion's level is for a run without a sea: with one the still water stands at sea.level.", { hint: 'Leave dispersion.level out.' });
+  if (s.dispersion && s.order === 2 && s.dispersion.level === undefined && !s.sea.layer && !h0.some(v => v > 0)) ctx.fail('setting_range', 'dispersion needs the level the still water stands at, and there is no sea and no water to start from.', { hint: 'Give dispersion.level (m).' });
   let h = h0, hu = null, hv = null, foam = null, drained = 0, drainedBefore = null, recorded = null, sandOut = null, sandWater = null, surfRead = null, gaugeRead = null;
   const foamOn = Object.keys(s.foam).length > 0;
   if (steps > 0) {

@@ -8,7 +8,7 @@ import { getGpu, closeGpu } from '../../src/host/gpu.js';
 import { graph, cook } from '../../src/index.js';
 import { createSwell, wavenumber } from '../../src/solvers/swell.js';
 import { createSurf, surfBlock } from '../../src/solvers/surf.js';
-import { createSWE } from '../../src/solvers/swe.js';
+import { createSWE, checkSWE, stillLevel } from '../../src/solvers/swe.js';
 import { sweBuffers } from '../../src/ops/water.js';
 import { createOcean, jonswap, jonswapShare } from '../../src/solvers/ocean.js';
 import { layoutBands, windModes, createWindWaves } from '../../src/solvers/windwaves.js';
@@ -100,7 +100,7 @@ gpuTest("surf.solverBreaking: the shallow solver's surf zone takes its own break
   const nx = 240, nz = 8, dx = 0.1, n = nx * nz, bed = new Float32Array(n).fill(-1);
   const water = Float32Array.from({ length: n }, (_, i) => (Math.abs(((i % nx) + 0.5) * dx - 12) < 2 ? 1.5 : 1));
   const run = async solverBreaking => {
-    const sim = createSWE(gpu.renderer, { nx, nz, dx, order: 2, manning: 0.01, bed, water, seaLevel: 0, dispersion: true, surf: { solverBreaking } });
+    const sim = createSWE(gpu.renderer, { nx, nz, dx, order: 2, manning: 0.01, bed, water, dispersion: { level: 0 }, surf: { solverBreaking } });
     for (let k = 0; k < 60; k++) sim.step(1 / 60, 4);
     return { broke: (await sim.readHistory()).broke, surf: await sim.surf.read(), h: (await sim.readback()).h };
   };
@@ -128,7 +128,7 @@ gpuTest("dispersion: a bore runs at the jump relation's speed", async () => {
   // over 5: within 2 % (chosen) of sqrt(g h2 (h1 + h2) / (2 h1)) for the depth measured 15 to 40 m behind the front
   const G = 9.81, nx = 400, nz = 4, n = nx * nz, h1 = 2, h2 = 4, S = Math.sqrt(G * h2 * (h1 + h2) / (2 * h1)), left = i => i % nx < 200;
   const make = (o, dispersion) => createSWE(gpu.renderer, { nx, nz, dx: 1, order: 2, limiter: 'mc', dry: 1e-4, ...o, dispersion });
-  const bore = make({ manning: 0, bed: new Float32Array(n).fill(-h1), water: Float32Array.from({ length: n }, (_, i) => (left(i) ? h2 : h1)), hu: Float32Array.from({ length: n }, (_, i) => (left(i) ? h2 * S * (1 - h1 / h2) : 0)) }, { split: true });
+  const bore = make({ manning: 0, bed: new Float32Array(n).fill(-h1), water: Float32Array.from({ length: n }, (_, i) => (left(i) ? h2 : h1)), hu: Float32Array.from({ length: n }, (_, i) => (left(i) ? h2 * S * (1 - h1 / h2) : 0)) }, { split: true, level: 0 });
   const front = h => { for (let i = nx - 2; i > 0; i--) if (h[i] > 3) return i + 0.5 + (h[i] - 3) / (h[i] - h[i + 1]); return NaN; };
   const run = async s => { for (let k = 0; k < s * 60; k++) bore.step(1 / 60, 2); const { h } = await bore.readback(); return { x: front(h), h }; };
   const a = await run(8), b = await run(5); let d = 0; for (let i = Math.round(b.x - 40), e = i + 25; i < e; i++) d += b.h[i] / 25;
@@ -139,7 +139,7 @@ gpuTest("dispersion: a bore runs at the jump relation's speed", async () => {
 gpuTest("dispersion: over a level bed the correction makes no momentum where water breaks; over a slope what the terms' own depth makes", async () => {
   // one step from the same start with the correction (split: once, at the step's end) and without: the discharge it adds, summed
   const G = 9.81, B = 1 / 15, nx = 256, nz = 4, n = nx * nz, dt = 1 / 60, X = i => i % nx + 0.5;
-  const step = async (o, dispersion) => { const s = createSWE(gpu.renderer, { nx, nz, dx: 1, order: 2, limiter: 'mc', dry: 1e-4, manning: 0, ...o, ...(dispersion ? { dispersion: { split: true, ...dispersion } } : {}) }); s.step(dt, 2); return { hu: (await s.readback()).hu, broke: dispersion ? (await s.readHistory()).broke : null }; };
+  const step = async (o, dispersion) => { const s = createSWE(gpu.renderer, { nx, nz, dx: 1, order: 2, limiter: 'mc', dry: 1e-4, manning: 0, ...o, ...(dispersion ? { dispersion: { split: true, level: 0, ...dispersion } } : {}) }); s.step(dt, 2); return { hu: (await s.readback()).hu, broke: dispersion ? (await s.readHistory()).broke : null }; };
   const sum = f => { let s = 0; for (let i = nx; i < 2 * nx; i++) s += f(i); return s; };
   // 4 m of water 80 m long on 2 m, running as the jump relation has it: both its ends break at once. The momentum made, as a share of what the pressure at one end gives in the step
   const S = Math.sqrt(G * 4 * 6 / 4), mound = i => X(i) > 88 && X(i) < 168, bore = { bed: new Float32Array(n).fill(-2), water: Float32Array.from({ length: n }, (_, i) => (mound(i) ? 4 : 2)), hu: Float32Array.from({ length: n }, (_, i) => (mound(i) ? 2 * S : 0)) }, push = G * (16 - 4) / 2 * dt;
@@ -159,7 +159,7 @@ gpuTest("dispersion and the gauges: how high a dry rock stands is nothing to the
   const G = 9.81, nx = 128, nz = 20, n = nx * nz, h1 = 2, h2 = 4, S = Math.sqrt(G * h2 * (h1 + h2) / (2 * h1)), left = i => i % nx < 40, rock = 10 * nx + 80;
   const run = async (top, dispersion) => {
     const bed = new Float32Array(n).fill(-h1), depth = i => (i === rock ? 0 : left(i) ? h2 : h1); bed[rock] = 5;
-    const sim = createSWE(gpu.renderer, { nx, nz, dx: 0.25, order: 2, limiter: 'mc', manning: 0, bed, water: Float32Array.from({ length: n }, (_, i) => depth(i)), hu: Float32Array.from({ length: n }, (_, i) => (left(i) ? h2 * S * (1 - h1 / h2) : 0)), dispersion, gauges: [[79.8 * 0.25, 10.5 * 0.25], [80.4 * 0.25, 10.6 * 0.25]], gaugeFrames: 120 });
+    const sim = createSWE(gpu.renderer, { nx, nz, dx: 0.25, order: 2, limiter: 'mc', manning: 0, bed, water: Float32Array.from({ length: n }, (_, i) => depth(i)), hu: Float32Array.from({ length: n }, (_, i) => (left(i) ? h2 * S * (1 - h1 / h2) : 0)), dispersion: { level: 0, ...dispersion }, gauges: [[79.8 * 0.25, 10.5 * 0.25], [80.4 * 0.25, 10.6 * 0.25]], gaugeFrames: 120 });
     sim.bed.value.array[rock] = top; sim.bed.value.needsUpdate = true;
     for (let k = 0; k < 120; k++) sim.step(1 / 60, 2);
     return { ...await sim.readback(), broke: (await sim.readHistory()).broke, gauges: await sim.readGauges() };
@@ -237,4 +237,28 @@ gpuTest("the wind waves' textures are read at the texel their transform filled",
     const a = new Float32Array(await gpu.renderer.getArrayBufferAsync(out.value));
     picks.forEach(([i, j], k) => { const want = fields[c].dy[j * N + i]; assert.ok(Math.abs(a[k] - want) <= 2e-3 * Math.abs(want) + 1e-5, `cascade ${c} texel (${i}, ${j}): read ${a[k]}, filled ${want}`); });
   }
+});
+
+gpuTest("dispersion without a sea: the still level is the starting water's, so a basin at 12 m sloshes as one at 0, and not as without dispersion", async () => {
+  // one wavelength of a standing wave in 5 m of water, its period changed by dispersion
+  const nx = 80, nz = 4, n = nx * nz, run = async (level, dispersion) => {
+    const sim = createSWE(gpu.renderer, { nx, nz, dx: 0.4, order: 2, limiter: 'mc', manning: 0, dry: 1e-4, bed: new Float32Array(n).fill(level - 5), water: Float32Array.from({ length: n }, (_, i) => 5 + 0.1 * Math.cos(2 * Math.PI * (i % nx + 0.5) / nx)), ...(dispersion ? { dispersion } : {}) });
+    for (let k = 0; k < 240; k++) sim.step(1 / 60, 4); return (await sim.readback()).h;
+  };
+  const low = await run(0, {}), high = await run(12, {}), told = await run(12, { level: 12 }), none = await run(12, null), off = (a, b) => Math.max(...a.map((v, i) => Math.abs(v - b[i])));
+  assert.ok(off(low, none) > 0.02, `dispersion tells: ${off(low, none)} m`); assert.ok(off(high, low) < 1e-3, `at 12 m: ${off(high, low)} m off the one at 0`); assert.ok(off(told, high) < 1e-3);
+});
+
+test('dispersion: a run that starts dry without a sea says which level it needs, and none is taken beside a sea', async () => {
+  const run = (settings, wet) => cook(graph('t', g => { const f = g.heightfield('f', { size: [8, 8], dx: 0.5, layers: { height: 0, water: wet ? 1 : 0, edge: 1 } }); g.shallow('s', f, { seconds: 0.1, ...settings }); }), { cacheDir: tempDir() });
+  await rejectsWith('setting_range', () => run({ dispersion: {} }, false));
+  await rejectsWith('setting_range', () => run({ dispersion: { level: 1 }, sea: { layer: 'edge', level: 0 } }, true));
+  assert.throws(() => checkSWE({ order: 2, dispersion: { level: 1 }, sea: { weight: [], mean: 0 } }), /no level beside it/); assert.throws(() => stillLevel([0, 0], [0, 0]), /starts dry/);
+  assert.ok(Math.abs(stillLevel([10, 10, 14], [2, 2, 0]) - 12) < 1e-12);
+});
+
+gpuTest('dispersion on a grid one cell wide: the water goes as in the middle of a wide one, and none of it sideways', async () => {
+  const nx = 200, run = async nz => { const n = nx * nz, sim = createSWE(gpu.renderer, { nx, nz, dx: 0.5, order: 2, limiter: 'mc', manning: 0, dry: 1e-4, bed: new Float32Array(n).fill(-4), water: Float32Array.from({ length: n }, (_, i) => 4 + 0.4 * Math.exp(-(((i % nx - 60) / 8) ** 2))), dispersion: { split: true } }); for (let k = 0; k < 120; k++) sim.step(1 / 60, 2); return sim.readback(); };
+  const one = await run(1), wide = await run(5); let most = 0; for (let i = 0; i < nx; i++) most = Math.max(most, Math.abs(one.h[i] - wide.h[2 * nx + i]));
+  assert.ok(most < 1e-4, `${most} m apart`); assert.ok(one.hv.every(v => Math.abs(v) < 1e-6), `sideways ${Math.max(...one.hv.map(Math.abs))} m2/s`);
 });

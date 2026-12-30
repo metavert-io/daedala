@@ -141,6 +141,14 @@
       "types": "./types/modules.d.ts",
       "default": "./src/solvers/water-forces.js"
     },
+    "./solvers/surfboard": {
+      "types": "./types/modules.d.ts",
+      "default": "./src/solvers/surfboard.js"
+    },
+    "./solvers/surfline": {
+      "types": "./types/modules.d.ts",
+      "default": "./src/solvers/surfline.js"
+    },
     "./solvers/surf-bodies": {
       "types": "./types/modules.d.ts",
       "default": "./src/solvers/surf-bodies.js"
@@ -180,6 +188,10 @@
     "./solvers/windwaves": {
       "types": "./types/modules.d.ts",
       "default": "./src/solvers/windwaves.js"
+    },
+    "./solvers/windlift": {
+      "types": "./types/modules.d.ts",
+      "default": "./src/solvers/windlift.js"
     },
     "./solvers/ripples": {
       "types": "./types/modules.d.ts",
@@ -252,6 +264,10 @@
     "./nodes/trees": {
       "types": "./types/modules.d.ts",
       "default": "./src/nodes/trees.js"
+    },
+    "./nodes/palms": {
+      "types": "./types/modules.d.ts",
+      "default": "./src/nodes/palms.js"
     },
     "./nodes/rope": {
       "types": "./types/modules.d.ts",
@@ -341,6 +357,22 @@
       "types": "./types/modules.d.ts",
       "default": "./src/nodes/water.js"
     },
+    "./nodes/sea": {
+      "types": "./types/modules.d.ts",
+      "default": "./src/nodes/sea.js"
+    },
+    "./nodes/sdfwater": {
+      "types": "./types/modules.d.ts",
+      "default": "./src/nodes/sdfwater.js"
+    },
+    "./nodes/foam": {
+      "types": "./types/modules.d.ts",
+      "default": "./src/nodes/foam.js"
+    },
+    "./nodes/spray": {
+      "types": "./types/modules.d.ts",
+      "default": "./src/nodes/spray.js"
+    },
     "./nodes/grass": {
       "types": "./types/modules.d.ts",
       "default": "./src/nodes/grass.js"
@@ -401,9 +433,17 @@
       "types": "./types/modules.d.ts",
       "default": "./src/solvers/liquid.js"
     },
+    "./solvers/run-state": {
+      "types": "./types/modules.d.ts",
+      "default": "./src/solvers/run-state.js"
+    },
     "./solvers/liquid-swe": {
       "types": "./types/modules.d.ts",
       "default": "./src/solvers/liquid-swe.js"
+    },
+    "./solvers/liquid-surf": {
+      "types": "./types/modules.d.ts",
+      "default": "./src/solvers/liquid-surf.js"
     },
     "./solvers/liquid-ocean": {
       "types": "./types/modules.d.ts",
@@ -460,6 +500,10 @@
     "./cache": {
       "types": "./types/modules.d.ts",
       "default": "./src/cache/player.js"
+    },
+    "./cache/barrel": {
+      "types": "./types/modules.d.ts",
+      "default": "./src/cache/barrel.js"
     },
     "./cache/writer": {
       "types": "./types/modules.d.ts",

@@ -25,7 +25,8 @@
 //
 // coupleOcean(renderer, liquid, sea, { level (the sea's mean level, world m), band (m), rate (1/s at the side), sides (those
 //   at sea: any of 'x0', 'x1', 'z0', 'z1', 'y0'; default the four walls), time (s, the sea's clock at the liquid's time 0),
-//   tolerance (density share left alone either side of the target, 0.06) })
+//   tolerance (density share left alone either side of the target, 0.06), shape (opt-in: the band's weight exponent; left
+//   out 3.5, Jacobsen's; 2 spreads the pull through the band) })
 //   sea: anything with tsl.height(xz, t) (over its mean level) and tsl.velocity(p, t) (p.y from its mean level): an ocean
 //   (createOcean), openSea(ocean, ...) below, regularWaves(...) below, or a page's own water.
 // -> { fillToSea(), U, band, sides, flux() (async: m^3 added and taken away by the band, and gone through the open sides,
@@ -140,8 +141,12 @@ export function coupleOcean(renderer, liquid, sea, o = {}) {
   const t = () => liquid.U.time.add(U.t0);
   const acc = instancedArray(new Int32Array(4), 'int').toAtomic();   // particles added, taken away by the band
   // the zone's weight at a world point: 1 at a sea side, easing to 0 `band` metres in (Jacobsen's exponential shape: most of
-  // the pull near the side, the inner zone gentle so it absorbs rather than reflects)
-  const shape = s => exp(s.pow(3.5)).sub(1).div(Math.E - 1);
+  // the pull near the side, the inner zone gentle so it absorbs rather than reflects). o.shape (opt-in; left out: 3.5, as
+  // before): its exponent; lower spreads the pull through the band (2: a sixth of it at mid-band where 3.5 gives a twentieth),
+  // so a steep wave is handed over across the band rather than at the side, where its faces take the sea's velocity
+  const shapeExp = o.shape ?? 3.5;
+  if (!(shapeExp > 0)) throw new Error(`coupleOcean: shape must be a positive exponent (it is ${o.shape})`);
+  const shape = s => exp(s.pow(shapeExp)).sub(1).div(Math.E - 1);
   const weight = p => {
     let w = float(0);
     const d = { x0: p.x.sub(org.x), x1: boxTop.x.sub(p.x), z0: p.z.sub(org.z), z1: boxTop.z.sub(p.z), y0: p.y.sub(org.y) };
@@ -276,6 +281,7 @@ export function coupleOcean(renderer, liquid, sea, o = {}) {
   const read = async b => { try { return new Int32Array(await renderer.getArrayBufferAsync(b.value)); } catch { return Int32Array.from(b.value.array); } };
   return {
     U, band, sides,
+    runState: { get: () => ({ seed }), set(v) { seed = v.seed; } },   // (for daedala/solvers/run-state)
     // fill the box with water up to the sea's mean level (the zone brings it to the waves within a period or so)
     // (in slabs along z, each within what one fill may place: a big box at sea is more than a million points)
     fillToSea() {

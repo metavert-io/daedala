@@ -68,7 +68,12 @@ export async function gunzip(buf, max = CACHE_LIMITS.chunk) {
 export function createCachePlayer(renderer, o) {
   const load = o.load ?? (async file => (await fetch(`${o.url.replace(/\/$/, '')}/${file}`)).arrayBuffer());
   const chunks = new Map();   // chunk index -> Promise<Uint8Array>
-  let M = null, NP = 0, cur = -1, decoded = new Map(), white = null, need = [];
+  let M = null, NP = 0, cur = -1, white = null, need = [];
+  // Frames on their way, frame -> { n, done }, and the counts of requests: n of the last one, of the one on display. A frame
+  // takes as long as its chunk takes to come, so an earlier request may finish after a later one: it is then dropped.
+  const coming = new Map();
+  let asked = 0, shown = 0;
+  const frameNo = t => { const n = M.frames, f = Math.floor(t * M.fps); return o.loop === false ? Math.min(Math.max(f, 0), n - 1) : ((f % n) + n) % n; };
   const U = { frac: uniform(0) };
   const player = {
     manifest: null, NP: 0, dx: o.dx ?? 0.03, buffers: null, texture: null, frameData: null, U, frame: -1,
@@ -111,15 +116,20 @@ export function createCachePlayer(renderer, o) {
     },
     update(t) {
       if (!M) return;
-      const n = M.frames, fpos = t * M.fps, f0 = Math.floor(fpos), f = o.loop === false ? Math.min(Math.max(f0, 0), n - 1) : ((f0 % n) + n) % n;
-      U.frac.value = M.kind === 'points' ? Math.min(Math.max(fpos - f0, 0), 1) / M.fps : 0;
+      const fpos = t * M.fps, f = frameNo(t);
+      U.frac.value = M.kind === 'points' ? Math.min(Math.max(fpos - Math.floor(fpos), 0), 1) / M.fps : 0;
       const k = M.frameIndex[f].chunk;
       for (let a = 0; a <= (o.ahead ?? 2); a++) this.fetchChunk(o.loop === false ? Math.min(k + a, M.chunks.length - 1) : (k + a) % M.chunks.length);
       // drop chunks well behind
       for (const key of chunks.keys()) if (key < k - 1 && !(o.loop !== false && k >= M.chunks.length - 2)) chunks.delete(key);
       // (a chunk that failed to arrive is asked for again next time, not kept as a failure)
-      if (f !== cur && !decoded.has(f)) {
-        decoded.set(f, this.frameAt(f).then(d => { this.upload(f, d); }, () => { chunks.delete(M.frameIndex[f].chunk); }).finally(() => decoded.delete(f)));
+      const n = ++asked;
+      if (f === cur) shown = n;                          // (on display already: whatever is still on its way was asked for before)
+      else if (coming.has(f)) coming.get(f).n = n;
+      else {
+        const r = { n };
+        r.done = this.frameAt(f).then(d => { if (r.n > shown) { shown = r.n; this.upload(f, d); } }, () => { chunks.delete(M.frameIndex[f].chunk); }).finally(() => coming.delete(f));
+        coming.set(f, r);
       }
       if (M.kind === 'points' && this.frame >= 0) renderer.compute(this.move);
     },
@@ -141,8 +151,8 @@ export function createCachePlayer(renderer, o) {
       }
       base.value.needsUpdate = true; vel.value.needsUpdate = true; extra.value.needsUpdate = true;
     },
-    // (for tests and tools: wait until the frame at t is on the GPU)
-    async settle(t) { this.update(t); await Promise.all(decoded.values()); this.update(t); },
+    // (for stills, tests and tools: wait until the frame at t is on the GPU; it stays until update or settle asks for another)
+    async settle(t) { this.update(t); await coming.get(frameNo(t))?.done; this.update(t); },
   };
   void If; void float; void select;
   return player;

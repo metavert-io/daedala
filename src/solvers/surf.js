@@ -16,6 +16,10 @@
 //               feeds back into the solver, as in Swash.
 //   2026-12-20  (review) the roller is carried at its bore's velocity alone (Swash's spread() also scales the step by the
 //               front's strength, so a weak front's roller lagged its bore while its foam rode at full speed).
+//   2026-12-20  reef scale (o.scale, Froude similarity, default 1: as before): Swash's lengths and depths times scale, its
+//               speeds and the roller's and foam's fill times times sqrt(scale) (a 4 m bore over a reef is Swash's 0.4 m one
+//               at scale 10); the foam's and bubbles' lives are physical times and are not scaled. The widest face is never
+//               narrower than 2.5 cells (cells coarser than 0.44 m made an empty range, and the pass would not compile).
 //
 // The surf zone over a shallow-water run (createSWE's o.surf; runs once per step()):
 // - Breaking: where the surface rises fast for the local wave speed and is steep, smoothstep(0.10, 0.36, rise / c) times
@@ -35,7 +39,10 @@
 //   foam stranded on sand goes 2.2 times sooner. Bubbles (subsurface white) and stirred sand ride along and fade (1.6 s;
 //   1.2 to 5 s).
 //
-// createSurf(renderer, sim, { foamGain = 1, foamLife = 5.5 }) -> { buffer (vec4 per cell: foam 0..2, bubbles 0..1.5, sand
+// (o.breaking (opt-in): (cell index) -> TSL 0..1, the flow solver's own breaking state: where given, the foam is made where it
+//   says the water breaks (not by this module's own gentler measure of rise and steepness), and a bore's front is as strong
+//   as found only as far as the water at its two sides breaks: one definition of the event for the white water and the flow)
+// createSurf(renderer, sim, { foamGain = 1, foamLife = 5.5, scale = 1, breaking }) -> { buffer (vec4 per cell: foam 0..2, bubbles 0..1.5, sand
 //   0..1, breaking 0..1), roller (vec4 per block: velocity * coverage x and z, strength * coverage, coverage), block (cells a
 //   side), BX, BZ, U, update(dt), at(i) (TSL: the cell's vec4), rollerAt(i) (TSL: vec4(velocity x, z, strength, coverage)
 //   under cell i), read() -> { foam, bubbles, sand, breaking, roller (strength under each cell), rollerSpeed, fronts } }
@@ -48,14 +55,20 @@ const FRONT_REACH = 1.1;       // the widest face (m)
 const FRONT_SLOPE = 0.2;       // only drops at least this steep count
 const BLOCK_SIZE = 0.33;       // m: a block of cells about this wide (Swash: 28 to 38 cm)
 
-export function surfBlock(dx) { return Math.max(1, Math.round(BLOCK_SIZE / dx)); }
+export function surfBlock(dx, scale = 1) { return Math.max(1, Math.round(BLOCK_SIZE * scale / dx)); }
 
 export function createSurf(renderer, sim, o = {}) {
   const { NX, NZ, NN, cell: dx, watA, bed } = sim;
   // (the sea's band, where the water is forced toward the sea's: no foam is made there, as its churn is the forcing's)
   const band = o.band ?? null;
-  const B = surfBlock(dx), BX = Math.ceil(NX / B), BZ = Math.ceil(NZ / B), NB = BX * BZ, span = B * dx;
-  const R = Math.min(8, Math.ceil((FRONT_REACH + 1.75 * span) / span));
+  // (o.scale: Froude similarity with Swash's beach; L multiplies its lengths and depths, V = sqrt(L) its speeds and the
+  // roller's and the foam's fill times. 1 is Swash's own)
+  const L = o.scale ?? 1, V = Math.sqrt(L);
+  if (!(L > 0 && Number.isFinite(L))) throw new Error(`createSurf: scale must be a number above 0, got ${o.scale}`);
+  const B = surfBlock(dx, L), BX = Math.ceil(NX / B), BZ = Math.ceil(NZ / B), NB = BX * BZ, span = B * dx;
+  // (the widest face: never narrower than the 2.5 cells a face is at least, so cells coarser than 0.44 m keep a valid range)
+  const reach = Math.max(FRONT_REACH * L, 2.5 * dx);
+  const R = Math.min(8, Math.ceil((reach + 1.75 * span) / span));
   const U = { dt: uniform(1 / 60), foamGain: uniform(o.foamGain ?? 1), foamLife: uniform(o.foamLife ?? 5.5) };
   const surfA = instancedArray(NN, 'vec4'), surfB = instancedArray(NN, 'vec4');
   const fronts = instancedArray(NB, 'vec4'), found = instancedArray(NB, 'vec4');
@@ -81,7 +94,7 @@ export function createSurf(renderer, sim, o = {}) {
     const high = float(-1e4).toVar(), low = float(1e4).toVar(), steep = float(0).toVar(), dir = vec2(0).toVar();
     const pair = (a, b, axis) => {
       const d = b.x.sub(a.x), topDepth = select(d.greaterThan(0), b.y, a.y), topLevel = select(d.greaterThan(0), b.x, a.x);
-      If(topDepth.greaterThanEqual(FRONT_WET).and(abs(d).greaterThanEqual(FRONT_SLOPE * dx)), () => {
+      If(topDepth.greaterThanEqual(FRONT_WET * L).and(abs(d).greaterThanEqual(FRONT_SLOPE * dx)), () => {
         high.assign(max(high, topLevel)); low.assign(min(low, min(a.x, b.x))); steep.assign(max(steep, abs(d).div(dx))); dir.addAssign(vec2(axis[0], axis[1]).mul(d.mul(abs(d))));
       });
     };
@@ -105,25 +118,28 @@ export function createSurf(renderer, sim, o = {}) {
     const c = fronts.element(instanceIndex), dir = vec2(cos(c.w), sin(c.w)), tw = vec2(round(dir.x.mul(1.2)), round(dir.y.mul(1.2)));
     const fr = (x, z) => select(inB(x, z), fronts.element(atB(x, z)), vec4(-1e4, 1e4, 0, 0));
     const behind = fr(bx.sub(int(tw.x)), bz.sub(int(tw.y))), ahead = fr(bx.add(int(tw.x)), bz.add(int(tw.y)));
-    const height = smoothstep(0.35, 0.9, c.z).mul(max(max(c.x, behind.x).sub(min(c.y, ahead.y)).sub(0.015), 0));
+    const height = smoothstep(0.35, 0.9, c.z).mul(max(max(c.x, behind.x).sub(min(c.y, ahead.y)).sub(0.015 * L), 0));
     const out = vec4(height, c.w, 0, 0).toVar();
-    If(height.greaterThan(0.05), () => {
+    If(height.greaterThan(0.05 * L), () => {
       const centre = vec2(float(bx).add(0.5), float(bz).add(0.5)).mul(B), off = dir.mul(B);
       const hi = bilinear(stateOf, NX, NZ, centre.x.sub(off.x), centre.y.sub(off.y)), lo = bilinear(stateOf, NX, NZ, centre.x.add(off.x), centre.y.add(off.y));
-      const jump = min(height, max(hi.x.add(hi.w).sub(lo.x).sub(lo.w), 0)), h = max(hi.x, 0.01), aheadDepth = max(h.sub(jump), 0);
+      const jump = min(height, max(hi.x.add(hi.w).sub(lo.x).sub(lo.w), 0)), h = max(hi.x, 0.01 * L), aheadDepth = max(h.sub(jump), 0);
       // the jump relation: a bore's speed from the water behind it, relative to that water
       const speed = hi.yz.dot(dir).add(sqrt(aheadDepth.mul(h.add(aheadDepth)).mul(0.5 * G).div(h)));
       // a shallow but fast backwash still feeds the collision: its velocity head, limited by the water left above the bed
       const backwash = max(lo.yz.dot(dir).negate(), 0), feed = lo.x.add(min(lo.x.mul(2), backwash.mul(backwash).div(2 * G)));
-      const strength = smoothstep(0.05, 0.20, jump).mul(smoothstep(0.01, 0.07, feed)).mul(smoothstep(0.12, 0.55, hi.yz.sub(lo.yz).dot(dir))).mul(smoothstep(0.15, 0.7, speed));
-      out.assign(vec4(height, c.w, clamp(speed, 0, 6), strength));
+      const strength0 = smoothstep(0.05 * L, 0.20 * L, jump).mul(smoothstep(0.01 * L, 0.07 * L, feed)).mul(smoothstep(0.12 * V, 0.55 * V, hi.yz.sub(lo.yz).dot(dir))).mul(smoothstep(0.15 * V, 0.7 * V, speed));
+      // (o.breaking: as far as the water at the front's two sides (the cells nearest its high and low samples) breaks)
+      const cellAt = (px, pz) => int(clamp(floor(pz), 0, NZ - 1)).mul(NX).add(int(clamp(floor(px), 0, NX - 1)));
+      const strength = o.breaking ? strength0.mul(clamp(max(o.breaking(cellAt(centre.x.sub(off.x), centre.y.sub(off.y))), o.breaking(cellAt(centre.x.add(off.x), centre.y.add(off.y)))), 0, 1)) : strength0;
+      out.assign(vec4(height, c.w, clamp(speed, 0, 6 * V), strength));
     });
     found.element(instanceIndex).assign(out);
   })().compute(NB);
 
   // ---- 3. per block: every front within reach carried back over the width of its face and a block forward; the roller
   // (velocity, strength) follows the bore, building and draining over 0.12 s
-  const frontWidth = (height, strength) => clamp(mix(1.5, 2.7, strength).mul(height).add(0.05), 2.5 * dx, FRONT_REACH);
+  const frontWidth = (height, strength) => clamp(mix(1.5, 2.7, strength).mul(height).add(0.05 * L), 2.5 * dx, reach);
   const spreadPass = Fn(() => {
     const bx = int(instanceIndex).mod(BX), bz = int(instanceIndex).div(BX);
     const coverage = float(0).toVar(), sumW = float(0).toVar(), moving = vec3(0).toVar(), seen = float(0).toVar();
@@ -132,7 +148,7 @@ export function createSurf(renderer, sim, o = {}) {
         const x = bx.add(ox), z = bz.add(oz);
         If(inB(x, z), () => {
           const f = found.element(atB(x, z));
-          If(f.x.greaterThanEqual(0.004), () => {
+          If(f.x.greaterThanEqual(0.004 * L), () => {
             seen.assign(1);
             const r = vec2(float(ox), float(oz)).mul(-span), dir = vec2(cos(f.y), sin(f.y)), width = frontWidth(f.x, f.w);
             const w = float(1).sub(smoothstep(width.add(0.75 * span), width.add(1.75 * span), length(r))).mul(float(1).sub(smoothstep(0.75 * span, 1.75 * span, r.dot(dir))));
@@ -147,7 +163,7 @@ export function createSurf(renderer, sim, o = {}) {
     // (at the bore's velocity alone, as the foam rides it; Swash's spread() also scales it by the front's strength, which left
     // a weak front's roller behind its bore)
     const prior = bilinear(j => rollA.element(j), BX, BZ, float(bx).add(0.5).sub(next.x.mul(U.dt.div(span))), float(bz).add(0.5).sub(next.y.mul(U.dt.div(span))));
-    const charge = float(1).sub(exp(U.dt.div(0.12).negate()));
+    const charge = float(1).sub(exp(U.dt.div(0.12 * V).negate()));
     rollB.element(instanceIndex).assign(select(seen.greaterThan(0), mix(prior, vec4(next, 1).mul(coverage), charge), vec4(0)));
   })().compute(NB);
   const rollCopy = Fn(() => { rollA.element(instanceIndex).assign(rollB.element(instanceIndex)); })().compute(NB);
@@ -170,18 +186,18 @@ export function createSurf(renderer, sim, o = {}) {
     const qE = q(E, inX(1), qC.negate()), qW = q(W, inX(-1), qC.negate()), qS = q(S, inZ(1), qC.negate()), qN = q(N, inZ(-1), qC.negate());
     const rise = qE.x.sub(qW.x).add(qS.y).sub(qN.y).div(-2 * dx);
     const div = v(E, inX(1), vel.negate()).x.sub(v(W, inX(-1), vel.negate()).x).add(v(S, inZ(1), vel.negate()).y).sub(v(N, inZ(-1), vel.negate()).y).div(2 * dx);
-    const celerity = sqrt(max(h, 0.03).mul(G));
+    const celerity = sqrt(max(h, 0.03 * L).mul(G));
     // the surface's slope between wet cells only, so dry banks do not count as steep water
     const lv = s => select(s.x.greaterThan(DRY), s.x.add(s.w), zc);
     const steep = length(vec2(lv(E).sub(lv(W)), lv(S).sub(lv(N)))).div(2 * dx);
-    const breaking = smoothstep(0.10, 0.36, rise.div(celerity)).mul(smoothstep(0.10, 0.34, steep)).mul(smoothstep(0.004, 0.03, h));
+    const breaking = o.breaking ? clamp(o.breaking(instanceIndex), 0, 1) : smoothstep(0.10, 0.36, rise.div(celerity)).mul(smoothstep(0.10, 0.34, steep)).mul(smoothstep(0.004 * L, 0.03 * L, h));
     // water thrown against ground rising above its surface: only the velocity into it counts
-    const wall = s => smoothstep(0.02, 0.10, s.w.sub(zc));
+    const wall = s => smoothstep(0.02 * L, 0.10 * L, s.w.sub(zc));
     const into = max(vel.x, 0).mul(wall(E)).add(max(vel.x.negate(), 0).mul(wall(W))).add(max(vel.y, 0).mul(wall(S))).add(max(vel.y.negate(), 0).mul(wall(N)));
-    const slam = smoothstep(0.45, 1.6, into).mul(smoothstep(0.01, 0.05, h));
+    const slam = smoothstep(0.45 * V, 1.6 * V, into).mul(smoothstep(0.01 * L, 0.05 * L, h));
     // the advancing wet edge
     const one = (c) => select(c, float(1), float(0)), dryNear = one(E.x.lessThan(DRY)).add(one(W.x.lessThan(DRY))).add(one(S.x.lessThan(DRY))).add(one(N.x.lessThan(DRY)));
-    const tip = select(dryNear.greaterThan(0).and(h.greaterThan(DRY)).and(rise.greaterThan(0)), smoothstep(0.25, 0.9, speed), float(0));
+    const tip = select(dryNear.greaterThan(0).and(h.greaterThan(DRY)).and(rise.greaterThan(0)), smoothstep(0.25 * V, 0.9 * V, speed), float(0));
     const surface = vel.mul(float(1).add(breaking.mul(0.12)));
     const pos = vec2(float(x).add(0.5), float(z).add(0.5));
     const prev = j => surfA.element(j);
@@ -195,22 +211,22 @@ export function createSurf(renderer, sim, o = {}) {
       follow.assign(smoothstep(0, 0.45, roll.z).mul(0.85));
       const origin = pos.sub(roll.xy.mul(dt.div(dx)));
       f.x.assign(mix(f.x, bilinear(prev, NX, NZ, origin.x, origin.y).x, follow));
-      direct.mulAssign(float(1).sub(smoothstep(0, 0.65, roll.z).mul(smoothstep(0.005, 0.06, h))));
+      direct.mulAssign(float(1).sub(smoothstep(0, 0.65, roll.z).mul(smoothstep(0.005 * L, 0.06 * L, h))));
       // replenished toward the roller's capacity in about 50 ms, whatever the cell size
-      const capacity = vec2(U.foamGain.mul(1.1), 0.6).mul(roll.z).mul(open), fill = max(capacity.sub(f.xy), vec2(0)).mul(float(1).sub(exp(dt.div(0.05).negate())));
+      const capacity = vec2(U.foamGain.mul(1.1), 0.6).mul(roll.z).mul(open), fill = max(capacity.sub(f.xy), vec2(0)).mul(float(1).sub(exp(dt.div(0.05 * V).negate())));
       f.x.addAssign(fill.x); f.y.addAssign(fill.y);
     });
     // only free-floating foam gathers where the flow converges
-    f.x.mulAssign(float(1).sub(float(1).sub(follow).mul(clamp(div.mul(dt), -0.10, 0.10)).mul(smoothstep(0, 0.01, h))));
+    f.x.mulAssign(float(1).sub(float(1).sub(follow).mul(clamp(div.mul(dt), -0.10, 0.10)).mul(smoothstep(0, 0.01 * L, h))));
     f.x.addAssign(direct.mul(U.foamGain).mul(9).add(slam.mul(2.2).add(tip.mul(1.6)).mul(open)).mul(dt));
     f.y.addAssign(direct.mul(5).add(slam.mul(1.5).mul(open)).mul(dt));
     // sand is stirred up where fast water meets a shallow bed
-    f.z.addAssign(smoothstep(0.35, 1.5, speed).mul(float(1).sub(smoothstep(0.03, 0.6, h))).mul(smoothstep(DRY, 0.01, h)).mul(1.1).mul(dt));
+    f.z.addAssign(smoothstep(0.35 * V, 1.5 * V, speed).mul(float(1).sub(smoothstep(0.03 * L, 0.6 * L, h))).mul(smoothstep(DRY, 0.01 * L, h)).mul(1.1).mul(dt));
     // thick foam collapses within a second or two, the lace it leaves lasts for several waves; residue on sand pops sooner
-    const pace = float(5.5).div(U.foamLife).mul(mix(2.2, 1.0, smoothstep(0, 0.05, h)));
+    const pace = float(5.5).div(U.foamLife).mul(mix(2.2, 1.0, smoothstep(0, 0.05 * L, h)));
     const fx = min(f.x, 2);
     const out = vec4(fx.mul(exp(dt.mul(pace).mul(fx.mul(0.45).add(0.11)).negate())).sub(dt.mul(0.012)), min(f.y, 1.5).mul(exp(dt.div(1.6).negate())),
-      min(f.z, 1).mul(exp(dt.div(mix(1.2, 5.0, smoothstep(0.02, 0.5, h))).negate())), 0);
+      min(f.z, 1).mul(exp(dt.div(mix(1.2, 5.0, smoothstep(0.02 * L, 0.5 * L, h))).negate())), 0);
     // (in the sea's band what there is fades at the band's rate, as the solver's own foam does there)
     const keep = band ? exp(band.element(instanceIndex).mul(sim.U.seaRate).mul(dt).negate()) : float(1);
     surfB.element(instanceIndex).assign(vec4(max(out.xyz, vec3(0)).mul(keep), max(breaking, slam.mul(0.8)).mul(open)));
@@ -219,12 +235,23 @@ export function createSurf(renderer, sim, o = {}) {
   const passes = [frontsPass, foundPass, spreadPass, rollCopy, foamPass, surfCopy];
 
   return {
-    buffer: surfA, roller: rollA, fronts: found, block: B, BX, BZ, U,
+    buffer: surfA, roller: rollA, fronts: found, block: B, BX, BZ, U, scale: L,
     /** TSL: cell i's vec4(foam, bubbles, sand, breaking). */
     at: i => surfA.element(i),
     /** TSL: the roller under cell i: vec4(velocity x, z, strength, coverage). */
     rollerAt: i => rollerUnder(j => rollA.element(j), i),
     update(dt) { U.dt.value = dt; renderer.compute(passes); },
+    /** Clears what the surf zone carries from step to step (foam, bubbles, stirred sand, breaking, rollers, fronts), as at
+     * its start: for a run restarted from a saved state of the water, which then rebuilds them alike whatever ran before. */
+    reset() { for (const b of [surfA, surfB, rollA, rollB, fronts, found]) { b.value.array.fill(0); b.value.needsUpdate = true; } },
+    /** What the surf zone carries from step to step, read back: { surf: Float32Array (vec4 a cell: foam, bubbles, sand,
+     * breaking), roller: Float32Array (vec4 a block) }; state() and setState(s) to save and restore it (fronts are made
+     * afresh from the water each step). */
+    async state() { const [s, r] = await Promise.all([surfA, rollA].map(b => renderer.getArrayBufferAsync(b.value).then(a => new Float32Array(a)))); return { surf: s, roller: r }; },
+    setState({ surf, roller }) {
+      for (const b of [surfA, surfB]) { b.value.array.set(surf); b.value.needsUpdate = true; }
+      for (const b of [rollA, rollB]) { b.value.array.set(roller); b.value.needsUpdate = true; }
+    },
     async read() {
       const [s, r, fo] = await Promise.all([surfA, rollA, found].map(b => renderer.getArrayBufferAsync(b.value).then(a => new Float32Array(a))));
       const foam = new Float32Array(NN), bubbles = new Float32Array(NN), sand = new Float32Array(NN), breaking = new Float32Array(NN), roller = new Float32Array(NN), rollerSpeed = new Float32Array(NN);
@@ -235,7 +262,7 @@ export function createSurf(renderer, sim, o = {}) {
       }
       // the fronts found: per block with a front, its place (cell units), height, direction, speed and strength
       const list = [];
-      for (let b = 0; b < BX * BZ; b++) if (fo[b * 4] > 0.05) list.push({ block: b, x: (b % BX + 0.5) * B, z: (Math.floor(b / BX) + 0.5) * B, height: fo[b * 4], angle: fo[b * 4 + 1], speed: fo[b * 4 + 2], strength: fo[b * 4 + 3] });
+      for (let b = 0; b < BX * BZ; b++) if (fo[b * 4] > 0.05 * L) list.push({ block: b, x: (b % BX + 0.5) * B, z: (Math.floor(b / BX) + 0.5) * B, height: fo[b * 4], angle: fo[b * 4 + 1], speed: fo[b * 4 + 2], strength: fo[b * 4 + 3] });
       return { foam, bubbles, sand, breaking, roller, rollerSpeed, fronts: list };
     },
   };

@@ -2,10 +2,12 @@
 // pre-integrated from skin's measured diffusion profile over the surface's curvature, red reaching furthest; further off a
 // wrapped, red-shifted diffuse) and through thin parts lit from behind (ears, fingers, the nose's wings), with the measured
 // two-lobe specular by region, pores and fine stubble; cloth by its weave (canvas duck,
-// flannel in a plaid, denim, leather, felt, twill) over a garment's own folds; hair cards; eyes; brows and lashes.
+// flannel in a plaid, denim, leather, felt, twill; a wetsuit's neoprene, lycra, boardshorts' polyester; any of them wet) over a
+// garment's own folds; hair cards (wet too); eyes; brows and lashes.
 //
 //   import { skinMaterial, clothMaterial, hairMaterial, eyeMaterial, cardMaterial, teethMaterial } from 'daedala/nodes/human';
-//   skinMaterial({ map, tint, stubble, thin })     map: the skin's colour texture; thin: a node 0..1 (1 thin: ears, fingers)
+//   skinMaterial({ map, tint, stubble, thin, wet })     map: the skin's colour texture; thin: a node 0..1 (1 thin: ears,
+//                                                fingers); wet: 0..1 (a film of water over it, beading)
 //   clothMaterial({ map, normalMap, aoMap, looks: [{ look, tint, pattern }], garment, uvScale })
 //      garment: a node giving the look's index per vertex (several garments in one mesh); uvScale: metres per uv unit,
 //      so a weave or a check has its real size
@@ -216,6 +218,20 @@ const shortHairs = (p, size, len, width, dir) => {
 
 // ---- relief as shading: a height field (metres) turned into the normal it gives (Mikkelsen's surface gradient: the
 // height's change across the pixel against the surface's), on top of a base normal (a normal map's, or the mesh's)
+/** Water on a body just out of it (0..1 of it, over a surface that holds `hold` of it): a clear coat of water, not of varnish.
+ *  Its reflectance at normal incidence is water's, 0.0204 (n 1.333), against the 0.04 a clear coat is given; it lies in beads
+ *  a few millimetres across and in runs down the limbs with thin film between (chosen), and its own surface bulges there, so
+ *  the light comes off it in small sharp points and lines rather than one broad sheen; where they are finer than a pixel their
+ *  slopes widen the highlight instead. In the body's own space, so it rides with the skin. -> { coat, rough, normal }
+ *  between (0..1): the thin film's share of the water between beads and runs (0.35 on skin; none on cloth, which drinks it).
+ *  Beads and runs finer than a pixel go over to their mean (0.12, 0.1 of the surface), so none of them flickers far off. */
+const WATER_COAT = 0.0204 / 0.04;
+function waterFilm(wet, hold, between = float(0.35)) {
+  const p = positionLocal, px = length(fwidth(p)), fine = smoothstep(0.004, 0.0012, px);
+  const beads = mix(float(0.12), smoothstep(0.56, 0.8, vnoise(p.mul(230))), fine), runs = mix(float(0.1), smoothstep(0.6, 0.78, vnoise(p.mul(vec3(75, 9, 75)))), smoothstep(0.012, 0.004, px)), there = max(beads.mul(0.9), runs);
+  const height = beads.mul(0.0007).add(runs.mul(0.0006));
+  return { coat: wet.mul(hold).mul(WATER_COAT).mul(mix(between, float(1), there)), rough: mix(float(0.3), float(0.05), fine.mul(there.mul(0.7).add(0.3))), normal: bumpNormal(height.mul(fine), normalView) };
+}
 export const bumpNormal = Fn(([h, N]) => {
   const sx = positionView.dFdx(), sy = positionView.dFdy();
   const R1 = sy.cross(N), R2 = N.cross(sx), det = sx.dot(R1).mul(faceDirection);
@@ -263,7 +279,7 @@ const crease = (p, a, b, w) => {
 //     and free edges, the knuckles' creases, the palm's and fingers' creases, tendons and veins over the back of the
 //     hand, redder fingertips and palms
 //   debug: 'beard' | 'hands' | 'pores' | 'regions' shows that mask in place of the skin
-export function skinMaterial({ map, tint = [1, 1, 1], stubble = 0, thin = null, roughness = 0.52, face = null, age = 0.5, male = 0.5, subsurface = false, freckles = 0, marks = null, beard = null, hands = null, curvature = null, skinType = null, blood = 1, vellus = null, debug = null } = {}) {
+export function skinMaterial({ map, tint = [1, 1, 1], stubble = 0, thin = null, roughness = 0.52, face = null, age = 0.5, male = 0.5, subsurface = false, freckles = 0, marks = null, beard = null, hands = null, curvature = null, skinType = null, blood = 1, vellus = null, debug = null, wet = 0 } = {}) {
   const m = new SkinNodeMaterial();
   const uvn = uv(), base = texture(map, uvn).rgb.mul(vec3(...tint));
   // pores and fine unevenness, in the body's own space (1 mm and 5 mm), fading with distance
@@ -492,6 +508,9 @@ export function skinMaterial({ map, tint = [1, 1, 1], stubble = 0, thin = null, 
     sheenAmt = sheenAmt.mul(float(1).sub(palm.mul(onHand).mul(0.7)));
     if (debug === 'hands') dbg = vec3(fract(al.max(0)), nail.add(pcr), back.mul(onHand));
   }
+  // wet (0..1): the skin under a film of water is a little darker (the film sends less of the light scattered under the skin
+  // back out: chosen, 8 %)
+  if (wet > 0) col = col.mul(1 - 0.08 * wet);
   m.colorNode = vec4(dbg ?? col, 1);
   m.roughnessNode = rough;
   if (close) {
@@ -527,6 +546,11 @@ export function skinMaterial({ map, tint = [1, 1, 1], stubble = 0, thin = null, 
     m.sheen = 0.15; m.sheenRoughness = 0.6; m.sheenColor?.setRGB?.(0.9, 0.75, 0.7);
   }
   if (thin) m.thinNode = close && face ? float(thin).mul(solid) : thin;
+  if (wet > 0) {
+    const W = waterFilm(float(wet), float(1));
+    m.clearcoatNode = m.clearcoatNode ? max(m.clearcoatNode, W.coat) : W.coat;
+    m.clearcoatRoughnessNode = W.rough; m.clearcoatNormalNode = W.normal;
+  }
   return m;
 }
 
@@ -631,6 +655,27 @@ export function clothMaterial({ map = null, normalMap = null, aoMap = null, look
         const tw = tri(mu.add(mv).mul(1 / 0.0012)).mul(fw(1 / 0.0012));
         return tint.mul(float(0.92).add(tw.mul(0.1)));
       }
+      case 'neoprene': {
+        // a wetsuit's neoprene: its jersey's fine knit (smooth skin: none), panels of an accent where L.accentY's rest-space
+        // heights or L.accentX's distances from the midline say (in the body's rest space: m)
+        const knit = L.skin === 'smooth' ? float(0) : tri(mu.mul(1 / 0.0007)).mul(tri(mv.mul(1 / 0.0005))).mul(fw(1 / 0.0007));
+        let c = tint.mul(float(0.95).add(knit.mul(0.08)));
+        const within = (v, [lo, hi]) => step(lo, v).mul(step(v, hi)), panels = [L.accentX && within(abs(g.x), L.accentX), L.accentY && within(g.y, L.accentY)].filter(Boolean);
+        if (L.accent && panels.length) c = mix(c, vec3(...L.accent), panels.reduce((a, b) => max(a, b)));
+        return c;
+      }
+      case 'lycra': {
+        const knit = tri(mu.mul(1 / 0.0006)).mul(tri(mv.mul(1 / 0.0006))).mul(fw(1 / 0.0006));
+        return tint.mul(float(0.93).add(knit.mul(0.1)));
+      }
+      case 'boardshort': {
+        // quick-dry polyester: a fine plain weave, stripes of L.accent down the outsides of the legs where L.stripes's
+        // distances from the midline say ([[from, to], ...] m, in the rest space)
+        const weave = tri(mu.mul(1 / 0.0005)).mul(tri(mv.mul(1 / 0.0005))).mul(fw(1 / 0.0005));
+        let c = tint.mul(float(0.94).add(weave.mul(0.08)));
+        for (const [a, b] of L.stripes ?? []) c = mix(c, vec3(...(L.accent ?? [0.85, 0.55, 0.2])), step(a, abs(g.x)).mul(step(abs(g.x), b)));
+        return c;
+      }
       default: return tint.mul(lum.add(0.4));
     }
   };
@@ -643,11 +688,24 @@ export function clothMaterial({ map = null, normalMap = null, aoMap = null, look
       case 'twill': return tri(mu.add(mv).mul(1 / 0.0012)).mul(0.00003).mul(fw(1 / 0.0012));
       case 'leather': return vnoise(g.mul(2200)).mul(0.00003).mul(fade(float(2200), g));
       case 'felt': return L.matted ? vnoise(g.mul(900).add(3)).mul(0.00003).mul(fade(float(900), g)).add(vnoise(g.mul(70).add(5)).mul(0.00008)) : float(0);
+      case 'neoprene': return L.skin === 'smooth' ? float(0) : tri(mu.mul(1 / 0.0007)).mul(0.00002).mul(fw(1 / 0.0007));
+      case 'lycra': return tri(mu.mul(1 / 0.0006)).add(tri(mv.mul(1 / 0.0006))).mul(0.000012).mul(fw(1 / 0.0006));
+      case 'boardshort': return tri(mu.mul(1 / 0.0005)).add(tri(mv.mul(1 / 0.0005))).mul(0.00001).mul(fw(1 / 0.0005));
       default: return float(0);
     }
   };
-  const roughOf = L => ({ flannel: 0.92, canvas: 0.88, denim: 0.9, leather: 0.52, felt: L.matted ? 0.97 : 0.95, twill: 0.86 }[L.look] ?? 0.85);
-  const sheenOf = L => ({ flannel: 0.6, felt: L.matted ? 0.15 : 0.5, canvas: 0.15, denim: L.procedural ? 0.06 : 0.2, twill: 0.2, leather: 0 }[L.look] ?? 0.1);
+  const roughOf = L => ({ flannel: 0.92, canvas: 0.88, denim: 0.9, leather: 0.52, felt: L.matted ? 0.97 : 0.95, twill: 0.86, neoprene: L.skin === 'smooth' ? 0.44 : 0.8, lycra: 0.76, boardshort: 0.8 }[L.look] ?? 0.85);
+  const sheenOf = L => ({ flannel: 0.6, felt: L.matted ? 0.15 : 0.5, canvas: 0.15, denim: L.procedural ? 0.06 : 0.2, twill: 0.2, leather: 0, neoprene: 0, lycra: 0.12, boardshort: 0.1 }[L.look] ?? 0.1);
+  // wet (a look's L.wet, 0..1): what soaks up water darkens (chosen: polyester and lycra 40 %, neoprene's closed cells 10 %,
+  // cotton 45 %), is smoothed, and holds a film of water (a clear coat; most on neoprene, where it sheets)
+  // (a wet suit's knit keeps its own dull lobe: the gloss is the water's, in beads and runs alone)
+  const soakOf = L => ({ neoprene: 0.1, lycra: 0.4, boardshort: 0.4 }[L.look] ?? 0.45), filmOf = L => ({ neoprene: L.skin === 'smooth' ? 1 : 0.7, lycra: 0.45, boardshort: 0.3 }[L.look] ?? 0.25);
+  // the specular's strength against a smooth plastic's (F0 0.04): a knit's fibres shadow it. Measured for a black fabric (the
+  // MERL set's fabric-black as Ngan, Durand and Matusik 2005 fit it, supplement: Cook-Torrance m 0.65, specular 0.0098,
+  // 0.0058, 0.0038 at F0 0.35, some 0.002 at normal incidence: m 0.65 is a roughness of 0.8 here; its diffuse 0.0095, 0.0043,
+  // 0.0025: nearly black), taken for the jersey a wetsuit is lined with; a suit's bare rubber skin is smoother (their
+  // neoprene-rubber: m 0.19). The other cloths' are chosen
+  const specOf = L => ({ neoprene: L.skin === 'smooth' ? 1 : 0.1, lycra: 0.3, boardshort: 0.3 }[L.look] ?? 1);
   // (each per-look quantity mixed by the vertex's garment)
   const perLook = fnOf => {
     let v = fnOf(looks[0]);
@@ -666,7 +724,18 @@ export function clothMaterial({ map = null, normalMap = null, aoMap = null, look
     return varying(vec4(bend, step(4.5, r), step(4.5, r).mul(step(r, 6.5)).mul(W.y), on.mul(step(r, 2.5)).mul(W.y)), 'vClothFold');
   })() : null;
   let col = perLook(lookColor), rough = perLook(L => float(roughOf(L))), sh = perLook(L => float(sheenOf(L)));
-  let h = perLook(lookRelief), metal = float(0);
+  const anyWet = looks.some(L => (L.wet ?? 0) > 0);
+  const wetW = anyWet ? perLook(L => float(L.wet ?? 0)) : null;
+  if (anyWet) { col = col.mul(float(1).sub(perLook(L => float(soakOf(L))).mul(wetW))); rough = mix(rough, perLook(L => float({ neoprene: roughOf(L), lycra: 0.55, boardshort: 0.6 }[L.look] ?? 0.3)), wetW.mul(0.7)); }
+  // folds (a look's L.folds: their height, m; none unless given): a loose cloth's hanging down it, a suit's and a vest's
+  // creasing across, in the body's rest space, gone where they are finer than the pixels (chosen sizes)
+  const foldsOf = L => {
+    if (!L.folds) return float(0);
+    const loose = L.look === 'boardshort', big = loose ? vec3(26, 6, 26) : vec3(16, 34, 16), px = length(fwidth(g));
+    const ridge = q => float(1).sub(abs(vnoise(q).mul(2).sub(1)));
+    return ridge(g.mul(big)).add(ridge(g.mul(big.mul(2.3)).add(9)).mul(0.35)).mul(L.folds).mul(smoothstep(0.02, 0.006, px));
+  };
+  let h = perLook(L => lookRelief(L).add(foldsOf(L))), metal = float(0);
   if (aoMap) col = col.mul(texture(aoMap, uvn).r.mul(0.6).add(0.4));
   // seams, stitches, hems and the cut edges
   if (seams && seamStyle === 'designed') {
@@ -915,12 +984,14 @@ export function clothMaterial({ map = null, normalMap = null, aoMap = null, look
   if (inside) col = col.mul(select(faceDirection.lessThan(0), float(0.35), float(1)));
   m.colorNode = vec4(col, 1);
   m.roughnessNode = rough; m.metalnessNode = metal;
+  if (looks.some(L => specOf(L) !== 1)) m.specularIntensityNode = perLook(L => float(specOf(L)));
   if (shadowOffset > 0) m.receivedShadowPositionNode = positionWorld.add(normalWorld.mul(shadowOffset));
   if (shadowLift > 0) m.receivedShadowNode = Fn(([shadow]) => shadow.mul(1 - shadowLift).add(shadowLift));
   m.sheenNode = sh; m.sheenRoughnessNode = float(0.75); m.sheenColorNode = col.mul(1.3).min(vec3(1));
+  if (anyWet) { const W = waterFilm(wetW, perLook(L => float(filmOf(L))), float(0)); m.clearcoatNode = W.coat; m.clearcoatRoughnessNode = W.rough; m.clearcoatNormalNode = W.normal; }
   const baseN = normalMap ? normalMapNode(texture(normalMap, uvn), vec2(1, -1)) : normalView;
   if (normalMap) { m.normalMap = normalMap; m.normalScale.set(1, -1); }
-  if (seams || wrinkles || details?.length || stain || looks.some(L => ['denim', 'canvas', 'flannel', 'twill', 'leather'].includes(L.look) || L.matted)) m.normalNode = bumpNormal(h, baseN);
+  if (seams || wrinkles || details?.length || stain || looks.some(L => ['denim', 'canvas', 'flannel', 'twill', 'leather', 'neoprene', 'lycra', 'boardshort'].includes(L.look) || L.matted || L.folds)) m.normalNode = bumpNormal(h, baseN);
   return m;
 }
 
@@ -954,7 +1025,9 @@ export class HairNodeMaterial extends MeshPhysicalNodeMaterial {
 // atlas's green), each hair its own shade and its highlights a little shifted from its neighbours'; soft: the blended
 // pass for the cards' soft edges (drawn after a cut-out pass of the same cards: no sorting needed, the fringe smooth).
 // (A ponytail that hangs: turn its cards on the CPU with character/hair's turnCards each frame, before skinning.)
-export function hairMaterial({ map, tint = [0.3, 0.22, 0.15], alphaTest = 0.45, strands = true, tangents = false, along = null, soft = false, highlight = 1 } = {}) {
+export function hairMaterial({ map, tint = [0.3, 0.22, 0.15], alphaTest = 0.45, strands = true, tangents = false, along = null, soft = false, highlight = 1, wet = 0 } = {}) {
+  // wet (0..1): hair soaked dark (water fills between the fibres: chosen, 45 % darker) and glossier (the film's sharp lobe)
+  if (wet > 0) { tint = tint.map(v => v * (1 - 0.45 * wet)); highlight *= 1 + 0.8 * wet; }
   if (tangents) {
     const m = new HairNodeMaterial({ side: DoubleSide });
     const uvn = uv(), t = texture(map, uvn), root = along ?? t.g;
@@ -967,19 +1040,20 @@ export function hairMaterial({ map, tint = [0.3, 0.22, 0.15], alphaTest = 0.45, 
     else { m.opacityNode = a; m.alphaTest = alphaTest; }
     m.shift1Node = float(-0.07).add(t.b.sub(0.5).mul(0.12)); m.shift2Node = float(0.12).add(t.b.sub(0.5).mul(0.16));
     m.sparkleNode = float(0.7).add(t.r.mul(0.6)); m.hairSpecNode = float(highlight);
-    m.roughness = 0.55; m.specularIntensity = 0.3;
+    m.roughness = 0.55 - 0.2 * wet; m.specularIntensity = 0.3 + 0.3 * wet;
     return m;
   }
   const m = new MeshPhysicalNodeMaterial({ side: 2 });
   const t = texture(map, uv());
   const strand = luminance(t.rgb);
   // (a strand's own shade: a little lighter or darker along it)
-  const vary = strands ? vnoise(vec3(uv().x.mul(900), uv().y.mul(60), 0)).sub(0.5).mul(0.25) : float(0);
+  // (and wet, hair hangs in locks: some a few millimetres wide, dark between)
+  const vary = (strands ? vnoise(vec3(uv().x.mul(900), uv().y.mul(60), 0)).sub(0.5).mul(0.25) : float(0)).add(wet > 0 ? vnoise(vec3(uv().x.mul(130), uv().y.mul(9), 4)).sub(0.5).mul(0.9 * wet) : 0);
   m.colorNode = vec4(vec3(...tint).mul(strand.mul(1.5).add(0.35)).mul(float(1).add(vary)), t.a);
   m.opacityNode = strands ? t.a.mul(float(0.75).add(vnoise(vec3(uv().x.mul(1400), uv().y.mul(40), 1)).mul(0.5))) : t.a;
   m.alphaTest = alphaTest;
-  m.roughness = 0.42;
-  m.sheen = 0.8; m.sheenRoughness = 0.35; m.sheenColorNode = vec3(...tint).mul(1.8).min(vec3(1));
+  m.roughness = 0.42 - 0.2 * wet;
+  m.sheen = 0.8 * (1 - 0.85 * wet); m.sheenRoughness = 0.35; m.sheenColorNode = vec3(...tint).mul(1.8).min(vec3(1));
   m.specularIntensity = 0.6;
   return m;
 }

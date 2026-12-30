@@ -11,7 +11,7 @@
 // band, so the reds go first and the greens drift toward blue as a band's red end dies (what a single e^-cL per channel
 // cannot do).
 //
-// createMedium({ type: 'reef' | 'ocean' | 'lagoon' | 'coastal' | 'turbid' | 'river' (or { chl, cdom, particles, mineral }), level
+// createMedium({ type: 'reef' | 'ocean' | 'lagoon' | 'coastal' | 'turbid' | 'river' (or { chl, cdom, particles, mineral }, or { measured }: PACIFIC_REEF), level
 // (the surface's y), sunDir: Vector3 (toward the sun), sunColor, ior, bodyGain, maxDistance })
 // -> { U, lut, cpu: { beam(L), down(d), body(d), criticalAngle, fresnel(cosI) }, beam(L), down(d), body(d), sunGain(p),
 //      ambientGain(p), waterPath(p, cam), fog(color, p, cam), surfaceFromBelow({ normal, view, sky, below }),
@@ -35,6 +35,10 @@ export const WATER_TYPES = {
   river: { chl: 4, cdom: 0.8, particles: 0.8, mineral: 1.6 },         // a lowland river: olive green and brown, a metre or so
 };
 
+/** Pacific reefs as measured (Russell, Dierssen and Hochberg 2019, Remote Sensing 11(15), 1757: 172 stations in Hawaii, on the Great Barrier Reef, in
+ *  Guam and Palau, under 10 m of water): the medians over all of them, the backscattered share their average ("~0.03"). */
+export const PACIFIC_REEF = { measured: { aph440: 0.030, ag440: 0.05, sg: 0.0135, bbp532: 0.008, y: 0.957, ratio: 0.03, gamma: 0.666 } };
+
 const lobe = (l, mu, s1, s2) => { const t = (l - mu) / (l < mu ? s1 : s2); return Math.exp(-0.5 * t * t); };
 const cmf = l => [1.056 * lobe(l, 599.8, 37.9, 31.0) + 0.362 * lobe(l, 442.0, 16.0, 26.7) - 0.065 * lobe(l, 501.1, 20.4, 26.2),
   0.821 * lobe(l, 568.8, 46.9, 40.5) + 0.286 * lobe(l, 530.9, 16.3, 31.1), 1.217 * lobe(l, 437.0, 11.8, 36.0) + 0.681 * lobe(l, 459.0, 26.0, 13.8)];
@@ -50,10 +54,18 @@ export function rgbOf(f) {
 export function spectrum(type = 'reef', forward = 0.8) {
   const w = typeof type === 'string' ? WATER_TYPES[type] : { chl: 0.08, cdom: 0.008, particles: 0, mineral: 0, ...type };
   if (!w) throw new Error(`medium: no water type '${type}' (${Object.keys(WATER_TYPES).join(', ')})`);
-  const C = Math.max(w.chl, 1e-4);
+  // (measured: water as an instrument gives it, not a kind: { aph440, ag440 (phytoplankton's and dissolved matter's absorption at
+  // 440 nm, 1/m), sg (the dissolved matter's slope, 1/nm), bbp532 (the particles' backscattering at 532 nm, 1/m), y (its slope: a
+  // power of the wavelength), ratio (the share of the particles' scattering that goes back), gamma (their scattering's
+  // slope) })
+  const m = w.measured, C = Math.max(w.chl, 1e-4), shape = l => Math.exp(-(((l - 440) / 38) ** 2)) + 0.45 * Math.exp(-(((l - 490) / 30) ** 2)) + 0.42 * Math.exp(-(((l - 675) / 18) ** 2)) + 0.12;
+  if (m) return LAMBDA.map((l, i) => {
+    const bw = 0.00288 * Math.pow(l / 500, -4.32), a = AW[i] + m.aph440 * shape(l) / shape(440) + m.ag440 * Math.exp(-m.sg * (l - 440)), b = bw + m.bbp532 / m.ratio * Math.pow(532 / l, m.gamma), bb = 0.5 * bw + m.bbp532 * Math.pow(532 / l, m.y);
+    return { l, a, b, bb, c: a + b, view: a + b * (1 - forward), Kd: 1.08 * (a + bb) / 0.86 };
+  });
   return LAMBDA.map((l, i) => {
     // phytoplankton: peaks at 440 and 675 nm, a shoulder at 490 (shapes after Bricaud et al. 1998; amplitude ~ C^0.65)
-    const aph = 0.055 * Math.pow(C, 0.65) * (Math.exp(-(((l - 440) / 38) ** 2)) + 0.45 * Math.exp(-(((l - 490) / 30) ** 2)) + 0.42 * Math.exp(-(((l - 675) / 18) ** 2)) + 0.12);
+    const aph = 0.055 * Math.pow(C, 0.65) * shape(l);
     const ag = w.cdom * Math.exp(-0.0145 * (l - 440));
     const bw = 0.00288 * Math.pow(l / 500, -4.32);
     const bp = 0.3 * Math.pow(C, 0.62) * (550 / l) + w.particles * (550 / l) + w.mineral * Math.pow(550 / l, 0.4);

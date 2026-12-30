@@ -19,15 +19,19 @@ export function shallowWork(cells, frames, substeps) {
 // readRecord, drainedTotal): per cell the water's state twice (a vec4), the bed (copied), the sources and held depths (a
 // vec2), what held cells drained, with record its sums (a vec2), with a sea its weights (copied): each on the GPU and in the
 // array three.js keeps of it; the second order's stage and slopes (three vec4s), in the arrays three.js keeps of them and,
-// at order 2, on the GPU (order 1 never binds them). Read back: the state and the three or four layers sorted from it, what
-// held cells drained, and the record and its two layers.
-export function sweBuffers(n, { order = 2, record = false, sea = false, surf = false, dx = 1, nx = n, nz = 1 } = {}) {
-  const B = surfBlock(dx), nb = surf ? Math.ceil(nx / B) * Math.ceil(nz / B) : 0;   // (the surf's blocks, as createSurf makes them)
+// at order 2, on the GPU (order 1 never binds them); with dispersion (order 2), its breaking marks and the line solves' two
+// sweeps (a value each), the stage's coefficients (a vec4) and those at the far faces (a vec2), the smoothed bed and its slope's
+// share (a vec2), with split the step's start (a vec4), each on the GPU and in three.js's array, and the smoothing's three working arrays (one, one and two
+// values a cell). Read back: the state and the three or four layers sorted from it, what held cells drained, and the record
+// and its two layers.
+export function sweBuffers(n, { order = 2, record = false, sea = false, surf = false, dispersion = null, dx = 1, nx = n, nz = 1 } = {}) {
+  const B = surfBlock(dx, surf?.scale ?? 1), nb = surf ? Math.ceil(nx / B) * Math.ceil(nz / B) : 0;   // (the surf's blocks, as createSurf makes them)
   const both = (v, what) => [[v, `${what} on the GPU`], [v, `${what} (the array three.js keeps of it)`]];
   return [
     ...both(4 * n, "the water's state"), ...both(4 * n, "the state's second buffer"), ...both(n, 'bed'), ...both(2 * n, 'sources and held depths'), ...both(n, 'drained water'),
     ...(record ? both(2 * n, "record's sums") : []), ...(sea ? both(n, "sea's weights") : []),
     ...["second order's stage", "second order's slopes along x", "second order's slopes along z"].flatMap(what => (order === 2 ? both(4 * n, what) : [[4 * n, `${what} (the array three.js keeps of it)`]])),
+    ...(dispersion && order === 2 ? [...both(n, "dispersion's breaking marks"), ...both(n, "dispersion's sweep (c')"), ...both(n, "dispersion's sweep (d')"), ...both(4 * n, "dispersion's coefficients"), ...both(2 * n, "dispersion's coefficients at the far faces"), ...both(2 * n, "dispersion's smoothed bed"), ...(dispersion.split ? both(4 * n, "dispersion's step start") : []), [4 * n, "dispersion's smoothing (working arrays)"]] : []),
     ...(surf ? [...both(4 * n, "surf's foam"), ...both(4 * n, "surf's foam (second buffer)"), ...both(16 * nb, "surf's fronts and rollers"), [4 * n + 8 * nb, "surf's read back"], [6 * n, "surf's layers read back"]] : []),
     [4 * n, 'state read back'], ...['depth', 'momentum along x', 'momentum along z', 'foam'].map(k => [n, `${k} read back`]), [n, 'drained water read back'],
     ...(record ? [[2 * n, 'record read back'], [n, "record's wet time"], [n, "record's run length"]] : []),
@@ -51,7 +55,7 @@ export function gaugeStats(rec, fps, from = 0, dry = 1e-4) {
 }
 
 // the surf's blocks of cells, as solvers/surf.js's surfBlock (about 0.33 m: kept here so the op loads without three.js)
-const surfBlock = dx => Math.max(1, Math.round(0.33 / dx));
+const surfBlock = (dx, scale = 1) => Math.max(1, Math.round(0.33 * scale / dx));
 // the layers the surf zone writes (surf)
 const SURF_LAYERS = ['surfFoam', 'bubbles', 'stirredSand', 'breaking', 'roller', 'rollerSpeed'];
 
@@ -143,18 +147,19 @@ const shallow = {
       },
     },
     surf: {
-      type: 'object', doc: "The surf zone (daedala/solvers/surf, ported from Swash): where the water breaks, the bores' fronts with rollers carried at their speed by the shallow-water jump relation, and the foam, bubbles and stirred sand they make, as layers surfFoam (0..2: above 1 thick foam, lace below), bubbles (0..1.5), stirredSand (0..1), breaking (0..1, the last frame's), roller (the roller's strength under each cell, 0..1) and rollerSpeed (m/s): { foamGain: 1, foamLife: 5.5 (s) }. detail.shallow.surf lists the fronts found at the end. Left out: off.",
+      type: 'object', doc: "The surf zone (daedala/solvers/surf, ported from Swash): where the water breaks, the bores' fronts with rollers carried at their speed by the shallow-water jump relation, and the foam, bubbles and stirred sand they make, as layers surfFoam (0..2: above 1 thick foam, lace below), bubbles (0..1.5), stirredSand (0..1), breaking (0..1, the last frame's), roller (the roller's strength under each cell, 0..1) and rollerSpeed (m/s): { foamGain: 1, foamLife: 5.5 (s), scale: 1 (Froude similarity with Swash's beach: its lengths and depths times scale, its speeds and fill times times sqrt(scale); about the waves' height over 0.4 m, so 10 for a reef's 4 m sets) }. detail.shallow.surf lists the fronts found at the end. Left out: off.",
       check: (v, key, op, node) => {
         const bad = m => fail('setting_type', `surf ${m} (node '${node}').`, { node, op: op.name });
-        if (!v || typeof v !== 'object' || Array.isArray(v)) bad('must be an object: {} or { foamGain, foamLife }');
-        for (const k of Object.keys(v)) if (!['foamGain', 'foamLife'].includes(k)) bad(`has no '${k}'`);
+        if (!v || typeof v !== 'object' || Array.isArray(v)) bad('must be an object: {} or { foamGain, foamLife, scale }');
+        for (const k of Object.keys(v)) if (!['foamGain', 'foamLife', 'scale'].includes(k)) bad(`has no '${k}'`);
+        if (v.scale !== undefined && !(Number.isFinite(v.scale) && v.scale > 0 && v.scale <= 1000)) bad('scale must be above 0 (and at most 1000)');
         if (v.foamGain !== undefined && !(Number.isFinite(v.foamGain) && v.foamGain >= 0)) bad('foamGain must be >= 0');
         if (v.foamLife !== undefined && !(Number.isFinite(v.foamLife) && v.foamLife > 0)) bad('foamLife must be > 0 seconds');
-        return { foamGain: v.foamGain ?? 1, foamLife: v.foamLife ?? 5.5 };
+        return { foamGain: v.foamGain ?? 1, foamLife: v.foamLife ?? 5.5, ...(v.scale !== undefined ? { scale: v.scale } : {}) };
       },
     },
     gauges: {
-      type: 'object', doc: "Wave gauges: { at: [[x, z], ...] (at most 64), from: 0 (s: the statistics start then) }. Each frame the water's surface at each point (bilinear between cell centres) is recorded; detail.shallow.gauges gives each one's mean, sd, Hs (4 sd), min, max, the waves counted between zero up-crossings about the mean (waves, Hmean, Hmax, Tmean) and the share of frames it was wet. Left out: none.",
+      type: 'object', doc: "Wave gauges: { at: [[x, z], ...] (at most 64), from: 0 (s: the statistics start then) }. Each frame the water's surface at each point (bilinear between cell centres; at the water's edge between those that are wet, or dry, as the cell it stands in) is recorded; detail.shallow.gauges gives each one's mean, sd, Hs (4 sd), min, max, the waves counted between zero up-crossings about the mean (waves, Hmean, Hmax, Tmean) and the share of frames it was wet. Left out: none.",
       check: (v, key, op, node) => {
         const bad = m => fail('setting_type', `gauges ${m} (node '${node}').`, { node, op: op.name });
         if (!v || typeof v !== 'object' || Array.isArray(v)) bad('must be { at: [[x, z], ...], from }');
@@ -178,6 +183,19 @@ const shallow = {
       },
     },
     order: { type: 'enum', values: [1, 2], default: 2, doc: '2: second-order reconstruction and time steps (sharper waves and fronts, 5 GPU passes a substep). 1: the original first-order scheme (1 pass, smears waves).' },
+    dispersion: {
+      type: 'object', doc: "Order 2: Madsen and Sørensen's weakly dispersive (Boussinesq-type) terms, so a swell keeps its speed and shape in water up to about its own length deep and shoals as a wave rather than steepening at once into a bore, breaking where it should; where the surface rises faster than onset sqrt(g h) the water is breaking and the terms are let go (Kennedy et al. 2000), so the bore runs on as the shallow-water equations have it. { B: 1/15, onset: 0.65, min (m: still water shallower than this is left hydrostatic): 0.3, split: false (true: the dispersive correction once a frame over the frame's whole step instead of in every stage of every substep: a quarter of the solves or fewer, as accurate for swell; for pages), level (m: where the still water stands, which the terms' depth is taken from: the sea's own with a sea, else left out the mean surface of the starting water; give it for water that starts at two levels, as behind a dam, and for a run that starts dry) }. Over a level bed the correction makes no momentum, so a bore runs at the jump relation's speed; over a slope the terms' own change with the depth gives or takes a little. It solves a tridiagonal system along every row and every column. Left out: off (the shallow-water equations).",
+      check: (v, key, op, node) => {
+        const bad = m => fail('setting_type', `dispersion ${m} (node '${node}').`, { node, op: op.name });
+        if (!v || typeof v !== 'object' || Array.isArray(v)) bad('must be an object: {} or { B, onset, min, split, level }');
+        for (const k of Object.keys(v)) if (!['B', 'onset', 'min', 'split', 'level'].includes(k)) bad(`has no '${k}'`);
+        if (v.split !== undefined && typeof v.split !== 'boolean') bad('split must be true or false');
+        for (const k of ['B', 'onset', 'min']) if (v[k] !== undefined && !(Number.isFinite(v[k]) && v[k] >= 0)) bad(`${k} must be a number >= 0`);
+        if (v.level !== undefined && !Number.isFinite(v.level)) bad('level must be a number (m)');
+        return { ...v };
+      },
+    },
+    limiter: { type: 'enum', values: ['minmod', 'mc'], doc: "Order 2's slope limiter: 'minmod' (left out: as before, and the cache key with it) or 'mc', the monotonized central limiter, which clips a smooth wave's crests and troughs far less at every substep: a swell run in from a rim keeps its height over hundreds of metres (a 30 s swell up a 1:100 slope: within 1.5 % of Green's law with mc, 5 % low with minmod at 7 substeps a frame)." },
     manning: { type: 'number', default: 0.03, min: 0, max: 1, doc: "Manning's roughness n in s/m^(1/3): 0 is frictionless, 0.03 a natural channel, 0.1 dense brush." },
     dry: { type: 'number', default: 1e-4, min: 1e-7, max: 0.1, doc: 'Depth in metres below which a cell holds no momentum. Larger stops thin sheets sooner and holds fronts back (2 mm, the original demo value, costs a dam-break front about 10%).' },
   },
@@ -358,18 +376,20 @@ export async function cookShallow(ctx, src, s, hooks = null) {
     if (s.obstacles) { const ob = f.layer(s.obstacles); for (let i = 0; i < n; i++) if (ob[i] > 0) floor[i] = bed[i]; }
     sandIn = { table, floor };
   }
+  if (s.dispersion && s.order === 2 && s.dispersion.level !== undefined && s.sea.layer) ctx.fail('setting_range', "dispersion's level is for a run without a sea: with one the still water stands at sea.level.", { hint: 'Leave dispersion.level out.' });
+  if (s.dispersion && s.order === 2 && s.dispersion.level === undefined && !s.sea.layer && !h0.some(v => v > 0)) ctx.fail('setting_range', 'dispersion needs the level the still water stands at, and there is no sea and no water to start from.', { hint: 'Give dispersion.level (m).' });
   let h = h0, hu = null, hv = null, foam = null, drained = 0, drainedBefore = null, recorded = null, sandOut = null, sandWater = null, surfRead = null, gaugeRead = null;
   const foamOn = Object.keys(s.foam).length > 0;
   if (steps > 0) {
     // (the solver's buffers, the arrays three.js keeps of them and what is read back, counted with the rest of the node's
     // memory before the GPU is asked for: sweBuffers)
-    for (const [v, what] of sweBuffers(n, { order: s.order, record: s.record, sea: !!sea, surf: !!s.surf, dx, nx, nz })) mem.reserve(v, `the shallow-water solver's ${what} (${nx} x ${nz} cells)`);
+    for (const [v, what] of sweBuffers(n, { order: s.order, record: s.record, sea: !!sea, surf: s.surf || false, dispersion: s.dispersion ?? null, dx, nx, nz })) mem.reserve(v, `the shallow-water solver's ${what} (${nx} x ${nz} cells)`);
     // (the gauges' records: two values a frame each, on the GPU, in three.js's array and read back, sorted into two arrays)
     if (s.gauges) mem.reserve(8 * steps * s.gauges.at.length, `the gauges' records (${s.gauges.at.length} gauges, ${steps} frames)`);
     const gpu = await ctx.gpu();
     const { createSWE } = await import('../solvers/swe.js');
     const q = k => { if (!(u0 || v0)) return null; const a = cellArray('the starting momentum'); for (let i = 0; i < n; i++) a[i] = (k === 0 ? u0?.[i] ?? 0 : v0?.[i] ?? 0) * h0[i]; return a; };
-    const sim = createSWE(gpu.renderer, { nx, nz, dx, bed, water: h0, hu: q(0), hv: q(1), manning: s.manning, dry: s.dry, order: s.order, source, hold, record: s.record, sea, origin: [f.origin[0], f.origin[2]], ...(s.surf ? { surf: s.surf } : {}), ...(s.gauges ? { gauges: s.gauges.at, gaugeFrames: steps } : {}), foam: foamOn ? s.foam : null });
+    const sim = createSWE(gpu.renderer, { nx, nz, dx, bed, water: h0, hu: q(0), hv: q(1), manning: s.manning, dry: s.dry, order: s.order, limiter: s.limiter, ...(s.dispersion ? { dispersion: s.dispersion } : {}), source, hold, record: s.record, sea, origin: [f.origin[0], f.origin[2]], ...(s.surf ? { surf: s.surf } : {}), ...(s.gauges ? { gauges: s.gauges.at, gaugeFrames: steps } : {}), foam: foamOn ? s.foam : null });
     // wet sand (sand): on the solver's own bed and water (wetsand.js moves both), its foam for the swash marks
     let sand = null;
     if (sandIn) {
@@ -465,7 +485,7 @@ export async function cookShallow(ctx, src, s, hooks = null) {
   if (s.surf) {
     const fr = surfRead?.fronts ?? [], strong = fr.filter(q => q.strength > 0.5);
     let foamMax = 0, rollerMax = 0; if (surfRead) for (let i = 0; i < n; i++) { foamMax = Math.max(foamMax, surfRead.foam[i]); rollerMax = Math.max(rollerMax, surfRead.roller[i]); }
-    g.detail.shallow.surf = { block: surfBlock(dx), fronts: fr.length, rollers: strong.length, foamMax: +foamMax.toFixed(4), rollerMax: +rollerMax.toFixed(4), frontList: fr.slice(0, 64).map(q => ({ x: +(f.origin[0] + q.x * dx).toFixed(3), z: +(f.origin[2] + q.z * dx).toFixed(3), height: +q.height.toFixed(4), speed: +q.speed.toFixed(4), strength: +q.strength.toFixed(4), heading: +(q.angle * 180 / Math.PI).toFixed(2) })) };
+    g.detail.shallow.surf = { block: surfBlock(dx, s.surf.scale ?? 1), fronts: fr.length, rollers: strong.length, foamMax: +foamMax.toFixed(4), rollerMax: +rollerMax.toFixed(4), frontList: fr.slice(0, 64).map(q => ({ x: +(f.origin[0] + q.x * dx).toFixed(3), z: +(f.origin[2] + q.z * dx).toFixed(3), height: +q.height.toFixed(4), speed: +q.speed.toFixed(4), strength: +q.strength.toFixed(4), heading: +(q.angle * 180 / Math.PI).toFixed(2) })) };
   }
   if (sandDetail) g.detail.shallow.sand = sandDetail;
   return g;

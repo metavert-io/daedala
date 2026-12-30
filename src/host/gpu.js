@@ -1,6 +1,28 @@
 // The GPU, headless: Dawn (npm `webgpu`) under three.js's WebGPURenderer, in plain Node. No browser, no window.
 // Started on first use and shared by every op in the process. In a browser the page passes its own renderer instead.
+//
+// Buffer limits (DAEDALA_GPU_LIMITS, opt-in): the device asks for WebGPU's defaults unless told otherwise, 128 MiB in one
+// storage binding and 256 MiB in one buffer, so one liquid's particles (48 bytes each in their largest buffer) stop at about
+// 2.8 million. 'adapter' asks for the largest binding and buffer the adapter allows (4 GiB on an Apple M5 Pro); a number
+// asks for that many MiB of each, within what the adapter allows; unset, '' or 'default' keeps WebGPU's defaults. Only the
+// sizes of buffers change: what a run computes does not, and the ops that size themselves to the device (the liquid's
+// automatic capacity) hold more. The device's limits are in getGpu()'s info.limits.
 import { DaedalaError } from '../errors.js';
+
+const MIB = 1024 * 1024;
+/** The limits the device asks for, from DAEDALA_GPU_LIMITS and the adapter's own: {} (WebGPU's defaults) or
+ *  { maxStorageBufferBindingSize, maxBufferSize }. Throws a DaedalaError (setting_range) for a value it cannot read. */
+export function gpuLimitsWanted(env = process.env, adapterLimits = {}) {
+  const v = String(env.DAEDALA_GPU_LIMITS ?? '').trim().toLowerCase();
+  if (v === '' || v === 'default') return {};
+  const most = { maxStorageBufferBindingSize: adapterLimits.maxStorageBufferBindingSize ?? 2 ** 27, maxBufferSize: adapterLimits.maxBufferSize ?? 2 ** 28 };
+  if (v === 'adapter') return most;
+  const mib = Number(v);
+  if (!(Number.isFinite(mib) && mib >= 128)) throw new DaedalaError('setting_range', `DAEDALA_GPU_LIMITS is '${env.DAEDALA_GPU_LIMITS}': give 'adapter', 'default', or a size in MiB of at least 128.`, { hint: "DAEDALA_GPU_LIMITS=adapter asks for the largest buffers the GPU allows; unset it for WebGPU's defaults." });
+  // (a binding is a whole number of 4-byte words)
+  const bytes = Math.floor(mib * MIB / 4) * 4;
+  return { maxStorageBufferBindingSize: Math.min(bytes, most.maxStorageBufferBindingSize), maxBufferSize: Math.min(bytes, most.maxBufferSize) };
+}
 
 let pending = null;
 let gpuErrors = 0;
@@ -23,7 +45,7 @@ const unavailable = (reason, message, hint, extra = {}) => new DaedalaError('gpu
 async function start() {
   if (gpuTurnedOff()) throw unavailable('turned_off', 'The GPU is turned off here (DAEDALA_NO_GPU is set).', 'Unset DAEDALA_NO_GPU to use the GPU. Without it, ops that run on the GPU (simulations, erosion, render) cannot cook; everything else works.');
   const THREE = await import('three/webgpu');
-  let adapterInfo = null;
+  let adapterInfo = null, requiredLimits = {};
   if (typeof window === 'undefined') {
     let webgpu;
     try { webgpu = await import('webgpu'); } catch (e) {
@@ -44,19 +66,21 @@ async function start() {
       throw unavailable('no_adapter', `Dawn could not look for a GPU: ${e.message}`, 'Run `daedala doctor` for what to do on this system.');
     }
     if (!adapter) throw unavailable('no_adapter', 'No WebGPU adapter: Dawn found no GPU it can use on this machine.', 'Run `daedala doctor` for what to do on this system.');
+    requiredLimits = gpuLimitsWanted(process.env, adapter.limits);
     const i = adapter.info ?? {};
     adapterInfo = { vendor: i.vendor, architecture: i.architecture, device: i.device, description: i.description, ...(i.isFallbackAdapter ? { fallback: true } : {}) };
   }
   const canvas = { style: {}, width: 1, height: 1, getContext: () => null, addEventListener() {}, removeEventListener() {}, setAttribute() {} };
-  const renderer = new THREE.WebGPURenderer({ canvas, antialias: false });
+  const renderer = new THREE.WebGPURenderer({ canvas, antialias: false, requiredLimits });
   try { await renderer.init(); } catch (e) {
     const noAdapter = /adapter/i.test(String(e?.message));
     throw unavailable(noAdapter ? 'no_adapter' : 'no_device', `WebGPU did not start: ${e.message}`, 'Daedala needs a GPU with WebGPU support (Metal on macOS, Vulkan on Linux, D3D12 on Windows). Run `daedala doctor`.');
   }
   if (!renderer.backend?.isWebGPUBackend) throw unavailable('webgl', 'three.js fell back to WebGL; Daedala needs WebGPU.', 'Run `daedala doctor`.');
   renderer.backend.device?.addEventListener?.('uncapturederror', () => { gpuErrors++; });
-  const info = adapterInfo ?? renderer.backend.adapter?.info ?? {};
-  return { THREE, renderer, device: renderer.backend.device, info: { vendor: info.vendor, architecture: info.architecture, ...(info.device ? { device: info.device } : {}), description: info.description, ...(info.fallback ? { fallback: true } : {}) } };
+  const info = adapterInfo ?? renderer.backend.adapter?.info ?? {}, DL = renderer.backend.device?.limits ?? {};
+  const limits = { storageBinding: DL.maxStorageBufferBindingSize, buffer: DL.maxBufferSize, ...(Object.keys(requiredLimits).length ? { raised: true } : {}) };
+  return { THREE, renderer, device: renderer.backend.device, info: { vendor: info.vendor, architecture: info.architecture, ...(info.device ? { device: info.device } : {}), description: info.description, ...(info.fallback ? { fallback: true } : {}), limits } };
 }
 
 // Wait for queued GPU work (compute dispatches) to finish.

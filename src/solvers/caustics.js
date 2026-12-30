@@ -17,7 +17,8 @@
 // index for all three colours), sun: [x, y, z] (toward the sun), level (the mean water level, y), fade (m: below the deepest
 // slice the light evens out over this), method: 'jacobian' | 'splat', brightest (jacobian: the most a texel gets), iterations
 // (jacobian: steps finding where a texel's light came from) })
-// -> { update(), texture, node(p) -> TSL vec3 (the light's gain, 1 on average), U: { sun, level }, readback() -> { slices: [Float32Array res*res*3] } }
+// -> { update(), texture, node(p) -> TSL vec3 (the light's gain, 1 on average), U: { sun, level, origin (the tile's corner: a
+// uniform, so a page can move the tile with its camera over water that does not repeat) }, readback() -> { slices: [Float32Array res*res*3] } }
 import * as THREE from 'three/webgpu';
 import { Fn, If, Loop, float, int, uint, vec2, vec3, vec4, ivec2, uvec3, instancedArray, instanceIndex, uniform, floor, fract, clamp, mix, max, min, normalize, refract, smoothstep, texture3D, textureStore, atomicAdd, atomicStore, atomicLoad } from 'three/tsl';
 
@@ -25,7 +26,7 @@ export function createCaustics(renderer, o) {
   const R = o.res ?? 256, K = o.rays ?? 2, tile = o.tile ?? 16, depths = (o.depths ?? [1, 2.5, 5, 10, 20]).slice().sort((a, b) => a - b), S = depths.length;
   const ox = o.origin?.[0] ?? 0, oz = o.origin?.[1] ?? 0, ior = o.ior ?? 1.333, disp = o.dispersion ?? 0.006;
   const NR = R * K, ONE = 256, texel = tile / R, NC = disp > 0 ? 3 : 1;
-  const U = { sun: uniform(new THREE.Vector3(...(o.sun ?? [0.3, 0.9, 0.2])).normalize()), level: uniform(o.level ?? 0), fade: uniform(o.fade ?? 15) };
+  const U = { sun: uniform(new THREE.Vector3(...(o.sun ?? [0.3, 0.9, 0.2])).normalize()), level: uniform(o.level ?? 0), fade: uniform(o.fade ?? 15), origin: uniform(new THREE.Vector2(ox, oz)) };
   // the counts: one per texel, slice and colour (fixed point: each ray is ONE, shared between four texels)
   const counts = instancedArray(R * R * S * 3, 'uint').toAtomic();   // (three colours' room even with one)
   const tex = new THREE.Storage3DTexture(R, R, S);
@@ -39,12 +40,12 @@ export function createCaustics(renderer, o) {
   const heights = instancedArray(NR * NR, 'float'), step = tile / NR;
   const sampleHeights = Fn(() => {
     const id = int(instanceIndex), ix = id.mod(NR), iz = id.div(NR);
-    heights.element(id).assign(h(vec2(float(ix).add(0.5).mul(step).add(ox), float(iz).add(0.5).mul(step).add(oz))));
+    heights.element(id).assign(h(vec2(float(ix).add(0.5).mul(step), float(iz).add(0.5).mul(step)).add(U.origin)));
   })().compute(NR * NR);
   const hAt = (ix, iz) => heights.element(iz.mod(NR).add(NR).mod(NR).mul(NR).add(ix.mod(NR).add(NR).mod(NR)));
   const shoot = Fn(() => {
     const id = int(instanceIndex), ix = id.mod(NR), iz = id.div(NR);
-    const xz = vec2(float(ix).add(0.5).mul(step).add(ox), float(iz).add(0.5).mul(step).add(oz)).toVar();
+    const xz = vec2(float(ix).add(0.5).mul(step), float(iz).add(0.5).mul(step)).add(U.origin).toVar();
     // the surface here: its height and its normal (central differences on the grid, which repeats over the tile)
     const y = hAt(ix, iz), gx = hAt(ix.add(1), iz).sub(hAt(ix.sub(1), iz)).div(2 * step), gz = hAt(ix, iz.add(1)).sub(hAt(ix, iz.sub(1))).div(2 * step);
     const n = normalize(vec3(gx.negate(), 1, gz.negate())), inc = U.sun.negate();
@@ -53,7 +54,7 @@ export function createCaustics(renderer, o) {
       const down = max(T.y.negate(), 0.05);
       for (let s = 0; s < S; s++) {
         // where it lands at this depth (the surface's own height counted), in texels of the tile, wrapped
-        const t = depthArr[s].add(y).div(down), land = xz.add(T.xz.mul(t)).sub(vec2(ox, oz)).div(texel).sub(0.5);
+        const t = depthArr[s].add(y).div(down), land = xz.add(T.xz.mul(t)).sub(U.origin).div(texel).sub(0.5);
         const f = floor(land), w = land.sub(f), i0 = int(f.x).mod(R).add(R).mod(R), k0 = int(f.y).mod(R).add(R).mod(R), i1 = i0.add(1).mod(R), k1 = k0.add(1).mod(R);
         const base = (s * 3 + c) * R * R;
         // (three shares rounded, the fourth what is left of the ray, so no light is lost to rounding)
@@ -83,7 +84,7 @@ export function createCaustics(renderer, o) {
 
   // the light at a world point: the slices either side of its depth, between them by depth; past the last, toward even light
   const node = p => {
-    const depth = max(U.level.sub(p.y), 0), shift = method === 'jacobian' ? flatRun().mul(depth) : vec2(0), uv = p.xz.sub(shift).sub(vec2(ox, oz)).div(tile);
+    const depth = max(U.level.sub(p.y), 0), shift = method === 'jacobian' ? flatRun().mul(depth) : vec2(0), uv = p.xz.sub(shift).sub(U.origin).div(tile);
     // the slice coordinate: piecewise linear in the depth list
     let w = float(0);
     for (let s = 0; s + 1 < S; s++) w = w.add(clamp(depth.sub(depths[s]).div(depths[s + 1] - depths[s]), 0, 1));

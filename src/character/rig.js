@@ -232,9 +232,10 @@ export function fromAngles(rig, i, { flex = 0, abd = 0, twist = 0 }) {
   const swing = qexp([(flex - (J?.flexOffset ?? 0)) * (J?.flexSign ?? 1), 0, abd * (J?.abdSign ?? 1)]);
   return qnorm(qmul(swing, qaxis([0, 1, 0], twist)));
 }
-export function limitJoint(rig, i, q) {
+// (`flexTo`: how far this joint may bend here, degrees, in place of its own limit: an ankle with a person's weight on it goes further than a free one)
+export function limitJoint(rig, i, q, flexTo = null) {
   const J = rig.joint[i]; if (!J) return q;
-  const L = J.lim;
+  const L = flexTo == null || !J.lim.flex ? J.lim : { ...J.lim, flex: [J.lim.flex[0], flexTo] };
   if (L.cone != null) {
     const { swing, twist } = swingTwist(q, [0, 1, 0]);
     let r = qlog(swing); const a = length(r), max = L.cone * DEG;

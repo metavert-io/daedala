@@ -155,6 +155,23 @@ test('hand: an open hand lies flat: the fingers not spread past their rest and a
   }
 });
 
+test('hand: loose, or open and beside: the fingers side by side, the thumb along the index finger; loose, each bent most at its middle joint, the more the nearer the little finger', () => {
+  // (how far a point lies from a finger's line: across the hand (`ax`), or in all)
+  const names = ['index', 'middle', 'ring', 'little'], off = (p, line, ax) => { let near = null; line.slice(1).forEach((b, i) => { const a = line[i], v = sub(b, a), u = Math.min(1, Math.max(0, dot(sub(p, a), v) / dot(v, v))), d = sub(p, a.map((x, k) => x + u * v[k])); if (!near || length(d) < length(near)) near = d; }); return ax ? Math.abs(dot(near, ax)) : length(near); };
+  for (const s of ['L', 'R']) {
+    const F = S[s].fingers, lines = grip => { const p = restPose(rig); for (const [i, q] of grip) p.d[i] = q; const w = fk(rig, p); return { ax: qrot(w.rot[S[s].hand], handFrame(rig, s).across), ...Object.fromEntries([...names, 'thumb'].map(f => [f, [...F[f].map(b => w.pos[b]), tailOf(rig, w, F[f].at(-1))]])) }; };
+    // (each finger's middle joint, last joint and tip from the finger before, and the thumb's tip from the index finger, in knuckles' spacings)
+    const apart = J => { const gap = names.slice(1).reduce((q, f, k) => q + dist(J[f][0], J[names[k]][0]), 0) / 3; return { by: names.slice(1).flatMap((f, k) => [1, 2, 3].map(j => off(J[f][j], J[names[k]], J.ax) / gap)), thumb: off(J.thumb.at(-1), J.index) / gap }; };
+    for (const o of [{ kind: 'loose' }, { kind: 'open', beside: true }]) {
+      const grip = gripPose(rig, s, o), A = apart(lines(grip)); assert.ok(Math.min(...A.by) > 0.7 && Math.max(...A.by) < 1, `${s} ${o.kind}: ${Math.min(...A.by).toFixed(2)} to ${Math.max(...A.by).toFixed(2)} of a knuckle's spacing apart`); assert.ok(A.thumb < 1.5, `${s} ${o.kind}: the thumb's tip ${A.thumb.toFixed(2)} spacings off the index finger`);
+      for (const [i, q] of grip) assert.ok(limitExcess(rig, i, q) < 1e-6, `${s} ${o.kind}: ${rig.bones[i].name} past its limits`);
+    }
+    const was = apart(lines(gripPose(rig, s, { kind: 'relaxed' }))); assert.ok(Math.max(...was.by) > 1, 'a relaxed hand\'s fingers lie as close: no test of anything');
+    const loose = gripPose(rig, s, { kind: 'loose' }), bend = names.map(f => F[f].map(b => jointAngles(rig, b, loose.get(b)).flex * 180 / Math.PI));
+    bend.forEach((b, k) => { assert.ok(b[1] > b[0] && b[1] > b[2] && b[0] > 10 && b[2] > 5, `${s} ${names[k]}: ${b.map(v => v.toFixed(0))}`); if (k) assert.ok(b[1] > bend[k - 1][1]); });
+  }
+});
+
 test('ik: damped least squares holds a variable at its bound when the step would push it out, and solves the rest', async () => {
   const { solveDLS } = await import('../../src/character/ik.js');
   // (a stiff valley x0 = x1 and a wish x0 + x1 = 4, with x1 at most 0.5: the bound's answer is x0 = 53.5/101)

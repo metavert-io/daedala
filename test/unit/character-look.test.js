@@ -297,6 +297,14 @@ test('strand cards: an atlas of single hairs, cards lying along the flow, a pony
   assert.ok(cover(8) > cover(120) + 0.1, `roots ${cover(8).toFixed(2)} tips ${cover(120).toFixed(2)}`);
   assert.equal(A.data[(127 * 256) * 4 + 1], 255);
   assert.deepEqual(strandAtlas({ width: 64, height: 32, cards: 2, seed: 4 }).data, strandAtlas({ width: 64, height: 32, cards: 2, seed: 4 }).data);
+  // (drawn together in locks, wet hair's: at the roots the hairs lie as they did, toward the tips by their lock's middle (each hair its own lock, not the nearest); nothing gathered or curled, the same picture)
+  const o = { width: 256, height: 128, cards: 2, strands: 40, seed: 3 }, loose = strandAtlas(o), wet = strandAtlas({ ...o, gather: 0.95, locks: 2 });
+  const off = (T, y) => { let q = 0, n = 0; for (let x = 0; x < 256; x++) { const a = T.data[(y * 256 + x) * 4 + 3], d = (x + 0.5) % 64 - 32; q += a * d * d; n += a; } return Math.sqrt(q / n); };   // (rms, from the nearest lock's middle)
+  assert.deepEqual(strandAtlas({ ...o, locks: 5, gather: 0, curl: null }).data, loose.data);
+  assert.ok(Math.abs(off(wet, 10) / off(loose, 10) - 1) < 0.06 && off(wet, 100) < 0.75 * off(loose, 100), `wet ${off(wet, 10)} ${off(wet, 100)}, loose ${off(loose, 10)} ${off(loose, 100)}`);
+  // (in coils: each hair swings a tenth of a card either way, so a few hairs cover more of the card)
+  const few = { width: 256, height: 128, cards: 1, strands: 3, seed: 5 }, seen = T => { let n = 0; for (let x = 0; x < 256; x++) { let hit = 0; for (let y = 4; y < 60; y++) hit ||= T.data[(y * 256 + x) * 4 + 3] > 40; n += hit; } return n; };
+  assert.ok(seen(strandAtlas({ ...few, curl: { across: 0.1, turns: 4 } })) > 1.8 * seen(strandAtlas(few)), 'coils');
   // a scalp: a sphere; cards only below its middle, flowing down
   const P = [], I = [], N = [], R = 16, C = 32;
   for (let i = 0; i <= R; i++) for (let j = 0; j <= C; j++) { const a = i / R * Math.PI, b = j / C * Math.PI * 2, n = [Math.sin(a) * Math.sin(b), Math.cos(a), Math.sin(a) * Math.cos(b)]; P.push(n[0] * 0.09, 1.75 + n[1] * 0.09, n[2] * 0.09); N.push(...n); }

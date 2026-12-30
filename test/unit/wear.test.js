@@ -148,13 +148,20 @@ gpuTest('a material with maps keeps them under the wear', async () => {
   const m = new THREE.MeshStandardNodeMaterial({ map: map([51, 102, 204, 255]), roughnessMap: map([0, 204, 0, 255]), metalnessMap: map([0, 0, 153, 255]), roughness: 0.5, metalness: 1 });
   m.color.setRGB(1, 0.5, 1);
   wear(m, { kind: 'metal', amount: { edge: 0, grime: 0, dust: 0, smudge: 0, breakup: 0 } });
-  const show = async node => {
+  const show = async (node, m) => {
     const scene = new THREE.Scene(), o = sphere(1); m.fragmentNode = node; m.needsUpdate = true; o.material = m; scene.add(o);
     const rt = new THREE.RenderTarget(W, W, { type: THREE.FloatType, depthBuffer: true });
     gpu.renderer.setRenderTarget(rt); gpu.renderer.setClearColor(0x000000, 0); gpu.renderer.clear(); gpu.renderer.render(scene, camera([0, 0, 4])); gpu.renderer.setRenderTarget(null);
     const px = await gpu.renderer.readRenderTargetPixelsAsync(rt, 0, 0, W, W), at = (W / 2 * W + W / 2) * 4; rt.dispose(); return Array.from(px.slice(at, at + 4));
   };
   const near = (a, b, what) => b.forEach((x, i) => assert.ok(Math.abs(a[i] - x) < 0.01, `${what}: ${a} for ${b}`));
-  near(await show(vec4(m.colorNode.rgb, 1)), [0.2, 0.2, 0.8], 'colour');
-  near(await show(vec4(m.roughnessNode, m.metalnessNode, 0, 1)), [0.4, 0.6], 'roughness and metalness');
+  near(await show(vec4(m.colorNode.rgb, 1), m), [0.2, 0.2, 0.8], 'colour');
+  near(await show(vec4(m.roughnessNode, m.metalnessNode, 0, 1), m), [0.4, 0.6], 'roughness and metalness');
+  // chipped paint's relief stands on the material's own normal or bump map
+  const ramp = new THREE.DataTexture(new Uint8Array(Array.from({ length: 64 * 4 }, (_, i) => (i % 4 === 3 ? 255 : (i >> 2) * 4))), 64, 1); ramp.magFilter = THREE.LinearFilter; ramp.needsUpdate = true;
+  const normal = maps => { const p = new THREE.MeshStandardNodeMaterial(maps); wear(p, { kind: 'paint', relief: 1e-4 }); return show(vec4(p.normalNode.mul(0.5).add(0.5), 1), p); };
+  const plain = await normal({});
+  for (const [what, maps] of [['normal map', { normalMap: map([200, 128, 220, 255]) }], ['bump map', { bumpMap: ramp, bumpScale: 5 }]]) {
+    const n = await normal(maps); assert.ok(Math.hypot(n[0] - plain[0], n[1] - plain[1], n[2] - plain[2]) > 0.02, `${what}: ${n} beside ${plain}`);
+  }
 });

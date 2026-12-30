@@ -77,8 +77,9 @@ settings and functions in full.
   scatter with `weibullField(pos, m, grain)`; `setColliders([{ kind: 'capsule', p0, radius, velocity, mass }, { kind: 'box',
   centre, halfExtents, sticky }])`; step at `dtMax(0.3, ballSpeed)` (stiff: ~0.2 us at 2.5 mm), `read()` for the particles
   (`ROW` vec4 each: position + material, velocity + damage, ...) and `readColliders()` for the ball and the impulses. Keep a
-  domain three cells past every collider, or what leaves its edge is lost. Then `mpm-fragments`' `fragments({ rest,
-  lattice, damage, current, sdf })` for the pieces and their mesh, `pieceMotion` to hand them to `rigid`, and
+  domain three cells past every collider, or what leaves its edge is lost. Leave `fillSolid`'s default jitter on: a solid at
+  rest filled with `jitter: 0` hardly starts to fall (gravity's share of so short a step is rounded away). Then
+  `mpm-fragments`' `fragments({ rest, lattice, damage, current, sdf })` for the pieces and their mesh, `pieceMotion` to hand them to `rigid`, and
   `nodes/fragments` to draw them. Each material's constants and sources: `mpm-solid-materials`' `SOLIDS`.
 - **Sand that pushes on what holds it:** `daedala/solvers/mpm-bodies`' `createMpmColliders({ maxBodies, particleMass, floor, dx })`
   gives the material point method rounded boxes that sand, snow or mud cannot enter (Coulomb friction on their faces) and that

@@ -24,6 +24,11 @@
 // concrete paver came apart at 3.75 cells as at 7.5, in more small pieces the finer the cells.
 //
 // Units: SI. Mass on the grid is in units of rho_ref (1000 kg/m3) times a particle's volume; fixed point for the atomics.
+// What each particle gives a node is rounded to a whole number there. On a perfectly regular filling (fillSolid's jitter: 0)
+// that is at rest, what gravity adds in a stiff solid's 0.3 us rounds to nothing everywhere, and the solid hardly starts to
+// fall: a concrete block gained 2 % of g over 2 ms. With the default jitter it gained 95 % (89 % over the first 0.5 ms), and
+// all of it when it was moving at 0.05 m/s. Leave the jitter on where a solid at rest should fall. This solver is for the
+// milliseconds of a break; the rigid bodies after it have full gravity.
 //
 // const s = createSolidMPM(renderer, { particles, grid: [nx, ny, nz], dx, origin, spacing (particle spacing, dx / 2),
 //   materials: ['concrete', ...] (the materials used, by name; their ids are their places in this list + 1), gravity,

@@ -219,7 +219,7 @@ export function wear(material, o = {}) {
   if (o.relief > 0 && kind === 'paint') {
     // the paint stands proud of the primer and the primer of the metal: the chips' outline catches the light
     const h = float(1).sub(m.chip).mul(o.relief).add(float(1).sub(m.bare).mul(o.relief * 0.5));
-    material.normalNode = surfaceBump(h, material.normalNode ? { normal: material.normalNode } : material.normalMap ? { normal: materialNormal } : {});
+    material.normalNode = surfaceBump(h, material.normalNode ? { normal: material.normalNode } : material.normalMap || material.bumpMap ? { normal: materialNormal } : {});
   }
   return material;
 }

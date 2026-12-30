@@ -46,8 +46,9 @@ may change the stable interface described in the README, and a patch version (0.
   rib marks and hackle, cracks drawn as far as the front has run, a laminate's whitened interlayer, a pane's prints and dust.
 - `daedala/solvers/mpm-solid`: solids that crack, on WebGPU compute. MLS-MPM with phase-field damage that takes the material's
   measured fracture energy, wood with a grain of its own, plastic clay and ice, crushing and rate effects for concrete.
-  `mpm-solid-materials` has concrete, porcelain, ice, wet clay, granite, white oak and white pine, each constant with its
-  source. `mpm-fragments` cuts what is left into pieces with a mesh, mass, velocity and spin for a rigid hand-off, and
+  It is for the milliseconds of a break: the rigid bodies after it have full gravity, but here a solid at rest filled without
+  jitter hardly starts to fall. `mpm-solid-materials` has concrete, porcelain, ice, wet clay, granite, white oak and white
+  pine, each constant with its source. `mpm-fragments` cuts what is left into pieces with a mesh, mass, velocity and spin for a rigid hand-off, and
   `daedala/nodes/fragments` draws them with the inside of their material on the broken faces.
 - `daedala/solvers/bonds`: pieces held by bonds that carry stress and break in tension, compression or shear once their fracture energy is
   spent; steel bonds yield, and slip bonds let a bar pull out of concrete. `brickWall` and `rcBeam` build a brick wall and a

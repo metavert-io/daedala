@@ -6,6 +6,23 @@ may change the stable interface described in the README, and a patch version (0.
 
 ## [Unreleased]
 
+## [0.1.6] - 2026-12-30
+
+**Upgrading from 0.1.5:** nearly all of this release is new modules and new settings, off until a page or a scene asks
+for them. Four things change without asking:
+
+- A wave gauge of the shallow op that stands beside a dry cell reads the water between wet cells. It could take the
+  ground's height for water, so such a gauge's numbers change.
+- Rain on cloth (`rain`, in the `cloth` op or `createCloth`): where several edges run downhill from one point they no
+  longer take more water than it holds, and a wet cloth goes on draining after the rain. A rained-on awning comes out a
+  little different.
+- `daedala/solvers/liquid-surface` keeps only the channels its passes use: about half the memory at 1080p, for the same
+  picture.
+- A stored cache's player shows the frame asked for last. A slower request from before could replace it.
+
+Cache keys change (Daedala's code is part of every key), so each scene cooks once more, and
+`daedala cache --prune --stale` removes what 0.1.5 made.
+
 ### Added
 
 - `daedala/solvers/lattice`: panels of thin wooden strips with small slips set in the openings (kumiko, and pierced screens like it), traced by rays in
@@ -35,6 +52,9 @@ may change the stable interface described in the README, and a patch version (0.
 - `daedala/perf`: `createResolution`'s `reset(scale, most)` starts anew at a scale, for another view, and no step up goes past `most` until the next reset.
 - `daedala/solvers/lightbake`: light for a still set, path-traced on the GPU beforehand, each source kept apart so a page can dim or
   flicker it on its own; a panel's beam can be narrowed (`focus`), as a grid over a lamp does. Jobs are kept to about 10 ms and leave room for whatever else the GPU is drawing.
+- Two example plugins. `examples/plugins/rainworks` is a rain-driven instrument stepped at 120 Hz: weirs, a waterwheel, tipping scoops, hammers and bells, with every
+  kilogram of water accounted for, and a search for the counterweights that give a rhythm. `examples/plugins/festival` directs a show from a piece of music: its beats and
+  returning passages, lights, screens, a laser's scan, a rig that moves within its speed limits, and a camera lifted over what stands in the way.
 - Glass that breaks as it is measured to, plain JavaScript for a bake or a page. `daedala/solvers/glass-cracks`:
   `annealedFracture` grows a struck pane's crack network in time (the Hertzian cone, radial cracks by the measured law, branching,
   concentric arcs; crack fronts capped at soda-lime's terminal 1,510 m/s) and gives its faces as shards; `temperedFracture`
@@ -100,6 +120,8 @@ may change the stable interface described in the README, and a patch version (0.
 
 - The shallow op's gauges: beside a dry cell a reading at the water's edge is taken between cells that are wet (or dry) as the gauge's own is. It took the ground's height for water. Such a gauge's numbers change.
 - The surf zone's passes did not compile at cells coarser than 0.44 m.
+- Rain on cloth: where several edges run downhill from one point they no longer take more water than it holds, and a wet cloth goes on draining when the rain has stopped. The `cloth` op is version 3.
+- The cache player (`createCachePlayer` in `daedala/cache`): the frame asked for last is the one on display. A slower, earlier request could finish after it and replace it ([#33](https://github.com/metavert-io/daedala/issues/33)).
 
 ## [0.1.5] - 2026-12-21
 
@@ -2002,7 +2024,8 @@ version runs; browsers sign in once more (old sessions have no key, and `/login?
 - Tested on macOS on Apple Silicon. Linux and Windows run the CPU parts; the GPU solvers need a WebGPU adapter through
   Dawn and are untested there. `daedala doctor` explains what is missing and what to do.
 
-[Unreleased]: https://github.com/metavert-io/daedala/compare/v0.1.5...HEAD
+[Unreleased]: https://github.com/metavert-io/daedala/compare/v0.1.6...HEAD
+[0.1.6]: https://github.com/metavert-io/daedala/releases/tag/v0.1.6
 [0.1.5]: https://github.com/metavert-io/daedala/releases/tag/v0.1.5
 [0.1.4]: https://github.com/metavert-io/daedala/releases/tag/v0.1.4
 [0.1.3]: https://github.com/metavert-io/daedala/releases/tag/v0.1.3

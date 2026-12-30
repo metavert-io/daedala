@@ -42,7 +42,7 @@ export function clothWork(points, triangles, { steps, substeps, holds, ties, box
 
 const checkTear = (v, key, op, node) => {
   const bad = m => fail('setting_type', `${op.name} tear (node '${node}'): ${m}`, { node, op: op.name });
-  for (const k of Object.keys(v)) if (!['material', 'strength', 'stiffness', 'strain', 'energy', 'grain', 'weave', 'cut', 'tip', 'every', 'perCheck'].includes(k)) bad(`unknown key '${k}'.`);
+  for (const k of Object.keys(v)) if (!['material', 'strength', 'stiffness', 'strain', 'energy', 'grain', 'weave', 'cut', 'tip', 'every', 'perCheck', 'density', 'bend'].includes(k)) bad(`unknown key '${k}'.`);
   if (v.material !== undefined && !Object.hasOwn(TEAR_MATERIALS, v.material)) bad(`material must be one of ${Object.keys(TEAR_MATERIALS).join(', ')}.`);
   const num = x => typeof x === 'number' && Number.isFinite(x) && x > 0, pair = x => num(x) || (Array.isArray(x) && x.length === 2 && x.every(num));
   for (const k of ['strength', 'stiffness', 'strain']) if (v[k] !== undefined && !pair(v[k])) bad(`${k} must be a number above 0 or two of them [along, across].`);
@@ -50,6 +50,7 @@ const checkTear = (v, key, op, node) => {
   if (Object.keys(v).length && v.material === undefined && v.strain === undefined) bad('give a material or a strain at break.');
   if (v.grain !== undefined && !(Array.isArray(v.grain) && v.grain.length === 3 && v.grain.every(Number.isFinite) && v.grain.some(x => x !== 0))) bad('grain must be [x, y, z], not zero.');
   if (v.cut !== undefined && !(Array.isArray(v.cut) && v.cut.length <= 256 && v.cut.every(c => Array.isArray(c) && c.length === 2 && c.every(p => Array.isArray(p) && p.length === 3 && p.every(Number.isFinite))))) bad('cut must be [[[x, y, z], [x, y, z]], ...] (at most 256).');
+  for (const k of ['density', 'bend']) if (v[k] !== undefined && !num(v[k])) bad(`${k} must be a number above 0.`);
   for (const k of ['tip', 'every', 'perCheck']) if (v[k] !== undefined && !(num(v[k]) && v[k] <= 1000)) bad(`${k} must be a number above 0.`);
   return structuredClone(v);
 };
@@ -78,7 +79,7 @@ const cloth = {
     bakeFps: { type: 'int', max: 1000, default: 0, min: 0, doc: 'Frames recorded per second (0: only the end). Must divide fps.' },
     tear: {
       type: 'object', default: {}, check: checkTear,
-      doc: "Tearing: { material: 'paper' | 'cardboard' | 'fabric', strength: [u, v] (N/m), strain: [u, v] (strain at break), energy (tear energy, J/m), grain: [x, y, z] (machine direction or warp), weave (tears only along threads), cut: [[[x, y, z], [x, y, z]], ...] (starter cuts along the mesh's edges between two points) }. The sheet parts where it is strained past what the material holds; the output has a point for each copy made where it parted (its attributes from the point it was copied from), and frames of every point (each copy where its point was until it parted). {} (default): no tearing.",
+      doc: "Tearing: { material: 'paper' | 'cardboard' | 'fabric', strength: [u, v] (N/m), strain: [u, v] (strain at break), energy (tear energy, J/m), grain: [x, y, z] (machine direction or warp), weave (tears only along threads), cut: [[[x, y, z], [x, y, z]], ...] (starter cuts along the mesh's edges between two points), density (kg/m^2), bend }. A material brings its own density and bend where the node's are left at their defaults. The sheet parts where it is strained past what the material holds; the output has a point for each copy made where it parted (its attributes from the point it was copied from), and frames of every point (each copy where its point was until it parted). {} (default): no tearing.",
     },
   },
   reads: ['P', 'pin?', 'height fields (second input)'], writes: ['P', 'v', 'water', 'frames: P', 'detail.cloth'],
@@ -120,8 +121,11 @@ const cloth = {
     if (pin) for (let i = 0; i < pin.length; i++) pinned[i] = pin[i] > 0 ? 1 : 0;
     const tear = tearing ? tearMaterial({ ...tearing, cut: (tearing.cut ?? []).flatMap(([a, b]) => edgesAlong(P, tris, a, b)), capacity: 2 * n + 64 }) : null;
     if (tear) ctx.reserve(24 * (n + 64), "a tearing cloth's room for copies and its triangles' rest shapes");
-    const sim = createCloth({ P, tris, density: tear && !s.density ? tear.density : s.density, pinned, tear, ties: s.ties.map(t => ({ point: nearest(t.at), anchor: t.anchor, length: t.length, strength: t.strength })),
-      stretch: s.stretch, tension: s.tension, bend: s.bend, damping: s.damping, drag: s.drag, ground, boxes: s.obstacles, thickness: s.thickness, rain: s.rain / 3600, capacity: s.capacity });
+    // (a material that tears brings its own weight and bending with it, unless the node's density or bend are set to
+    // something else than their defaults; tear's own density and bend say either outright)
+    const own = key => (tear?.[key] !== undefined && (tearing[key] !== undefined || s[key] === cloth.settings[key].default) ? tear[key] : s[key]);
+    const sim = createCloth({ P, tris, density: own('density'), pinned, tear, ties: s.ties.map(t => ({ point: nearest(t.at), anchor: t.anchor, length: t.length, strength: t.strength })),
+      stretch: s.stretch, tension: s.tension, bend: own('bend'), damping: s.damping, drag: s.drag, ground, boxes: s.obstacles, thickness: s.thickness, rain: s.rain / 3600, capacity: s.capacity });
     const base = s.wind, gust = s.gust;
     const wind = (base[0] || base[1] || base[2]) ? (x, y, z, t) => { const f = 1 + gust * (Math.sin(t * 1.3 + x * 0.2) * 0.6 + Math.sin(t * 3.1 + z * 0.37) * 0.4); return [base[0] * f, base[1] * f, base[2] * f]; } : null;
     const frames = [];

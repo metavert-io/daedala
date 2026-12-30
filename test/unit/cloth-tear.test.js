@@ -256,3 +256,27 @@ test('a torn sheet keeps its names, corners and polygons: strings, vertex and pr
     for (let k = 0; k < 3; k++) assert.ok(poly.includes(Number(name[out.vertPoint[t * 3 + k]].slice(1))), `triangle ${t} lies in the polygon its material names`);
   }
 });
+
+test('a sheet of a material that tears has its weight and its bending, unless the node or the setting gives others', () => {
+  const blown = (tear, more = {}) => Array.from(cookCloth(patch(5, 0.3).src, { seconds: 0.2, fps: 60, wind: [0, 0, 2], tear, ...more }).P);
+  const M = TEAR_MATERIALS.cardboard, same = (a, b) => a.every((x, i) => x === b[i]);
+  const own = blown({ material: 'cardboard' });
+  assert.ok(same(own, blown({ material: 'cardboard', density: M.density, bend: M.bend })), 'the material\'s own');
+  assert.ok(!same(own, blown({ material: 'cardboard', density: 0.25, bend: 0.01 })), 'not the defaults of a sheet that does not tear');
+  assert.ok(same(blown({ material: 'cardboard', density: 0.5, bend: 0.02 }), blown({ material: 'cardboard' }, { density: 0.5, bend: 0.02 })), 'the node\'s, set to others');
+  assert.throws(() => cloth.find(o => o.name === 'cloth').settings.tear.check({ material: 'paper', density: -1 }, 'tear', { name: 'cloth' }, 'n'), /density/);
+});
+
+test('a pinned point that a tear has split is moved with its copies', () => {
+  // (a curtain pinned along its top, cut down from the pin in the middle: that pin's two halves stay on their ring)
+  const N = 9, w = 0.2, P = new Float32Array(N * N * 3), tris = [], id = (i, j) => i + N * j, pinned = new Uint8Array(N * N);
+  for (let j = 0; j < N; j++) for (let i = 0; i < N; i++) { P.set([i * w / (N - 1), 1 - j * w / (N - 1), 0], id(i, j) * 3); if (j === 0) pinned[id(i, j)] = 1; }
+  for (let j = 0; j + 1 < N; j++) for (let i = 0; i + 1 < N; i++) tris.push(id(i, j), id(i, j + 1), id(i + 1, j + 1), id(i, j), id(i + 1, j + 1), id(i + 1, j));
+  const c = createCloth({ P, tris: Int32Array.from(tris), pinned, tear: { material: 'fabric', cut: [0, 1, 2].map(j => [id(4, j), id(4, j + 1)]) } });
+  c.step(1 / 60, 4);
+  const copies = []; for (let i = N * N; i < c.n; i++) if (c.root[i] === 4) copies.push(i);
+  assert.ok(copies.length >= 1, `the pin was split: ${c.n - N * N} copies`);
+  c.setPin(4, [0.1, 1, 0.05]); c.step(1 / 60, 4);
+  for (const i of [4, ...copies]) assert.ok(Math.abs(c.P[i * 3 + 2] - 0.05) < 1e-6, `point ${i} at z ${c.P[i * 3 + 2]}`);
+  assert.ok(Math.abs(c.P[3 * 3 + 2]) < 1e-6, 'its neighbour on the rail stays');
+});

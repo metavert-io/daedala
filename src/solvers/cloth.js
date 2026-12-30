@@ -14,7 +14,7 @@
 // capacity (kg of water per m^2 a point holds before it runs off a free edge), crest (m: how wide the water pours over an
 // edge that drops below the pool's level) })
 // -> { step(dt, substeps, wind(x, y, z, t) -> [x, y, z], time), P, V, water, spills (events since the last step), ties,
-//      broken (count), waterTotal(), stretch(), setPin(i, [x, y, z]) (move a pinned point: a sail's mast, a curtain's ring),
+//      broken (count), waterTotal(), stretch(), setPin(i, [x, y, z]) (move a pinned point, with the copies a tear has made of it: a sail's mast, a curtain's ring),
 //      reactions (with o.reactions: per point, the force the cloth pulls each pinned point with over the last step, N) }
 //
 // Tearing (o.tear, off unless given; see tearMaterial and TEAR_MATERIALS below): the sheet's stiffness lives in its
@@ -47,7 +47,7 @@ export function createCloth(o) {
   const P = new Float64Array(cap * 3), V = new Float64Array(cap * 3), prev = new Float64Array(cap * 3);
   P.set(o.P);
   const g = o.gravity ?? 9.81, damping = o.damping ?? 0.5, dragK = o.drag ?? 0.6, thick = o.thickness ?? 0.01, friction = o.friction ?? 0.5;
-  const aStretch = o.stretch ?? 0, aBend = o.bend ?? 1e-3, density = o.density ?? tear?.density ?? 0.3, pre = 1 - Math.min(0.3, Math.max(0, o.tension ?? 0));
+  const aStretch = o.stretch ?? 0, aBend = o.bend ?? tear?.bend ?? 1e-3, density = o.density ?? tear?.density ?? 0.3, pre = 1 - Math.min(0.3, Math.max(0, o.tension ?? 0));
   // the points' share of the cloth's area (for mass, rain and the air) and which edges are free (on one triangle only)
   const area = new Float64Array(cap), edgeCount = new Map(), key = (a, b) => a < b ? a * n0 + b : b * n0 + a;
   const triArea = t => { const [a, b, c] = [tris[t * 3], tris[t * 3 + 1], tris[t * 3 + 2]]; const e1 = [0, 1, 2].map(k => P[b * 3 + k] - P[a * 3 + k]), e2 = [0, 1, 2].map(k => P[c * 3 + k] - P[a * 3 + k]); return Math.hypot(e1[1] * e2[2] - e1[2] * e2[1], e1[2] * e2[0] - e1[0] * e2[2], e1[0] * e2[1] - e1[1] * e2[0]) / 2; };
@@ -439,7 +439,11 @@ export function createCloth(o) {
     elastic() { let e = 0; for (const [a, b, rest, alpha, kind] of C) if (!kind && alpha > 0) e += 0.5 * (dist(a, b) - rest) ** 2 / alpha; return e; },
     // the most any intact edge was stretched across at the last look (a tearing sheet's own measure, fraction of its rest)
     tearStrain() { return T ? T.peak() : 0; },
-    setPin(i, p) { P[i * 3] = p[0]; P[i * 3 + 1] = p[1]; P[i * 3 + 2] = p[2]; },
+    setPin(i, p) {
+      P[i * 3] = p[0]; P[i * 3 + 1] = p[1]; P[i * 3 + 2] = p[2];
+      // (and the pinned copies a tear has made of it: they are the same ring, the same mast)
+      if (T) for (let c = T.root.length ? n0 : n; c < n; c++) { if (!pinned[c]) continue; let q = c; while (q !== i && T.parent[q] !== q) q = T.parent[q]; if (q === i) { P[c * 3] = p[0]; P[c * 3 + 1] = p[1]; P[c * 3 + 2] = p[2]; } }
+    },
     get spills() { return spills; }, get broken() { return broken; },
     waterTotal() { let s = 0; for (let i = 0; i < n; i++) s += water[i]; return s; },
     // the most any edge is stretched (fraction of its rest length)

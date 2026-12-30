@@ -85,6 +85,32 @@ test('a liquid region at sea follows the waves: its level and its velocity', { s
   assert.ok(velErr < 0.3, `velocity off the sea's by ${velErr.toFixed(3)} of its size`);
 });
 
+test('a region at sea with the gentler band (shape 2): at its side the crest is the sea\'s, within a cell', { skip: gpuReason ?? false }, async () => {
+  const { createLiquid } = await import('../../src/solvers/liquid.js');
+  const { createOcean } = await import('../../src/solvers/ocean.js');
+  const { coupleOcean } = await import('../../src/solvers/liquid-ocean.js');
+  const gpu = await getGpu();
+  // the swell above (0.3 m, 3 s, 1 m deep) through the same box; a column two cells in from its x0 side, in the band
+  const ocean = createOcean({ wind: 0.5, fetch: 1000, depth: 1, swell: { height: 0.3, period: 3, heading: 0 }, seed: 1 });
+  const dx = 0.0625, N = 32, NY = 24, origin = [-1, 0, -1];
+  const liquid = createLiquid(gpu.renderer, { nx: N, ny: NY, nz: N, dx, origin, particles: 200000, iterations: 10, sides: { x0: 'flow', x1: 'flow', z0: 'flow', z1: 'flow' } });
+  const sea = coupleOcean(gpu.renderer, liquid, ocean, { level: 1, shape: 2 });
+  sea.fillToSea();
+  const surf = (g, i, k) => { let top = -1; for (let j = NY - 1; j >= 0; j--) if (g.info[(i + N * (j + NY * k)) * 4 + 1] === 1) { top = j; break; } const a = g.info[(i + N * (top + NY * k)) * 4], b = g.info[(i + N * (top + 1 + NY * k)) * 4]; return (top + 0.5 + Math.min(1, Math.max(0, (a - 0.5) / Math.max(a - b, 1e-6)))) * dx; };
+  const ci = 2, ck = 16, x = origin[0] + (ci + 0.5) * dx, z = origin[2] + (ck + 0.5) * dx;
+  let crestL = -Infinity, crestS = -Infinity, e2 = 0, n = 0;
+  for (let f = 0; f < 300; f++) {
+    liquid.step(1 / 60, 'auto');
+    if (f % 6 === 5 && f > 120) {
+      const t = (f + 1) / 60, g = await liquid.readGrid(), hl = surf(g, ci, ck) - 1, hs = ocean.heightAt(x, z, t);
+      crestL = Math.max(crestL, hl); crestS = Math.max(crestS, hs); e2 += (hl - hs) ** 2; n++;
+    }
+  }
+  assert.ok(Math.abs(crestL - crestS) <= dx, `the crest at the side ${crestL.toFixed(3)} m against the sea's ${crestS.toFixed(3)} (a cell ${dx})`);
+  assert.ok(Math.sqrt(e2 / n) <= dx, `the surface at the side off the sea's by ${Math.sqrt(e2 / n).toFixed(3)} m rms (a cell ${dx})`);
+  assert.throws(() => coupleOcean(gpu.renderer, liquid, ocean, { level: 1, shape: 0 }), /shape must be a positive exponent/);
+});
+
 test('the sea at a finite depth moves the whole water column: cosh along, sinh up (CPU and TSL agree)', { skip: gpuReason ?? false }, async () => {
   const { createOcean } = await import('../../src/solvers/ocean.js');
   const { Fn, instancedArray, instanceIndex, vec4, float } = await import('three/tsl');

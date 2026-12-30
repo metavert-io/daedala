@@ -24,9 +24,12 @@
 //   solid), sdf (createSdf result: obstacles, also keeps particles out smoothly), sides: { x0, x1, y0, y1, z0, z1 }: 'wall' |
 //   'open' | 'flow' (default walls, open top), sided (bodies push a particle back out on the side it came from, so walls
 //   thinner than a cell hold; off by default), ground ({ height, nx, nz, dx, origin }: a height field, solid below, particles
-//   kept above), maxBodies, cfl })
+//   kept above), maxBodies, cfl, airPressure (opt-in: the air's own pressure, Pa above the ambient, per cell, as the free
+//   surface's pressure where that cell is air next to the liquid; set by setAirPressure, e.g. liquid-surf's trappedAir; without
+//   it the air is at 0 everywhere and nothing here changes) })
 // -> { step(dt, substeps), fill(spec), emit(spec), setBodies(list), readBodyForces(), readback(), readGrid(), stats(),
-//      velocityNode(p), densityNode(p), buffers, U, hooks, tsl helpers for coupling (spawn, kill, cell, face, particleId) }
+//      velocityNode(p), densityNode(p), setAirPressure(Float32Array per cell, Pa) (airPressure only), buffers, U, hooks, tsl
+//      helpers for coupling (spawn, kill, cell, face, particleId) }
 //   (refused before anything is allocated: more particles or faces than one storage buffer of the device holds)
 // liquidCapacity(device) -> { particles, faces, whitewater, bytes }: the most one liquid may hold on that device
 // liquidValues({ particles, nx, ny, nz, whitewater }): the numbers it holds in all, one copy of each buffer
@@ -64,9 +67,9 @@ export function liquidCapacity(device) {
 // free list), about 14 a face (velocities, sums) and 24 a cell (density, type, solid, pressure, the multigrid's levels), and
 // 11 a particle of whitewater's pool when there is one (position and velocity, kind, size, and the merging's gas:
 // particles.js). One buffer within the device's limit is not enough on a device that allows large ones.
-export function liquidValues({ particles, nx, ny, nz, whitewater = 0 }) {
+export function liquidValues({ particles, nx, ny, nz, whitewater = 0, airPressure = false }) {
   const NC = nx * ny * nz, NF = (nx + 1) * ny * nz + nx * (ny + 1) * nz + nx * ny * (nz + 1);
-  return particles * 21 + NF * 14 + NC * 24 + whitewater * 11;
+  return particles * 21 + NF * 14 + NC * (airPressure ? 26 : 24) + whitewater * 11;
 }
 
 // A fill's lattice as fill() lays it: a box ({ min, max }) or a sphere's box ({ sphere: { centre, radius } }) at the rest
@@ -100,7 +103,7 @@ export function createLiquid(renderer, o) {
   if (!(NP <= cap.particles)) throw new Error(`createLiquid: a capacity of ${NP} particles; this device holds at most ${cap.particles} (${cap.bytes} bytes in one storage buffer, 48 a particle)`);
   if (!(NF <= cap.faces)) throw new Error(`createLiquid: a grid of ${NX} x ${NY} x ${NZ} cells has ${NF} faces; this device holds at most ${cap.faces} (${cap.bytes} bytes in one storage buffer, 16 a face)`);
   // (and all of it within o.maxValues, GEO_LIMITS.values unless given: about 1 GiB of float32)
-  const want = liquidValues({ particles: NP, nx: NX, ny: NY, nz: NZ }), maxValues = o.maxValues ?? GEO_LIMITS.values;
+  const want = liquidValues({ particles: NP, nx: NX, ny: NY, nz: NZ, airPressure: !!o.airPressure }), maxValues = o.maxValues ?? GEO_LIMITS.values;
   if (!(want <= maxValues)) throw new Error(`createLiquid: ${NP} particles and a ${NX} x ${NY} x ${NZ} grid hold ${want} values; at most ${maxValues} (maxValues)`);
   const apic = (o.transfer ?? 'apic') === 'apic';
   const MAXB = o.maxBodies ?? 0;
@@ -151,6 +154,8 @@ export function createLiquid(renderer, o) {
   const Kc = instancedArray(NC, 'vec2');                   // per cell: the volume correction's potential, its right side
   const bodies = MAXB ? instancedArray(MAXB * 5, 'vec4') : null;
   const bodyAcc = MAXB ? instancedArray(MAXB * 8, 'int').toAtomic() : null;
+  // the air's pressure (opt-in): Pa above the ambient, per cell; read only where the cell is air next to the liquid
+  const airP = o.airPressure ? instancedArray(NC, 'float') : null;
 
   const U = {
     dt: uniform(1 / 240), time: uniform(0), gravity: uniform(new THREE.Vector3(...(o.gravity ?? [0, -9.81, 0]))),
@@ -393,11 +398,13 @@ export function createLiquid(renderer, o) {
   const THETA_MIN = 0.1;
   const thetaOf = (phiL, phiA) => clamp(phiL.div(min(phiL.sub(phiA), -1e-6)), THETA_MIN, 1);   // phiL < 0 <= phiA
   const faceU = (c, i, j, k) => gF.element(fid(c, i, j, k)).x;
+  // (airPressure: an air cell's pressure in the solve's units, q = p dt / (rho dx); outside the grid the ambient, 0)
+  const airQ = (out, n) => select(out, float(0), airP.element(cl(...n))).mul(U.dt).div(rho * dx);
   const rhs = Fn(() => {
     const [i, j, k] = coordsOf(NX, NY), ijk = [i, j, k];
     const info = cInfo.element(instanceIndex);
     const isL = info.y.equal(LIQUID);
-    const b = float(0).toVar(), diag = float(0).toVar(), bc = float(0).toVar();
+    const b = float(0).toVar(), diag = float(0).toVar(), bc = float(0).toVar(), airB = airP ? float(0).toVar() : null;
     If(isL, () => {
       const div = faceU(0, i.add(1), j, k).sub(faceU(0, i, j, k)).add(faceU(1, i, j.add(1), k)).sub(faceU(1, i, j, k)).add(faceU(2, i, j, k.add(1))).sub(faceU(2, i, j, k));
       const surfaceCell = float(0).toVar();
@@ -405,12 +412,14 @@ export function createLiquid(renderer, o) {
         const n = add3(ijk, a, s), out = s > 0 ? n[a].greaterThanEqual(D[a]) : n[a].lessThan(0);
         const nb = cInfo.element(cl(...n)), t = select(out, float(sideType(a, s)), nb.y), phiN = select(out, float(0.5), nb.z);
         If(t.equal(LIQUID), () => { diag.addAssign(1); });
-        If(t.equal(AIR), () => { diag.addAssign(float(1).div(thetaOf(info.z, phiN))); surfaceCell.assign(1); });
+        // (airPressure: the surface's pressure is the air's there, a Dirichlet value of the ghost fluid: to the right side)
+        if (airP) If(t.equal(AIR), () => { const th = thetaOf(info.z, phiN); diag.addAssign(float(1).div(th)); surfaceCell.assign(1); airB.addAssign(airQ(out, n).div(th)); });
+        else If(t.equal(AIR), () => { diag.addAssign(float(1).div(thetaOf(info.z, phiN))); surfaceCell.assign(1); });
       }
       // keeping the volume: crowded cells spread, and inside the liquid (away from the surface) thin ones close up, so the
       // density stays at its rest value on average (only spreading would let the liquid swell by its density's noise)
       const excess = (o.twoSided ?? true) ? select(surfaceCell.greaterThan(0.5), max(info.x.sub(1), 0), info.x.sub(1)) : max(info.x.sub(1), 0);
-      b.assign(div.negate());
+      b.assign(airP ? div.negate().add(airB) : div.negate());
       bc.assign(U.correction.mul(clamp(excess, -0.5, 1)).mul(dx).div(U.dt));
     });
     Kc.element(instanceIndex).assign(vec2(0, bc));
@@ -520,10 +529,12 @@ export function createLiquid(renderer, o) {
     const qa = select(ta.equal(LIQUID), CG.element(cl(...add3(ijk, c, -1))).x, float(0)), qb = select(tb.equal(LIQUID), CG.element(cl(i, j, k)).x, float(0));
     const fixed = ta.equal(SOLID).or(tb.equal(SOLID));
     const u = e.x.toVar();
+    // (airPressure: the air side's pressure at the surface in place of 0)
+    const airA = airP ? airQ(lo.equal(0), add3(ijk, c, -1)) : null, airBq = airP ? airQ(lo.equal(D[c]), ijk) : null;
     If(fixed.not(), () => {
       If(ta.equal(LIQUID).and(tb.equal(LIQUID)), () => { u.subAssign(qb.sub(qa)); })
-        .ElseIf(ta.equal(LIQUID).and(tb.equal(AIR)), () => { u.subAssign(qa.negate().div(thetaOf(phiA, phiB))); })
-        .ElseIf(ta.equal(AIR).and(tb.equal(LIQUID)), () => { u.subAssign(qb.div(thetaOf(phiB, phiA))); });
+        .ElseIf(ta.equal(LIQUID).and(tb.equal(AIR)), () => { u.subAssign((airP ? airBq.sub(qa) : qa.negate()).div(thetaOf(phiA, phiB))); })
+        .ElseIf(ta.equal(AIR).and(tb.equal(LIQUID)), () => { u.subAssign((airP ? qb.sub(airA) : qb).div(thetaOf(phiB, phiA))); });
     });
     void onEdge;
     const valid = ta.equal(LIQUID).or(tb.equal(LIQUID));
@@ -852,19 +863,22 @@ export function createLiquid(renderer, o) {
   // substeps: a number, or 'auto': enough that the fastest particle of the last step moves at most cfl cells per substep
   // (between o.minSubsteps and o.maxSubsteps); the speed is read back without waiting, so it lags a step in a page
   function substepsFor(dt) { return Math.min(o.maxSubsteps ?? 24, Math.max(o.minSubsteps ?? 1, Math.ceil(lastSpeed * 1.1 * dt / ((o.cfl ?? 1) * dx)))); }
-  function step(dt, substeps = 1) {
+  // (more (opt-in): this call goes on with the frame the call before began: the bodies' force sums and the fastest speed are
+  // the whole frame's, as if its substeps had been one call's; for who needs the CPU between a frame's substeps)
+  function step(dt, substeps = 1, { more = false } = {}) {
     if (substeps === 'auto') substeps = substepsFor(dt);
     const key = `${hooks.afterForces.length},${hooks.afterProject.length},${hooks.afterMove.length}`;
     if (key !== cachedKey) { cached = substepPasses(); cachedKey = key; }
     U.dt.value = dt / substeps;
-    renderer.compute(MAXB ? [bodyClear, speedReset] : speedReset); touched = true;
+    if (!more) renderer.compute(MAXB ? [bodyClear, speedReset] : speedReset);
+    touched = true;
     for (const fn of hooks.perStep) fn(dt);
     for (let s = 0; s < substeps; s++) {
       for (const fn of hooks.substep) fn(dt / substeps);
       renderer.compute(cached);
       U.time.value += dt / substeps;
     }
-    substepCount = substeps; stepped = true;
+    substepCount = more ? substepCount + substeps : substeps; stepped = true;
     if (!speedPending && touched) { speedPending = true; renderer.getArrayBufferAsync(ctr.value).then(b => { lastSpeed = new Int32Array(b)[4] / 1000; speedPending = false; }); }
   }
 
@@ -1021,15 +1035,31 @@ export function createLiquid(renderer, o) {
     return mix(mix(x00, x10, f.y), mix(x01, x11, f.y), f.z);
   };
 
+  // the air's pressure (airPressure): Pa above the ambient per cell (x fastest, then y, then z), held until set again
+  function setAirPressure(pa) {
+    if (!airP) throw new Error('createLiquid: setAirPressure needs airPressure: true');
+    if (pa.length !== NC) throw new Error(`setAirPressure: ${pa.length} values for ${NC} cells`);
+    airP.value.array.set(pa); airP.value.needsUpdate = true;
+  }
+
   return {
     NX, NY, NZ, NC, NF, NP, dx, origin, Vp, spacing, perCell: PPC, density: rho, levels: L.map(l => l.dims), U, hooks, sides, sdf: o.sdf ?? null, groundAt: groundCPU,
-    buffers: { pos: pPos, vel: pVel, C: pC, cells: cInfo, faces: gF, pressure: CG, counters: ctr, free: freeIdx, solid: cStatic, bodies, bodyForces: bodyAcc },
-    step, substepsFor, get lastSpeed() { return lastSpeed; }, fill, emit, setParticles, relocate, addJet, jets, setBodies, readBodyForces, readback, readGrid, stats, velocityNode, densityNode,
+    buffers: { pos: pPos, vel: pVel, C: pC, cells: cInfo, faces: gF, pressure: CG, counters: ctr, free: freeIdx, solid: cStatic, bodies, bodyForces: bodyAcc, airPressure: airP },
+    step, substepsFor, get lastSpeed() { return lastSpeed; }, fill, emit, setParticles, relocate, addJet, jets, setBodies, readBodyForces, readback, readGrid, stats, velocityNode, densityNode, setAirPressure,
     // for coupling modules: making and removing particles inside their own passes, and the grid's layout. A pass that takes
     // slots (takeSlot) runs the free list's top below 0 when the list runs out: run passes.fixTop after it, before any pass
     // that kills (kill pushes the slot at the top, and below 0 it would be written outside the list and lost)
     tsl: { takeSlot, write, particleId: i => pC.element(int(i).mul(3)).w, toCell, cid, cl, fid, inside, cellCentre, velAtCell, kill: (i, counter = 2) => { const t = atomicAdd(ctr.element(0), int(1)); freeIdx.element(t).assign(int(i)); atomicAdd(ctr.element(counter), int(1)); pPos.element(i).assign(vec4(0, -1e4, 0, 0)); } },
     passes: { fixTop },
     faceLayout: { FD, FO, FN },
+    // what this module keeps on the CPU from step to step, for daedala/solvers/run-state (settled(): the speed's readback is in)
+    runState: {
+      settled: async () => { while (speedPending) await new Promise(r => setTimeout(r, 1)); },
+      get: () => ({ substepCount, seed, stepped, touched, lastSpeed, carry: jets.map(j => j.carry) }),
+      set(v) {
+        if (v.carry.length !== jets.length) throw new Error(`runState: the state has ${v.carry.length} jets, this liquid ${jets.length}`);
+        ({ substepCount, seed, stepped, touched, lastSpeed } = v); jets.forEach((j, k) => { j.carry = v.carry[k]; });
+      },
+    },
   };
 }

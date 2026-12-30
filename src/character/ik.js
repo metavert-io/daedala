@@ -3,8 +3,10 @@
 // the neck, the head and the eyes, and a damped least-squares solver for anything else (the torso bending and turning so
 // the hands can reach). Plain JavaScript, browser-safe.
 //
-// solveLimb(rig, pose, side, 'arm' | 'leg', { pos, rot, pole }) -> { error (m), reach (0..1), twistAsked }: puts the
+// solveLimb(rig, pose, side, 'arm' | 'leg', { pos, rot, pole, flexTo, least }) -> { error (m), reach (0..1), twistAsked }: puts the
 //   hand's (or the ankle's) head at pos, its rotation at rot (if given), the elbow or knee toward the pole (a direction);
+//   flexTo (degrees): the wrist or ankle may bend this far, in place of its own limit (an ankle with a person's weight on it);
+//   least (true): where no way for the elbow or knee to point keeps the upper bone inside its limits, the one that passes them least, not the pole's;
 //   twistAsked (rad) is the forearm's (shin's) twist the rotation asked for, before that bone's limit. Modifies pose.d.
 // lookAt(rig, pose, point, { weight, eyes, eyePoint }) spreads the turn over the neck and the head (each within its limits)
 //   and turns the eyes for the rest (or to eyePoint: the eyes leading the head).
@@ -77,16 +79,18 @@ export function solveLimb(rig, pose, side, kind, target, world = fk(rig, pose)) 
       const c = normalize(cur2), w = normalize(want);
       const ang = Math.atan2(dot(cross(c, w), axis), dot(c, w));
       // (turning about the line to the target never changes the reach: take the turn nearest the pole's that keeps the
-      // upper bone inside its limits; if none is, the pole's)
+      // upper bone inside its limits; if none is, the pole's, or with target.least the one that passes them least, which goes
+      // over into those inside without a step)
       const R0 = world.rot[upper], F = parentFrame(rig, world, pose, upper);
       const excessAt = a => limitExcess(rig, upper, qnorm(qmul(qconj(F), qmul(qaxis(axis, a), R0))));
       let best = ang;
       if (excessAt(ang) > 1e-7) {
-        let bd = Infinity;
+        let bd = Infinity, least = Infinity, near = ang;
         for (let k = 0; k < 72; k++) {
-          const a = ang + Math.PI * (k % 2 ? 1 : -1) * Math.ceil(k / 2) / 36;
-          if (excessAt(a) <= 1e-7) { const d = Math.abs(Math.atan2(Math.sin(a - ang), Math.cos(a - ang))); if (d < bd) { bd = d; best = a; } }
+          const a = ang + Math.PI * (k % 2 ? 1 : -1) * Math.ceil(k / 2) / 36, e = excessAt(a), d = Math.abs(Math.atan2(Math.sin(a - ang), Math.cos(a - ang)));
+          if (e <= 1e-7) { if (d < bd) { bd = d; best = a; } } else if (e < least - 1e-6) { least = e; near = a; }
         }
+        if (bd === Infinity && target.least) best = near;
       }
       setWorldRot(rig, pose, world, upper, qnorm(qmul(qaxis(axis, best), R0)));
     }
@@ -116,7 +120,7 @@ export function solveLimb(rig, pose, side, kind, target, world = fk(rig, pose)) 
       refresh(rig, pose, world, lowerTwist);
       F = parentFrame(rig, world, pose, end); want = qnorm(qmul(qconj(F), target.rot));
     }
-    pose.d[end] = limitJoint(rig, end, want);
+    pose.d[end] = limitJoint(rig, end, want, target.flexTo ?? null);
     refresh(rig, pose, world, end);
   }
   return { error: dist(world.pos[end], T), reach, world, twistAsked };

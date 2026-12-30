@@ -98,10 +98,11 @@ export function flowNormal({ tex, pos, flow, time, layers = LAYERS, strength = 1
 
 // ---- the scene behind a transparent surface
 // (the copy of the depth buffer must have the buffer's format: a reversed buffer is 32-bit float)
-let depthCopy = null;
-const depthCopyFor = renderer => { depthCopy ??= new THREE.DepthTexture(); depthCopy.type = renderer.reversedDepthBuffer ? THREE.FloatType : THREE.UnsignedIntType; return depthCopy; };
+// (one node for every read of it: each viewportDepthTexture node copies the whole buffer for itself, once a render)
+let depthCopy = null, depthRead = null;
+const depthReadFor = renderer => { depthCopy ??= new THREE.DepthTexture(); depthCopy.type = renderer.reversedDepthBuffer ? THREE.FloatType : THREE.UnsignedIntType; return (depthRead ??= viewportDepthTexture(screenUV, null, depthCopy)); };
 export const sceneViewZ = Fn(([uv], builder) => {
-  const z = viewportDepthTexture(uv, null, depthCopyFor(builder.renderer)).x;
+  const z = depthReadFor(builder.renderer).sample(uv).x;
   if (builder.renderer.logarithmicDepthBuffer) return logarithmicDepthToViewZ(z, cameraNear, cameraFar);
   return perspectiveDepthToViewZ(z, cameraNear, cameraFar);
 });

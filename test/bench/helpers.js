@@ -2,11 +2,9 @@
 // shared machine is doing), and fails when that is over budget. Budgets sit well above the time measured after a fix and
 // below the time before it, so the old way of doing it fails them.
 import assert from 'node:assert/strict';
-import { mkdtempSync } from 'node:fs';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { tempDirFor } from '../temp-dirs.js';
 
-export const tempDir = () => mkdtempSync(join(tmpdir(), 'daedala-bench-'));
+export const tempDir = () => tempDirFor('daedala-bench-');
 if (!process.env.DAEDALA_HOME) process.env.DAEDALA_HOME = tempDir();
 
 export async function best(fn, runs = 3) {

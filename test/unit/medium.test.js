@@ -8,7 +8,7 @@
 import { test, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { getGpu, closeGpu } from '../../src/index.js';
-import { createMedium, rgbOf, spectrum, WATER_TYPES } from '../../src/solvers/medium.js';
+import { createMedium, rgbOf, spectrum, WATER_TYPES, PACIFIC_REEF } from '../../src/solvers/medium.js';
 import { Fn, instancedArray, instanceIndex, vec3, vec4, float } from 'three/tsl';
 
 let gpu = null, gpuReason = null;
@@ -77,4 +77,11 @@ gpuTest('the surface from below is never NaN, inside the window or past it', asy
   const r = new Float32Array(await gpu.renderer.getArrayBufferAsync(out.value));
   for (let i = 0; i < 64; i++) for (let k = 0; k < 3; k++) assert.ok(Number.isFinite(r[i * 4 + k]), `ray ${i}`);
   assert.ok(r[0] > 0.9 && r[63 * 4] < 0.05, 'the sky straight up, the water mirrored at a glance');
+});
+
+test('water as measured: what the instruments gave comes back at their wavelengths', () => {
+  const m = PACIFIC_REEF.measured, w = spectrum(PACIFIC_REEF), at = l => w.find(q => q.l === l), aw440 = 0.00635, bw = l => 0.00288 * Math.pow(l / 500, -4.32);
+  assert.ok(Math.abs(at(440).a - aw440 - m.aph440 - m.ag440) < 1e-9, `absorption at 440 nm ${at(440).a}`);
+  for (const l of [530, 540]) { const bb = at(l).bb - 0.5 * bw(l), b = at(l).b - bw(l); assert.ok(Math.abs(bb / (m.bbp532 * (532 / l) ** m.y) - 1) < 1e-9, `backscattering at ${l}: ${bb}`); assert.ok(Math.abs(bb / b - m.ratio) < 5e-4, `its share of the scattering ${bb / b}`); }
+  const c = createMedium({ type: PACIFIC_REEF }).cpu.beam(10); assert.ok(c[0] < c[1] && c[1] > 0.2, `over 10 m the reds go first: ${c}`);
 });

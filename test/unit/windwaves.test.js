@@ -67,8 +67,19 @@ test('the modes: one band a cascade, each on its lattice, each obeying the dispe
   assert.deepEqual(again.h0, m.h0);
 });
 
+test('a confused sea: the same height and summed slopes, spread over all directions', () => {
+  const o = { wind: 6.5, fetch: 9000, cutoff: 14, seed: 4, slopes: 'measured-tail' }, sum = m => { let h = 0, up = 0, cross = 0, against = 0; const c = Math.cos(m.heading), s = Math.sin(m.heading); for (let e = 0; e < m.w.length; e++) { const P = 2 * (m.h0[e * 4] ** 2 + m.h0[e * 4 + 1] ** 2), a = m.kx[e] * c + m.kz[e] * s, b = m.kz[e] * c - m.kx[e] * s; h += P; up += P * a * a; cross += P * b * b; if (a < 0) against += P; } return { h, up, cross, against: against / h }; };
+  const plain = windModes(o), none = windModes({ ...o, confused: 0 }); assert.deepEqual(none.h0, plain.h0);
+  const a = sum(plain), b = sum(windModes({ ...o, confused: 1 })), half = sum(windModes({ ...o, confused: 0.5 }));
+  assert.equal(a.against, 0); assert.ok(Math.abs(b.against - 0.5) < 0.05, `against the wind ${b.against}`); assert.ok(Math.abs(half.against - 0.25) < 0.04, `half: ${half.against}`);
+  assert.ok(Math.abs((b.up + b.cross) / (a.up + a.cross) - 1) < 0.05, `summed slopes ${(b.up + b.cross) / (a.up + a.cross)}`); assert.ok(Math.abs(b.up / b.cross - 1) < 0.1 && a.up / a.cross > 1.4, `along over across: ${a.up / a.cross} -> ${b.up / b.cross}`);
+  assert.ok(Math.abs(Math.sqrt(b.h / a.h) - 1) < 0.12, `height ${Math.sqrt(b.h / a.h)}`);
+});
+
 gpuTest("the GPU's inverse FFT is the CPU's direct sum over the same modes, at any time", async () => {
   const ww = createWindWaves(gpu.renderer, { wind: 9, fetch: 20000, heading: 0.4, depth: 6, seed: 3 });
+  // (every reader samples level 0: a mip chain would be made each frame and read by nothing)
+  for (const t of ww.textures) for (const x of [t.displacement, t.slope]) assert.equal(x.generateMipmaps, false);
   for (const t of [0, 37.3, 412.75]) {
     ww.step(t);
     const r = await ww.readback();

@@ -1,6 +1,6 @@
 # Daedala: Pages: WebGPU, surfaces, ground, water, grass, sky, impostors, VAT and checking a page
 
-What is in here: three.js WebGPU performance (lights, warming materials), nodes/surface, nodes/ground, nodes/water, nodes/grass, nodes/sky, twilight, stars, sun shadows, impostors, forests, VAT, glass, baked light, lattices, perf, collide/walk/pick, the camera path, daedala shot. Read SKILL.md first; `daedala describe <op>` and `daedala catalog <name>` give the
+What is in here: three.js WebGPU performance (lights, warming materials), nodes/surface, nodes/ground, nodes/water, nodes/sea (foam, sdfwater, spray), nodes/grass, nodes/sky, twilight, stars, sun shadows, impostors, forests, VAT, glass, baked light, lattices, perf, collide/walk/pick, the camera path, daedala shot. Read SKILL.md first; `daedala describe <op>` and `daedala catalog <name>` give the
 settings and functions in full.
 
 - **A tour's camera path:** `daedala/solvers/path`: `makePath({ keys: [[t, eye, look], ...], clearance, relax })` makes a
@@ -130,6 +130,13 @@ settings and functions in full.
   `screenReflection` marches the depth buffer (give it a direction kept above the water's plane). Read the scene behind
   with `viewportSharedTexture` for the bed seen through it; fade the surface out over its last few centimetres of depth
   for a shoreline. A ribbon's water cells often mark only a river's middle: keep trees and grass out of the whole bed.
+- **Sea and surf:** `daedala/nodes/sea`'s `seaSurface` for an ocean or a surf zone's surface (give it the unresolved
+  slopes: Cox-Munk for the wind less what `chopSlope` draws, and `sparkle` for glints), `waterLight` with a `thickness`
+  (`thicknessInHeightfield`) for crests lit from behind; `daedala/nodes/foam`'s `laceFoam` on a solver's foam amount, carried
+  by its flow; a 3D breaking wave from a narrow-band SDF with `daedala/nodes/sdfwater` (keep the reef inside its box or
+  give `bedHeight`, so the water sees it); `daedala/nodes/spray` for crest spray and mist (each particle a parcel of
+  droplets). Expose for the glints: their radiance is hundreds of times the water's. The whole recipe: fluids-water.md, "A sea
+  and a breaking wave in a page".
 - **Grass:** `daedala/nodes/grass`'s `createGrass` (lattices fixed in the world, three compute passes each with its own
   storage buffers, only when the camera moves): give it the ground as drawn, a density that is 0 on streets, water and
   ploughed land, and the ground's own colour rules so the blades melt into the texture where they end; draw it only near

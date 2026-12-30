@@ -303,3 +303,23 @@ test("floating bodies the collider builder refuses float as Rapier's hull of the
   const err = await rejectsWith('bad_geometry', () => run(g => { const none = g.points('none', { positions: [] }); g.liquid('l', [none, none, body(flat, 'flat')(g)], { ...box, seconds: 0.1, fps: 30 }); }));
   assert.match(err.message, /Body 0 of the third input, 4 points, has no convex hull/);
 });
+
+test("a frame's substeps taken one call at a time (step's more) push the bodies as one call's do, and are counted so", { skip: gpuReason ?? false }, async () => {
+  const { createLiquid } = await import('../../src/solvers/liquid.js');
+  const gpu = await getGpu();
+  // water falling onto a ball: the push differs from substep to substep
+  const make = () => { const sim = createLiquid(gpu.renderer, { nx: 20, ny: 24, nz: 20, dx: 0.05, particles: 100000, maxBodies: 1 }); sim.setBodies([{ position: [0.5, 0.35, 0.5], radius: 0.15 }]); sim.fill({ min: [0.2, 0.55, 0.2], max: [0.8, 1, 0.8], velocity: [0, -2, 0] }); return sim; };
+  const whole = make(), parts = make(), last = make();
+  for (let k = 0; k < 4; k++) { whole.step(1 / 60, 8); for (let j = 0; j < 8; j++) { parts.step(1 / 480, 1, { more: j > 0 }); last.step(1 / 480, 1); } }
+  const [a, b, c] = [await whole.readBodyForces(), await parts.readBodyForces(), await last.readBodyForces()], up = f => Math.hypot(...f[0].force);
+  assert.ok(up(a) > 1, `the water has reached the ball: ${up(a)} N`);
+  assert.deepEqual(b, a);
+  assert.ok(Math.abs(up(c) / up(a) - 1) > 0.01, `the last substep's push alone is another: ${up(c)} N of ${up(a)}`);
+  const [sa, sb] = [await whole.stats(), await parts.stats()]; assert.equal(sb.substeps, 8); assert.equal(sb.maxSpeed, sa.maxSpeed);
+});
+
+test("the liquid op's air measured and not applied changes nothing of how a body floats", { skip: gpuReason ?? false }, async () => {
+  const op = { min: [0, 0, 0], max: [0.8, 1, 0.8], dx: 0.05, seconds: 0.4, fps: 30, substeps: 6, fills: [{ min: [0, 0, 0], max: [0.8, 0.4, 0.8] }, { min: [0.2, 0.7, 0.2], max: [0.6, 0.95, 0.6] }], bodyDensity: 400 };
+  const at = async more => { const g = graph('t', g => g.liquid('l', [g.points('none', { positions: [] }), g.points('no', { positions: [] }), g.box('b', { size: [0.2, 0.2, 0.2], center: [0.4, 0.5, 0.4] })], { ...op, ...more })), { values } = await cook(g, { cacheDir: tempDir() }); return values.get('l').detail.liquid.body0; };
+  const b = await at({}); assert.ok(Number.isFinite(b.meanY), 'it floats'); assert.deepEqual(await at({ air: { apply: false } }), b);
+});

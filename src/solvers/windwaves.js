@@ -24,7 +24,11 @@
 // createWindWaves(renderer, { wind (m/s at 10 m), heading (radians, the way it blows: 0 = +x, pi/2 = +z), fetch (m),
 //   depth (m; Infinity deep), cutoff (m), size (256 or 512 texels a tile), cascades (3 or 4), choppiness (1: physical
 //   horizontal displacement), seed, rayleigh (0..1, how much of each amplitude is drawn from Rayleigh's distribution, the
-//   rest fixed at its mean: 0.4), whitecaps (a multiple of the cover for the wind, 1), loop (s, 1024), gravity })
+//   rest fixed at its mean: 0.4), whitecaps (a multiple of the cover for the wind, 1), loop (s, 1024), gravity,
+//   slopes ('measured-tail': the growth law's height and long waves kept, only the shorter ones as steep, and as spread, as Elfouhaily
+//   et al. 1997 have them; without it the growth law's own, which at 7 m/s over 2 km is steeper than the measured sea),
+//   confused (0..1, 0): this share of every wave's energy runs in all directions alike instead of with the wind, as off a rocky shore that
+//   throws waves back: short crests in place of long ones; the height and the summed slopes stay) })
 // -> { stats, bands, modes, setWind(speed, heading?), step(t), textures: [{ displacement, slope }] per cascade,
 //      tsl: { displacement(xz), slope(xz), foam(xz) } (summed over the cascades at the last step's time, from the textures),
 //      readback() -> { at(x, z) -> [dx, dy, dz], fields per cascade }, heightAt(x, z, t), displacementAt(x, z, t) (CPU direct
@@ -35,6 +39,7 @@
 import * as THREE from 'three/webgpu';
 import { Fn, float, int, vec2, vec4, instancedArray, instanceIndex, uniform, uniformArray, cos, sin, max, min, smoothstep, sqrt, textureStore, texture, ivec2 } from 'three/tsl';
 import { jonswap } from './ocean.js';
+import { measuredSpectrum } from './slopes.js';
 
 const TAU = Math.PI * 2;
 /** Surface tension over density of sea water, m^3/s^2 (0.073 N/m over 1025 kg/m^3). */
@@ -123,7 +128,21 @@ export function windModes(o = {}) {
   const expected = [], lattice = [];
   // the directional variance spectrum per unit area of wavenumber: Psi(k) = S(w) D(theta) (dw/dk) / k, D = (2 / pi) cos^2 about
   // the wind (as ocean.js spreads its sea), nothing against it
-  const psi = (k, th) => { const c = Math.cos(th - heading); if (c <= 0) return 0; return sea.S(dispersion(k, d, g)) * (2 / Math.PI) * c * c * groupVelocity(k, d, g) / k; };
+  // (slopes 'measured-tail': the growth law as it is about the peak, where it was measured, so the sea's height is its own; the shorter waves
+  // by the spectrum of Elfouhaily et al. 1997 for this wind and fetch, its steepness and its spread about the wind, all of them from a quarter
+  // of the peak's length down; between, one handed to the other over the log of the wavenumber (chosen: twice the peak's frequency, up to where
+  // JONSWAP's shape is commonly fitted). Its spread is even both ways along the wind: all of it is put downwind, which has the same slopes)
+  const tail = o.slopes === 'measured-tail' ? measuredSpectrum(o.wind ?? 8, o.fetch ?? 20000) : null, kPeak = sea.wp * sea.wp / g;
+  const short = k => { const u = Math.min(1, Math.max(0, Math.log(k / kPeak) / Math.log(4))); return u * u * (3 - 2 * u); };
+  const blown = (k, th) => {
+    const c = Math.cos(th - heading); if (c <= 0) return 0;
+    const own = sea.S(dispersion(k, d, g)) * (2 / Math.PI) * c * c * groupVelocity(k, d, g) / k, w = tail ? short(k) : 0; if (!w) return own;
+    const { B, spread } = tail.at(k); return own * (1 - w) + w * B / k ** 4 * (1 + spread * (2 * c * c - 1)) / Math.PI;
+  };
+  // (a confused sea: the energy of all directions together, shared out evenly)
+  const confused = Math.min(1, Math.max(0, o.confused ?? 0));
+  const all = k => { const w = tail ? short(k) : 0; return sea.S(dispersion(k, d, g)) * groupVelocity(k, d, g) / k * (1 - w) + (w ? w * tail.at(k).B / k ** 4 : 0); };
+  const psi = confused ? (k, th) => blown(k, th) * (1 - confused) + all(k) * confused / TAU : blown;
   bands.forEach((b, c) => {
     const dk = TAU / b.patch, cr = Math.cos(b.turn), sr = Math.sin(b.turn);
     let sumL = 0;
@@ -144,15 +163,17 @@ export function windModes(o = {}) {
     lattice.push(sumL);
     // the continuous integral over the band's annulus (all directions): the shape, before the lattice samples it
     const n = 600, lr = Math.log(b.to / b.from) / n; let sumC = 0;
-    for (let i = 0; i < n; i++) { const k = b.from * Math.exp((i + 0.5) * lr); sumC += sea.S(dispersion(k, d, g)) * groupVelocity(k, d, g) * k * lr; }
+    for (let i = 0; i < n; i++) { const k = b.from * Math.exp((i + 0.5) * lr); const w = tail ? short(k) : 0; sumC += (sea.S(dispersion(k, d, g)) * groupVelocity(k, d, g) * (1 - w) + (w ? w * tail.at(k).B / k ** 3 : 0)) * k * lr; }
     expected.push(sumC);
   });
+  const slopes = tail ? { tail: true, from: TAU / kPeak, whole: TAU / kPeak / 4 } : null;
+  if (o.slopes && !tail) throw new Error(`windwaves: slopes must be 'measured-tail' or left out, got ${o.slopes}`);
   const h0 = new Float32Array(M * 4);
   for (let c = 0; c < C; c++) for (let z = 0; z < N; z++) for (let x = 0; x < N; x++) {
     const e = (c * N + z) * N + x, m = (c * N + (N - z) % N) * N + (N - x) % N;
     h0[e * 4] = amp[e * 2]; h0[e * 4 + 1] = amp[e * 2 + 1]; h0[e * 4 + 2] = amp[m * 2]; h0[e * 4 + 3] = -amp[m * 2 + 1];
   }
-  return { bands, size: N, cascades: C, depth: d, loop, kx, kz, w, stretch, h0, sea, expected, lattice, heading, cutoff };
+  return { bands, size: N, cascades: C, depth: d, loop, kx, kz, w, stretch, h0, sea, expected, lattice, heading, cutoff, wind: o.wind ?? 8, slopes };
 }
 
 // h~(k, t) = h0(k) e^{-i w t} + conj(h0(-k)) e^{i w t}, given the phase w t: [re, im]
@@ -256,7 +277,7 @@ export function createWindWaves(renderer, o = {}) {
   // ---- assemble: displacement, fold, slope at the displaced point, foam; one pass a cascade (a texture each)
   const textures = bands.map(() => {
     const t = { displacement: new THREE.StorageTexture(N, N), slope: new THREE.StorageTexture(N, N) };
-    for (const tx of [t.displacement, t.slope]) { tx.type = THREE.HalfFloatType; tx.wrapS = tx.wrapT = THREE.RepeatWrapping; tx.magFilter = tx.minFilter = THREE.LinearFilter; }
+    for (const tx of [t.displacement, t.slope]) { tx.type = THREE.HalfFloatType; tx.wrapS = tx.wrapT = THREE.RepeatWrapping; tx.magFilter = tx.minFilter = THREE.LinearFilter; tx.generateMipmaps = false; }   // (every read is at level 0: three would build a mip chain nothing reads, 8 passes a texture a frame)
     return t;
   });
   const assemble = bands.map((b, c) => Fn(() => {

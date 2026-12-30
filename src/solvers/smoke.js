@@ -15,7 +15,18 @@
 // createSmoke(renderer, { nx, ny, nz, dx, solid?: Uint8Array (per cell), source?: Float32Array (per cell: density/s,
 // temperature/s, upward speed m/s, unused), u?, v?, w? (initial face velocities), buoyancy, weight, ambient, dissipation, cooling,
 // wind: [x, y, z], windRate, openTop, inflow, current: [ux, uz], sponge (cells), spongeRate (1/s), wallDrag (1/s), velocityAdvection: 'maccormack' | 'semi-lagrangian', iterations, probes?: [[x, y, z] in cell units], probeFrames }) -> { step(dt, substeps),
-// readback(), U, setCurrent([ux, uz]), recordProbe(frame), readProbes(), velocityNode(p), readVelocity(), velocityAt(snapshot, x, y, z) }
+// readback(), U, setCurrent([ux, uz]), recordProbe(frame), readProbes(), velocityNode(p), readVelocity(), velocityAt(snapshot, x, y, z),
+// inject(burst), reset(), time }
+//
+// Bursts (inject): smoke, heat and a push put in at once at a point, as dust thrown out where something breaks, a puff
+// from a valve: inject({ at: [x, y, z] (world m, with o.origin), radius (m), mass (density x m^3 added: a Gaussian blob of
+// that radius whose sum over the cells is mass), temperature (degrees added at the centre), velocity: [vx, vy, vz] (m/s
+// added at the centre, falling off as the blob does), axis: [x, y, z] and axisRadius (m): the blob flattened (or drawn
+// out) along that unit axis, its radius there axisRadius, across it radius (a sheet of dust on a face), t (s of the
+// solver's clock: held until step reaches it; omitted, at once) }). Each burst is one pass of uniforms compiled when the
+// solver is made, so a burst costs no shader compile.
+// reset(): the fields back to how they were made (o.u, o.v, o.w, o.scalars or zero), the pressure and the deposit to
+// zero, the clock to 0 and any held bursts dropped: a page can replay a run from its start (scrubbing back).
 import { Fn, If, float, int, vec2, vec4, instancedArray, instanceIndex, uniform, floor, clamp, mix, max, min, select, mx_noise_vec3 } from 'three/tsl';
 import * as THREE from 'three/webgpu';
 
@@ -310,5 +321,52 @@ export function createSmoke(renderer, o) {
       renderer.compute(scalePasses);
     }
   }
-  return { NX, NY, NZ, NC, NU, NV, NW, dx, U, buffers, step, project, setCurrent, readback, recordProbe, readProbes, velocityNode, readVelocity, velocityAt };
+  // ---- bursts and reset (inject, reset): passes made here, driven by uniforms
+  const B = { c: uniform(new THREE.Vector3()), r: uniform(1), amp: uniform(0), heat: uniform(0), vel: uniform(new THREE.Vector3()), ax: uniform(new THREE.Vector3()), ra: uniform(1) };
+  // the blob's weight at a point (cell units): exp(-|d|^2 / r^2), 1 at the centre; along the axis (when there is one) its
+  // own radius: exp(-(|d|^2 - (d.a)^2) / r^2 - (d.a)^2 / ra^2)
+  const blob = p => { const d = p.sub(B.c), a = d.dot(B.ax), q = d.dot(d).sub(a.mul(a)); return q.div(B.r.mul(B.r)).add(a.mul(a).div(B.ra.mul(B.ra))).negate().exp(); };
+  const injectScalars = Fn(() => {
+    const { i, j, k, p } = centre(), w = blob(p), e = sA.element(instanceIndex);
+    If(isSolid(i, j, k).not(), () => { e.assign(vec2(e.x.add(B.amp.mul(w)), e.y.add(B.heat.mul(w)))); });
+  })().compute(NC);
+  const injectFace = (which, b) => Fn(() => {
+    const p = facePos(which), comp = which === 0 ? B.vel.x : which === 1 ? B.vel.y : B.vel.z;
+    b.element(instanceIndex).addAssign(comp.mul(blob(p)));
+  })().compute(faceDims(which).reduce((a, x) => a * x, 1));
+  const injectPasses = [injectScalars, injectFace(0, uA), injectFace(1, vA), injectFace(2, wA)];
+  const held = [];
+  function applyBurst(o2) {
+    const rc = Math.max((o2.radius ?? dx) / dx, 0.5), at = o2.at ?? [0, 0, 0];
+    B.c.value.set((at[0] - origin[0]) / dx, (at[1] - origin[1]) / dx, (at[2] - origin[2]) / dx);
+    const ax = o2.axis && o2.axisRadius ? o2.axis : null, al = ax ? Math.hypot(ax[0], ax[1], ax[2]) || 1 : 1;
+    const ra = ax ? Math.max(o2.axisRadius / dx, 0.5) : rc;
+    B.r.value = rc; B.ra.value = ra; B.ax.value.set(ax ? ax[0] / al : 0, ax ? ax[1] / al : 0, ax ? ax[2] / al : 0);
+    // a Gaussian's sum over a grid of unit cells is pi^(3/2) r^2 ra (r^3 when round): the centre's amplitude that puts
+    // `mass` in the box
+    B.amp.value = (o2.mass ?? 0) / (dx ** 3) / (Math.PI ** 1.5 * rc * rc * ra);
+    B.heat.value = o2.temperature ?? 0;
+    const v = o2.velocity ?? [0, 0, 0]; B.vel.value.set(v[0], v[1], v[2]);
+    renderer.compute(injectPasses);
+  }
+  function inject(o2 = {}) {
+    if (Number.isFinite(o2.t) && o2.t > U.time.value + 1e-12) { held.push(o2); held.sort((a, b) => a.t - b.t); return; }
+    applyBurst(o2);
+  }
+  // reset: the solver works in place on the GPU and never writes its buffers' arrays here, which still hold the fields
+  // as they were made (o.u, o.v, o.w, o.scalars, or zeros): uploading them again is the reset, with nothing allocated
+  // (a one-element pass binding each buffer puts the upload through at once, so what is read back after a reset is the
+  // reset field)
+  const resetBuffers = [uA, vA, wA, sA, pA, pB, ...(deposit ? [deposit] : [])];
+  const touch = resetBuffers.map(b => Fn(() => { b.element(0).assign(b.element(0)); })().compute(1));
+  function reset() { for (const b of resetBuffers) b.value.needsUpdate = true; renderer.compute(touch); U.time.value = 0; held.length = 0; }
+  // step, with the held bursts put in when the clock reaches them (between substeps)
+  const stepPlain = step;
+  function stepWithBursts(dt, substeps = 1) {
+    if (!held.length) return stepPlain(dt, substeps);
+    const h = dt / substeps;
+    for (let q = 0; q < substeps; q++) { while (held.length && held[0].t <= U.time.value + 1e-12) applyBurst(held.shift()); stepPlain(h, 1); }
+    while (held.length && held[0].t <= U.time.value + 1e-12) applyBurst(held.shift());
+  }
+  return { NX, NY, NZ, NC, NU, NV, NW, dx, U, buffers, step: stepWithBursts, project, setCurrent, readback, recordProbe, readProbes, velocityNode, readVelocity, velocityAt, inject, reset, get time() { return U.time.value; } };
 }

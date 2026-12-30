@@ -15,7 +15,7 @@
 //
 // createLiquidSurface(renderer, liquid (or a list of them: one surface for several regions), { radius (m, a particle's sphere; 1.0 dx), smooth (m, the filter's width; 3 dx),
 //   scale (resolution of the passes, 0.75), grid (pixels per vertex of the mesh, 4), absorption: [r, g, b] (per metre),
-//   color: [r, g, b] (scattered tint), refraction (strength), foam: whitewater pool (optional), roughness, fadeThin: [from, to]
+//   color: [r, g, b] (scattered tint), refraction (strength), refractionDepth (m, the most water it counts, 1.5), foam: whitewater pool (optional), roughness, fadeThin: [from, to]
 //   (m: thinner water left to the page's own), fadeBoxes: [{ min, max, width, sides } or { liquid, width, sides }] (regions'
 //   sides faded: a box, or a region's own box wherever relocate has put it; sides, of x0, x1, z0, z1, those that meet the
 //   host's water; dither: false, brought to the host's height and tint there but never faded out), host: { height(xz) -> TSL world height of the water round the regions, color(W) -> its tint } (toward the
@@ -34,14 +34,20 @@
 //   going up, which has just bounced, stays round; needs the source's buffers.vel; 0, the default: round), stretchMax (m, the longest a particle is drawn out, 4 radii), thin: [from, to, scale]
 //   (m/s: particles moving faster than `from` drawn narrower, down to `scale` of the radius at `to`, as a falling stream is
 //   narrower than the body of water it left; none by default), normal: ({ W, N }) -> N (detail on the normal, view space),
-//   colorAt: ({ W, thick, tint }) -> vec3 (the colour at a world point, from its thickness: both for sand and the like) })
+//   colorAt: ({ W, thick, tint }) -> vec3 (the colour at a world point, from its thickness: both for sand and the like),
+//   edge: { width (m), lip (0 to 1, 0.7) } (the water's outline drawn where it covers half of a disc `width` across round
+//   each point, so it comes out a smooth curve, not the particles' lattice nor the mesh's cells in steps; and over that
+//   width in from it the normal turns out toward the outline, by `lip` at the outline itself, as a puddle's edge rounds
+//   down to what it lies on and catches the light (with floor, only where the water lies on the floor); none by default),
+//   floor: { y (m), depth (m, 2 radii) } (water lying within `depth` of a floor at height y is a film on it, its normal the
+//   floor's: a puddle as flat as it is) })
 // -> { mesh (add it to the scene), update(camera) (before rendering), targets, U, setSize(w, h) }
 import * as THREE from 'three/webgpu';
 import {
   Fn, If, float, vec2, vec3, vec4, uv, uniform, texture, screenUV, screenSize, cameraNear, cameraFar, cameraProjectionMatrix,
   cameraViewMatrix, cameraProjectionMatrixInverse, cameraWorldMatrix, positionGeometry, viewZToPerspectiveDepth, Discard,
   clamp, max, min, exp, dot, normalize, length, mix, smoothstep, select, abs, viewportSharedTexture, pow, sqrt, storage, int,
-  cross, cameraPosition, floor,
+  cross, cameraPosition, floor, varying,
 } from 'three/tsl';
 
 export function createLiquidSurface(renderer, liquid, o = {}) {
@@ -52,11 +58,14 @@ export function createLiquidSurface(renderer, liquid, o = {}) {
     texel: uniform(new THREE.Vector2(1, 1)), dir: uniform(new THREE.Vector2(1, 0)), projScale: uniform(1), frame: uniform(0),
   };
   const scale = o.scale ?? 0.75;
+  // (each pass as many channels as it holds: the depth one (32-bit), the thickness and foam two (16-bit), the smoothed depth
+  // and thickness two (32-bit): at 1080p 31 MB, where four channels each took 67)
   const rtOpts = { type: THREE.HalfFloatType, magFilter: THREE.LinearFilter, minFilter: THREE.LinearFilter, depthBuffer: true };
-  const depthRT = new THREE.RenderTarget(1, 1, { ...rtOpts, type: THREE.FloatType, magFilter: THREE.NearestFilter, minFilter: THREE.NearestFilter });
-  const thickRT = new THREE.RenderTarget(1, 1, { ...rtOpts, depthBuffer: false });
-  const blurA = new THREE.RenderTarget(1, 1, { ...rtOpts, type: THREE.FloatType, depthBuffer: false, magFilter: THREE.NearestFilter, minFilter: THREE.NearestFilter });
-  const blurB = new THREE.RenderTarget(1, 1, { ...rtOpts, type: THREE.FloatType, depthBuffer: false, magFilter: THREE.NearestFilter, minFilter: THREE.NearestFilter });
+  const nearest = { type: THREE.FloatType, magFilter: THREE.NearestFilter, minFilter: THREE.NearestFilter };
+  const depthRT = new THREE.RenderTarget(1, 1, { ...rtOpts, ...nearest, format: THREE.RedFormat });
+  const thickRT = new THREE.RenderTarget(1, 1, { ...rtOpts, format: THREE.RGFormat, depthBuffer: false });
+  const blurA = new THREE.RenderTarget(1, 1, { ...rtOpts, ...nearest, format: THREE.RGFormat, depthBuffer: false });
+  const blurB = new THREE.RenderTarget(1, 1, { ...rtOpts, ...nearest, format: THREE.RGFormat, depthBuffer: false });
   for (const rt of [depthRT, thickRT, blurA, blurB]) rt.texture.colorSpace = THREE.NoColorSpace;
 
   // ---- particles as camera-facing spheres (every region given: one surface for them all)
@@ -92,6 +101,8 @@ export function createLiquidSurface(renderer, liquid, o = {}) {
   };
   const geo = new THREE.PlaneGeometry(1, 1);
   const preScene = new THREE.Scene(), thickScene = new THREE.Scene();
+  // (added up as they are, one to one: the thickness pass has no alpha for additive blending's source factor to read)
+  const ADD = { blending: THREE.CustomBlending, blendEquation: THREE.AddEquation, blendSrc: THREE.OneFactor, blendDst: THREE.OneFactor, blendEquationAlpha: THREE.AddEquation, blendSrcAlpha: THREE.OneFactor, blendDstAlpha: THREE.OneFactor };
   const radii = sources.map(src => uniform(o.radius ?? R * (src.dx / dx)));
   sources.forEach((src, si) => {
     const pos = src.buffers.pos.toAttribute(), vel = (o.stretch || o.thin) && src.buffers.vel ? src.buffers.vel.toAttribute() : null;
@@ -111,7 +122,7 @@ export function createLiquidSurface(renderer, liquid, o = {}) {
     depthMat.colorNode = Fn(() => { If(s1.r2.greaterThan(1), () => { Discard(); }); return vec4(s1.z.negate(), 0, 0, 1); })();
     depthMat.depthNode = viewZToPerspectiveDepth(s1.z, cameraNear, cameraFar);
     const depthMesh = new THREE.Mesh(geo, depthMat); depthMesh.count = src.NP; depthMesh.frustumCulled = false;
-    const thickMat = new THREE.MeshBasicNodeMaterial({ transparent: true, depthTest: false, depthWrite: false, blending: THREE.AdditiveBlending });
+    const thickMat = new THREE.MeshBasicNodeMaterial({ transparent: true, depthTest: false, depthWrite: false, ...ADD });
     thickMat.vertexNode = sprite(pos, rad, velS);
     const s2 = sphereAt(pos, rad);
     thickMat.colorNode = Fn(() => { If(s2.r2.greaterThan(1), () => { Discard(); }); return vec4(s2.chord, 0, 0, 1); })();
@@ -121,7 +132,7 @@ export function createLiquidSurface(renderer, liquid, o = {}) {
   // foam: the whitewater pool's foam (kind 1), wide soft discs, into the second channel
   for (const pool of (Array.isArray(o.foam) ? o.foam : o.foam ? [o.foam] : [])) {
     const fp = pool.buffers.pos.toAttribute(), fk = pool.buffers.kind.toAttribute(), fv = pool.buffers.vel.toAttribute();
-    const fm = new THREE.MeshBasicNodeMaterial({ transparent: true, depthTest: false, depthWrite: false, blending: THREE.AdditiveBlending });
+    const fm = new THREE.MeshBasicNodeMaterial({ transparent: true, depthTest: false, depthWrite: false, ...ADD });
     const fr = U.radius.mul(1.1);
     fm.vertexNode = Fn(() => select(fk.equal(1).and(fv.w.greaterThan(0)), sprite(vec4(fp.xyz, 1), fr), vec4(0, 0, -2, 1)))();
     { const q = uv().mul(2).sub(1), r2 = dot(q, q), life = clamp(float(1).sub(fp.w.div(max(fv.w, 0.1))), 0, 1); fm.colorNode = vec4(0, max(float(1).sub(r2), 0).mul(life), 0, 1); }
@@ -258,16 +269,38 @@ export function createLiquidSurface(renderer, liquid, o = {}) {
     return select(abs(d.y).greaterThan(1e-3).and(t.greaterThan(0)), cameraPosition.add(d.mul(t)), W);
   };
   const overPlace = W => { const om = overMap(W); return o.over && o.host?.height ? onRay(W, om.W.y) : W; };
+  // (o.edge: a vertex off the water takes the depth of the water a cell or so from it, so the cells across its outline
+  // are drawn and the outline is cut per pixel (below); left a million metres off, as without edge, such a cell's
+  // triangles were clipped away whole and the outline came out in steps of the mesh's cells)
+  U.cell = uniform(new THREE.Vector2(1 / 128, 1 / 128));
+  const filled = (ndc, z0, step = U.cell) => {
+    const z = z0.toVar();
+    If(z.lessThanEqual(0), () => {
+      const best = float(1e9).toVar();
+      for (const [a, b] of [[1, 0], [-1, 0], [0, 1], [0, -1], [1, 1], [-1, 1], [1, -1], [-1, -1], [2, 0], [-2, 0], [0, 2], [0, -2]]) {
+        const zt = zAt(ndc.add(step.mul(vec2(a, b))));
+        If(zt.greaterThan(0).and(zt.lessThan(best)), () => { best.assign(zt); });
+      }
+      If(best.lessThan(1e8), () => { z.assign(best); });
+    });
+    return z;
+  };
   mat.positionNode = Fn(() => {
-    const ndc = positionGeometry.xy.mul(2), z = zAt(ndc);
+    const ndc = positionGeometry.xy.mul(2), z = o.edge ? filled(ndc, zAt(ndc)) : zAt(ndc);
     const vp = select(z.greaterThan(0), viewPosAt(ndc, z), vec3(0, 0, -1e6));
     return overPlace(toHost(cameraWorldMatrix.mul(vec4(vp, 1)).xyz));
   })();
   // per pixel: the point, and the normal from the smoothed depth (the smaller step either side, so edges stay sharp), in
   // view space
-  const ndcF = vec2(screenUV.x.mul(2).sub(1), float(1).sub(screenUV.y.mul(2))), zF = zAt(ndcF), P = viewPosAt(ndcF, zF);
+  // (o.edge: the point of the water each pixel shows is the one the mesh brought there: the grid's own place, carried down
+  // with the vertices by sink, host and over, not the pixel's. So the outline is cut per pixel wherever the surface has been
+  // moved to, and a lowered surface's top edge is the water's own, not the moved mesh's cells)
+  // (and a pixel just off the water, a texel or two, takes the depth of the water next to it, so the outline can be drawn
+  // where the water's coverage says, outside the texels as well as inside them)
+  const zAtF = o.edge ? n => Fn(() => filled(n, zAt(n), U.texel.mul(2)))() : zAt;
+  const ndcF = o.edge ? varying(positionGeometry.xy.mul(2)) : vec2(screenUV.x.mul(2).sub(1), float(1).sub(screenUV.y.mul(2))), zF = zAtF(ndcF), P = viewPosAt(ndcF, zF);
   const ex = U.texel.x.mul(2), ey = U.texel.y.mul(2);
-  const at = (ox, oy) => { const n = ndcF.add(vec2(ox, oy)); return viewPosAt(n, zAt(n)); };
+  const at = (ox, oy) => { const n = ndcF.add(vec2(ox, oy)); return viewPosAt(n, zAtF(n)); };
   const pr = at(ex, 0), pl = at(ex.negate(), 0), pu = at(0, ey), pd = at(0, ey.negate());
   // (central differences where the surface is smooth; at an edge, where the step one side is much bigger than the other
   // (the second difference large), the smaller step, so edges stay sharp. Taking the smaller step everywhere flipped from
@@ -293,13 +326,64 @@ export function createLiquidSurface(renderer, liquid, o = {}) {
     N = normalize(mix(cameraViewMatrix.mul(vec4(0, 1, 0, 0)).xyz, N, om.s));
     mat.normalNode = N;
   }
+  // (o.edge: how much of a disc `width` across round the point is water (24 taps on a sunflower spiral of the water's
+  // thickness, filtered between its texels, a particle's diameter of it or more counting as all water: so the outline falls
+  // between texels, not on them, and does not follow every particle's rim), and which way the water lies: the outline is drawn where it is a half, so the particles'
+  // bumps and the lattice's steps, narrower than the disc, are smoothed away, and a straight side stays where it is. Over
+  // the width in from it, the normal turns out toward the outline in the surface's own plane, `lip` of the way at the
+  // outline: the rounded edge a puddle has where it comes down to what it lies on. With o.floor, only on the film lying
+  // on it: water in the air has no such edge, and its outline is its silhouette, where its own normal already turns
+  // away; turned further, it reflected what is beside it, the dark room, a black line round a falling column)
+  // (o.floor: { y, depth }: water lying on a floor at height y, within `depth` of it, is a film on it, as flat as it is:
+  // its normal the floor's (up), not the bumps the particles' spheres leave in a layer one or two particles deep, which
+  // at a low angle broke its reflection into rows. Deeper water keeps its own; between the two, a blend)
+  // (and a film's two faces are parallel: what is under it is seen through it unbent)
+  let film = null;
+  if (o.floor) {
+    const Wf = cameraWorldMatrix.mul(vec4(P, 1)).xyz, depthF = o.floor.depth ?? 2 * R;
+    const hf = (sunk ? Wf.y.sub(sinkAt(Wf)) : Wf.y).sub(o.floor.y ?? 0);
+    film = float(1).sub(smoothstep(depthF * 0.5, depthF, hf));
+    N = normalize(mix(N, cameraViewMatrix.mul(vec4(0, 1, 0, 0)).xyz, film)); mat.normalNode = N;
+  }
+  let cover = null;
+  if (o.edge) {
+    U.edgeWidth = uniform(o.edge.width ?? 2 * dx);
+    const uv0 = tc(ndcF), rT0 = clamp(U.edgeWidth.mul(0.5).mul(U.projScale).div(max(zF, 1e-4)), 1, 24);
+    const spiral = n => { const out = []; for (let k = 0; k < n; k++) { const rr = Math.sqrt((k + 0.5) / n), th = k * 2.399963; out.push([Math.cos(th) * rr, Math.sin(th) * rr]); } return out; };
+    const tapT = (d, r) => thickTex.sample(uv0.add(vec2(d[0], d[1]).mul(r).mul(U.texel))).r;
+    const cm = Fn(() => {
+      // (the disc narrower round water that is thin everywhere near it, a stream or a lone drop, as the smoothing is: there
+      // the disc would be mostly empty and the water eaten away. The most water any of 12 taps sees says which)
+      const most = float(0).toVar();
+      for (const d of spiral(12)) most.assign(max(most, tapT(d, rT0)));
+      const rT = max(rT0.mul(clamp(most.div(U.radius.mul(6)), 0.2, 1)), 1), acc = vec3(0).toVar();
+      for (const d of spiral(24)) {
+        const inside = clamp(tapT(d, rT).div(U.radius.mul(2)), 0, 1);
+        acc.addAssign(vec3(1 / 24, d[0], d[1]).mul(inside));
+      }
+      return acc;
+    })();
+    const c = cm.x, m = cm.yz;
+    cover = c;
+    const out = vec2(m.x, m.y.negate()).negate(), ol = length(out);
+    // (the outward direction on the screen, as a direction in the surface's plane: the ray a little way out from the
+    // pixel's, met with the plane through the point)
+    const r1 = viewPosAt(ndcF.add(out.div(max(ol, 1e-6)).mul(U.texel.mul(2))), float(1)), dn = dot(r1, N);
+    const T = normalize(r1.mul(dot(P, N).div(select(abs(dn).greaterThan(1e-6), dn, float(1e-6)))).sub(P));
+    const lip0 = float(1).sub(smoothstep(0.5, 0.95, c)).mul(o.edge.lip ?? 0.7).mul(select(ol.greaterThan(0.05).and(abs(dn).greaterThan(1e-6)), float(1), float(0)));
+    const lip = film ? lip0.mul(film) : lip0;
+    N = normalize(mix(N, T, lip)); mat.normalNode = N;
+  }
   mat.depthNode = viewZToPerspectiveDepth(Pd.z, cameraNear, cameraFar);
-  const thick = depthAndThick(ndcF).y, foam = clamp(thickTex.sample(screenUV).g.mul(U.foamBright), 0, 1);
+  const thick = depthAndThick(ndcF).y, foam = clamp(thickTex.sample(o.edge ? tc(ndcF) : screenUV).g.mul(U.foamBright), 0, 1);
   // (o.normal({ W, N }) -> N: the page's own detail on the surface's normal, both in view space, W the world point: grains
   // on a heap of sand, a ripple pattern; none by default)
   if (o.normal) { N = o.normal({ W: cameraWorldMatrix.mul(vec4(P, 1)).xyz, N }); mat.normalNode = N; }
   // what is behind, bent by the normal and the thickness, dimmed and tinted by the water it crosses
-  const behind = viewportSharedTexture(clamp(screenUV.add(N.xy.mul(vec2(1, -1)).mul(U.refraction).mul(min(thick, 1.5))), 0, 1)).rgb;
+  const bend = film ? U.refraction.mul(float(1).sub(film)) : U.refraction;
+  // (o.refractionDepth: the most water, m, the bending counts: seen across a spread layer near the floor the line of sight
+  // crosses metres of it, which bent it to what stands far above the water)
+  const behind = viewportSharedTexture(clamp(screenUV.add(N.xy.mul(vec2(1, -1)).mul(bend).mul(min(thick, o.refractionDepth ?? 1.5))), 0, 1)).rgb;
   const trans = exp(U.absorption.mul(thick).negate());
   const ndv = clamp(dot(N, normalize(P.negate())), 0, 1), fres = float(0.02).add(float(0.98).mul(pow(float(1).sub(ndv), 5)));
   // fading out, by a dither that temporal anti-aliasing turns into a blend: where the water is thin (o.fadeThin: [from, to]
@@ -315,6 +399,7 @@ export function createLiquidSurface(renderer, liquid, o = {}) {
   const dither = Fn(() => { const q = screenUV.mul(screenSize).add(float(U.frame).mul(vec2(5.588238, 7.31))); return q.x.mul(0.06711056).add(q.y.mul(0.00583715)).fract().mul(52.9829189).fract(); })();
   mat.colorNode = Fn(() => {
     If(zF.lessThanEqual(0), () => { Discard(); });
+    if (cover) If(cover.lessThan(0.5), () => { Discard(); });
     if (o.fadeThin || o.fadeBoxes?.length || o.mask) If(keep.lessThan(dither.mul(0.98).add(0.01)), () => { Discard(); });
     // (a region set into water: its particles' own faces under the host's surface near the sides it shares with that water
     // are not surfaces at all (the water goes on past them); left in, pulled up to the host's height, they drew as skirts and
@@ -349,6 +434,7 @@ export function createLiquidSurface(renderer, liquid, o = {}) {
   const makeGrid = (w, h) => {
     const g = o.grid ?? 4, nx = Math.max(2, Math.ceil(w / g)), ny = Math.max(2, Math.ceil(h / g));
     grid?.dispose(); grid = new THREE.PlaneGeometry(1, 1, nx, ny);
+    U.cell.value.set(2 / nx, 2 / ny);
     if (mesh) mesh.geometry = grid;
   };
   makeGrid(256, 256);

@@ -198,3 +198,20 @@ test('wet skin, hair and the surf garments (neoprene, lycra, boardshorts) build;
   assert.ok(!clothMaterial({ looks: [{ look: 'neoprene', skin: 'smooth' }] }).specularIntensityNode);
   assert.ok(clothMaterial({ looks: [{ look: 'boardshort', folds: 0.005 }, { look: 'neoprene', folds: 0.002 }], garment: attribute('garment', 'float') }).normalNode);
 });
+
+test('folds alone give a cloth its relief, whatever its look', () => {
+  assert.ok(!clothMaterial({ looks: [{ look: 'felt' }] }).normalNode);
+  for (const look of [{ look: 'felt', folds: 0.002 }, { tint: [0.4, 0.4, 0.4], folds: 0.002 }]) assert.ok(clothMaterial({ looks: [look] }).normalNode, JSON.stringify(look));
+});
+
+gpuTest("neoprene: a panel of the accent between accentY's heights, beside one between accentX's distances from the midline", async () => {
+  const THREE = await import('three/webgpu'), { renderer } = gpu, W = 64, black = [0.01, 0.01, 0.01], accent = [0, 1, 0];
+  const at = async L => {
+    const cloth = clothMaterial({ looks: [{ look: 'neoprene', skin: 'smooth', tint: black, accent, ...L }] }), m = new THREE.MeshBasicNodeMaterial(); m.colorNode = cloth.colorNode;
+    const scene = new THREE.Scene(), cam = new THREE.OrthographicCamera(-1, 1, 1, -1, 0.1, 10), rt = new THREE.RenderTarget(W, W, { type: THREE.FloatType }); scene.add(new THREE.Mesh(new THREE.PlaneGeometry(2, 2), m)); cam.position.z = 5; cam.updateMatrixWorld();
+    renderer.setRenderTarget(rt); renderer.render(scene, cam); renderer.setRenderTarget(null); const px = await renderer.readRenderTargetPixelsAsync(rt, 0, 0, W, W); rt.dispose();
+    return (x, y) => px[(Math.floor((1 - y) / 2 * W) * W + Math.floor((x + 1) / 2 * W)) * 4 + 1] > 0.5;
+  };
+  const band = await at({ accentY: [0.2, 0.6] }), both = await at({ accentY: [0.2, 0.6], accentX: [0.7, 0.9] });
+  assert.deepEqual([band(0, 0.4), band(0, 0), band(0, 0.8), band(0.8, -0.5)], [true, false, false, false]); assert.deepEqual([both(0, 0.4), both(0, 0), both(0.8, -0.5), both(-0.8, -0.5)], [true, false, true, true]);
+});

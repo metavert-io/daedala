@@ -660,7 +660,8 @@ export function clothMaterial({ map = null, normalMap = null, aoMap = null, look
         // heights or L.accentX's distances from the midline say (in the body's rest space: m)
         const knit = L.skin === 'smooth' ? float(0) : tri(mu.mul(1 / 0.0007)).mul(tri(mv.mul(1 / 0.0005))).mul(fw(1 / 0.0007));
         let c = tint.mul(float(0.95).add(knit.mul(0.08)));
-        if (L.accent && L.accentX) c = mix(c, vec3(...L.accent), step(L.accentX[0], abs(g.x)).mul(step(abs(g.x), L.accentX[1])));
+        const within = (v, [lo, hi]) => step(lo, v).mul(step(v, hi)), panels = [L.accentX && within(abs(g.x), L.accentX), L.accentY && within(g.y, L.accentY)].filter(Boolean);
+        if (L.accent && panels.length) c = mix(c, vec3(...L.accent), panels.reduce((a, b) => max(a, b)));
         return c;
       }
       case 'lycra': {
@@ -990,7 +991,7 @@ export function clothMaterial({ map = null, normalMap = null, aoMap = null, look
   if (anyWet) { const W = waterFilm(wetW, perLook(L => float(filmOf(L))), float(0)); m.clearcoatNode = W.coat; m.clearcoatRoughnessNode = W.rough; m.clearcoatNormalNode = W.normal; }
   const baseN = normalMap ? normalMapNode(texture(normalMap, uvn), vec2(1, -1)) : normalView;
   if (normalMap) { m.normalMap = normalMap; m.normalScale.set(1, -1); }
-  if (seams || wrinkles || details?.length || stain || looks.some(L => ['denim', 'canvas', 'flannel', 'twill', 'leather', 'neoprene', 'lycra', 'boardshort'].includes(L.look) || L.matted)) m.normalNode = bumpNormal(h, baseN);
+  if (seams || wrinkles || details?.length || stain || looks.some(L => ['denim', 'canvas', 'flannel', 'twill', 'leather', 'neoprene', 'lycra', 'boardshort'].includes(L.look) || L.matted || L.folds)) m.normalNode = bumpNormal(h, baseN);
   return m;
 }
 

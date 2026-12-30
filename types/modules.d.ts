@@ -1262,6 +1262,8 @@ declare module "daedala/nodes/sea" {
   export function smithLambda(cosV: any, variance: any): any;
   export const spectrumSlopes: any;
   export function sunGlitter(options: { normal?: any; view?: any; sunDir?: any; wind?: any; variance?: any; ior?: any; [key: string]: any }): any;
+  /** The brightest a glint can be: the sun's own image mirrored by Fresnel's share, E_sun F / (the sun's solid angle, 6.8e-5 sr). */
+  export function sunImage(sunColor: any, cosV: any, ior?: any): any;
   export function thicknessInHeightfield(options: { height?: any; origin?: any; dir?: any; steps?: any; length?: any; first?: any; [key: string]: any }): any;
   export function transportExtinctionJS(a: any, b: any, g?: any): any;
   /** The slope variance left to the slopes not drawn, where the chop is drawn at `weight` of its slope and `faded` is what the footprint has taken of its cascades (chopSlope's or chopOnFace's variance): measured less drawn, weight^2 (all - faded). For an exact account. */
@@ -2332,6 +2334,8 @@ declare module "daedala/solvers/surfboard" {
   export const PRONE_DRAG_AREA: any;
   /** Lying on it, the board and the rider along it turn to the water's slope with their inertia (s): the board's waterplane gives a pitch stiffness of rho g I_wp, some 1950 N m/rad for a 1.9 m board half a metre wide and two thirds full, against a lying rider's and the board's ~20 kg m^2 about the middle, a natural rate near 10 rad/s; followed critically damped at that rate (chosen: the hull's own damping, as a heavily damped float's). */
   export const PRONE_NORMAL_T: any;
+  /** A wave's reads for something that moves with its water: where the wave does not know the velocity (out.known false: fieldFrames, deeper than its fields hold one), out.u is the last one read that it did know, before there is one its surface's over the place, and nought where that is not known either; out.known stays false. kept: { knownU }, where that last one is held. read(t, x, y, z, out, keep): keep false holds nothing. */
+  export function readKnown(wave: any, kept?: any): any;
   /** The standing rider's drag area in the air (m^2: a crouched person facing the wind, chosen from cyclists' 0.3 to 0.5). */
   export const RIDER_AIR_AREA: any;
   /** How fast a wave's surface rises at a place (m/s), as its water moves: the wave's own `rise` when it has one, else the change of its height across dt centred on t (RISE_DT, chosen: a recorded field's frame interval at 10 a second, so the rate is read over whole frames, not across the kink where one frame hands on to the next). */
@@ -2434,7 +2438,7 @@ declare module "daedala/solvers/surfline" {
   export function lyingColumn(P: any, options?: { at?: any; B?: any; [key: string]: any }): any;
   /** ---- a kinematic stand-in for a peeling, plunging wave (see the header) */
   export function peelingWave(options?: { height?: any; depth?: any; peel?: any; heading?: any; origin?: any; tube?: any; throwBy?: any; t0?: any; foam?: any; g?: any; [key: string]: any }): any;
-  export function planRide(options: { board?: any; wave?: any; pocket?: any; start?: any; phases?: any; rider?: any; dt?: any; replan?: any; horizon?: any; predict?: any; wind?: any; trace?: any; onPaddle?: any; stop?: any; highLineAt?: any; onRide?: any; clearFrom?: any; [key: string]: any }): any;
+  export function planRide(options: { board?: any; wave?: any; pocket?: any; start?: any; phases?: any; rider?: any; dt?: any; replan?: any; horizon?: any; predict?: any; wind?: any; trace?: any; onPaddle?: any; stop?: any; durAhead?: any; highLineAt?: any; onRide?: any; clearFrom?: any; [key: string]: any }): any;
   /** How long a pop-up takes (s), measured: 1.20 +- 0.19 s, the push-up 0.71 s and the reaching for the stance 0.48 s (Borgonovo-Santos, Telles, Nessler, Castro, Fernandes and Vilas-Boas 2021, Sensors 21: 1783, on force plates on land). */
   export const POPUP_TIME: any;
   /** What a planned ride did against its wave: per phase, the along-crest place relative to the curl, the speed, and the body's clearance of the water (and whether water was overhead: inside the tube). Standing (or sitting), the body's column (bodyColumn); lying, the lying rider's back and head (lyingColumn): a lying body is partly in the water as a matter of course, a standing column on a lying board measured nothing. */
@@ -2466,6 +2470,8 @@ declare module "daedala/solvers/swe" {
   /** Where water leaves over an edge (see the header): nx, nz, dx, origin [x, z] (the grid's corner), bed, h, u, v (per cell), drop (m, default 0.05), depth (m, a cell must be wetter than this, default 1e-3). Returns { points: [{ cell, x, y, z, dir: [x, z], out: [x, z], speed, depth, q, drop }], flow (m^3/s) }. mem (optional: the node's account, as the shallow op gives it) is given the points as the list grows, SPILL_WORDS values each (a plain object), in steps of 1,024. */
   export const SPILL_WORDS: any;
   export function spillPoints(options: { nx?: any; nz?: any; dx?: any; origin?: any; bed?: any; h?: any; u?: any; v?: any; drop?: any; depth?: any; brink?: any; mem?: any; [key: string]: any }): any;
+  /** The level (m) water at rest stands at, from what a run starts with: the mean of its surface over the water, each cell by its depth, so that thin water on high ground does not count. Water that starts at two levels (a dam) has none of its own: give dispersion.level. */
+  export function stillLevel(bed: any, water: any): any;
 }
 
 declare module "daedala/solvers/swell" {

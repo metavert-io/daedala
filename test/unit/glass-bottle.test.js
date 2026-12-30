@@ -41,3 +41,11 @@ test('the pieces weigh what the bottle did; the water leaves at Joukowsky\'s spe
   const spray = burstSpray(fr, S, { centre: [0, 1, 0], count: 500, uJ: K.uJ });
   for (const d of spray) { const s = Math.hypot(...d.v); assert.ok(s >= 0.6 * K.uJ * 0.99 && s <= 1.4 * K.uJ * 1.12, `${s}`); assert.ok(d.t >= 0 && d.t <= fr.stats.tLast + 1e-9); }
 });
+
+test('a short, weak bottle, whose two first cracks turn round it before they fork, breaks in whole pieces as well', () => {
+  const fr = bottleFracture({ shape: bottleShape({ body: 0.1 }), strength: 1e7, seed: 5 });
+  assert.ok(fr.cracks.slice(0, 2).every(c => c.kind === 'ring'), 'both first cracks ran to the ends and turned');
+  assert.ok(fr.shards.length > 1, `${fr.shards.length} pieces`);
+  for (const s of fr.shards) for (const k of ['front', 'back', 'times']) assert.ok(Array.from(s[k]).every(Number.isFinite), `${k}: ${s[k]}`);
+  for (const l of fr.lines) assert.ok(Array.from(l.pts).every(Number.isFinite), l.kind);
+});

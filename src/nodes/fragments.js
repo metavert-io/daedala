@@ -351,7 +351,8 @@ export function fragmentMaterial(THREE, look, o = {}) {
   const relief = nv => (s.bump ? bumped(nv, s.bump) : nv);
   // (what a normal map adds to the rest normal, on a normal the piece has been bent to)
   const mapped = n => (s.normal ? normalize(n.add(nRest.sub(n0))) : n);
-  if ((s.normal || s.bump || reached) && !o.pose && !o.skin) m.normalNode = relief(transformNormalToView(nRest));
+  // (ice seen through is drawn on both sides: a far face's normal is turned to the eye, as three does on its own)
+  if ((s.normal || s.bump || reached) && !o.pose && !o.skin) m.normalNode = relief(ice && s.opacity ? transformNormalToView(nRest).mul(faceDirection) : transformNormalToView(nRest));
   if (look.kind === 'ceramic') { m.clearcoatNode = s.coat; m.clearcoatRoughnessNode = float(0.05); }
   if (ice && s.opacity) {
     // (both sides drawn, the far ones first (three draws a see-through double-sided mesh back faces then front): the far

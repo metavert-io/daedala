@@ -374,7 +374,7 @@ export function* shardsFromNetworkJob(net, { rnd = glassRandom(7), chunk = 4000 
   polylines.push({ pts: edge, kind: 'edge' });
   // the ring: the radial cracks' starts and enough points between them to be round
   const ringPts = [];
-  for (const cr of cracks) if (cr.kind === 'radial') ringPts.push([cr.pts[0], cr.pts[1], cr.pts[2], Math.atan2(cr.pts[1] - iv, cr.pts[0] - iu)]);
+  for (const cr of cracks) if (cr.start !== undefined) ringPts.push([cr.pts[0], cr.pts[1], cr.pts[2], Math.atan2(cr.pts[1] - iv, cr.pts[0] - iu)]);
   ringPts.sort((a, b) => a[3] - b[3]);
   const ring = [];
   for (let i = 0; i < ringPts.length; i++) {

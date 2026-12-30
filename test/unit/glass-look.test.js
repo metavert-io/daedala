@@ -95,3 +95,13 @@ test("a crack's mirror carries the fracture's relief and can be moved onto anoth
   const hair = crackLines(THREE, lines, { frame, thickness: h, time: uniform(0), env: pmrem() });
   assert.equal(hair.setEnvironment(pmrem(), 2), true);
 });
+
+test('a crack that rides on a piece has its normal in the piece\'s own frame, as its corners are', () => {
+  const frame = { origin: [0, 1, 0], U: [0, 0, -1], V: [0, 1, 0], N: [1, 0, 0] }, lines = [{ pts: [0, 0, 0, 0, 0.1, 1e-5], kind: 'radial' }], time = THREE.TSL.uniform(0);
+  const free = crackFaces(THREE, lines, { frame, thickness: 0.004, time }), T = pieceTransforms(THREE, 1);
+  const rides = crackFaces(THREE, lines, { frame, thickness: 0.004, time, attach: { transforms: T, pieceOf: () => ({ pid: 0, c: [0, 0] }) } });
+  const n = m => Array.from(m.geometry.getAttribute('normal').array.slice(0, 3), x => x + 0);
+  assert.deepEqual(n(free), [0, 0, 1], 'against the pane\'s U, in the world');
+  assert.deepEqual(n(rides), [-1, 0, 0], 'across the crack, in the pane\'s own axes');
+  assert.ok(rides.geometry.getAttribute('position').array.slice(0, 3).every((x, i) => Math.abs(x - [0, 0, -0.002][i]) < 1e-9));
+});

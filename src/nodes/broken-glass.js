@@ -312,7 +312,7 @@ function glassLook(THREE, m, { thickness, tint, roughness, env, absorption }) {
   return m;
 }
 // the light's path through a face at the angle it is seen at (Snell's law into n = 1.52): h / cos(refracted angle)
-const slantPath = (h, nW) => { const ci = abs(dot(nW, normalize(cameraPosition.sub(positionWorld)))), st = sqrt(float(1).sub(ci.mul(ci))).div(1.52); return (h?.isNode ? h : float(h)).div(sqrt(float(1).sub(st.mul(st)))); };
+const slantPath = (h, nW) => { const ci = abs(dot(nW, normalize(cameraPosition.sub(positionWorld)))), st = sqrt(max(float(1).sub(ci.mul(ci)), 0)).div(1.52); return (h?.isNode ? h : float(h)).div(sqrt(float(1).sub(st.mul(st)))); };
 // the surface's film and dust on the glass's look: the film a layer of its own on the smooth glass (three's clearcoat: a
 // faint, broad reflection of a light where it lies, the view through the glass untouched), the dust scattering (a share
 // of the light not transmitted but lit, as a grey speck)
@@ -425,7 +425,7 @@ export function crackFaces(THREE, lines, { frame, thickness, time, fade = 0.0004
       const a = Wp(c[0] + (u0 - c[0]) * sF[0], c[1] + (v0 - c[1]) * sF[0], -h / 2), b = Wp(c[0] + (u1 - c[0]) * sF[0], c[1] + (v1 - c[1]) * sF[0], -h / 2);
       const cc = Wp(c[0] + (u1 - c[0]) * sF[1], c[1] + (v1 - c[1]) * sF[1], h / 2), d = Wp(c[0] + (u0 - c[0]) * sF[1], c[1] + (v0 - c[1]) * sF[1], h / 2);
       if (on) for (let q = 0; q < 6; q++) PID.push(on.pid);
-      const du = u1 - u0, dv = v1 - v0, L = Math.hypot(du, dv) || 1, nn = [frame.U[0] * -dv / L + frame.V[0] * du / L, frame.U[1] * -dv / L + frame.V[1] * du / L, frame.U[2] * -dv / L + frame.V[2] * du / L];
+      const du = u1 - u0, dv = v1 - v0, L = Math.hypot(du, dv) || 1, nn = on ? [-dv / L, du / L, 0] : [frame.U[0] * -dv / L + frame.V[0] * du / L, frame.U[1] * -dv / L + frame.V[1] * du / L, frame.U[2] * -dv / L + frame.V[2] * du / L];
       // (and each corner in the pane's own coordinates, for the face's relief: where on the pane, how deep in the glass)
       const uvA = [c[0] + (u0 - c[0]) * sF[0], c[1] + (v0 - c[1]) * sF[0]], uvB = [c[0] + (u1 - c[0]) * sF[0], c[1] + (v1 - c[1]) * sF[0]], uvC = [c[0] + (u1 - c[0]) * sF[1], c[1] + (v1 - c[1]) * sF[1]], uvD = [c[0] + (u0 - c[0]) * sF[1], c[1] + (v0 - c[1]) * sF[1]];
       for (const [q, t, uv, z] of [[a, t0, uvA, -h / 2], [b, t1, uvB, -h / 2], [cc, t1, uvC, h / 2], [a, t0, uvA, -h / 2], [cc, t1, uvC, h / 2], [d, t0, uvD, h / 2]]) { P.push(...q); TA.push(t); TR.push(rel); N.push(...nn); K.push(bright); CP.push(...uv, z); }
@@ -440,14 +440,16 @@ export function crackFaces(THREE, lines, { frame, thickness, time, fade = 0.0004
   if (attach) g.setAttribute('pid', new THREE.BufferAttribute(new Float32Array(PID), 1));
   g.setAttribute('cp', new THREE.BufferAttribute(new Float32Array(CP), 3));   // (u, v on the pane, and depth in the glass)
   const m = new THREE.MeshBasicNodeMaterial({ transparent: true, depthWrite: false, blending: env ? THREE.NormalBlending : THREE.AdditiveBlending, side: THREE.DoubleSide });
-  if (attach) m.positionNode = placeNodes(attach.transforms).position;
+  // (riding on a piece, the face's normal and the pane's axes turn with it)
+  const ride = attach ? placeNodes(attach.transforms) : null, axis = (v, k) => (ride ? qrotate(ride.q, vec3(k === 0 ? 1 : 0, k === 1 ? 1 : 0, k === 2 ? 1 : 0)) : vec3(...v));
+  if (ride) m.positionNode = ride.position;
   // (a crack lies in the same plane as the pieces' edges beside it: drawn a hair in front of them)
   m.polygonOffset = true; m.polygonOffsetFactor = -2; m.polygonOffsetUnits = -8;
   const kB = varying(attribute('kB', 'float'));
   const tA = varying(attribute('tA', 'float')), tR = varying(attribute('tR', 'float'));
   // a crack's faces are mirror-flat: bright where they turn toward the eye at a slant (light caught by total internal
   // reflection), never quite dark
-  const nW = normalize(varying(attribute('normal', 'vec3')));
+  const nW = normalize(ride ? ride.nW : varying(attribute('normal', 'vec3')));
   const view = normalize(cameraPosition.sub(positionWorld));
   const facing = abs(dot(nW, view));
   const shine = float(0.28).add(pow(float(1).sub(facing), 3).mul(0.9)).add(smoothstep(0.9, 1.0, facing).mul(0.5));
@@ -459,9 +461,9 @@ export function crackFaces(THREE, lines, { frame, thickness, time, fade = 0.0004
     let nM = nW;
     if (fracture !== false) {
       const O = origin?.isNode ? origin : vec2(...(origin ?? [0, 0]));
-      const U = vec3(...frame.U), V = vec3(...frame.V), cp = varying(attribute('cp', 'vec3'), 'vCrackP');
+      const U = axis(frame.U, 0), V = axis(frame.V, 1), cp = varying(attribute('cp', 'vec3'), 'vCrackP');
       const nF = fractureNormal(normalize(vec3(dot(nW, U), dot(nW, V), 0)), vec3(0, 0, cp.z), cp.xy, O, h, fracture ?? {});
-      nM = normalize(U.mul(nF.x).add(V.mul(nF.y)).add(vec3(...frame.N).mul(nF.z)));
+      nM = normalize(U.mul(nF.x).add(V.mul(nF.y)).add(axis(frame.N, 2).mul(nF.z)));
     }
     sh = crackShade(env, nM, brightness, scale);
     // a running crack's tip, seen in the light through the glass, casts a small dark caustic from the stress gathered at

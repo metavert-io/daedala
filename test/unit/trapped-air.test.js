@@ -121,3 +121,14 @@ test('its state saved partway and put into another: from there on the same air, 
   }
   assert.throws(() => trappedAir(grid(3, 3, 3, dx, walls).liquid).runState.set(one.runState.get()), /this region/);
 });
+
+test('a state taken from it, or given to it, is not written again as it goes on', () => {
+  const dx = 0.1, { info, set, liquid } = grid(4, 12, 12, dx, walls), air = trappedAir(liquid, { minVolume: 0.01 });
+  const squeeze = u => { for (const i of [1, 2]) for (let k = 3; k <= 8; k++) for (let j = 3; j <= 8; j++) set(i, j, k, j === 8 ? 0.07 * u : 0, 0); };
+  for (let u = 1; u <= 3; u++) { squeeze(u); air.update(info, 1 / 120); }
+  const kept = air.runState.get(), as = structuredClone(kept);
+  for (let u = 4; u <= 6; u++) { squeeze(u); air.update(info, 1 / 120); }
+  assert.deepEqual(kept, as);
+  air.runState.set(kept); for (let u = 4; u <= 6; u++) { squeeze(u); air.update(info, 1 / 120); }
+  assert.deepEqual(kept, as);
+});

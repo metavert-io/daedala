@@ -622,10 +622,11 @@ export function trappedAir(liquid, o = {}) {
   // what the air keeps from update to update, for daedala/solvers/run-state (the pressure is given to the liquid again: it
   // goes to the GPU at the liquid's next pass, as it would have)
   const runState = {
-    get: () => ({ prev, prevLab, escaped, lost, born, pressure, speeds: Array.from(speeds.array) }),
+    // (copies both ways: the arrays here are written again at the next update)
+    get: () => structuredClone({ prev, prevLab, escaped, lost, born, pressure, speeds: Array.from(speeds.array) }),
     set(v) {
       if (v.pressure.length !== N) throw new Error(`runState: the state has ${v.pressure.length} cells, this region ${N}`);
-      prev = v.prev; prevLab = v.prevLab; lab = new Int32Array(N); ({ escaped, lost, born } = v); pressure.set(v.pressure);
+      ({ prev, prevLab } = structuredClone({ prev: v.prev, prevLab: v.prevLab })); lab = new Int32Array(N); ({ escaped, lost, born } = v); pressure.set(v.pressure);
       v.speeds.forEach((s, i) => { speeds.array[i] = s; });
       if (o.apply !== false && liquid.setAirPressure && liquid.buffers?.airPressure !== null) liquid.setAirPressure(pressure);
     },

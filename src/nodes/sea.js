@@ -79,7 +79,7 @@
 //   below (opt-in): { normal, variance, facet? } of the shape under slopes finer than it, for Smith's masking of them (facet: the
 //   drawn normal as far as it is to be weighted, where the caller has slopes on it that are not: normal itself by default);
 //   beyond (opt-in): { skyline (rad), weight (0..1), light (vec3, waveFace's if not given) }: a wave stands behind this water, and hides that much of the sky it mirrors.
-import { Fn, float, vec2, vec3, vec4, max, min, abs, sqrt, exp, pow, mix, dot, normalize, reflect, refract, select, clamp, smoothstep, length, asin, cos, step, Loop, If, cameraPosition, positionWorld, texture, fract, sin, floor, log, pmremTexture } from 'three/tsl';
+import { Fn, int, uint, float, vec2, vec3, vec4, ivec2, ivec3, uvec3, max, min, abs, sqrt, exp, pow, mix, dot, normalize, reflect, refract, select, clamp, smoothstep, length, asin, cos, step, Loop, If, cameraPosition, positionWorld, texture, sin, floor, log, pmremTexture } from 'three/tsl';
 import { rgbOf } from '../solvers/medium.js';
 import { coxMunk, slopeShare, spectrumSlopes } from '../solvers/slopes.js';
 export { coxMunk, slopeShare, spectrumSlopes };
@@ -343,14 +343,20 @@ export const sunImage = (sunColor, cosV, ior = SEA_IOR) => sunColor.mul(fresnel(
 // Anisotropic Grids", simplified: a world-space grid matched to the pixel's footprint, two grid sizes blended so nothing
 // pops, the count drawn again `rate` times a second as the capillary waves move). The glitter is multiplied by
 // count / lambda: the mean is unchanged, where lambda is large (far off, broad footprints) it is smooth, where small it is
-// sparse bright points. density: facets a square metre (capillary wavelets about 2 cm apart: 2500, chosen).
+// sparse bright points, the mean kept down to an expected count of 1 in 100,000 pixels. density: facets a square metre (capillary wavelets about 2 cm apart: 2500, chosen).
 // glitterSparkle({ glitter (sunGlitter's result), position (world xz), footprint (m: a pixel's length on the surface along the look, its
 // width across the look over the cosine there, as the sea's own footprint), view, normal, time, density, rate, rare })
 //   -> float multiplier (mean 1)
 // rare (opt-in, 0..1; 1 by default): the share of the mean drawn where fewer than one pixel in 100,000 would hold a glint. Beside
 // pixels that count theirs, nearly all none, the whole mean ends in an edge: near the eye, over still water under a low sun.
 const SUN_SLOPE_AREA = Math.PI * 0.0047 * 0.0047;
-const hash2 = (c, s) => fract(sin(dot(c, vec2(127.1, 311.7)).add(s.mul(74.7))).mul(43758.5453));
+// (a cell's draw, 0 up to 1 by steps of 2^-24: Jarzynski and Olano 2020, "Hash Functions for GPU Rendering", pcg3d. The usual fract(sin(x) 43758) is a multiple of
+// 1/256 nearly everywhere in 32-bit floats, and where far fewer than one cell in 256 holds a glint it hardly ever drew one)
+const cellDraw = (cell, k) => {
+  const a = uvec3(ivec3(ivec2(cell), int(k))).mul(uint(1664525)).add(uint(1013904223));
+  const stir = v => { const x = v.x.add(v.y.mul(v.z)), y = v.y.add(v.z.mul(x)); return uvec3(x, y, v.z.add(x.mul(y))); }, b = stir(a);
+  return float(stir(b.bitXor(b.shiftRight(uvec3(16)))).x.shiftRight(uint(8))).mul(2 ** -24);
+};
 export function glitterSparkle({ glitter, position, footprint, view, normal, time, density = 2500, rate = 25, rare = null }) {
   const cosV = max(abs(dot(normalize(view), normalize(normal))), 0.02);
   // (the pixel lies footprint long on the surface and footprint cosV across)
@@ -366,7 +372,7 @@ export function glitterSparkle({ glitter, position, footprint, view, normal, tim
   };
   const L = log(max(A, 1e-8)).div(2 * Math.LN2), l0 = floor(L), f = L.sub(l0);
   const slot = floor(node(time).mul(rate));
-  const at = lvl => { const cell = floor(position.div(pow(float(2), lvl))); return poisson(hash2(cell, slot.add(lvl.mul(17.3)))); };
+  const at = lvl => { const cell = floor(position.div(pow(float(2), lvl))); return poisson(cellDraw(cell, slot.mul(64).add(lvl))); };
   const n = mix(at(l0), at(l0.add(1)), f);
   return select(lam.greaterThan(1e-5), n.div(max(lam, 1e-5)), rare == null ? float(1) : node(rare));
 }

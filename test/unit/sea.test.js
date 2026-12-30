@@ -431,3 +431,19 @@ gpuTest('glitterSparkle: as many pixels without a glint as a Poisson count over 
     assert.ok(Math.abs(mean - 1) < 0.05, `cos ${cos}: the mean light ${mean}`);
   }
 });
+
+gpuTest('glitterSparkle: the mean count of glints is the expected one, down to one in 2,000 pixels, each cell drawn apart from its neighbours and from its next moment', async () => {
+  const W = 2000, n = W * W, density = 2500, SUN = Math.PI * 0.0047 ** 2, side = 2 ** -5, lamU = uniform(0.1), timeU = uniform(3.21), out = instancedArray(n, 'float');
+  const pass = Fn(() => {
+    const i = instanceIndex.toInt(), glitter = float(1).toVar(); glitter.slopeDensity = lamU.div(density * side * side * SUN);
+    out.element(i).assign(glitterSparkle({ glitter, position: vec2(float(i.mod(W)).sub(W / 2).add(0.5), float(i.div(W)).sub(W / 2).add(0.5)).mul(side), footprint: float(side), view: vec3(0, 1, 0), normal: vec3(0, 1, 0), time: timeU, density }));
+  })().compute(n);
+  const at = async (lam, time = 3.21) => { lamU.value = lam; timeU.value = time; gpu.renderer.compute(pass); return new Float32Array(await gpu.renderer.getArrayBufferAsync(out.value)).slice(); };
+  for (const lam of [0.0005, 0.002, 0.01, 0.1]) {
+    const mean = (await at(lam)).reduce((a, b) => a + b, 0) / n, four = 4 / Math.sqrt(lam * n);
+    if (process.env.SAY) console.log(`expected ${lam}: ${mean.toFixed(3)} of it drawn, four standard errors ${four.toFixed(3)}`);
+    assert.ok(Math.abs(mean - 1) < four, `${lam} a pixel: ${mean} of it drawn, within ${four} wanted`);
+  }
+  const now = await at(0.1), next = await at(0.1, 3.25), p2 = (1 - Math.exp(-0.1)) ** 2, both = (a, b, d) => { let c = 0; for (let i = 0; i + d < n; i++) if (a[i] > 0 && b[i + d] > 0) c++; return c / (n - d); };
+  for (const [name, q] of [['beside', both(now, now, 1)], ['over', both(now, now, W)], ['a moment on', both(now, next, 0)]]) assert.ok(Math.abs(q / p2 - 1) < 4 / Math.sqrt(p2 * n), `${name}: ${q / p2} of the pairs there are by chance`);
+});

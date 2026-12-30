@@ -359,6 +359,8 @@ export interface ClothSettings {
   thickness?: number;
   /** Frames recorded per second (0: only the end). Must divide fps. Default: 0. */
   bakeFps?: number;
+  /** Tearing: { material: 'paper' | 'cardboard' | 'fabric', strength: [u, v] (N/m), strain: [u, v] (strain at break), energy (tear energy, J/m), grain: [x, y, z] (machine direction or warp), weave (tears only along threads), cut: [[[x, y, z], [x, y, z]], ...] (starter cuts along the mesh's edges between two points), density (kg/m^2), bend }. A material brings its own density and bend where the node's are left at their defaults. The sheet parts where it is strained past what the material holds; the output has a point for each copy made where it parted (its attributes from the point it was copied from), and frames of every point (each copy where its point was until it parted). {} (default): no tearing. Default: {}. */
+  tear?: SettingsObject;
 }
 
 /** Settings of the `colonize` op (grow): Grow a branching structure by space colonisation (Runions et al. 2007): attraction points pull on the nearest growing node, which grows one step toward them; points that wood reaches are removed. Branching follows rules for wood: one continuation and few side shoots per node, side shoots spaced along a branch and leaving at a real angle; a slow curl-noise wander, tropism and inertia bend the limbs. */

@@ -12,13 +12,19 @@
 // under about 0.02 of its units across go wrong, so centimetre pieces want 100), predictionDistance (m: how far apart two
 // shapes may be and still get a contact, Rapier's 0.02 of the size), origin ([x, y, z]: Rapier's world about that point,
 // for pieces far from the world's origin), positionPass (true or position-pass.js's options), fresh, keepMotion, air
-// (true, or { rho, cd }: air-drag.js), checks (true or bake-checks.js's options) })
+// (true, or { rho, cd }: air-drag.js), checks (true or bake-checks.js's options), maxSpeed (m/s: Rapier holds every body
+// under 400 of the pieces' size a second, 20 m/s for 5 cm pieces; given, no body is held below it and the contact
+// tolerances stay the size's), contactHz (the contacts' stiffness as a natural frequency, Rapier's own 30) })
 // -> { addStatic(V: Float32Array, I: Uint32Array), addPieces(pieces, { cluster, velocity, angular }), addFloater, addWaterBody
 //      (Swash's water forces on a piece: water-forces.js), waterBody(i), step(), transform(k),
 //      velocity(k), bodyCount(), asleep(), broken, events (pieces that broke free on the last step), frame() (a frame is
 //      kept: the motion over it measured), options() (what the options measured: { positionPass, motion, checks }),
-//      fallbacks() ([{ piece, why }]: the pieces given Rapier's own hull, with fallback), free(), world }
-// pieces: [{ local: Float32Array (points about c), c: [x, y, z], density }]; cluster: per piece, pieces with the same value
+//      fallbacks() ([{ piece, why }]: the pieces given Rapier's own hull, with fallback), free(), world, body(k),
+//      addSphere(c, radius, { density, velocity, groups, ccd, friction, restitution }) (a ball, a piece of its own: a
+//      projectile), addBonds(specs, { damping, soften, groupOf }) (pieces that are each their own body joined by a network of
+//      bonds that carry stress and break or, for steel, yield: bonds.js), bonds (that network: broken, events, state(i) ...) }
+// pieces: [{ local: Float32Array (points about c), c: [x, y, z], density, and if they differ from the world's friction,
+// restitution, groups (Rapier's collision groups) }]; cluster: per piece, pieces with the same value
 // start glued into one body (null: every piece its own); velocity [x, y, z] for all of them (or per cluster: a function).
 import { colliderPieces, colliderDescs, withDensity } from './colliders.js';
 import { originFrame, createRigidOptions } from './rigid-motion.js';
@@ -26,6 +32,7 @@ import { meshParts } from './position-pass.js';
 import { hullAreaVectors } from './air-drag.js';
 import { convexHullFaces } from './hull.js';
 import { feelWater, waterStep, hullShape, ballShape } from './water-forces.js';
+import { createBondNetwork } from './bonds.js';
 
 // rigidThickness(L: x y z ... about the piece's centre) -> m: how far its points stand off a plane through three of them
 // far apart (0 for a flat or straight piece: it has no convex hull)
@@ -48,8 +55,18 @@ export function createRigidWorld(R, o) {
   const K = o.scale ?? 1;
   const world = new R.World({ x: 0, y: -(o.gravity ?? 9.81) * K, z: 0 });
   world.lengthUnit = (o.size ?? 1) * K;
+  // (maxSpeed: where the size holds bodies below it, the length unit is raised to maxSpeed / 400 and the contact tolerances
+  // scaled back by size / unit, so they stay what the size gives. What else goes with the unit, Rapier's sleep threshold,
+  // rises with it: small pieces fall asleep a little sooner)
+  if (o.maxSpeed > 0 && o.maxSpeed * K / 400 > world.lengthUnit) {
+    const ip = world.integrationParameters, back = world.lengthUnit / (o.maxSpeed * K / 400);
+    world.lengthUnit = o.maxSpeed * K / 400; ip.normalizedAllowedLinearError *= back; ip.normalizedPredictionDistance *= back;
+  }
   world.timestep = o.dt ?? 1 / 240;
   if (o.predictionDistance != null) world.integrationParameters.normalizedPredictionDistance = o.predictionDistance * K / world.lengthUnit;
+  // (contactHz: under a heavy steady load, a wall's weight on pieces whose bonds have gone, Rapier's 30 Hz lets them sink
+  // millimetres into each other a joint; stiffer contacts want a step well under 1 / contactHz)
+  if (o.contactHz > 0) world.integrationParameters.contact_natural_frequency = o.contactHz;
   // (the options: Rapier's world about o.origin, positions in less it and out plus it; the rest round each step)
   const F = originFrame(o.origin ?? null, K), X = createRigidOptions(R, world, { K, dt: o.dt ?? 1 / 240, gravity: o.gravity ?? 9.81, origin: F.O, positionPass: o.positionPass, fresh: o.fresh, keepMotion: o.keepMotion, air: o.air, checks: o.checks });
   const stepHooks = X.hooks(null);
@@ -66,7 +83,7 @@ export function createRigidWorld(R, o) {
   // pieces in water that feel Swash's water forces (addWaterBody: water-forces.js)
   const waterBodies = [];
   let clock = 0;
-  let broken = 0, events = null, lastBroken = [];
+  let broken = 0, events = null, lastBroken = [], bondNet = null;
   // (a piece's hull's points, shrunk by the gap: in Rapier's units, or in metres, from the points it was given)
   const hullOf = (p, metres = false) => {
     const L = metres ? p.metres ?? p.local : p.local, gp = metres ? gap / K : gap;
@@ -95,7 +112,8 @@ export function createRigidWorld(R, o) {
     }
     if (parts?.length > 1 && !counted.has(k)) { counted.add(k); o.built?.(parts.length, parts.reduce((t, H) => t + H.V.length, 0), hull.length / 3, k); }
     if (!shape) { const e = new Error(`Piece ${k}, ${hull.length / 3} points, has no convex hull: it is flat or a single point.`); e.code = 'bad_geometry'; e.piece = k; throw e; }
-    withDensity(shape, p.density ?? 1000).setFriction(friction).setRestitution(restitution);
+    withDensity(shape, p.density ?? 1000).setFriction(p.friction ?? friction).setRestitution(p.restitution ?? restitution);
+    if (p.groups !== undefined) shape.setCollisionGroups(p.groups);
     if (offset) shape.setTranslation(offset[0], offset[1], offset[2]);
     if (strength > 0) shape.setActiveEvents(R.ActiveEvents.CONTACT_FORCE_EVENTS).setContactForceEventThreshold(strength);
     return world.createCollider(shape, body);
@@ -169,6 +187,28 @@ export function createRigidWorld(R, o) {
       if (strength > 0 && !events) events = new R.EventQueue(true);
       return Array.from({ length: list.length }, (_, j) => first + j);
     },
+    // a ball (a projectile): a body of its own with a sphere for its collider; returns its piece index. ccd: its path between
+    // steps is swept, so a fast one does not pass through a thin piece
+    addSphere(c, radius, { density = 7850, velocity = null, groups, ccd = true, friction: f, restitution: e } = {}) {
+      if (X.on) throw new Error('addSphere: not in a world with positionPass, fresh, keepMotion, air or checks, which take pieces with flat faces.');
+      const k = pieces.length, r3 = F.toR(c);
+      pieces.push({ local: new Float32Array(3), metres: new Float32Array(3), c: [...c], density: density / K ** 3, r: radius * K });
+      const desc = R.RigidBodyDesc.dynamic().setTranslation(r3.x, r3.y, r3.z).setLinearDamping(lin).setAngularDamping(ang).setCcdEnabled(!!ccd).setCanSleep(false);
+      if (velocity) desc.setLinvel(velocity[0] * K, velocity[1] * K, velocity[2] * K);
+      const body = world.createRigidBody(desc), shape = R.ColliderDesc.ball(radius * K).setDensity(density / K ** 3).setFriction(f ?? friction).setRestitution(e ?? restitution);
+      if (groups !== undefined) shape.setCollisionGroups(groups);
+      bodyOf[k] = body; originOf[k] = [...c]; colOf[k] = world.createCollider(shape, body); pieceOfHandle.set(colOf[k].handle, k);
+      return k;
+    },
+    // bonds between pieces, each its own body (bonds.js); each step their forces go on before the world steps. Returns the network
+    addBonds(list, { damping, soften, groupOf } = {}) {
+      if (K !== 1 || o.origin || X.on) throw new Error('addBonds: bonds work in metres about the world\'s origin, so not with scale or origin, nor with positionPass, fresh, keepMotion, air or checks.');
+      if (bondNet) throw new Error('addBonds: this world has its bonds already; give them all in one list.');
+      return bondNet = createBondNetwork(R, world, { bodyOf: k => bodyOf[k], colliderOf: k => colOf[k], groupOf, list, damping, soften });
+    },
+    get bonds() { return bondNet; },
+    /** Rapier's body of piece k. */
+    body(k) { return bodyOf[k]; },
     // pieces moved by hand (a dock's float that rides the tide): one kinematic body; returns their indices
     addKinematic(list) {
       const first = pieces.length;
@@ -269,6 +309,7 @@ export function createRigidWorld(R, o) {
         b.submerged = f.submerged; b.last = f;
       }
       clock += DT;
+      if (bondNet) bondNet.apply(DT);
       if (!X.on && !events) { world.step(); return; }
       if (!started) { started = true; if (Number.isFinite(low)) X.datum(low); }
       X.before();

@@ -140,6 +140,16 @@ test('a ball hitting a free panel keeps the momentum of the two, and makes no en
   assert.ok(total < e0.kinetic * 1.01, `energy ${total} J from ${e0.kinetic} J`);
 });
 
+test('cuts side by side open the edges that were cut and no others', () => {
+  // (two rows of cuts one edge apart: the strip between them stays one strip)
+  const sh = shellSheet({ size: [0.1, 0.1], edge: 0.01, axis: 'z' }), s = createShell({ P: sh.P, tris: sh.tris, material: SHELL_MATERIALS.al5754, thickness: 0.001, gravity: 0, tear: true });
+  const ys = [...new Set(Array.from({ length: s.count() }, (_, i) => Math.round(s.P[i * 3 + 1] * 1e6) / 1e6))].sort((a, b) => a - b), rows = [ys[4], ys[5]];
+  const open = () => { const m = new Map(), T = s.tris(); for (let t = 0; t < T.length; t += 3) for (let k = 0; k < 3; k++) { const a = T[t + k], b = T[t + (k + 1) % 3], key = Math.min(a, b) * 1e6 + Math.max(a, b); m.set(key, (m.get(key) ?? 0) + 1); } return [...m.values()].filter(x => x === 1).length; };
+  const edge = open(), made = s.cutWhere((a, b) => rows.some(y => Math.abs(a[1] - y) < 1e-4 && Math.abs(b[1] - y) < 1e-4));
+  assert.ok(made > 10, `${made} cut`);
+  assert.equal(open() - edge, 2 * made, 'each cut edge is two open ones now');
+});
+
 test('a notched sheet pulled apart tears across its ligament until it is in two', { timeout: 300000 }, () => {
   const mat = SHELL_MATERIALS.al5754, t = mat.thickness, h = 0.002, W = 0.06, H = 0.065;
   const sh = shellSheet({ size: [W, H], edge: h, axis: 'z', jitter: 0.3, seed: 3 });

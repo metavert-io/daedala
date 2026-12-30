@@ -365,6 +365,8 @@ export function createShell(o) {
     saveHinges();
     const fans = new Map();
     for (let t = 0; t < nt; t++) for (let k = 0; k < 3; k++) { const v = T[t * 3 + k]; if (!pendingSplit.has(v)) continue; let f = fans.get(v); if (!f) fans.set(v, f = []); f.push(t); }
+    // (every fan's groups first: the edges are looked up by point, and the splitting gives points new numbers)
+    const splits = [];
     for (const [v, fan] of fans) {
       // groups: triangles of the fan joined across uncut edges through v
       const group = new Map(); fan.forEach(t => group.set(t, t));
@@ -377,14 +379,17 @@ export function createShell(o) {
         if (cut[other * 3 + ok]) continue;
         const ra = root(t), rb = root(other); if (ra !== rb) group.set(ra, rb);
       }
-      const roots = [...new Set(fan.map(root))];
-      for (let r = 1; r < roots.length; r++) {
+      const parts = new Map(); for (const t of fan) { const r = root(t); if (parts.has(r)) parts.get(r).push(t); else parts.set(r, [t]); }
+      if (parts.size > 1) splits.push([v, [...parts.values()]]);
+    }
+    for (const [v, parts] of splits) {
+      for (let r = 1; r < parts.length; r++) {
         if (n >= cap) break;
         const nv = n++;
         P[nv * 3] = P[v * 3]; P[nv * 3 + 1] = P[v * 3 + 1]; P[nv * 3 + 2] = P[v * 3 + 2];
         V[nv * 3] = V[v * 3]; V[nv * 3 + 1] = V[v * 3 + 1]; V[nv * 3 + 2] = V[v * 3 + 2];
         pinned[nv] = pinned[v]; origin[nv] = origin[v]; parent[nv] = v;
-        for (const t of fan) if (root(t) === roots[r]) for (let k = 0; k < 3; k++) if (T[t * 3 + k] === v) T[t * 3 + k] = nv;
+        for (const t of parts[r]) for (let k = 0; k < 3; k++) if (T[t * 3 + k] === v) T[t * 3 + k] = nv;
         for (const p of platens) { const j = [...p.clamp].indexOf(v); if (j >= 0) { p.clamp = Int32Array.from([...p.clamp, nv]); p.clampAt = Float64Array.from([...p.clampAt, p.clampAt[j * 3], p.clampAt[j * 3 + 1], p.clampAt[j * 3 + 2]]); } }
       }
     }

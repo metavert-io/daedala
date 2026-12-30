@@ -8,10 +8,10 @@
 import { test, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { getGpu, closeGpu } from '../../src/host/gpu.js';
-import { fragmentLook } from '../../src/nodes/fragments.js';
+import { fragmentLook, fragmentGeometry, fragmentMaterial } from '../../src/nodes/fragments.js';
 import { SOLIDS } from '../../src/solvers/mpm-solid-materials.js';
 import * as THREE from 'three/webgpu';
-import { Fn, instancedArray, instanceIndex, vec3, vec4, float } from 'three/tsl';
+import { Fn, instancedArray, instanceIndex, vec3, vec4, float, uniform } from 'three/tsl';
 
 let gpu = null, gpuReason = null;
 try { gpu = await getGpu(); } catch (e) { gpuReason = `no WebGPU here: ${e.message}`; }
@@ -139,4 +139,45 @@ gpuTest('a laid photograph keeps the share of its contrast it is given, about it
   const full = col(await sample(look, pts, lay(1)), 0), half = col(await sample(look, pts, lay(0.5)), 0);
   assert.ok(Math.abs(sd(half) / sd(full) - 0.5) < 0.05, `contrast 0.5 keeps ${(sd(half) / sd(full)).toFixed(3)} of it`);
   assert.ok(Math.abs(mean(half) / mean(full) - 1) < 0.03, `its mean ${mean(half).toFixed(3)} against ${mean(full).toFixed(3)}`);
+});
+
+// (a page shows one block three ways: whole, in its own place; following the solver, in the solver's frame; in flight,
+// posed: at rest all three have to be the same picture, or the block changes its face the moment it is struck)
+gpuTest('the same place of a block looks the same drawn whole, following the solver at rest, and posed', async () => {
+  const { renderer } = gpu, at = [3.1, 0.9, -0.4], h = [0.1, 0.06, 0.05];
+  const box = new THREE.BoxGeometry(h[0] * 2, h[1] * 2, h[2] * 2, 6, 5, 4), V = box.attributes.position.count;
+  const local = box.attributes.position.array, world = Float32Array.from(local, (x, i) => x + at[i % 3]);
+  const mesh = position => ({ position, normal: box.attributes.normal.array, crack: new Float32Array(V), piece: new Uint16Array(V), index: box.index.array });
+  // a photographed face with a normal map, laid once over the block
+  const N = 64, px = f => { const d = new Uint8Array(N * N * 4); for (let i = 0; i < N * N; i++) d.set([...f(i % N, Math.floor(i / N)), 255], i * 4); const t = new THREE.DataTexture(d, N, N); t.wrapS = t.wrapT = THREE.RepeatWrapping; t.magFilter = t.minFilter = THREE.LinearFilter; t.needsUpdate = true; return t; };
+  const set = { map: px((x, y) => [90 + (x * 7) % 90, 70 + (y * 5) % 80, 60]), normalMap: px((x, y) => [128 + ((x >> 3) % 2 ? 40 : -40), 128 + ((y >> 3) % 2 ? 40 : -40), 235]) };
+  const lay = { maps: { outer: { set, box: { min: h.map((v, c) => at[c] - v), max: h.map((v, c) => at[c] + v) }, chroma: 1, normal: 0.8, mean: [0.2, 0.15, 0.05] } } }, look = SOLIDS.clay.look;
+  // the solver's particles at rest: one for each vertex, F the identity (its columns kept less it, rows 5 to 7)
+  const S = instancedArray(V * 10, 'vec4'), rest = instancedArray(V, 'vec4'), skin = new Int32Array(V * 4), weight = new Float32Array(V * 4);
+  for (let v = 0; v < V; v++) { const x = [...local.subarray(v * 3, v * 3 + 3), 1]; S.value.array.set(x, v * 40); rest.value.array.set(x, v * 4); skin.fill(v, v * 4, v * 4 + 4); weight[v * 4] = 1; }
+  const posed = fragmentGeometry(mesh(local), THREE), xf = instancedArray(2, 'vec4');
+  posed.setAttribute('residual', new THREE.BufferAttribute(new Float32Array(V * 3), 3)); posed.setAttribute('bentNormal', new THREE.BufferAttribute(Float32Array.from(box.attributes.normal.array), 3));
+  xf.value.array.set([0, 0, 0, 1, 0, 0, 0, 1]);
+  const ways = {
+    whole: [fragmentGeometry(mesh(world), THREE), fragmentMaterial(THREE, look, lay), [0, 0, 0]],
+    followed: [fragmentGeometry({ ...mesh(local), skin, weight }, THREE), fragmentMaterial(THREE, look, { ...lay, origin: at, skin: { S, rest } }), at],
+    posed: [posed, fragmentMaterial(THREE, look, { ...lay, origin: at, pose: { xf, residualScale: uniform(1), normals: true } }), at],
+  };
+  const W = 160, cam = new THREE.PerspectiveCamera(30, 1, 0.01, 10); cam.position.set(at[0] - 0.3, at[1] + 0.2, at[2] + 0.4); cam.lookAt(...at);
+  const rt = new THREE.RenderTarget(W, W), seen = {};
+  for (const [k, [geometry, material, place]] of Object.entries(ways)) {
+    const scene = new THREE.Scene(), m = new THREE.Mesh(geometry, material), sun = new THREE.DirectionalLight(0xffffff, 3); sun.position.set(-1, 2, 1.5);
+    m.position.set(...place); m.frustumCulled = false; scene.add(m, sun, new THREE.AmbientLight(0xffffff, 0.3));
+    renderer.setRenderTarget(rt); renderer.render(scene, cam);
+    seen[k] = await renderer.readRenderTargetPixelsAsync(rt, 0, 0, W, W); renderer.setRenderTarget(null);
+  }
+  const lit = seen.whole.filter((x, i) => i % 4 === 0 && x > 20).length, off = k => mean(Array.from(seen[k], (x, i) => Math.abs(x - seen.whole[i])));
+  assert.ok(lit > W * W * 0.1, `the block is in the picture: ${lit} pixels`);
+  for (const k of ['followed', 'posed']) assert.ok(off(k) < 0.25, `${k}: ${off(k).toFixed(3)} of 255 off the whole one`);
+});
+
+test('clay laid with an inner photograph that has no roughness map keeps its own roughness', () => {
+  const tex = new THREE.DataTexture(new Uint8Array(4), 1, 1), inner = { set: { map: tex }, scale: 0.1 };
+  const s = fragmentLook(SOLIDS.clay.look, vec3(0, 0, 0), vec3(1, 0, 0), float(1), { maps: { inner } });
+  assert.ok(s.rough && s.color);
 });

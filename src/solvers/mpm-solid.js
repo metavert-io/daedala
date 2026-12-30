@@ -19,6 +19,10 @@
 // support) or free (the ball: its velocity and place are updated on the GPU from the push it takes, every substep); every
 // collider adds up the impulse it has given, so the momentum the material took can be checked against it.
 //
+// Cells: a thin target needs at least three through its thickness to break as a plate does. A 9 mm porcelain plate hit by
+// a 0.51 kg ball at 40 m/s was only punched through at two cells (3 pieces) and broke across at three (17); a 30 mm
+// concrete paver came apart at 3.75 cells as at 7.5, in more small pieces the finer the cells.
+//
 // Units: SI. Mass on the grid is in units of rho_ref (1000 kg/m3) times a particle's volume; fixed point for the atomics.
 //
 // const s = createSolidMPM(renderer, { particles, grid: [nx, ny, nz], dx, origin, spacing (particle spacing, dx / 2),

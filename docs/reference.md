@@ -229,14 +229,16 @@ is fixed-corotated (wood adds a fibre term along the grain), plasticity von Mise
 and damage AnisoMPM's phase field driven through a crack band so that a crack takes the material's fracture energy G_c (wood:
 its matrix by Hashin's criterion in the grain's frame, its fibres by a damage of their own, so splits run along the grain); where
 a cell is too coarse for that (porcelain at a few mm) the strength drops by Bazant's rule, sqrt(2 G_c E / dx). Broken
-material that opens up leaves as dust. The materials and their sources are `daedala/solvers/mpm-solid-materials`; the
+material that opens up leaves as dust. The materials and their sources are `daedala/solvers/mpm-solid-materials`. The
+cells want at least three through a thin target's thickness (a 9 mm porcelain plate was only punched through at two, and broke
+across at three). The
 explicit step is stiff-limited (`dtMax(cfl, extraSpeed)`: 0.1 to 0.3 microseconds at mm cells), so a solid is run only
 over its impact and handed to rigid bodies after: `daedala/solvers/mpm-fragments` cuts the pieces (`fragments(...)`; with
 `erodedLayer` what eroded is kept out of the fragments' crack bands and grown into dust pieces one chunk each), meshes
 them in the rest shape and gives each its mass, velocity and spin (`pieceMotion`); `daedala/nodes/fragments` draws them
 (their broken faces as each material's inside: oak's end grain with its pores and rays, torn fibres in relief, concrete's
 voids, porcelain's glaze band with `depth`, ice crushed white with `crush`, each vertex hidden from when its material eroded with a mesh's `gone` and
-`front.gone`; `fragmentLook` samples a look in a compute
+`front.gone`; `origin` lays the look by the object's place in the page when the solver has a frame of its own; `fragmentLook` samples a look in a compute
 pass). A solid's sizes are held to `SOLID_LIMITS` before anything they size is made. Measured checks
 (test/unit/mpm-solid.test.js): concrete's cylinder and Brazilian strengths against EN 1992-1-1, oak
 splitting along a sloping grain and round a knot, ice brittle at a ball's rates (Glen's law against Petrovic's strengths),

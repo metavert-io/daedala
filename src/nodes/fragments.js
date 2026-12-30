@@ -31,6 +31,8 @@
 //   vertex from its own arrival instead of crush.show. front.gone: true: the geometry has gone (mesh.gone), and nothing is
 //   drawn of a surface from when the material there eroded (its time between its vertices'), so a chunk of eroded
 //   material goes as its particles did and the crater deepens as they go
+//   origin: [x, y, z]: where the geometry's rest frame has its origin in the frame the look, its maps and crush are given
+//   in (a solver's own frame against the page's): the same place of the object then looks the same in both
 // fragmentLook(look, X, n, crack, o) -> { color, rough, metal, bump, ... }: the look alone as TSL nodes, for a compute pass
 //   (o.depth there: a float node; o.aa: false)
 //   skin: { S (mpm-solid's particle buffer), rest (instancedArray of the particles' rest positions, vec4), row }: the
@@ -44,6 +46,8 @@
 //   residualScale1 (uniform) }, xf holds 4 vec4 per piece (two frames' transforms) and the geometry a second residual
 //   attribute (residual1): each vertex is drawn on the straight line between its places at the two frames, x = (1 - a) x0
 //   + a x1 (its normal likewise), so a piece that bends and turns between kept frames neither swings nor flickers.
+//   With normals: true the geometry also carries bentNormal, the normal each vertex has once displaced by r (a piece handed
+//   over bent), which is what the light falls on; the look is still laid by the rest normal.
 //   maps: { outer, inner }: photographed materials (each a set of maps { map, normalMap, orm }, three.js textures, e.g.
 //   Poly Haven's, with how to lay it: { set, scale (m a tile), frame ([e0, e1, e2], default the axes; wood: the grain's),
 //   along ('u' | 'v': the texture's axis the frame's first runs along), box ({ min, max }: instead of tiling, each face
@@ -57,7 +61,7 @@
 import {
   Fn, float, int, vec3, vec4, attribute, mix, smoothstep, abs, dot, normalize, cross, fract, floor, length, max, min, select,
   mx_noise_float, mx_worley_noise_float, positionLocal, normalLocal, transformNormalToView, hash, clamp, pow, sign, texture, vec2,
-  atan, fwidth, dFdx, dFdy, positionView, normalView, positionViewDirection, faceDirection, step, If, Discard,
+  atan, fwidth, dFdx, dFdy, positionView, normalView, positionViewDirection, faceDirection, step, If, Discard, varying,
 } from 'three/tsl';
 import { woodGrain } from './wood.js';
 
@@ -301,7 +305,7 @@ function shade(look, X, n, crack, o) {
   // out of it (a brick earth carries a quarter to a half of sand: chosen from photographs of torn green bricks)
   const sand = smoothstep(0.3, 0.18, mx_worley_noise_float(X.mul(1500))).mul(smoothstep(0.3, 0.55, mx_noise_float(X.mul(260)).mul(0.5).add(0.5))).mul(cr);
   const color = mix(mix(O?.color ?? outer.add(n1), I?.color ?? inner.add(n1), cr), v3(look.sand ?? [0.42, 0.33, 0.22]), sand.mul(0.7));
-  return { color, rough: max(mix(O?.rough ?? float(0.75), I ? I.rough.mul(0.7) : float(0.55), cr), sand.mul(0.9)), metal: float(0), normal: nrm, ao: O?.ao || I?.ao ? mix(O?.ao ?? float(1), I?.ao ?? float(1), cr) : null, bump: sand.mul(0.00015), sand };
+  return { color, rough: max(mix(O?.rough ?? float(0.75), I?.rough ? I.rough.mul(0.7) : float(0.55), cr), sand.mul(0.9)), metal: float(0), normal: nrm, ao: O?.ao || I?.ao ? mix(O?.ao ?? float(1), I?.ao ?? float(1), cr) : null, bump: sand.mul(0.00015), sand };
 }
 
 // (a height field's relief on a view-space normal N, from the height's and the surface's screen-space derivatives: Mikkelsen
@@ -326,7 +330,7 @@ export function fragmentMaterial(THREE, look, o = {}) {
   const crack = reached ? crack0.mul(reached) : crack0;
   const n0 = reached ? normalize(mix(attribute('skinNormal', 'vec3'), normalLocal, reached)) : normalLocal;
   // (o.depth: true where the geometry carries skinDepth, fragmentGeometry's mesh.depth)
-  const s = shade(look, X, n0, crack, { aa: true, ...o, crush: o.crush && reached ? { ...o.crush, show: reached } : o.crush, depth: o.depth ? attribute('skinDepth', 'float') : null });
+  const s = shade(look, o.origin ? X.add(v3(o.origin)) : X, n0, crack, { aa: true, ...o, crush: o.crush && reached ? { ...o.crush, show: reached } : o.crush, depth: o.depth ? attribute('skinDepth', 'float') : null });
   // (in ice, a fracture face inside the solid that the crack has not reached is not there yet: not drawn, or it would show
   // through the clear ice. Only in ice, and only one wholly inside: in an opaque piece such a face is hidden by the piece
   // round it, except where the bake's eroded material has gone from the rest shape (a crater, the crushed rim), and not
@@ -345,6 +349,8 @@ export function fragmentMaterial(THREE, look, o = {}) {
   const nRest = s.normal ?? n0;
   // (the look's own relief, s.bump, on whatever normal the surface ends with)
   const relief = nv => (s.bump ? bumped(nv, s.bump) : nv);
+  // (what a normal map adds to the rest normal, on a normal the piece has been bent to)
+  const mapped = n => (s.normal ? normalize(n.add(nRest.sub(n0))) : n);
   if ((s.normal || s.bump || reached) && !o.pose && !o.skin) m.normalNode = relief(transformNormalToView(nRest));
   if (look.kind === 'ceramic') { m.clearcoatNode = s.coat; m.clearcoatRoughnessNode = float(0.05); }
   if (ice && s.opacity) {
@@ -364,11 +370,12 @@ export function fragmentMaterial(THREE, look, o = {}) {
     const rot = (q, v) => { const u = q.xyz, t = cross(u, v).mul(2); return v.add(t.mul(q.w)).add(cross(u, t)); };
     const W = blend ? 4 : 2, T = xf.element(pc.mul(W)), Q = xf.element(pc.mul(W).add(1));
     const r = attribute('residual', 'vec3').mul(residualScale);
-    let x = T.xyz.add(rot(Q, positionLocal.add(r)).mul(T.w)), nr = rot(Q, nRest);
+    const nb = o.pose.normals ? mapped(attribute('bentNormal', 'vec3')) : nRest;
+    let x = T.xyz.add(rot(Q, positionLocal.add(r)).mul(T.w)), nr = rot(Q, nb);
     if (blend) {
       const T1 = xf.element(pc.mul(4).add(2)), Q1 = xf.element(pc.mul(4).add(3)), r1 = attribute('residual1', 'vec3').mul(blend.residualScale1);
       x = mix(x, T1.xyz.add(rot(Q1, positionLocal.add(r1)).mul(T1.w)), blend.mix);
-      nr = normalize(mix(nr, rot(Q1, nRest), blend.mix));
+      nr = normalize(mix(nr, rot(Q1, nb), blend.mix));
     }
     m.positionNode = x;
     // (the clear coat's normal turned too: left at the rest normal, a piece turned away darkened under its own glaze)
@@ -379,7 +386,7 @@ export function fragmentMaterial(THREE, look, o = {}) {
     const { S, rest, row = 10 } = o.skin;
     const sk = attribute('skin', 'vec4'), wt = attribute('weight', 'vec4');
     const P = Fn(() => {
-      const acc = vec3(0).toVar(), nn = vec3(0).toVar();
+      const acc = vec3(0).toVar();
       const one = (idx, w) => {
         const i = int(idx), b = i.mul(row);
         const xp = S.element(b).xyz, Xp = rest.element(i).xyz;
@@ -387,15 +394,14 @@ export function fragmentMaterial(THREE, look, o = {}) {
         const d = X.sub(Xp);
         const Fd = d.add(h0.mul(d.x)).add(h1.mul(d.y)).add(h2.mul(d.z));
         acc.addAssign(xp.add(Fd).mul(w));
-        // the normal: cof(F) n = (F1 x F2, F2 x F0, F0 x F1) . n (columns F0 F1 F2 of F)
-        const F0 = h0.add(vec3(1, 0, 0)), F1 = h1.add(vec3(0, 1, 0)), F2 = h2.add(vec3(0, 0, 1));
-        nn.addAssign(cross(F1, F2).mul(n0.x).add(cross(F2, F0).mul(n0.y)).add(cross(F0, F1).mul(n0.z)).mul(w));
       };
       one(sk.x, wt.x); one(sk.y, wt.y); one(sk.z, wt.z); one(sk.w, wt.w);
       return vec4(acc, 1);
     });
     m.positionNode = P().xyz;
-    const N = Fn(() => {
+    // the normal: cof(F) n = (F1 x F2, F2 x F0, F0 x F1) . n (columns F0 F1 F2 of F), at the vertices: a triangle's corners
+    // may follow different particles, and a particle's number between two of them is another particle
+    const N = varying(Fn(() => {
       const nn = vec3(0).toVar();
       const one = (idx, w) => {
         const b = int(idx).mul(row);
@@ -404,8 +410,9 @@ export function fragmentMaterial(THREE, look, o = {}) {
       };
       one(sk.x, wt.x); one(sk.y, wt.y); one(sk.z, wt.z); one(sk.w, wt.w);
       return normalize(nn);
-    });
-    m.normalNode = relief(ice && s.opacity ? transformNormalToView(N()).mul(faceDirection) : transformNormalToView(N()));
+    })());
+    const nv = ice && s.opacity ? transformNormalToView(mapped(normalize(N))).mul(faceDirection) : transformNormalToView(mapped(normalize(N)));
+    m.normalNode = relief(nv); if (m.isMeshPhysicalNodeMaterial) m.clearcoatNormalNode = nv;
   }
   return m;
 }

@@ -13,6 +13,11 @@
 //               the share of the surface it covers, moved upwind with the water's flux like the sediment was.
 //   2026-12-20  the surf zone (o.surf: breaking, rollers on bores and their foam, src/solvers/surf.js, ported from Swash);
 //               the sea band forced only where the bed lies below the sea's level (o.sea.seaOnly, Swash's rim); gauges.
+//   2026-12-20  order 2: the limiter is a choice (o.limiter: 'minmod', as before, or 'mc', the monotonized central one).
+//   2026-12-23  resetHistory(): the breaking memory and the surf zone's foam, rollers and fronts cleared on request (a run
+//               restarted from a saved state of the water then goes on alike whatever ran before); opt-in. readHistory()
+//               and setHistory(): that history saved and restored with the water; opt-in.
+//   2026-12-23  checkSWE(o): the options checked by name before createSWE (o); opt-in.
 //
 // Shallow water on a heightfield, first-order finite volumes on the GPU: Rusanov flux with hydrostatic reconstruction, so a
 // lake at rest stays at rest over any bed and fronts run over dry ground without negative depths. State per cell:
@@ -43,10 +48,11 @@
 // edge at 0.715 yc, so at q / (0.715 yc)): a shallow solve does not resolve the lip's curvature (its last cells over a worn
 // edge accelerate the sheet as if it ran down a ramp), and throws the water too far.
 import {
-  Fn, If, float, int, vec2, vec4, instancedArray, instanceIndex, uniform, max, min, clamp, select, sqrt, abs, length, pow, sign, mix, smoothstep, exp,
+  Fn, If, Loop, float, int, vec2, vec4, instancedArray, instanceIndex, uniform, max, min, clamp, select, sqrt, abs, length, pow, sign, mix, smoothstep, exp,
 } from 'three/tsl';
 
 import { createSurf } from './surf.js';
+import { known } from './options.js';
 
 const G = 9.81;
 
@@ -78,6 +84,18 @@ export function spillPoints({ nx, nz, dx, origin = [0, 0], bed, h, u, v, drop = 
     flow += q * dx;
   }
   return { points, flow };
+}
+
+/** createSWE's options checked: an option it does not know, or dispersion asked of a scheme that has none (order 1), throws
+ *  rather than running another sea without a word. Returns o: createSWE(renderer, checkSWE({ ... })). */
+export function checkSWE(o) {
+  known(o, ['nx', 'nz', 'dx', 'bed', 'water', 'hu', 'hv', 'origin', 'order', 'limiter', 'dispersion', 'manning', 'dry', 'source', 'hold', 'foam', 'sea', 'surf', 'gauges', 'gaugeFrames', 'record', 'wetDepth'], 'createSWE');
+  if (o.dispersion && o.order !== 2) throw new Error(`createSWE: dispersion needs order 2, got order ${o.order ?? 1}`);
+  if (o.dispersion && o.dispersion !== true) known(o.dispersion, ['B', 'onset', 'min', 'crest', 'face', 'smooth', 'steep', 'split', 'conserve'], 'createSWE dispersion');
+  if (o.sea) known(o.sea, ['weight', 'mean', 'rate', 'level', 'velocity', 'seaOnly'], 'createSWE sea');
+  if (o.surf && o.surf !== true) { known(o.surf, ['scale', 'foamGain', 'foamLife', 'solverBreaking'], 'createSWE surf'); if (o.surf.solverBreaking && !o.dispersion) throw new Error('createSWE surf: solverBreaking needs dispersion (its breaking memory)'); }
+  if (o.foam && o.foam !== true) known(o.foam, ['make', 'life', 'froude', 'slope'], 'createSWE foam');
+  return o;
 }
 
 export function createSWE(renderer, o) {
@@ -170,6 +188,12 @@ export function createSWE(renderer, o) {
   const watC = instancedArray(NN, 'vec4'), slX = instancedArray(NN, 'vec4'), slZ = instancedArray(NN, 'vec4');
   const prim = (w, zb) => { const v = vel(w); return vec4(w.x, w.x.add(zb), v.x, v.y); };   // (h, eta, u, v)
   const minmod = (a, b) => sign(a).add(sign(b)).mul(0.5).mul(min(abs(a), abs(b)));
+  // (o.limiter 'mc': the monotonized central limiter, van Leer 1977: the central slope, held to twice either one-sided slope
+  // and to nothing at an extremum. It clips a smooth wave's crest and trough far less than minmod does, at every stage of
+  // every substep: a long swell run in at 0.5 to 1 m cells keeps its height over hundreds of metres)
+  const mc = (a, b) => sign(a).add(sign(b)).mul(0.5).mul(min(min(abs(a), abs(b)).mul(2), abs(a.add(b)).mul(0.5)));
+  const limit = o.limiter === 'mc' ? mc : minmod;
+  if (o.limiter !== undefined && !['minmod', 'mc'].includes(o.limiter)) throw new Error(`createSWE: limiter is 'minmod' or 'mc', got '${o.limiter}'`);
   const inGrid = (x, z) => x.greaterThanEqual(0).and(x.lessThan(NX)).and(z.greaterThanEqual(0)).and(z.lessThan(NZ));
   const slopes = src => Fn(() => {
     const x = ix(), z = iz();
@@ -183,8 +207,8 @@ export function createSWE(renderer, o) {
     };
     const E = nb(1, 0), W = nb(-1, 0), S = nb(0, 1), N = nb(0, -1);
     const wetX = wetMe.and(E.x.greaterThan(U.dry)).and(W.x.greaterThan(U.dry)), wetZ = wetMe.and(S.x.greaterThan(U.dry)).and(N.x.greaterThan(U.dry));
-    slX.element(instanceIndex).assign(select(wetX, minmod(E.sub(me), me.sub(W)), vec4(0)));
-    slZ.element(instanceIndex).assign(select(wetZ, minmod(S.sub(me), me.sub(N)), vec4(0)));
+    slX.element(instanceIndex).assign(select(wetX, limit(E.sub(me), me.sub(W)), vec4(0)));
+    slZ.element(instanceIndex).assign(select(wetZ, limit(S.sub(me), me.sub(N)), vec4(0)));
   })().compute(NN);
   // one Euler stage: dst = src + dt L(src); with mix = true, dst = (base + src + dt L(src)) / 2 (the second Heun stage)
   const stage = (src, dst, base) => Fn(() => {
@@ -284,10 +308,167 @@ export function createSWE(renderer, o) {
     });
   })().compute(NN) : null;
   // first order: substeps must be even, each pair goes A -> B -> A, so the state always ends in A. Second order: any number.
+  // ---- dispersion (o.dispersion, order 2 only): the weakly dispersive terms of Madsen and Sørensen's Boussinesq equations
+  // (1992, Coastal Engineering 18, B = 1/15), so a swell keeps its shape and speed in water a wavelength deep and shoals as a
+  // wave rather than steepening at once into a bore: for the discharge P (and Q alike, along z)
+  //   [P - (B + 1/3) d^2 P_xx]_t = (the shallow-water equations' own terms) + B g d^3 (eta_xxx + eta_xzz)
+  // d the still water's depth (the sea's mean level less the bed). Each substep the shallow-water step is taken as before;
+  // its change to P, with dt times the third-derivative term added, is then put through (1 - (B + 1/3) d^2 d_xx), solved
+  // along each row (and for Q along each column) by the Thomas algorithm. Left out: the cross terms in the time derivative
+  // (Q_xzt; Celeris keeps them explicit) and the slope terms in d's gradient (the equations' mild-slope form).
+  // Breaking (Kennedy, Chen, Kirby and Dalrymple 2000): where the surface rises faster than `onset` sqrt(g h) (0.65, theirs)
+  // the water is breaking, and the dispersive terms are let go there, so the front runs on as a bore under the shallow-water
+  // equations, which dissipate it; a cell stays so for T* = 5 sqrt(h / g) (theirs) after it last rose that fast. Also let go
+  // where the still water is shallower than `min` (0.3 m) or a cell about is dry, and where the sea's band forces the water.
+  // (split: true: the correction once a step() instead, over its whole dt from the state the step began with; a standing
+  // wave's period at kh 0.5, 1 and 2 is the same to 0.01 %, for a quarter of the solves at four substeps)
+  // (conserve: true, opt-in: the correction as differences of what passes each face, let go at a face by whichever side is
+  // breaking more. Without it the operator (1 - a d_xx) has another a in each cell across a breaking front, which is no
+  // difference of fluxes: it makes or takes momentum there, and a bore 1.5 to 3 times as deep as the water ahead of it
+  // settles up to 9 % too slow or 29 % too fast for its own depth (measured 2026-12-24). Where nothing breaks it adds nought.
+  // Over a level bed the correction then makes no momentum. Over a slope it does, conserve or not, for each cell's own d stands
+  // before the differences: with d' the slope of d, -2 (B + 1/3) d d' P_xt - 3 B g d^2 d' eta_xx. Of that the equations
+  // themselves have -(1/3 + 2 B) d d' P_xt - B g d^2 d' eta_xx, the bed pushing back: 7/12 and a third; the rest stands for the
+  // slope terms left out above, d d' (P_xt / 3 + 2 B g d eta_xx). In a swell of 1 to 4.5 m, 14 s, over slopes of 1:50 to 1:5
+  // all of it came to 2 to 7 % of the swell's radiation stress and the bed's push to 1.7 to 4.5 % (a copy in one dimension).
+  // The other switches (shallow, steep and dry cells, the sea's band) are the cell's own as well, and make some at their edges)
+  const DISP = !!o.dispersion && o.order === 2, dsp = o.dispersion === true ? {} : (o.dispersion ?? {});
+  const Ud = { B: uniform(dsp.B ?? 1 / 15), onset: uniform(dsp.onset ?? 0.65), dmin: uniform(dsp.min ?? 0.3), crest: uniform(dsp.crest ?? 0.55), face: uniform(dsp.face ?? 0.5) };
+  const brokeB = DISP ? instancedArray(NN, 'float') : null;
+  // (the depth the dispersive terms see: the bed smoothed over `smooth` m (2, chosen), and the terms let go where that bed is
+  // steeper than `steep` (1:4 to 1:3, chosen: the equations' mild-slope form; on a reef's drop-off and banks they are not
+  // valid, and their errors there grew into a blow-up over the island's 1:2 ledge face)
+  const bedSm = DISP ? (() => {
+    const R = Math.max(1, Math.round((dsp.smooth ?? 2) / cell)), src = Float32Array.from(o.bed), tmp = new Float32Array(NN), out = new Float32Array(NN * 2);
+    const box = (a, b, along) => { for (let k = 0; k < NZ; k++) for (let i = 0; i < NX; i++) { let sum = 0, n = 0; for (let d = -R; d <= R; d++) { const ii = along ? Math.min(NX - 1, Math.max(0, i + d)) : i, kk = along ? k : Math.min(NZ - 1, Math.max(0, k + d)); sum += a[kk * NX + ii]; n++; } b[k * NX + i] = sum / n; } };
+    box(src, tmp, true); box(tmp, src, false); box(src, tmp, true); box(tmp, src, false);
+    const [s0, s1] = dsp.steep ?? [0.25, 0.34];
+    for (let k = 0; k < NZ; k++) for (let i = 0; i < NX; i++) {
+      const c = k * NX + i, gx = (src[k * NX + Math.min(NX - 1, i + 1)] - src[k * NX + Math.max(0, i - 1)]) / (2 * cell), gz = (src[Math.min(NZ - 1, k + 1) * NX + i] - src[Math.max(0, k - 1) * NX + i]) / (2 * cell);
+      const g = Math.hypot(gx, gz), t = Math.min(1, Math.max(0, (g - s0) / (s1 - s0)));
+      out[c * 2] = src[c]; out[c * 2 + 1] = 1 - t * t * (3 - 2 * t);
+    }
+    return instancedArray(out, 'vec2').toReadOnly();
+  })() : null;
+  const tdC = DISP ? instancedArray(NN, 'float') : null, tdD = DISP ? instancedArray(NN, 'float') : null;
+  const order2D = DISP ? (() => {
+    // breaking, at C (the substep's end): the surface rising faster than onset sqrt(g h) (Kennedy et al. 2000), or (a hybrid
+    // model's criteria, Tonelli and Petti 2009, Kazolea et al. 2014) standing more than `crest` (0.55, chosen: a crest that
+    // high over the still water is a wave of height about 0.78 of the depth, McCowan's) of the still water's depth over the
+    // mean level, or its surface steeper than `face` (0.5, chosen: 27 degrees)
+    const breaksAt = (h, rise, c) => {
+      const x = int(c).mod(NX), z = int(c).div(NX), eta = h.add(bed.element(c)), d = max(U.seaLevel.sub(bed.element(c)), 0.1);
+      const e = (dx2, dz2) => { const q = at(x.add(dx2), z.add(dz2)), w = watC.element(q); return select(w.x.greaterThan(U.dry), w.x.add(bed.element(q)), eta); };
+      const slope = length(vec2(e(1, 0).sub(e(-1, 0)), e(0, 1).sub(e(0, -1)))).div(2 * cell);
+      return h.greaterThan(U.dry).and(rise.greaterThan(Ud.onset.mul(sqrt(max(h, 1e-4).mul(G)))).or(eta.sub(U.seaLevel).greaterThan(Ud.crest.mul(d))).or(slope.greaterThan(Ud.face)));
+    };
+    const breakPass = Fn(() => {
+      const h = watC.element(instanceIndex).x, rise = h.sub(watA.element(instanceIndex).x).div(U.dt);
+      const b = brokeB.element(instanceIndex), keep = exp(U.dt.div(sqrt(max(h, 0.01).div(G)).mul(5)).negate());
+      b.assign(select(breaksAt(h, rise, instanceIndex), float(1), b.mul(keep)));
+    })().compute(NN);
+    const still = c => max(U.seaLevel.sub(bedSm.element(c).x), 0);
+    const band = seaW ? (c => float(1).sub(seaW.element(c))) : (() => float(1));
+    const keepAt = c => float(1).sub(brokeB.element(c)).mul(select(max(U.seaLevel.sub(bed.element(c)), 0).greaterThan(Ud.dmin), float(1), float(0))).mul(band(c)).mul(bedSm.element(c).y);
+    const cell2 = cell * cell, cell3 = cell * cell * cell;
+    // a stage's dispersive solve, one line at a time (axis 0: rows along x, for P; 1: columns along z, for Q). Stage 1
+    // (base null): dst = src + dt L(src) as solved, and P_dst = P_src + D(P_dst - P_src + dt S(src)); stage 2 (Heun's
+    // second, base the substep's start): P_dst = (P_base + P_src) / 2 + D(P_dst - (P_base + P_src) / 2 + dt S(src) / 2),
+    // D the inverse of (1 - (B + 1/3) d^2 d_xx) and S = B g d^3 (eta_xxx + eta_xzz) at src
+    // the coefficients of a stage at src, cell by cell in parallel: (B + 1/3) d^2 / dx^2 times the share kept, and the
+    // third-derivative term S, along x (P) and along z (Q): vec4(a x, S x, a z, S z)
+    const coef = instancedArray(NN, 'vec4');
+    // (conserve: coef holds a toward the west and north faces, coefB a toward the east and south ones)
+    const KEEP = !!dsp.conserve, coefB = KEEP ? instancedArray(NN, 'vec2') : null;
+    const coefPass = src => Fn(() => {
+      const x = ix(), z = iz(), c = int(instanceIndex), d = still(c);
+      const wetAt = q => src.element(q).x.greaterThan(U.dry), etaC = q => src.element(q).x.add(bed.element(q));
+      const mir = (q, n) => select(q.lessThan(0), q.negate().sub(1), select(q.greaterThanEqual(n), int(2 * n - 1).sub(q), q));
+      const idx = (dx2, dz2) => mir(z.add(dz2), NZ).mul(NX).add(mir(x.add(dx2), NX));
+      const e = (dx2, dz2) => etaC(idx(dx2, dz2)), w = (dx2, dz2) => wetAt(idx(dx2, dz2));
+      const kx = keepAt(c).mul(select(wetAt(c).and(w(-1, 0)).and(w(1, 0)), float(1), float(0)));
+      const kz = keepAt(c).mul(select(wetAt(c).and(w(0, -1)).and(w(0, 1)), float(1), float(0)));
+      const a0 = Ud.B.add(1 / 3).mul(d).mul(d).div(cell2), bg = Ud.B.mul(G).mul(d).mul(d).mul(d);
+      const allWet = w(2, 0).and(w(-2, 0)).and(w(0, 2)).and(w(0, -2)).and(w(1, 1)).and(w(1, -1)).and(w(-1, 1)).and(w(-1, -1));
+      const exxx = e(2, 0).sub(e(1, 0).mul(2)).add(e(-1, 0).mul(2)).sub(e(-2, 0)).div(2 * cell3);
+      const ezzz = e(0, 2).sub(e(0, 1).mul(2)).add(e(0, -1).mul(2)).sub(e(0, -2)).div(2 * cell3);
+      const exzz = e(1, 1).sub(e(1, 0).mul(2)).add(e(1, -1)).sub(e(-1, 1).sub(e(-1, 0).mul(2)).add(e(-1, -1))).div(2 * cell3);
+      const ezxx = e(1, 1).sub(e(0, 1).mul(2)).add(e(-1, 1)).sub(e(1, -1).sub(e(0, -1).mul(2)).add(e(-1, -1))).div(2 * cell3);
+      const on = select(allWet, float(1), float(0));
+      coef.element(instanceIndex).assign(vec4(a0.mul(kx), bg.mul(exxx.add(exzz)).mul(kx).mul(on), a0.mul(kz), bg.mul(ezzz.add(ezxx)).mul(kz).mul(on)));
+    })().compute(NN);
+    // (conserve: what coefPass wrote, done over where this cell or one beside it has broken. A pass of its own, so that where
+    // nothing breaks the coefficients are today's to the last bit, whatever the card's compiler makes of a longer shader)
+    const facePass = src => Fn(() => {
+      const x = ix(), z = iz(), c = int(instanceIndex), d = still(c);
+      const mir = (q, n) => select(q.lessThan(0), q.negate().sub(1), select(q.greaterThanEqual(n), int(2 * n - 1).sub(q), q));
+      const idx = (dx2, dz2) => mir(z.add(dz2), NZ).mul(NX).add(mir(x.add(dx2), NX));
+      const e = (dx2, dz2) => src.element(idx(dx2, dz2)).x.add(bed.element(idx(dx2, dz2))), w = (dx2, dz2) => src.element(idx(dx2, dz2)).x.greaterThan(U.dry);
+      coefB.element(instanceIndex).assign(coef.element(instanceIndex).xz);
+      // what breaking leaves of the correction at each face: the lesser of its two sides (1 where neither breaks); the
+      // rest of the switches (depth, slope, band, dry cells) stay the cell's own, as without conserve
+      const br = (dx2, dz2) => brokeB.element(idx(dx2, dz2)), b0 = brokeB.element(c).toVar();
+      const lE = max(b0, br(1, 0)).toVar(), lW = max(b0, br(-1, 0)).toVar(), lS = max(b0, br(0, 1)).toVar(), lN = max(b0, br(0, -1)).toVar();   // (let go at the face)
+      If(max(max(lE, lW), max(lS, lN)).greaterThan(0), () => {
+        const a0 = Ud.B.add(1 / 3).mul(d).mul(d).div(cell2), bg = Ud.B.mul(G).mul(d).mul(d).mul(d);
+        // (all thirteen cells the two terms below read must be wet: a dry one's bed is no surface)
+        const all = [[0, 0], [1, 0], [-1, 0], [0, 1], [0, -1], [2, 0], [-2, 0], [0, 2], [0, -2], [1, 1], [1, -1], [-1, 1], [-1, -1]].map(q => w(...q)).reduce((p, q) => p.and(q)), on = select(all, float(1), float(0));
+        const own = select(max(U.seaLevel.sub(bed.element(c)), 0).greaterThan(Ud.dmin), float(1), float(0)).mul(band(c)).mul(bedSm.element(c).y);
+        const wx = own.mul(select(w(0, 0).and(w(-1, 0)).and(w(1, 0)), float(1), float(0))).toVar(), wz = own.mul(select(w(0, 0).and(w(0, -1)).and(w(0, 1)), float(1), float(0))).toVar();
+        // the third-derivative term is the difference of B g d^3 (eta_xx + eta_zz) at the two faces, each let go as its face is
+        const xx = (x2, z2) => e(x2 + 1, z2).sub(e(x2, z2).mul(2)).add(e(x2 - 1, z2)), zz = (x2, z2) => e(x2, z2 + 1).sub(e(x2, z2).mul(2)).add(e(x2, z2 - 1));
+        const lap0 = xx(0, 0).add(zz(0, 0)).toVar(), f3 = v => v.add(lap0).div(2 * cell3);
+        const lE1 = xx(1, 0).add(zz(1, 0)).toVar(), lW1 = xx(-1, 0).add(zz(-1, 0)).toVar(), lS1 = xx(0, 1).add(zz(0, 1)).toVar(), lN1 = xx(0, -1).add(zz(0, -1)).toVar();
+        const Sx = f3(lE1).mul(float(1).sub(lE)).sub(f3(lW1).mul(float(1).sub(lW))), Sz = f3(lS1).mul(float(1).sub(lS)).sub(f3(lN1).mul(float(1).sub(lN)));
+        const ax = a0.mul(wx).toVar(), az = a0.mul(wz).toVar();
+        coef.element(instanceIndex).assign(vec4(ax.mul(float(1).sub(lW)), bg.mul(Sx).mul(wx).mul(on), az.mul(float(1).sub(lN)), bg.mul(Sz).mul(wz).mul(on)));
+        coefB.element(instanceIndex).assign(vec2(ax.mul(float(1).sub(lE)), az.mul(float(1).sub(lS))));
+      });
+    })().compute(NN);
+    const faces = src => (KEEP ? [facePass(src)] : []);
+    const sweep = (axis, dst, src, base, dtN = U.dt) => Fn(() => {
+      const line = int(instanceIndex), N = axis === 0 ? NX : NZ, comp = axis === 0 ? 'y' : 'z';
+      const cellOf = i => (axis === 0 ? line.mul(NX).add(i) : i.mul(NX).add(line)), step = axis === 0 ? 1 : NX;
+      const ref = c => (base ? base.element(c)[comp].add(src.element(c)[comp]).mul(0.5) : src.element(c)[comp]);
+      const share = base ? 0.5 : 1;
+      const cPrev = float(0).toVar(), dPrev = float(0).toVar();
+      Loop({ start: 0, end: N, name: 'i' }, ({ i }) => {
+        const c = cellOf(i), k4 = coef.element(c), a = axis === 0 ? k4.x : k4.z, S = axis === 0 ? k4.y : k4.w;
+        const rhs = dst.element(c)[comp].sub(ref(c)).add(dtN.mul(S).mul(share));
+        const aUp = KEEP ? (axis === 0 ? coefB.element(c).x : coefB.element(c).y) : a;
+        const lower = select(i.greaterThan(0), a.negate(), float(0)), upper = select(i.lessThan(N - 1), aUp.negate(), float(0));
+        let m = a.mul(2).add(1).sub(lower.mul(cPrev));
+        if (KEEP) m = m.toVar();
+        if (KEEP) If(aUp.notEqual(a), () => { m.assign(a.add(aUp).add(1).sub(lower.mul(cPrev))); });
+        cPrev.assign(upper.div(m)); dPrev.assign(rhs.sub(lower.mul(dPrev)).div(m));
+        tdC.element(c).assign(cPrev); tdD.element(c).assign(dPrev);
+      });
+      const next = float(0).toVar();
+      Loop({ start: N - 1, end: 0, condition: '>=', name: 'j' }, ({ j }) => {
+        const c = cellOf(j), dlt = tdD.element(c).sub(tdC.element(c).mul(next));
+        next.assign(dlt);
+        const w = dst.element(c);
+        w[comp].assign(select(w.x.greaterThan(U.dry), ref(c).add(dlt), float(0)));
+      });
+      void step;
+    })().compute(axis === 0 ? NZ : NX);
+    // (split: o.dispersion.split, the correction once a step() over its whole dt, from the state the step began with: a
+    // quarter of the solves at four substeps, for pages; the default solves inside every stage. What breaks is marked every
+    // substep in both)
+    if (dsp.split) {
+      const startS = instancedArray(NN, 'vec4'), dtF = uniform(1 / 60);
+      return { split: true, dtF, begin: copy(watA, startS), end: [coefPass(startS), ...faces(startS), sweep(0, watA, startS, null, dtF), sweep(1, watA, startS, null, dtF)], passes: [...order2.slice(0, -1), breakPass, copy(watC, watA)] };
+    }
+    return [slopes(watA), stage(watA, watB), coefPass(watA), ...faces(watA), sweep(0, watB, watA, null), sweep(1, watB, watA, null), slopes(watB), stage(watB, watC, watA), coefPass(watB), ...faces(watB), sweep(0, watC, watB, watA), sweep(1, watC, watB, watA), breakPass, copy(watC, watA)];
+  })() : null;
   function step(dt, substeps = 4) {
     U.dt.value = dt / substeps;
     const extra = [...(seaPass ? [seaPass] : []), ...(foamPass ? [foamPass] : []), ...(rec ? [recPass] : [])];
-    if (o.order === 2) { for (let s = 0; s < substeps; s++) { renderer.compute(extra.length ? [...order2, ...extra] : order2); U.time.value += dt / substeps; } }
+    if (o.order === 2 && order2D?.split) {
+      order2D.dtF.value = dt; renderer.compute(order2D.begin);
+      for (let s = 0; s < substeps; s++) { renderer.compute(extra.length ? [...order2D.passes, ...extra] : order2D.passes); U.time.value += dt / substeps; }
+      renderer.compute(order2D.end);
+    } else if (o.order === 2) { const seq = order2D ?? order2; for (let s = 0; s < substeps; s++) { renderer.compute(extra.length ? [...seq, ...extra] : seq); U.time.value += dt / substeps; } }
     else for (let s = 0; s < substeps; s += 2) { renderer.compute(extra.length ? [sweAB, sweBA, ...extra, ...extra] : [sweAB, sweBA]); U.time.value += 2 * dt / substeps; }
     if (surf) surf.update(dt);
     if (gaugePass && gaugeAt < gaugeFrames) { U.gaugeFrame.value = gaugeAt++; renderer.compute(gaugePass); }
@@ -378,9 +559,29 @@ export function createSWE(renderer, o) {
   }
   // set the per-cell inputs again (rain, drains, held depth) while running: source in m/s and held depth (< 0: not held)
   function setInputs(source, hold) { const a = cellAt.value.array; for (let i = 0; i < NN; i++) { if (source) a[i * 2] = source[i]; if (hold) a[i * 2 + 1] = hold[i]; } cellAt.value.needsUpdate = true; }
-  const sim = { NX, NZ, NN, cell, origin: o.origin ?? [0, 0], U, watA, bed, step, readback, drainedTotal, setInputs, readRecord, readGauges, impact, spill, surf: null };
+  // resetHistory(): clears what the run carries from step to step besides the water (the dispersive terms' breaking memory,
+  // the surf zone's foam, rollers and fronts), as at its start: after a saved state of the water is set (a page's jump in
+  // the story), the run then goes on alike whatever ran before (opt-in: nothing calls it but its caller)
+  function resetHistory() {
+    if (brokeB) { brokeB.value.array.fill(0); brokeB.value.needsUpdate = true; }
+    sim.surf?.reset();
+  }
+  // readHistory() -> { broke (Float32Array a cell, or null without the dispersive terms), surf, roller (the surf zone's, or
+  // null) } and setHistory(that): the same history saved with a state of the water and restored with it, so a run set to
+  // both goes on as the run it was saved from did (opt-in)
+  async function readHistory() {
+    const broke = brokeB ? new Float32Array(await renderer.getArrayBufferAsync(brokeB.value)) : null, s = sim.surf ? await sim.surf.state() : null;
+    return { broke, surf: s?.surf ?? null, roller: s?.roller ?? null };
+  }
+  function setHistory({ broke, surf, roller }) {
+    if (brokeB && broke) { brokeB.value.array.set(broke); brokeB.value.needsUpdate = true; }
+    if (sim.surf && surf && roller) sim.surf.setState({ surf, roller });
+  }
+  const sim = { NX, NZ, NN, cell, origin: o.origin ?? [0, 0], U, watA, bed, step, readback, drainedTotal, setInputs, readRecord, readGauges, impact, spill, resetHistory, readHistory, setHistory, surf: null };
   // the surf zone (o.surf): breaking, rollers and foam, read from the water once per step (src/solvers/surf.js)
-  const surf = o.surf ? createSurf(renderer, sim, { ...(o.surf === true ? {} : o.surf), band: seaW }) : null;
+  // (o.surf.solverBreaking (opt-in, with dispersion): the surf zone's white made where this solver says the water breaks (its
+  // breaking state, Kennedy et al.'s onset and the hybrid criteria, with its memory), not by its own gentler measure)
+  const surf = o.surf ? createSurf(renderer, sim, { ...(o.surf === true ? {} : o.surf), band: seaW, ...(o.surf?.solverBreaking && brokeB ? { breaking: i => brokeB.element(i) } : {}) }) : null;
   sim.surf = surf;
   return sim;
 }

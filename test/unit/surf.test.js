@@ -88,3 +88,39 @@ gpuTest("an emitter's tries that come up take the next slots, one each, and wrap
   let n = 0; for (let i = 0; i < 150; i++) if (r.vel[i * 4 + 3] > 0) n++;
   assert.equal(n, 150);
 });
+
+gpuTest('resetHistory: runs with different pasts, set to the same water, go on alike after it (and not without it)', async () => {
+  // a dam break with the dispersive terms (their breaking memory) and the surf zone (foam, rollers): A runs 1 s, B 0.3 s;
+  // both are then set to A's water and run on 0.5 s
+  const mk = () => createSWE(gpu.renderer, { nx: NX, nz: NZ, dx: DX, order: 2, manning: 0.01, bed: new Float32Array(N).fill(-1), water: Float32Array.from({ length: N }, (_, i) => ((i % NX) + 0.5) * DX < 10 ? 2 : 1.1), dispersion: { split: true }, surf: {} });
+  const set = (sim, w, t) => { const a = sim.watA.value.array; for (let i = 0; i < N; i++) { a[i * 4] = w.h[i]; a[i * 4 + 1] = w.hu[i]; a[i * 4 + 2] = w.hv[i]; a[i * 4 + 3] = 0; } sim.watA.value.needsUpdate = true; sim.U.time.value = t; };
+  const pair = async reset => {
+    const A = mk(), B = mk(); run(A, 1); run(B, 0.3);
+    const w = await A.readback(), t = A.U.time.value; set(A, w, t); set(B, w, t);
+    if (reset) { A.resetHistory(); B.resetHistory(); }
+    run(A, 0.5); run(B, 0.5);
+    const [a, b] = [await A.readback(), await B.readback()], [sa, sb] = [await A.surf.read(), await B.surf.read()];
+    return { same: a.h.every((v, i) => v === b.h[i]) && sa.foam.every((v, i) => v === sb.foam[i]), dh: Math.max(...a.h.map((v, i) => Math.abs(v - b.h[i]))), df: Math.max(...sa.foam.map((v, i) => Math.abs(v - sb.foam[i]))) };
+  };
+  const without = await pair(false), withReset = await pair(true);
+  assert.ok(!without.same, `without it the pasts show (depth ${without.dh}, foam ${without.df})`);
+  assert.ok(withReset.same, `with it they go on alike (depth ${withReset.dh}, foam ${withReset.df})`);
+});
+
+gpuTest('readHistory and setHistory: runs with different pasts, restored from the same saved water and history, go on exactly alike', async () => {
+  const mk = () => createSWE(gpu.renderer, { nx: NX, nz: NZ, dx: DX, order: 2, manning: 0.01, bed: new Float32Array(N).fill(-1), water: Float32Array.from({ length: N }, (_, i) => ((i % NX) + 0.5) * DX < 10 ? 2 : 1.1), dispersion: { split: true }, surf: {} });
+  const set = (sim, w, t) => { const a = sim.watA.value.array; for (let i = 0; i < N; i++) { a[i * 4] = w.h[i]; a[i * 4 + 1] = w.hu[i]; a[i * 4 + 2] = w.hv[i]; a[i * 4 + 3] = 0; } sim.watA.value.needsUpdate = true; sim.U.time.value = t; };
+  // the key: a run's water and history at 0.8 s
+  const K = mk(); run(K, 0.8); const w = await K.readback(), hist = await K.readHistory(), t = K.U.time.value;
+  assert.ok(hist.broke && hist.surf && hist.roller && Math.max(...hist.surf) > 0, 'the key holds a history');
+  // two runs with other pasts (1.2 s and 0.2 s), each set to the key, then on 0.5 s
+  const A = mk(), B = mk(); run(A, 1.2); run(B, 0.2);
+  for (const S of [A, B]) { set(S, w, t); S.setHistory(hist); }
+  run(A, 0.5); run(B, 0.5);
+  const [a, b] = [await A.readback(), await B.readback()], [sa, sb] = [await A.surf.read(), await B.surf.read()];
+  assert.ok(a.h.every((v, i) => v === b.h[i]), 'the depths match exactly');
+  assert.ok(sa.foam.every((v, i) => v === sb.foam[i]) && sa.breaking.every((v, i) => v === sb.breaking[i]), 'the foam and the breaking match exactly');
+  // and the key's own run, carried on the same 0.5 s, is what they both are
+  run(K, 0.5); const k = await K.readback();
+  assert.ok(k.h.every((v, i) => v === a.h[i]), 'as the run the key was saved from');
+});

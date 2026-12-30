@@ -8,10 +8,11 @@ import { getGpu, closeGpu } from '../../src/host/gpu.js';
 import { graph, cook } from '../../src/index.js';
 import { createSwell, wavenumber } from '../../src/solvers/swell.js';
 import { createSurf, surfBlock } from '../../src/solvers/surf.js';
+import { createSWE } from '../../src/solvers/swe.js';
 import { sweBuffers } from '../../src/ops/water.js';
 import { createOcean, jonswap, jonswapShare } from '../../src/solvers/ocean.js';
 import { layoutBands, windModes, createWindWaves } from '../../src/solvers/windwaves.js';
-import { Fn, instancedArray, instanceIndex, vec4, uniform, texture } from 'three/tsl';
+import { Fn, instancedArray, instanceIndex, vec4, uniform, texture, select, int, float } from 'three/tsl';
 import { rejectsWith, tempDir } from './helpers.js';
 
 let gpu = null, gpuReason = null;
@@ -67,6 +68,93 @@ gpuTest("a roller is carried at its bore's velocity: moving with it, it keeps wh
   for (let x = 0; x + shift < nx; x++) if (first[x] > 0) worst = Math.max(worst, Math.abs(carried[x + shift] - first[x] / charge));
   assert.ok(top > 0.1, `a roller: ${top}`);
   assert.ok(worst < 0.01 * top, `on the face the carried roller is off by ${worst} of ${top}`);
+});
+
+gpuTest("o.breaking: foam, bubbles and rollers only where the flow solver says the water breaks", async () => {
+  // the bore above held still under createSurf for half a second along a strip 8 cells wide; the breaking state given is 1 for
+  // x under 6 m and nought past it, or nought everywhere, with the front at 5 m (inside) and at 9 m (outside)
+  const nx = 600, nz = 8, dx = 0.05, hm = 0.4362, um = 0.715, h0 = 0.3, edge = 6 / dx;
+  const run = async (x0, breaking) => {
+    const a = new Float32Array(nx * nz * 4);
+    for (let i = 0; i < nx * nz; i++) { const s = 0.5 - 0.5 * Math.tanh((((i % nx) + 0.5) * dx - x0) / (1.5 * dx)), h = h0 + (hm - h0) * s; a[i * 4] = h; a[i * 4 + 1] = um * s; }
+    const surf = createSurf(gpu.renderer, { NX: nx, NZ: nz, NN: nx * nz, cell: dx, watA: instancedArray(a, 'vec4'), bed: instancedArray(nx * nz, 'float').toReadOnly(), U: {} }, breaking ? { breaking } : {});
+    for (let k = 0; k < 30; k++) surf.update(1 / 60);
+    const r = await surf.read(), top = v => v.reduce((m, q) => Math.max(m, q), 0);
+    return { foam: top(r.foam), bubbles: top(r.bubbles), roller: top(r.roller), breaking: r.breaking };
+  };
+  const inside = i => select(int(i).mod(nx).lessThan(edge), float(1), float(0));
+  const own = await run(9);
+  assert.ok(own.foam > 0.05 && own.roller > 0.1, `without it this module's own measure whitens the front: foam ${own.foam}, roller ${own.roller}`);
+  for (const [what, r] of [['no breaking anywhere', await run(5, () => float(0))], ['a front outside the breaking water', await run(9, inside)]]) {
+    assert.equal(r.roller, 0, `${what}: a roller of ${r.roller}`);
+    if (what.startsWith('no')) assert.deepEqual([r.foam, r.bubbles], [0, 0], what);
+  }
+  const lit = await run(5, inside);
+  assert.ok(lit.foam > 0.05 && lit.roller > 0.1, `a front in breaking water: foam ${lit.foam}, roller ${lit.roller}`);
+  lit.breaking.forEach((b, i) => assert.equal(b, i % nx < edge ? 1 : 0, `the breaking state at cell ${i}`));
+});
+
+gpuTest("surf.solverBreaking: the shallow solver's surf zone takes its own breaking state, cell for cell", async () => {
+  // a mound of water 0.5 m high let go in the middle of a basin 1 m deep: its fronts are steep and break from
+  // the start. The water is the same with it or without
+  const nx = 240, nz = 8, dx = 0.1, n = nx * nz, bed = new Float32Array(n).fill(-1);
+  const water = Float32Array.from({ length: n }, (_, i) => (Math.abs(((i % nx) + 0.5) * dx - 12) < 2 ? 1.5 : 1));
+  const run = async solverBreaking => {
+    const sim = createSWE(gpu.renderer, { nx, nz, dx, order: 2, manning: 0.01, bed, water, seaLevel: 0, dispersion: true, surf: { solverBreaking } });
+    for (let k = 0; k < 60; k++) sim.step(1 / 60, 4);
+    return { broke: (await sim.readHistory()).broke, surf: await sim.surf.read(), h: (await sim.readback()).h };
+  };
+  const on = await run(true), off = await run(false);
+  let some = 0, apart = 0;
+  for (let i = 0; i < n; i++) { const b = Math.min(1, on.broke[i]); if (b > 0.5) some++; assert.ok(Math.abs(on.surf.breaking[i] - b) < 1e-5, `cell ${i}: the surf's ${on.surf.breaking[i]}, the solver's ${b}`); apart = Math.max(apart, Math.abs(off.surf.breaking[i] - b)); }
+  assert.ok(some > 0 && some < n, `${some} of ${n} cells break`);
+  assert.ok(apart > 0.5, `without it the surf's own measure differs (by ${apart} at most)`);
+  assert.deepEqual(on.h, off.h, 'the depth is the same');
+});
+
+gpuTest("dispersion.split: water whose surface rises faster than onset sqrt(g h) breaks, as with the correction in every stage", async () => {
+  // two streams meet in 2 m of water, its surface still level: between them it rises at 4.6 m/s, 1.04 sqrt(g h), four cells of
+  // a row faster than the 0.65 that breaks it; after one step no crest nor slope is near its own limit
+  const nx = 64, nz = 4, n = nx * nz, one = async dispersion => {
+    const s = createSWE(gpu.renderer, { nx, nz, dx: 1, order: 2, limiter: 'mc', dry: 1e-4, manning: 0, bed: new Float32Array(n).fill(-2), water: new Float32Array(n).fill(2), hu: Float32Array.from({ length: n }, (_, i) => -2 * 6.9 * Math.tanh((i % nx + 0.5 - 32) / 3)), dispersion });
+    s.step(1 / 60, 2); return Array.from((await s.readHistory()).broke, b => b > 0.5);
+  };
+  const want = Array.from({ length: n }, (_, i) => Math.abs(i % nx + 0.5 - 32) < 2);
+  for (const split of [false, true]) { assert.deepEqual(await one({ split }), want, `split ${split}`); assert.ok((await one({ split, onset: 1.2 })).every(b => !b), `split ${split}, a higher onset`); }
+});
+
+gpuTest("dispersion.conserve: a bore runs at the jump relation's speed, and where nothing breaks the water is the same to the bit", async () => {
+  // 4 m of water running into 2 m at rest: the jump relation's flow behind, no friction, 1 m cells; settled for 8 s, then timed
+  // over 5: within 2 % (chosen) of sqrt(g h2 (h1 + h2) / (2 h1)) for the depth measured 15 to 40 m behind the front
+  // (without conserve it settles 18 % too fast, 3.81 m deep: the correction, let go at the front, makes momentum there)
+  const G = 9.81, nx = 400, nz = 4, n = nx * nz, h1 = 2, h2 = 4, S = Math.sqrt(G * h2 * (h1 + h2) / (2 * h1)), left = i => i % nx < 200;
+  const make = (o, dispersion) => createSWE(gpu.renderer, { nx, nz, dx: 1, order: 2, limiter: 'mc', dry: 1e-4, ...o, dispersion });
+  const bore = make({ manning: 0, bed: new Float32Array(n).fill(-h1), water: Float32Array.from({ length: n }, (_, i) => (left(i) ? h2 : h1)), hu: Float32Array.from({ length: n }, (_, i) => (left(i) ? h2 * S * (1 - h1 / h2) : 0)) }, { split: true, conserve: true });
+  const front = h => { for (let i = nx - 2; i > 0; i--) if (h[i] > 3) return i + 0.5 + (h[i] - 3) / (h[i] - h[i + 1]); return NaN; };
+  const run = async s => { for (let k = 0; k < s * 60; k++) bore.step(1 / 60, 2); const { h } = await bore.readback(); return { x: front(h), h }; };
+  const a = await run(8), b = await run(5); let d = 0; for (let i = Math.round(b.x - 40), e = i + 25; i < e; i++) d += b.h[i] / 25;
+  const speed = (b.x - a.x) / 5, want = Math.sqrt(G * d * (h1 + d) / (2 * h1));
+  assert.ok(Math.abs(speed / want - 1) < 0.02 && Math.abs(d / h2 - 1) < 0.02, `${speed} m/s against ${want}, ${d} m deep`);
+  // a low hump let go in 10 m: nothing breaks
+  const calm = async dispersion => { const s = make({ manning: 0.03, bed: new Float32Array(n).fill(-10), water: Float32Array.from({ length: n }, (_, i) => 10 + 0.5 * Math.exp(-((((i % nx) - 150) / 15) ** 2))) }, dispersion); for (let k = 0; k < 600; k++) s.step(1 / 60, 2); return { ...await s.readback(), ...await s.readHistory() }; };
+  for (const split of [true, false]) { const p = await calm({ split }), q = await calm({ split, conserve: true }); assert.ok(p.broke.every(v => v === 0)); assert.deepEqual(q.h, p.h); assert.deepEqual(q.hu, p.hu); assert.deepEqual(q.hv, p.hv); }
+});
+
+gpuTest("dispersion.conserve: over a level bed the correction makes no momentum where water breaks; over a slope what the terms' own depth makes", async () => {
+  // one step from the same start with the correction (split: once, at the step's end) and without: the discharge it adds, summed
+  const G = 9.81, B = 1 / 15, nx = 256, nz = 4, n = nx * nz, dt = 1 / 60, X = i => i % nx + 0.5;
+  const step = async (o, dispersion) => { const s = createSWE(gpu.renderer, { nx, nz, dx: 1, order: 2, limiter: 'mc', dry: 1e-4, manning: 0, ...o, ...(dispersion ? { dispersion: { split: true, ...dispersion } } : {}) }); s.step(dt, 2); return { hu: (await s.readback()).hu, broke: dispersion ? (await s.readHistory()).broke : null }; };
+  const sum = f => { let s = 0; for (let i = nx; i < 2 * nx; i++) s += f(i); return s; };
+  // 4 m of water 80 m long on 2 m, running as the jump relation has it: both its ends break at once. The momentum made, as a share of what the pressure at one end gives in the step
+  const S = Math.sqrt(G * 4 * 6 / 4), mound = i => X(i) > 88 && X(i) < 168, bore = { bed: new Float32Array(n).fill(-2), water: Float32Array.from({ length: n }, (_, i) => (mound(i) ? 4 : 2)), hu: Float32Array.from({ length: n }, (_, i) => (mound(i) ? 2 * S : 0)) }, push = G * (16 - 4) / 2 * dt;
+  const none = await step(bore), made = async d => { const r = await step(bore, d); assert.ok(r.broke.some(v => v > 0.5) && r.broke.some(v => v === 0)); return Math.abs(sum(i => r.hu[i] - none.hu[i])) / push; };
+  const kept = await made({ conserve: true }), was = await made({});
+  assert.ok(kept < 1e-4 && was > 0.05, `made on the level bed: ${kept} with conserve, ${was} without`);
+  // a hump 0.5 m high over the foot of a slope of 1:10, nothing breaks: the sum of the terms' own, 2 (B + 1/3) d d' P_xt + 3 B g d^2 d' eta_xx, within 5 % (chosen: 1 m cells over the slope's foot)
+  const d = i => 10 - Math.min(7, Math.max(0, X(i) - 128) / 10), eta = i => 0.5 * Math.exp(-(((X(i) - 135) / 12) ** 2)), slope = { bed: Float32Array.from({ length: n }, (_, i) => -d(i)), water: Float32Array.from({ length: n }, (_, i) => d(i) + eta(i)) };
+  const free = await step(slope), with_ = await step(slope, { conserve: true }), at = i => (d(i + 1) - d(i - 1)) / 2;
+  const got = sum(i => with_.hu[i] - free.hu[i]), want = -sum(i => (i % nx < 2 || i % nx > nx - 3 ? 0 : 2 * (B + 1 / 3) * d(i) * at(i) * (with_.hu[i + 1] - with_.hu[i - 1]) / 2 + 3 * B * G * dt * d(i) ** 2 * at(i) * (eta(i + 1) - 2 * eta(i) + eta(i - 1))));
+  assert.ok(with_.broke.every(v => v === 0) && Math.abs(got / want - 1) < 0.05, `made over the slope: ${got} m2/s, the terms' own ${want}`);
 });
 
 test('a wave gauge off the field is refused', async () => {

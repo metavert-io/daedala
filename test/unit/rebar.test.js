@@ -74,3 +74,19 @@ test('a reinforced concrete beam struck hard: concrete breaks away from its bars
   assert.ok(bars.every(b => b.alive), 'and hold');
   w.free();
 });
+
+test('softened for a page, the bond-slip law keeps its shape: the bar holds what the softened steel and bond should', async () => {
+  // soften divides stiffness by itself and strength by its square root, so the slips go by its square root: at 100 the
+  // peak is a tenth, at ten times the slip
+  const R = await getRapier(), pull = async (soften, dt) => {
+    const w = createRigidWorld(R, { dt, size: 0.05, gravity: 0 }), [k] = w.addKinematic([{ local: oct(0.06), c: [0.03, 0, 0], density: REBAR.density }]);
+    const net = w.addBonds([{ a: -1, b: k, at: [0.03, 0, 0], n: [1, 0, 0], t1: [0, 1, 0], A: d * 0.06, I1: 0, I2: 0, c1: r, c2: r, r, kn: 0, ks: CONCRETE.E / (5 * d), tension: CONCRETE.tension, compression: Infinity, cohesion: Infinity, friction: 0, slip: { ...REBAR.slip, perimeter: Math.PI * d, length: 0.06 }, kind: 'slip' }], { soften });
+    let peak = 0, at = 0; const end = 0.0035 * Math.sqrt(soften);
+    for (let s = 0; 0.2 * s * dt < end; s++) { const slip = 0.2 * (s + 1) * dt; w.moveKinematic(k, [0.03 + slip, 0, 0]); w.step(); const F = net.state(0).force[0]; if (F > peak * 1.0001) { peak = F; at = slip; } }
+    w.free(); return { tau: peak / (Math.PI * d * 0.06), at };
+  };
+  const one = await pull(1, 5e-6), soft = await pull(100, 5e-5);
+  assert.ok(Math.abs(one.tau / REBAR.slip.tauMax - 1) < 0.05, `${one.tau / 1e6} MPa`);
+  assert.ok(Math.abs(soft.tau / (REBAR.slip.tauMax / 10) - 1) < 0.05, `softened 100 times: ${soft.tau / 1e6} MPa for ${REBAR.slip.tauMax / 1e7}`);
+  assert.ok(soft.at > 5 * one.at, `at ${soft.at * 1e3} mm of slip, ${one.at * 1e3} mm at full stiffness`);
+});

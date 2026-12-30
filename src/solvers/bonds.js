@@ -433,7 +433,7 @@ export function createBondNetwork(R, world, o) {
       kn, ks, ft: s.tension * ss, fc: s.compression * ss, c: s.cohesion * ss, mu: s.friction ?? 0,
       cl: 2 * zeta * Math.sqrt(K * mEff), ca: 2 * zeta * Math.sqrt(kn * Math.max(s.I1, s.I2) * Iavg), mEff,
       steel: s.steel ? { ...s.steel, yieldForce: s.steel.yieldForce * ss, yieldMoment: s.steel.yieldMoment * ss, plastic: 0 } : null,
-      slip: s.slip ? { ...s.slip, k0: (s.slip.k0 ?? s.slip.tauMax / s.slip.s1) * sk, tauMax: s.slip.tauMax * ss, sp: 0, smax: 0 } : null,
+      slip: s.slip ? { ...s.slip, k0: (s.slip.k0 ?? s.slip.tauMax / s.slip.s1) * sk, tauMax: s.slip.tauMax * ss, s1: s.slip.s1 / ss, s2: s.slip.s2 / ss, s3: s.slip.s3 / ss, sp: 0, smax: 0 } : null,
       F: [0, 0, 0], sigma: 0, tau: 0, mode: null,
       // softening: R per mode from the fracture energies (none given, or a ratio under 1: brittle)
       RT: Math.max(1, s.fractureEnergy ? 2 * s.fractureEnergy * s.kn / (s.tension * s.tension) : 1),

@@ -1,9 +1,10 @@
 // Shared helpers for the unit tests.
 import assert from 'node:assert/strict';
-import { mkdtempSync, realpathSync } from 'node:fs';
+import { realpathSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DaedalaError } from '../../src/index.js';
+import { tempDirFor } from '../temp-dirs.js';
 import { trustProject } from '../../src/project/trust.js';
 
 // Runs fn (sync or async) and checks it throws a DaedalaError with this code. Returns the error for further checks.
@@ -16,8 +17,9 @@ export async function rejectsWith(code, fn) {
   return err;
 }
 
+// (removed when the test's process ends: test/temp-dirs.js)
 // real paths (macOS's /var is /private/var): the registry stores folders as real paths
-export const tempDir = () => realpathSync(mkdtempSync(join(tmpdir(), 'daedala-test-')));
+export const tempDir = () => realpathSync(tempDirFor('daedala-test-'));
 
 // A graph built in code (no scene file) reads and writes files inside the working folder's project, or the working folder
 // (project/outdir.js: export's .glb, load's model, a cache): a test file that exports or loads files in its temporary

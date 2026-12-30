@@ -63,7 +63,8 @@ settings and functions in full.
   from ocean's JONSWAP spectrum; `long: true` adds ocean's Gerstner waves above the cutoff and the swell (one sea);
   `detail.windwaves` has each part's Hs, measured against the spectrum and the growth law. Pages: `createWindWaves(renderer,
   { wind, heading, fetch, depth, cutoff })` from `daedala/solvers/windwaves`, `step(t)` each frame, `tsl.displacement(xz)`,
-  `tsl.slope(xz)` and `tsl.foam(xz)`; with `createOcean({ cutoff: 8 })` for the long waves.
+  `tsl.slope(xz)` and `tsl.foam(xz)`; with `createOcean({ cutoff: 8 })` for the long waves. Without a GPU: `createWindLift` (the same
+  options) from `daedala/solvers/windlift`, `at(x, z, t)` → `{ h, rate, sx, sz }`, what the textures hold and as they are read.
 - **Wet sand under the swash:** `shallow` with `sand: { grain, table, floor }` ({} is off) moves the bed with the water (bed
   load over Shields' threshold, slumping past repose; never below the `floor` layer, nor under obstacles), soaks water into
   the sand and seeps it out to and from a ground water table, and writes `height` (moved), `moisture`, `film`, `marks` (swash
@@ -90,6 +91,15 @@ settings and functions in full.
 - **Floating things:** `floatPose(heightAt, x, z, yaw, { length, beam, samples })` (`daedala/solvers/ocean`, or
   `ocean.floatPose(x, z, yaw, t)`) gives heave, pitch and roll as the plane through the surface over the waterplane:
   waves shorter than the hull average out. Feed it the surface the page draws (faded in shallows if the page fades it).
+- **Surfing:** `daedala/solvers/surfboard`'s `createRide(board('stepup'), wave, { p, v, heading, mode })` planes a board on any
+  wave that has `sample(t, x, y, z, out)` -> `{ d, n, u }` (`planeWave`, `solitaryWave`, `sweFrames` over a shallow run's
+  frames, `fieldFrames` over a barrel bake's 3D fields, `blendWaves` of the two); `ride.step(dt, { curvature, lcg, stall,
+  mode })`, `ride.pose()` for the board's frame, `ride.spray()` for the rail's jets (p, v, kg/s). With `fins: FIN_SHARE` the
+  fins take that share of a turn and the board leans less. `savitsky({ load, speed, beam, lcg, deadrise })` alone gives a
+  planing hull's trim and drag. `daedala/solvers/surfline`'s `planRide({ board, wave, pocket, start, phases })` plans the line
+  (phases paddle, popup, drop, turn, pocket, tube, exit, kickout; a pocket from a bake's tube record with `tubePocket`);
+  `duckDive(ride)` dives a board under a wave; `peelingWave()` is a stand-in for checks only. They give the board's motion and
+  where the rider's weight is, not a figure.
 - **Wind over terrain:** `wind` solves a steady 3D wind over a height field (and closed meshes or an sdf volume) on the
   GPU: mass-consistent flow (multigrid) that speeds up over crests (about H / a at a low hill's top), goes along valleys
   and through cols in stable air (`stability` 2 to 5; 1 is potential flow) and turns over in a lee bubble behind crests
@@ -149,3 +159,78 @@ settings and functions in full.
   `player.update(t)` each frame; pass the player to `createLiquidSurface` as if it were the liquid.
 - **Air:** `smoke` with `inflow` is a wind tunnel (in at x-min, out at x-max); `probes` record velocity and give a frequency.
   A perfectly symmetric setup never sheds vortices: offset something by a fraction of a cell.
+
+## A sea and a breaking wave in a page
+
+Three pieces, each usable alone: the open sea (wind waves as textures, shaded by `nodes/sea`), the surf zone (a shallow run),
+and a wave that overturns (3D water, drawn by `nodes/sdfwater`). Options are off unless set, so no page changes by itself; the
+ones named here are the ones to turn on in new work.
+
+**The open sea** (imports: `Fn` and the rest from `three/tsl`; `daedala/solvers/windwaves`, `daedala/solvers/medium`,
+`daedala/nodes/sea`, `daedala/nodes/foam`, `daedala/nodes/spray`, `daedala/perf/shaderlets`; `sunDir`, `sunColor`, `ambient`
+uniforms; `sky(dir)` a TSL function giving radiance):
+
+```js
+shaderLets(renderer);                                     // once, after renderer.init(): Safari's limit (below)
+const wind = 7, heading = 0.4, time = uniform(0), dir = vec2(Math.cos(heading), Math.sin(heading));
+const chop = createWindWaves(renderer, { wind, heading, fetch: 30000, cutoff: 60, cascades: 4, slopes: 'measured-tail' });
+const pixelAngle = uniform(camera.fov * Math.PI / 180 / height);           // radians a pixel; height: the picture's, in pixels
+const account = slopeAccount({}, chop), medium = createMedium({ type: 'ocean' }), sea = new THREE.MeshBasicNodeMaterial();
+sea.positionNode = positionLocal.add(chop.tsl.displacement(positionGeometry.xz));
+sea.colorNode = Fn(() => {                                                 // (the foam and the sea branch: they need a Fn)
+  const eye = cameraPosition.sub(positionWorld), far = length(eye), xz = positionGeometry.xz;   // (where a point was before the waves moved it)
+  const footprint = far.mul(far).mul(pixelAngle).div(max(eye.y, 0.1));     // m of level sea a pixel covers
+  const c = chopSlope(chop, xz, footprint), normal = normalize(vec3(c.slope.x.negate(), 1, c.slope.y.negate()));
+  const foam = laceFoam({ p: xz, time, amount: chop.tsl.foam(xz), footprint, holes: FRESH_HOLES });
+  return seaSurface({
+    normal, sunDir, sunColor, sky, ambient, medium, wind: dir,
+    variance: undrawnSlopes(account, c.variance), thickness: float(1e3),   // m of water behind the surface: deep
+    sparkle: { footprint, time }, lobe: true, sunEnters: true, bodyView: true,
+    foam: { cover: foam.cover, color: foamLight({ normal, sunDir, sunColor, ambient, view: normalize(eye), thickness: foam.cover }) },
+  });
+})();
+scene.add(new THREE.Mesh(new THREE.PlaneGeometry(120, 120, 400, 400).rotateX(-Math.PI / 2), sea));
+// each frame: time.value = t; chop.step(t); then draw
+const drops = createSpray(renderer, { count: 20000, wind: () => vec3(4, 0, 1), level: () => float(0) });
+const tear = drops.emitter((k, rand) => ({ chance: float(0.2), at: vec3(rand(1).mul(6).add(20), 1.5, rand(2).mul(6)), velocity: vec3(3, rand(3).mul(2), 0), radius: rand(4).mul(4e-4).add(1e-4) }), { count: 2000 });
+scene.add(sprayMesh(drops, { env: { sunDir, sunColor, ambient }, look: 'drops' }));
+// each frame: tear(); drops.step(dt)
+```
+
+`undrawnSlopes` hands the slopes a pixel cannot show to the shading, so the sea is as bright and as rough far off as near.
+With `slopes: 'measured-tail'` drawn and undrawn slopes add up to Cox and Munk's; without it the growth law's short waves are
+steeper than measured under a short fetch. `confused` (0 to 1) runs that share of the waves every way, as off a rocky shore.
+Mesh cells of about a quarter of the shortest wave you want as shape are enough: the finer slopes are in the normal.
+
+**The surf zone:** the shallow op, or `createSWE` in a page, with `order: 2`, `limiter: 'mc'` (a swell keeps its height on the
+way in), `surf: { scale }` (1 a beach, 10 a reef under 4 m waves) and `dispersion: { conserve: true }`. Without `dispersion` waves break far too early
+(at 0.32 of the depth, not 0.71); without `conserve` its bores run up to 9 % slow or 29 % fast. Lay `laceFoam` on the run's foam
+with its velocity as `flow`. A height field never overturns: this gives spilling waves, bores and run-up, not a tube.
+
+**A wave that overturns** is a recording: a 3D liquid solved offline in a box set into the shallow run, stored as frames.
+1. Bake: `createLiquid` with `'flow'` sides, `coupleSurf(renderer, liquid, swe, { frame: { yaw, pivot }, sides, band })`, `.seed()`
+   once, then step both. For a tube that closes and spits, `airPressure: true` and `trappedAir(liquid)` updated each step (the
+   liquid op: `air: {}`). `sea.overturn` measures the pocket under the lip: check it before you store anything. Long solves
+   can stop and go on: `daedala/solvers/run-state`.
+2. Store: `buildBarrelFrame(P, V, n, { origin, size, voxel, band, spacing, occupancy })`, `encodeBarrelFrame(frame, { version: 5 })`
+   (672 bytes a brick of 8 x 8 x 8 voxels), read with `decodeBarrelFrame` and `barrelField(frame).sample(x, y, z)`.
+3. Draw: unpack two frames into `Data3DTexture` pairs and give them to `createSdfWater({ box, fields: { sdf: [A, B], velocity, aeration },
+   band, voxel, env, medium, coarse, ... })`; each picture `setFrames({ blend, tauA, tauB })` carries both along their velocities, so frames
+   1/30 s apart play in slow motion without showing twice.
+
+For `createSdfWater` in new work:
+- `host: { height }` joins it to the sea round it; give both the same `chop` and `medium`. `bedHeight` lets the water see the bed.
+- `coarse` with `coarseTop` for speed: without them a low look along the box runs out of steps.
+- `sunEnters`, `bodyView`, `leaveDrop`, `exitSpread` with `entrySpread`, `thinNormal`, `foamOwnLoss`: light in, through and out of the water as counted paths have it.
+- `lobe` and, before the wave, `skyline`, with `beyond` on the sea's side. For a rippled breaking face add `facetMirror`: without it pale flecks.
+- `foam`: a hook returning `laceFoam` with `FRESH_HOLES` and `foamLight`; `foamTop` with `foamSheet` for thick white water.
+- `below` is a second mesh for a camera in the water. `press` lays a board's hollow into the surface.
+- `shaderLets(renderer)` from `daedala/perf/shaderlets`, after `renderer.init()`: without it Safari does not draw this water at
+  all. With everything on it reads some 20 textures, over WebGPU's promised 16: ask for the device with `requiredLimits: { maxSampledTexturesPerShaderStage }` up to what the adapter has.
+
+**White water in the air:** lace is flat. Give a breaker height with `createSpray` (drops of 0.1 to 1 mm fall back, 30 to 150
+micron mist drifts, `look: 'mist'`) from emitters along the lip and where it lands, and with the frames' own spray points
+(`buildBarrelFrame`'s `spray`). Shade it by the water that stands before the sun (`sunLight: p => water.lightThrough(p, sunDir)`).
+
+**Check it:** compare with photographs at the same sun height and look; look along the surface at 2 to 10 degrees, where errors in the mirrored sky show
+first, and into the sun; run a page in Safari as well.

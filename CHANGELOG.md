@@ -35,6 +35,34 @@ may change the stable interface described in the README, and a patch version (0.
 - `daedala/perf`: `createResolution`'s `reset(scale, most)` starts anew at a scale, for another view, and no step up goes past `most` until the next reset.
 - `daedala/solvers/lightbake`: light for a still set, path-traced on the GPU beforehand, each source kept apart so a page can dim or
   flicker it on its own; a panel's beam can be narrowed (`focus`), as a grid over a lamp does. Jobs are kept to about 10 ms and leave room for whatever else the GPU is drawing.
+- Water you can look at closely: a sea, a surf zone and a breaking wave, as page modules and as settings of the solvers. All of it is off until asked for, and a project that sets none of it
+  gets the results it had. How to put them together is in the skill (fluids-water.md, "A sea and a breaking wave in a page").
+  - `daedala/nodes/sea`: how an ocean's surface looks from the physics of each part: what it mirrors, by the slopes one sees at that look (`lobe`), the sun's glitter down to single glints,
+    the water's own colour from its measured optics, light through a thin crest, the surface from below. Waves too small for a pixel go into the shading (`chopSlope`, `slopeAccount`),
+    so a sea is as bright far off as near. The mirrored sky is within 6 % (rms) of a count over the slopes at looks of 1 to 30 degrees; one read about the drawn facet was up to three times too bright.
+  - `daedala/nodes/sdfwater`: water that folds over itself, a lip, a tube, drawn by marching rays through a distance field: the way through the water, what stands behind and under it, bubbles, foam,
+    two recorded frames carried along their velocity for slow motion, a join to the page's own sea without a step (`host`), a camera in the water (`below`), something that lies on it (`press`).
+    A page calls `shaderLets` for it, or Safari does not draw it: its largest shaders go from 31,052 bytes of variables to 4,092, of the 8,192 allowed.
+  - `daedala/nodes/foam`: lace that the flow carries and tears, with holes of the sizes measured on surf foam (`FRESH_HOLES`; the smallest are chosen); thick foam as a sheet with a height and a slope (`foamSheet`).
+    `daedala/nodes/spray`: drops and mist with a sphere's drag in the wind, drawn as the light they scatter. `daedala/nodes/palms`: coconut palms from a seed, moving in the wind.
+  - The shallow op's `dispersion` (Madsen and Sørensen): a swell keeps its speed and shape in deeper water and breaks at 0.71 of the depth on a 1:30 slope, where without it it broke at 0.32. Set `conserve: true` with it:
+    without that its bores run up to 9 % too slow or 29 % too fast. `limiter: 'mc'` keeps a swell's height on its way in (within 1.5 % of Green's law, 5 % short without); `surf.scale` takes the surf zone
+    from a beach to a reef. A run's history can be saved with its water (`readHistory`, `setHistory`).
+  - `daedala/solvers/liquid-surf`: a 3D liquid set into the shallow run where the wave breaks (`coupleSurf`), the air under the lip measured (the liquid op's `sea.overturn`), and closed air that
+    pushes back as it is squeezed (`trappedAir`, the op's `air`; tested against two air springs in a closed tank). `coupleOcean` takes the `shape` of its band.
+  - `daedala/cache/barrel`: such a wave's water stored frame by frame, distance, velocity, air and the bubbles' size, 672 bytes for a brick of 512 cells, and read back in a page or a bake.
+  - `daedala/solvers/run-state`: a long solve saved between two steps and gone on with; the liquid, its coupling, its trapped air and particles say what they hold besides their buffers.
+  - `daedala/solvers/windwaves`: `slopes: 'measured-tail'`, short waves as steep as measured (Elfouhaily et al. 1997) with the sea's height kept, and `confused`, waves that run every way, as off a rocky shore.
+    `daedala/solvers/windlift`: that sea's height, rate and slope on the CPU, within 0.02 mm (rms) of the textures.
+  - `daedala/solvers/surfboard` and `daedala/solvers/surfline`: a board that planes on any wave by Savitsky's equations, its trim within 0.05 % of a published table; floats, paddles, dives and throws its spray; and a line
+    planned through take-off, pocket and tube. Boards and rides only, no figure. Known: on a face as steep as 45 degrees and 3 m wide the take-off still jerks, and a ride may come to the tube late (their tests say how much).
+  - Smaller: `daedala/nodes/human` draws wet skin and hair, neoprene, lycra and boardshorts; `character/hand` has a loose and a flat open hand; `character/ik` takes `least` where a limb cannot reach
+    inside its limits; `character/hair`'s atlas gathers and curls hairs; `caustics` can be moved with a camera; the bubbles' law of rise is exported; `DAEDALA_GPU_LIMITS` lets the headless GPU hold a liquid of over 2.8 million particles.
+
+### Fixed
+
+- The shallow op's gauges: beside a dry cell a reading at the water's edge is taken between cells that are wet (or dry) as the gauge's own is. It took the ground's height for water. Such a gauge's numbers change.
+- The surf zone's passes did not compile at cells coarser than 0.44 m.
 
 ## [0.1.5] - 2026-12-21
 

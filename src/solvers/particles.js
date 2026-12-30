@@ -16,6 +16,8 @@
 // mode: 'ballistic' | 'bubble' | 'tracer', flowNode: (p, t) -> vec3 (the water's flow), level: (xz) -> TSL water level (bubbles
 // pop there), sink (tracers: m/s down), jitter (tracers: m/s of random drift), merge (bubbles), mergeCell (m) })
 // -> { emit(spec), step(dt), readback(), readPops(), buffers: { pos, vel, size }, U, count }
+// bubbleRise(r) (TSL) and bubbleRiseJS(r): the bubble mode's rise speed (m/s) for a radius (m), for callers that move
+// bubbles with forces of their own.
 // emit({ at: [x, y, z], spread: [x, y, z] (half sizes of a box around at), velocity: [x, y, z], velocitySpread: [x, y, z],
 // life: [min, max] (s), kind, n, onGround: true (drop each new particle onto the ground at its x, z first), size: [min, max]
 // (radius, m; a bubble's at the surface's pressure) })
@@ -52,6 +54,12 @@
 //   none: prefer textures for lookups, buffers for atomics).
 import { Fn, If, float, int, uint, vec3, vec4, instancedArray, instanceIndex, uniform, hash, clamp, floor, mix, max, min, select, atomicAdd, atomicMax, atomicStore, atomicLoad, sin, cos, smoothstep, length, dot, cross, exp } from 'three/tsl';
 import * as THREE from 'three/webgpu';
+
+/** A bubble's rise through still water (m/s) for its radius r (m, TSL): Stokes while it is tiny, about 24 cm/s for a few
+ *  millimetres, then spherical caps (the bubble mode's own law, for callers moving bubbles with forces of their own). */
+export const bubbleRise = r => select(r.lessThan(0.003), min(r.mul(r).mul(9.81 * 1000 * 2 / 9 / 1.0e-3), 0.24), max(r.mul(2 * 9.81).sqrt().mul(0.711), 0.24));
+/** The same in plain JS. */
+export const bubbleRiseJS = r => (r < 0.003 ? Math.min(r * r * 9.81 * 1000 * 2 / 9 / 1.0e-3, 0.24) : Math.max(Math.sqrt(r * 2 * 9.81) * 0.711, 0.24));
 
 export function createParticles(renderer, o) {
   const N = o.count, BATCH = o.batch ?? 4096;
@@ -105,7 +113,7 @@ export function createParticles(renderer, o) {
   });
   const spawnPass = spawn().compute(BATCH);
   // a bubble's rise (m/s) for its radius: Stokes while it is tiny, about 24 cm/s for a few millimetres, then spherical caps
-  const riseOf = r => select(r.lessThan(0.003), min(r.mul(r).mul(9.81 * 1000 * 2 / 9 / 1.0e-3), 0.24), max(r.mul(2 * 9.81).sqrt().mul(0.711), 0.24));
+  const riseOf = bubbleRise;
   // the pressure's swelling: radius at depth d from the radius it would have at the surface
   const swollen = (rs, d) => rs.mul(U.pressure.div(U.pressure.add(U.rho.mul(9.81).mul(max(d, 0)))).pow(1 / 3));
   const pops = instancedArray(1, 'uint').toAtomic(), popAt = instancedArray(1024, 'vec4');
@@ -282,10 +290,11 @@ export function createParticles(renderer, o) {
       });
     })().compute(tries);
     let runs = 0;
-    return Object.assign(() => { S.seed.value = (runs = (runs + 1) % 100003) + 0.5; S.run.value = runs; renderer.compute(pass); }, { U: S });
+    return Object.assign(() => { S.seed.value = (runs = (runs + 1) % 100003) + 0.5; S.run.value = runs; renderer.compute(pass); }, { U: S, runState: { get: () => ({ runs }), set(v) { runs = v.runs; } } });
   }
   return {
     emitter,
+    runState: { get: () => ({ head, seed }), set(v) { head = v.head; seed = v.seed; } },   // (for daedala/solvers/run-state)
     count: N, U, buffers: { pos, vel, kind: kinds, size, struck, extra, stats },
     // adds up to `batch` particles (more are split into several calls), reusing the oldest slots
     emit(spec) {

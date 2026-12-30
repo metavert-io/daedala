@@ -63,3 +63,18 @@ test('the laminate can be built a slice at a time', () => {
   while (!r.done) { r = it.next(); slices++; }
   assert.ok(slices >= 4 && r.value.pieces.length > 100, `${slices} slices, ${r.value.pieces.length} pieces`);
 });
+
+test('the ball flies on once the sheet has come to rest, and one that comes late still strikes it', () => {
+  // off the sheet within 0.1 s; the sheet (its points 20 mm apart) at rest at 0.17 s; from there the ball is in free fall
+  const L = strike({ mass: 1, R: 0.04, v: 4, T: 0.2, extra: { spacing: 0.02 } });
+  assert.ok(L.settled && L.ball.left, 'the sheet is at rest and the ball off it');
+  const p = L.ball.p.slice(), v = L.ball.v.slice(), t0 = L.time;
+  for (let k = 0; k < 50; k++) L.step(0.002);
+  const t = L.time - t0;
+  for (let k = 0; k < 3; k++) assert.ok(Math.abs(L.ball.p[k] - (p[k] + v[k] * t - (k === 1 ? 9.81 * t * t / 2 : 0))) < 2e-3, `axis ${k}: ${L.ball.p[k]} after ${t} s from ${p[k]} at ${v[k]} m/s`);
+  // a ball 0.6 m off at 2 m/s: 0.29 s on its way, longer than a sheet nothing touches takes to come to rest
+  const late = createLaminate({ width: 0.3, height: 0.3, frame, impact: [0, 0], ball: { p: [-0.62, 1.94, 0], v: [2, 0, 0], mass: 1, radius: 0.02 }, spacing: 0.02 });
+  for (let k = 0; k < 250; k++) late.step(0.002);
+  assert.ok(late.contactTime > 0 && late.held, `touched for ${late.contactTime} s`);
+  assert.ok(late.ball.vOut[0] < 0, `thrown back at ${late.ball.vOut[0]} m/s`);
+});

@@ -279,6 +279,16 @@ export function* createLaminateJob(o) {
   const q0 = fromBasis(F.U, F.V, F.N);
   const tEndCracks = Math.max(...fr.map(f => f.stats.tLast));
 
+  // is the ball within two of the larger steps' travel of the sheet, or nearer?
+  function ballNear() {
+    const reach = R + hTot / 2 + Math.hypot(...ball.v) * 2 * Math.max(2e-3, slowStep), r2 = reach * reach, PP = cloth.P, nn = cloth.n ?? n;
+    for (let i = 0; i < nn; i++) {
+      if (torn && inner[i] === 1) continue;
+      const dx = PP[i * 3] - ball.p[0], dy = PP[i * 3 + 1] - ball.p[1], dz = PP[i * 3 + 2] - ball.p[2];
+      if (dx * dx + dy * dy + dz * dz < r2) return true;
+    }
+    return false;
+  }
   function step(dt) {
     events = [];
     let left = dt;
@@ -287,11 +297,16 @@ export function* createLaminateJob(o) {
       // (small ones as long as the ball touches the sheet, held or not: a rebound needs them as much as the strike)
       // (fast: 20 microseconds, the step the penetration energy was checked at: the membrane's single XPBD pass is softer
       // at larger steps)
-      const fast = contactNow > 0 || (!through && !held && time < 0.05), h = fast ? 2e-5 : slowStep;
+      // (a ball that comes to a sheet at rest, or later than it took the sheet to come to rest, wakes it and is met with the
+      // small substeps too)
+      const due = (settled || (!everTouched && time >= 0.05)) && ballNear();
+      if (due && settled) { settled = false; quiet = 0; }
+      const fast = contactNow > 0 || (!through && !held && (time < 0.05 || (due && !everTouched))), h = fast ? 2e-5 : slowStep;
       fastNow = fast;
       const d = Math.min(left, fast ? 2e-4 : Math.max(2e-3, slowStep)), sub = Math.max(1, Math.round(d / h));
-      // (once the sheet has come to rest, every point slower than 5 cm/s for 50 ms, it is left as it lies)
-      if (!settled) {
+      // (once the sheet has come to rest, every point slower than 5 cm/s for 50 ms, it is left as it lies; the ball flies on)
+      if (settled) { for (let k = 0; k < 3; k++) ball.p[k] += ball.v[k] * d; ball.p[1] -= g * d * d / 2; ball.v[1] -= g * d; }
+      else {
         cloth.step(d, sub);
         if (!fast) { let vmax = 0; const V = cloth.V, nn = cloth.n ?? n; for (let i = 0; i < nn; i++) { if (pinned[i] || (torn && inner[i] === 1)) continue; const v2 = V[i * 3] ** 2 + V[i * 3 + 1] ** 2 + V[i * 3 + 2] ** 2; if (v2 > vmax) vmax = v2; } quiet = Math.sqrt(vmax) < 0.05 ? quiet + d : 0; if (quiet > 0.05) settled = true; }
       }

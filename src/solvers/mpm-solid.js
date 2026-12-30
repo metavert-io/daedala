@@ -137,7 +137,7 @@ export function createSolidMPM(renderer, o = {}) {
       sd.assign(length(qo).add(min(inside, 0)));
       const sx = select(lp.x.greaterThanEqual(0), float(1), float(-1)), sy = select(lp.y.greaterThanEqual(0), float(1), float(-1)), sz = select(lp.z.greaterThanEqual(0), float(1), float(-1));
       const face = select(q.x.greaterThanEqual(q.y).and(q.x.greaterThanEqual(q.z)), vec3(sx, 0, 0), select(q.y.greaterThanEqual(q.z), vec3(0, sy, 0), vec3(0, 0, sz)));
-      n.assign(select(inside.lessThan(0), face, normalize(qo.mul(vec3(sx, sy, sz)).add(vec3(0, 1e-9, 0)))));
+      n.assign(select(inside.lessThanEqual(0), face, normalize(qo.mul(vec3(sx, sy, sz)).add(vec3(0, 1e-9, 0)))));
     });
   };
   const cellIndex = c => c.x.add(c.y.mul(G[0])).add(c.z.mul(G[0] * G[1]));

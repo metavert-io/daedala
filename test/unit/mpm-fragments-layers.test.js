@@ -5,7 +5,7 @@
 // keeps only its own cells. And its `apart`: crushed material that has been thrown out is grit, not a skin between its grains.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { fragments } from '../../src/solvers/mpm-fragments.js';
+import { fragments, polar } from '../../src/solvers/mpm-fragments.js';
 
 const N = 8, n = N * N * N, rest = new Float32Array(n * 3), damage = new Float32Array(n), gone = new Uint8Array(n), layer = new Int32Array(n).fill(-1);
 for (let c = 0, i = 0; c < N; c++) for (let b = 0; b < N; b++) for (let a = 0; a < N; a++, i++) {
@@ -50,4 +50,19 @@ test('with apart, crushed material that has flown off is grit, and stays grit', 
   for (let i = 0; i < n; i++) assert.equal(F.label[i] === -2, crushed[i] === 1 && rest[i * 3] < 2, `particle ${i}: ${F.label[i]}`);
   // back together, they stay away
   assert.equal(fragments({ ...o, current: rest, apart: 2.5, loose: F.loose }).grit.length, 2 * slab);
+});
+
+test('the rotation nearest a matrix is a rotation, of a flat piece and of a small one too', () => {
+  const turn = (ax, a) => { const l = Math.hypot(...ax), [x, y, z] = ax.map(q => q / l), c = Math.cos(a), s = Math.sin(a), t = 1 - c; return [t * x * x + c, t * x * y - s * z, t * x * z + s * y, t * x * y + s * z, t * y * y + c, t * y * z - s * x, t * x * z - s * y, t * y * z + s * x, t * z * z + c]; };
+  // a shard one cell thick in the xz plane, a few mm across, turned: 48 particles 1.5 mm apart
+  const X = []; for (let i = 0; i < 8; i++) for (let k = 0; k < 6; k++) X.push([(i - 3.5) * 0.0015, 0, (k - 2.5) * 0.0015]);
+  for (const [ax, a] of [[[0, 0, 1], 3.1], [[1, 0, 0], Math.PI], [[1, 2, 3], 2], [[0, 1, 0], 0.3], [[1, 1, 0], 0]]) {
+    const R = turn(ax, a), A = new Array(9).fill(0);
+    for (const p of X) { const x = [0, 1, 2].map(i => R[i * 3] * p[0] + R[i * 3 + 1] * p[1] + R[i * 3 + 2] * p[2]); for (let i = 0; i < 3; i++) for (let j = 0; j < 3; j++) A[i * 3 + j] += x[i] * p[j]; }
+    const Q = polar(A);
+    for (let i = 0; i < 9; i++) assert.ok(Math.abs(Q[i] - R[i]) < 1e-9, `turned ${a} about ${ax}: ${Array.from(Q)} for ${R}`);
+  }
+  // a mirror image has none of its own: the nearest rotation, not the reflection
+  const M = polar([1, 0, 0, 0, 1, 0, 0, 0, -0.5]), det = M[0] * (M[4] * M[8] - M[5] * M[7]) - M[1] * (M[3] * M[8] - M[5] * M[6]) + M[2] * (M[3] * M[7] - M[4] * M[6]);
+  assert.ok(Math.abs(det - 1) < 1e-12, `determinant ${det}`);
 });

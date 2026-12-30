@@ -308,7 +308,7 @@ export function skinVertices(mesh, buf, out) {
   return o;
 }
 
-// best rigid motion of a set of particles from the rest shape to now (Kabsch, by polar decomposition)
+// best rigid motion of a set of particles from the rest shape to now (Kabsch: the rotation nearest their covariance)
 export function rigidFit(list, rest, buf) {
   const R4 = ROW * 4; let n = 0; const X = [0, 0, 0], x = [0, 0, 0];
   for (const p of list) { const b = p * R4; if (!(Math.abs(buf[b + 3]) > 0.5)) continue; n++; for (let e = 0; e < 3; e++) { X[e] += rest[p * 3 + e]; x[e] += buf[b + e]; } }
@@ -331,18 +331,29 @@ export function rigidFit(list, rest, buf) {
   return { R, t, rms: Math.sqrt(rms / n), com: x, restCom: X, n };
 }
 
-// rotation of a 3x3 (row-major) by polar decomposition (iterated averaging with the inverse transpose, Higham)
+// the rotation nearest a 3x3 (row-major): the R that makes tr(R^T A) greatest, never a reflection. It is the eigenvector of
+// the greatest eigenvalue of Horn's symmetric 4x4 (Horn 1987, Closed-form solution of absolute orientation using unit
+// quaternions), found by Jacobi rotations, so a flat piece's matrix of rank two gives its rotation as well as any other's
 export function polar(A) {
-  let M = Float64Array.from(A);
-  // (a degenerate set, a flat or tiny piece: nudge so it inverts)
-  for (let i = 0; i < 3; i++) M[i * 4] += 1e-12;
-  for (let it = 0; it < 30; it++) {
-    const inv = inverse3(M); if (!inv) break;
-    const N = new Float64Array(9); let diff = 0;
-    for (let i = 0; i < 3; i++) for (let j = 0; j < 3; j++) { N[i * 3 + j] = 0.5 * (M[i * 3 + j] + inv[j * 3 + i]); diff += Math.abs(N[i * 3 + j] - M[i * 3 + j]); }
-    M = N; if (diff < 1e-12) break;
+  let size = 0; for (const x of A) size = Math.max(size, Math.abs(x));
+  if (!(size > 0)) return Float64Array.of(1, 0, 0, 0, 1, 0, 0, 0, 1);
+  const [a, b, c, d, e, f, g, h, i] = Array.from(A, x => x / size);
+  const M = [[a + e + i, h - f, c - g, d - b], [h - f, a - e - i, b + d, c + g], [c - g, b + d, e - a - i, f + h], [d - b, c + g, f + h, i - a - e]];
+  const E = [[1, 0, 0, 0], [0, 1, 0, 0], [0, 0, 1, 0], [0, 0, 0, 1]];
+  for (let sweep = 0; sweep < 30; sweep++) {
+    let off = 0; for (let p = 0; p < 3; p++) for (let q = p + 1; q < 4; q++) off += M[p][q] * M[p][q];
+    if (off < 1e-32) break;
+    for (let p = 0; p < 3; p++) for (let q = p + 1; q < 4; q++) {
+      if (M[p][q] === 0) continue;
+      const th = (M[q][q] - M[p][p]) / (2 * M[p][q]), t = (th < 0 ? -1 : 1) / (Math.abs(th) + Math.sqrt(th * th + 1)), cs = 1 / Math.sqrt(t * t + 1), sn = t * cs;
+      for (let k = 0; k < 4; k++) { const x = M[k][p], y = M[k][q]; M[k][p] = cs * x - sn * y; M[k][q] = sn * x + cs * y; }
+      for (let k = 0; k < 4; k++) { const x = M[p][k], y = M[q][k]; M[p][k] = cs * x - sn * y; M[q][k] = sn * x + cs * y; }
+      for (let k = 0; k < 4; k++) { const x = E[k][p], y = E[k][q]; E[k][p] = cs * x - sn * y; E[k][q] = sn * x + cs * y; }
+    }
   }
-  return M;
+  let m = 0; for (let k = 1; k < 4; k++) if (M[k][k] > M[m][m]) m = k;
+  const l = Math.hypot(E[0][m], E[1][m], E[2][m], E[3][m]), w = E[0][m] / l, x = E[1][m] / l, y = E[2][m] / l, z = E[3][m] / l;
+  return Float64Array.of(1 - 2 * (y * y + z * z), 2 * (x * y - w * z), 2 * (x * z + w * y), 2 * (x * y + w * z), 1 - 2 * (x * x + z * z), 2 * (y * z - w * x), 2 * (x * z - w * y), 2 * (y * z + w * x), 1 - 2 * (x * x + y * y));
 }
 function inverse3(m) {
   const [a, b, c, d, e, f, g, h, i] = m, A = e * i - f * h, B = -(d * i - f * g), C = d * h - e * g, det = a * A + b * B + c * C;

@@ -71,19 +71,6 @@ export default graph('surf-reef', g => {
     },
   });
   g.assert('breaker_index_dispersive', indexD, { expect: ['detail.breaker.index > 0.6', 'detail.breaker.index < 1.1'], values: ['detail.breaker'] });
-  // the same with the correction that makes no momentum where the water breaks (conserve)
-  const breakingC = g.shallow('breaking_dispersive_conserve', slope, { seconds: 160, fps: 60, manning: 0.02, limiter: 'mc', dispersion: { conserve: true }, surf: { scale: 10 }, gauges: { at: depths.map(d => [210 - 30 * d, 0]), from: 80 }, sea: { layer: 'sea', level: 0, rate: 14, swell: { height: 1, period: 10, heading: 0, regular: 1 } } });
-  const indexC = g.fieldwrangle('breaker_point_dispersive_conserve', breakingC, {
-    reads: ['water'], writes: ['mark'],
-    code: ({ n, mark, detail }) => {
-      for (let i = 0; i < n; i++) mark[i] = 0;
-      const gs = detail.shallow.gauges; let best = 0;
-      for (let q = 1; q < gs.length; q++) if (gs[q].Hmean > gs[best].Hmean) best = q;
-      const d = 3 - best * 0.1;
-      detail.breaker = { depth: +d.toFixed(2), height: gs[best].Hmean, index: +(gs[best].Hmean / d).toFixed(4), profile: gs.map((s, q) => [+(3 - q * 0.1).toFixed(2), s.Hmean]) };
-    },
-  });
-  g.assert('breaker_index_dispersive_conserve', indexC, { expect: ['detail.breaker.index > 0.6', 'detail.breaker.index < 1.1'], values: ['detail.breaker'] });
 
   // dispersion: a standing wave one wavelength long (kh = 1 in 5 m), its period at the wall
   const L = 2 * Math.PI * 5;

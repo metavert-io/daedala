@@ -45,8 +45,8 @@ may change the stable interface described in the README, and a patch version (0.
     A page calls `shaderLets` for it, or Safari does not draw it: its largest shaders go from 31,052 bytes of variables to 4,092, of the 8,192 allowed.
   - `daedala/nodes/foam`: lace that the flow carries and tears, with holes of the sizes measured on surf foam (`FRESH_HOLES`; the smallest are chosen); thick foam as a sheet with a height and a slope (`foamSheet`).
     `daedala/nodes/spray`: drops and mist with a sphere's drag in the wind, drawn as the light they scatter. `daedala/nodes/palms`: coconut palms from a seed, moving in the wind.
-  - The shallow op's `dispersion` (Madsen and Sørensen): a swell keeps its speed and shape in deeper water and breaks at 0.71 of the depth on a 1:30 slope, where without it it broke at 0.32. Set `conserve: true` with it:
-    without that its bores run up to 9 % too slow or 29 % too fast. `limiter: 'mc'` keeps a swell's height on its way in (within 1.5 % of Green's law, 5 % short without); `surf.scale` takes the surf zone
+  - The shallow op's `dispersion` (Madsen and Sørensen): a swell keeps its speed and shape in deeper water and breaks at 0.71 of the depth on a 1:30 slope, where without it it broke at 0.32, and its bores run at the
+    jump relation's speed (within 2 %). `limiter: 'mc'` keeps a swell's height on its way in (within 1.5 % of Green's law, 5 % short without); `surf.scale` takes the surf zone
     from a beach to a reef. A run's history can be saved with its water (`readHistory`, `setHistory`).
   - `daedala/solvers/liquid-surf`: a 3D liquid set into the shallow run where the wave breaks (`coupleSurf`), the air under the lip measured (the liquid op's `sea.overturn`), and closed air that
     pushes back as it is squeezed (`trappedAir`, the op's `air`; tested against two air springs in a closed tank). `coupleOcean` takes the `shape` of its band.

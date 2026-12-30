@@ -123,24 +123,20 @@ gpuTest("dispersion.split: water whose surface rises faster than onset sqrt(g h)
   for (const split of [false, true]) { assert.deepEqual(await one({ split }), want, `split ${split}`); assert.ok((await one({ split, onset: 1.2 })).every(b => !b), `split ${split}, a higher onset`); }
 });
 
-gpuTest("dispersion.conserve: a bore runs at the jump relation's speed, and where nothing breaks the water is the same to the bit", async () => {
+gpuTest("dispersion: a bore runs at the jump relation's speed", async () => {
   // 4 m of water running into 2 m at rest: the jump relation's flow behind, no friction, 1 m cells; settled for 8 s, then timed
   // over 5: within 2 % (chosen) of sqrt(g h2 (h1 + h2) / (2 h1)) for the depth measured 15 to 40 m behind the front
-  // (without conserve it settles 18 % too fast, 3.81 m deep: the correction, let go at the front, makes momentum there)
   const G = 9.81, nx = 400, nz = 4, n = nx * nz, h1 = 2, h2 = 4, S = Math.sqrt(G * h2 * (h1 + h2) / (2 * h1)), left = i => i % nx < 200;
   const make = (o, dispersion) => createSWE(gpu.renderer, { nx, nz, dx: 1, order: 2, limiter: 'mc', dry: 1e-4, ...o, dispersion });
-  const bore = make({ manning: 0, bed: new Float32Array(n).fill(-h1), water: Float32Array.from({ length: n }, (_, i) => (left(i) ? h2 : h1)), hu: Float32Array.from({ length: n }, (_, i) => (left(i) ? h2 * S * (1 - h1 / h2) : 0)) }, { split: true, conserve: true });
+  const bore = make({ manning: 0, bed: new Float32Array(n).fill(-h1), water: Float32Array.from({ length: n }, (_, i) => (left(i) ? h2 : h1)), hu: Float32Array.from({ length: n }, (_, i) => (left(i) ? h2 * S * (1 - h1 / h2) : 0)) }, { split: true });
   const front = h => { for (let i = nx - 2; i > 0; i--) if (h[i] > 3) return i + 0.5 + (h[i] - 3) / (h[i] - h[i + 1]); return NaN; };
   const run = async s => { for (let k = 0; k < s * 60; k++) bore.step(1 / 60, 2); const { h } = await bore.readback(); return { x: front(h), h }; };
   const a = await run(8), b = await run(5); let d = 0; for (let i = Math.round(b.x - 40), e = i + 25; i < e; i++) d += b.h[i] / 25;
   const speed = (b.x - a.x) / 5, want = Math.sqrt(G * d * (h1 + d) / (2 * h1));
   assert.ok(Math.abs(speed / want - 1) < 0.02 && Math.abs(d / h2 - 1) < 0.02, `${speed} m/s against ${want}, ${d} m deep`);
-  // a low hump let go in 10 m: nothing breaks
-  const calm = async dispersion => { const s = make({ manning: 0.03, bed: new Float32Array(n).fill(-10), water: Float32Array.from({ length: n }, (_, i) => 10 + 0.5 * Math.exp(-((((i % nx) - 150) / 15) ** 2))) }, dispersion); for (let k = 0; k < 600; k++) s.step(1 / 60, 2); return { ...await s.readback(), ...await s.readHistory() }; };
-  for (const split of [true, false]) { const p = await calm({ split }), q = await calm({ split, conserve: true }); assert.ok(p.broke.every(v => v === 0)); assert.deepEqual(q.h, p.h); assert.deepEqual(q.hu, p.hu); assert.deepEqual(q.hv, p.hv); }
 });
 
-gpuTest("dispersion.conserve: over a level bed the correction makes no momentum where water breaks; over a slope what the terms' own depth makes", async () => {
+gpuTest("dispersion: over a level bed the correction makes no momentum where water breaks; over a slope what the terms' own depth makes", async () => {
   // one step from the same start with the correction (split: once, at the step's end) and without: the discharge it adds, summed
   const G = 9.81, B = 1 / 15, nx = 256, nz = 4, n = nx * nz, dt = 1 / 60, X = i => i % nx + 0.5;
   const step = async (o, dispersion) => { const s = createSWE(gpu.renderer, { nx, nz, dx: 1, order: 2, limiter: 'mc', dry: 1e-4, manning: 0, ...o, ...(dispersion ? { dispersion: { split: true, ...dispersion } } : {}) }); s.step(dt, 2); return { hu: (await s.readback()).hu, broke: dispersion ? (await s.readHistory()).broke : null }; };
@@ -148,16 +144,16 @@ gpuTest("dispersion.conserve: over a level bed the correction makes no momentum 
   // 4 m of water 80 m long on 2 m, running as the jump relation has it: both its ends break at once. The momentum made, as a share of what the pressure at one end gives in the step
   const S = Math.sqrt(G * 4 * 6 / 4), mound = i => X(i) > 88 && X(i) < 168, bore = { bed: new Float32Array(n).fill(-2), water: Float32Array.from({ length: n }, (_, i) => (mound(i) ? 4 : 2)), hu: Float32Array.from({ length: n }, (_, i) => (mound(i) ? 2 * S : 0)) }, push = G * (16 - 4) / 2 * dt;
   const none = await step(bore), made = async d => { const r = await step(bore, d); assert.ok(r.broke.some(v => v > 0.5) && r.broke.some(v => v === 0)); return Math.abs(sum(i => r.hu[i] - none.hu[i])) / push; };
-  const kept = await made({ conserve: true }), was = await made({});
-  assert.ok(kept < 1e-4 && was > 0.05, `made on the level bed: ${kept} with conserve, ${was} without`);
+  const kept = await made({});
+  assert.ok(kept < 1e-4, `made on the level bed: ${kept}`);
   // a hump 0.5 m high over the foot of a slope of 1:10, nothing breaks: the sum of the terms' own, 2 (B + 1/3) d d' P_xt + 3 B g d^2 d' eta_xx, within 5 % (chosen: 1 m cells over the slope's foot)
   const d = i => 10 - Math.min(7, Math.max(0, X(i) - 128) / 10), eta = i => 0.5 * Math.exp(-(((X(i) - 135) / 12) ** 2)), slope = { bed: Float32Array.from({ length: n }, (_, i) => -d(i)), water: Float32Array.from({ length: n }, (_, i) => d(i) + eta(i)) };
-  const free = await step(slope), with_ = await step(slope, { conserve: true }), at = i => (d(i + 1) - d(i - 1)) / 2;
+  const free = await step(slope), with_ = await step(slope, {}), at = i => (d(i + 1) - d(i - 1)) / 2;
   const got = sum(i => with_.hu[i] - free.hu[i]), want = -sum(i => (i % nx < 2 || i % nx > nx - 3 ? 0 : 2 * (B + 1 / 3) * d(i) * at(i) * (with_.hu[i + 1] - with_.hu[i - 1]) / 2 + 3 * B * G * dt * d(i) ** 2 * at(i) * (eta(i + 1) - 2 * eta(i) + eta(i - 1))));
   assert.ok(with_.broke.every(v => v === 0) && Math.abs(got / want - 1) < 0.05, `made over the slope: ${got} m2/s, the terms' own ${want}`);
 });
 
-gpuTest("dispersion.conserve and the gauges: how high a dry rock stands is nothing to the water beside it", async () => {
+gpuTest("dispersion and the gauges: how high a dry rock stands is nothing to the water beside it", async () => {
   // the 4 m bore above past a rock one cell across that no water tops, 0.25 m cells: 5 m above the still water, or 50 (the
   // smoothed bed the dispersive terms see left as the first one's). One gauge in the water beside the rock, one on it
   const G = 9.81, nx = 128, nz = 20, n = nx * nz, h1 = 2, h2 = 4, S = Math.sqrt(G * h2 * (h1 + h2) / (2 * h1)), left = i => i % nx < 40, rock = 10 * nx + 80;
@@ -169,7 +165,7 @@ gpuTest("dispersion.conserve and the gauges: how high a dry rock stands is nothi
     return { ...await sim.readback(), broke: (await sim.readHistory()).broke, gauges: await sim.readGauges() };
   };
   for (const split of [false, true]) {
-    const low = await run(5, { split, conserve: true }), high = await run(50, { split, conserve: true });
+    const low = await run(5, { split }), high = await run(50, { split });
     assert.ok(low.broke.some((b, i) => b > 0.5 && Math.abs(i % nx - 80) < 8) && low.h[rock] === 0, 'the bore has reached the rock, and the rock is dry');
     for (const k of ['h', 'hu', 'hv']) assert.deepEqual(high[k], low[k], `${k}, split ${split}`);
     // beside the rock: the level the wet cells have, whatever the rock's; on it: dry, at the rock's own height

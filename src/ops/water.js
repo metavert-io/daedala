@@ -20,8 +20,8 @@ export function shallowWork(cells, frames, substeps) {
 // vec2), what held cells drained, with record its sums (a vec2), with a sea its weights (copied): each on the GPU and in the
 // array three.js keeps of it; the second order's stage and slopes (three vec4s), in the arrays three.js keeps of them and,
 // at order 2, on the GPU (order 1 never binds them); with dispersion (order 2), its breaking marks and the line solves' two
-// sweeps (a value each), the stage's coefficients (a vec4), the smoothed bed and its slope's share (a vec2), with split the
-// step's start (a vec4), with conserve the far faces' coefficients (a vec2), each on the GPU and in three.js's array, and the smoothing's three working arrays (one, one and two
+// sweeps (a value each), the stage's coefficients (a vec4) and those at the far faces (a vec2), the smoothed bed and its slope's
+// share (a vec2), with split the step's start (a vec4), each on the GPU and in three.js's array, and the smoothing's three working arrays (one, one and two
 // values a cell). Read back: the state and the three or four layers sorted from it, what held cells drained, and the record
 // and its two layers.
 export function sweBuffers(n, { order = 2, record = false, sea = false, surf = false, dispersion = null, dx = 1, nx = n, nz = 1 } = {}) {
@@ -31,7 +31,7 @@ export function sweBuffers(n, { order = 2, record = false, sea = false, surf = f
     ...both(4 * n, "the water's state"), ...both(4 * n, "the state's second buffer"), ...both(n, 'bed'), ...both(2 * n, 'sources and held depths'), ...both(n, 'drained water'),
     ...(record ? both(2 * n, "record's sums") : []), ...(sea ? both(n, "sea's weights") : []),
     ...["second order's stage", "second order's slopes along x", "second order's slopes along z"].flatMap(what => (order === 2 ? both(4 * n, what) : [[4 * n, `${what} (the array three.js keeps of it)`]])),
-    ...(dispersion && order === 2 ? [...both(n, "dispersion's breaking marks"), ...both(n, "dispersion's sweep (c')"), ...both(n, "dispersion's sweep (d')"), ...both(4 * n, "dispersion's coefficients"), ...both(2 * n, "dispersion's smoothed bed"), ...(dispersion.split ? both(4 * n, "dispersion's step start") : []), ...(dispersion.conserve ? both(2 * n, "dispersion's coefficients at the far faces") : []), [4 * n, "dispersion's smoothing (working arrays)"]] : []),
+    ...(dispersion && order === 2 ? [...both(n, "dispersion's breaking marks"), ...both(n, "dispersion's sweep (c')"), ...both(n, "dispersion's sweep (d')"), ...both(4 * n, "dispersion's coefficients"), ...both(2 * n, "dispersion's coefficients at the far faces"), ...both(2 * n, "dispersion's smoothed bed"), ...(dispersion.split ? both(4 * n, "dispersion's step start") : []), [4 * n, "dispersion's smoothing (working arrays)"]] : []),
     ...(surf ? [...both(4 * n, "surf's foam"), ...both(4 * n, "surf's foam (second buffer)"), ...both(16 * nb, "surf's fronts and rollers"), [4 * n + 8 * nb, "surf's read back"], [6 * n, "surf's layers read back"]] : []),
     [4 * n, 'state read back'], ...['depth', 'momentum along x', 'momentum along z', 'foam'].map(k => [n, `${k} read back`]), [n, 'drained water read back'],
     ...(record ? [[2 * n, 'record read back'], [n, "record's wet time"], [n, "record's run length"]] : []),
@@ -184,12 +184,12 @@ const shallow = {
     },
     order: { type: 'enum', values: [1, 2], default: 2, doc: '2: second-order reconstruction and time steps (sharper waves and fronts, 5 GPU passes a substep). 1: the original first-order scheme (1 pass, smears waves).' },
     dispersion: {
-      type: 'object', doc: "Order 2: Madsen and Sørensen's weakly dispersive (Boussinesq-type) terms, so a swell keeps its speed and shape in water up to about its own length deep and shoals as a wave rather than steepening at once into a bore, breaking where it should; where the surface rises faster than onset sqrt(g h) the water is breaking and the terms are let go (Kennedy et al. 2000), so the bore runs on as the shallow-water equations have it. { B: 1/15, onset: 0.65, min (m: still water shallower than this is left hydrostatic): 0.3, split: false (true: the dispersive correction once a frame over the frame's whole step instead of in every stage of every substep: a quarter of the solves or fewer, as accurate for swell; for pages), conserve: false (true: over a level bed the correction makes no momentum at the edge of breaking water, so a bore runs at the jump relation's speed; without it one 1.5 to 3 times as deep as the water ahead runs up to 9 % too slow or 29 % too fast; over a slope the terms' own change with the depth still gives or takes a little, as without it; the same water where nothing breaks) }. It solves a tridiagonal system along every row and every column. Left out: off (the shallow-water equations).",
+      type: 'object', doc: "Order 2: Madsen and Sørensen's weakly dispersive (Boussinesq-type) terms, so a swell keeps its speed and shape in water up to about its own length deep and shoals as a wave rather than steepening at once into a bore, breaking where it should; where the surface rises faster than onset sqrt(g h) the water is breaking and the terms are let go (Kennedy et al. 2000), so the bore runs on as the shallow-water equations have it. { B: 1/15, onset: 0.65, min (m: still water shallower than this is left hydrostatic): 0.3, split: false (true: the dispersive correction once a frame over the frame's whole step instead of in every stage of every substep: a quarter of the solves or fewer, as accurate for swell; for pages) }. Over a level bed the correction makes no momentum, so a bore runs at the jump relation's speed; over a slope the terms' own change with the depth gives or takes a little. It solves a tridiagonal system along every row and every column. Left out: off (the shallow-water equations).",
       check: (v, key, op, node) => {
         const bad = m => fail('setting_type', `dispersion ${m} (node '${node}').`, { node, op: op.name });
-        if (!v || typeof v !== 'object' || Array.isArray(v)) bad('must be an object: {} or { B, onset, min, split, conserve }');
-        for (const k of Object.keys(v)) if (!['B', 'onset', 'min', 'split', 'conserve'].includes(k)) bad(`has no '${k}'`);
-        for (const k of ['split', 'conserve']) if (v[k] !== undefined && typeof v[k] !== 'boolean') bad(`${k} must be true or false`);
+        if (!v || typeof v !== 'object' || Array.isArray(v)) bad('must be an object: {} or { B, onset, min, split }');
+        for (const k of Object.keys(v)) if (!['B', 'onset', 'min', 'split'].includes(k)) bad(`has no '${k}'`);
+        if (v.split !== undefined && typeof v.split !== 'boolean') bad('split must be true or false');
         for (const k of ['B', 'onset', 'min']) if (v[k] !== undefined && !(Number.isFinite(v[k]) && v[k] >= 0)) bad(`${k} must be a number >= 0`);
         return { ...v };
       },

@@ -91,7 +91,7 @@ export function spillPoints({ nx, nz, dx, origin = [0, 0], bed, h, u, v, drop = 
 export function checkSWE(o) {
   known(o, ['nx', 'nz', 'dx', 'bed', 'water', 'hu', 'hv', 'origin', 'order', 'limiter', 'dispersion', 'manning', 'dry', 'source', 'hold', 'foam', 'sea', 'surf', 'gauges', 'gaugeFrames', 'record', 'wetDepth'], 'createSWE');
   if (o.dispersion && o.order !== 2) throw new Error(`createSWE: dispersion needs order 2, got order ${o.order ?? 1}`);
-  if (o.dispersion && o.dispersion !== true) known(o.dispersion, ['B', 'onset', 'min', 'crest', 'face', 'smooth', 'steep', 'split', 'conserve'], 'createSWE dispersion');
+  if (o.dispersion && o.dispersion !== true) known(o.dispersion, ['B', 'onset', 'min', 'crest', 'face', 'smooth', 'steep', 'split'], 'createSWE dispersion');
   if (o.sea) known(o.sea, ['weight', 'mean', 'rate', 'level', 'velocity', 'seaOnly'], 'createSWE sea');
   if (o.surf && o.surf !== true) { known(o.surf, ['scale', 'foamGain', 'foamLife', 'solverBreaking'], 'createSWE surf'); if (o.surf.solverBreaking && !o.dispersion) throw new Error('createSWE surf: solverBreaking needs dispersion (its breaking memory)'); }
   if (o.foam && o.foam !== true) known(o.foam, ['make', 'life', 'froude', 'slope'], 'createSWE foam');
@@ -322,11 +322,10 @@ export function createSWE(renderer, o) {
   // where the still water is shallower than `min` (0.3 m) or a cell about is dry, and where the sea's band forces the water.
   // (split: true: the correction once a step() instead, over its whole dt from the state the step began with; a standing
   // wave's period at kh 0.5, 1 and 2 is the same to 0.01 %, for a quarter of the solves at four substeps)
-  // (conserve: true, opt-in: the correction as differences of what passes each face, let go at a face by whichever side is
-  // breaking more. Without it the operator (1 - a d_xx) has another a in each cell across a breaking front, which is no
-  // difference of fluxes: it makes or takes momentum there, and a bore 1.5 to 3 times as deep as the water ahead of it
-  // settles up to 9 % too slow or 29 % too fast for its own depth (measured 2026-12-24). Where nothing breaks it adds nought.
-  // Over a level bed the correction then makes no momentum. Over a slope it does, conserve or not, for each cell's own d stands
+  // (The correction is taken as differences of what passes each face, let go at a face by whichever side is breaking more, because
+  // an operator with another a in each cell across a breaking front is no difference of fluxes and would make or take momentum
+  // there, and run a bore at another speed than the jump relation's.
+  // Over a level bed the correction makes no momentum. Over a slope it does, for each cell's own d stands
   // before the differences: with d' the slope of d, -2 (B + 1/3) d d' P_xt - 3 B g d^2 d' eta_xx. Of that the equations
   // themselves have -(1/3 + 2 B) d d' P_xt - B g d^2 d' eta_xx, the bed pushing back: 7/12 and a third; the rest stands for the
   // slope terms left out above, d d' (P_xt / 3 + 2 B g d eta_xx). In a swell of 1 to 4.5 m, 14 s, over slopes of 1:50 to 1:5
@@ -378,8 +377,8 @@ export function createSWE(renderer, o) {
     // the coefficients of a stage at src, cell by cell in parallel: (B + 1/3) d^2 / dx^2 times the share kept, and the
     // third-derivative term S, along x (P) and along z (Q): vec4(a x, S x, a z, S z)
     const coef = instancedArray(NN, 'vec4');
-    // (conserve: coef holds a toward the west and north faces, coefB a toward the east and south ones)
-    const KEEP = !!dsp.conserve, coefB = KEEP ? instancedArray(NN, 'vec2') : null;
+    // (coef holds a toward the west and north faces, coefB a toward the east and south ones)
+    const coefB = instancedArray(NN, 'vec2');
     const coefPass = src => Fn(() => {
       const x = ix(), z = iz(), c = int(instanceIndex), d = still(c);
       const wetAt = q => src.element(q).x.greaterThan(U.dry), etaC = q => src.element(q).x.add(bed.element(q));
@@ -397,8 +396,8 @@ export function createSWE(renderer, o) {
       const on = select(allWet, float(1), float(0));
       coef.element(instanceIndex).assign(vec4(a0.mul(kx), bg.mul(exxx.add(exzz)).mul(kx).mul(on), a0.mul(kz), bg.mul(ezzz.add(ezxx)).mul(kz).mul(on)));
     })().compute(NN);
-    // (conserve: what coefPass wrote, done over where this cell or one beside it has broken. A pass of its own, so that where
-    // nothing breaks the coefficients are today's to the last bit, whatever the card's compiler makes of a longer shader)
+    // (what coefPass wrote, done over where this cell or one beside it has broken. A pass of its own, so that where nothing
+    // breaks the coefficients are coefPass's to the last bit, whatever the card's compiler makes of a longer shader)
     const facePass = src => Fn(() => {
       const x = ix(), z = iz(), c = int(instanceIndex), d = still(c);
       const mir = (q, n) => select(q.lessThan(0), q.negate().sub(1), select(q.greaterThanEqual(n), int(2 * n - 1).sub(q), q));
@@ -406,7 +405,7 @@ export function createSWE(renderer, o) {
       const e = (dx2, dz2) => src.element(idx(dx2, dz2)).x.add(bed.element(idx(dx2, dz2))), w = (dx2, dz2) => src.element(idx(dx2, dz2)).x.greaterThan(U.dry);
       coefB.element(instanceIndex).assign(coef.element(instanceIndex).xz);
       // what breaking leaves of the correction at each face: the lesser of its two sides (1 where neither breaks); the
-      // rest of the switches (depth, slope, band, dry cells) stay the cell's own, as without conserve
+      // rest of the switches (depth, slope, band, dry cells) stay the cell's own
       const br = (dx2, dz2) => brokeB.element(idx(dx2, dz2)), b0 = brokeB.element(c).toVar();
       const lE = max(b0, br(1, 0)).toVar(), lW = max(b0, br(-1, 0)).toVar(), lS = max(b0, br(0, 1)).toVar(), lN = max(b0, br(0, -1)).toVar();   // (let go at the face)
       If(max(max(lE, lW), max(lS, lN)).greaterThan(0), () => {
@@ -425,7 +424,6 @@ export function createSWE(renderer, o) {
         coefB.element(instanceIndex).assign(vec2(ax.mul(float(1).sub(lE)), az.mul(float(1).sub(lS))));
       });
     })().compute(NN);
-    const faces = src => (KEEP ? [facePass(src)] : []);
     const sweep = (axis, dst, src, base, dtN = U.dt) => Fn(() => {
       const line = int(instanceIndex), N = axis === 0 ? NX : NZ, comp = axis === 0 ? 'y' : 'z';
       const cellOf = i => (axis === 0 ? line.mul(NX).add(i) : i.mul(NX).add(line)), step = axis === 0 ? 1 : NX;
@@ -435,11 +433,10 @@ export function createSWE(renderer, o) {
       Loop({ start: 0, end: N, name: 'i' }, ({ i }) => {
         const c = cellOf(i), k4 = coef.element(c), a = axis === 0 ? k4.x : k4.z, S = axis === 0 ? k4.y : k4.w;
         const rhs = dst.element(c)[comp].sub(ref(c)).add(dtN.mul(S).mul(share));
-        const aUp = KEEP ? (axis === 0 ? coefB.element(c).x : coefB.element(c).y) : a;
+        const aUp = axis === 0 ? coefB.element(c).x : coefB.element(c).y;
         const lower = select(i.greaterThan(0), a.negate(), float(0)), upper = select(i.lessThan(N - 1), aUp.negate(), float(0));
-        let m = a.mul(2).add(1).sub(lower.mul(cPrev));
-        if (KEEP) m = m.toVar();
-        if (KEEP) If(aUp.notEqual(a), () => { m.assign(a.add(aUp).add(1).sub(lower.mul(cPrev))); });
+        const m = a.mul(2).add(1).sub(lower.mul(cPrev)).toVar();
+        If(aUp.notEqual(a), () => { m.assign(a.add(aUp).add(1).sub(lower.mul(cPrev))); });
         cPrev.assign(upper.div(m)); dPrev.assign(rhs.sub(lower.mul(dPrev)).div(m));
         tdC.element(c).assign(cPrev); tdD.element(c).assign(dPrev);
       });
@@ -457,9 +454,9 @@ export function createSWE(renderer, o) {
     // substep in both)
     if (dsp.split) {
       const startS = instancedArray(NN, 'vec4'), dtF = uniform(1 / 60);
-      return { split: true, dtF, begin: copy(watA, startS), end: [coefPass(startS), ...faces(startS), sweep(0, watA, startS, null, dtF), sweep(1, watA, startS, null, dtF)], passes: [...order2.slice(0, -1), breakPass, copy(watC, watA)] };
+      return { split: true, dtF, begin: copy(watA, startS), end: [coefPass(startS), facePass(startS), sweep(0, watA, startS, null, dtF), sweep(1, watA, startS, null, dtF)], passes: [...order2.slice(0, -1), breakPass, copy(watC, watA)] };
     }
-    return [slopes(watA), stage(watA, watB), coefPass(watA), ...faces(watA), sweep(0, watB, watA, null), sweep(1, watB, watA, null), slopes(watB), stage(watB, watC, watA), coefPass(watB), ...faces(watB), sweep(0, watC, watB, watA), sweep(1, watC, watB, watA), breakPass, copy(watC, watA)];
+    return [slopes(watA), stage(watA, watB), coefPass(watA), facePass(watA), sweep(0, watB, watA, null), sweep(1, watB, watA, null), slopes(watB), stage(watB, watC, watA), coefPass(watB), facePass(watB), sweep(0, watC, watB, watA), sweep(1, watC, watB, watA), breakPass, copy(watC, watA)];
   })() : null;
   function step(dt, substeps = 4) {
     U.dt.value = dt / substeps;

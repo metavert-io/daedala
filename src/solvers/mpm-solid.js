@@ -24,11 +24,14 @@
 // concrete paver came apart at 3.75 cells as at 7.5, in more small pieces the finer the cells.
 //
 // Units: SI. Mass on the grid is in units of rho_ref (1000 kg/m3) times a particle's volume; fixed point for the atomics.
-// What each particle gives a node is rounded to a whole number there. On a perfectly regular filling (fillSolid's jitter: 0)
-// that is at rest, what gravity adds in a stiff solid's 0.3 us rounds to nothing everywhere, and the solid hardly starts to
-// fall: a concrete block gained 2 % of g over 2 ms. With the default jitter it gained 95 % (89 % over the first 0.5 ms), and
-// all of it when it was moving at 0.05 m/s. Leave the jitter on where a solid at rest should fall. This solver is for the
-// milliseconds of a break; the rigid bodies after it have full gravity.
+// A stiff solid's substep is so short (0.1 to 0.3 us) that what gravity adds in one, 3e-6 m/s, is about the smallest step
+// of that fixed point, and the way it goes in one is under the smallest step of a 32-bit position. Rounded to the nearest,
+// both would be lost for good every time, and a solid at rest would hardly start to fall. So every such rounding is offset
+// by a hash of the particle (or node) and the substep: what is less than a step is given in full, in that share of the
+// substeps, and on average nothing is lost however small it is. One offset serves all the nodes a particle gives to, each
+// taking over what the one before left, so together they get what the particle has to within one unit: momentum changes
+// by less than a rounding per particle and substep, up as often as down. The hash is of whole numbers: a run repeats bit for
+// bit. This solver is for the milliseconds of a break; the pieces after it are for rigid bodies.
 //
 // const s = createSolidMPM(renderer, { particles, grid: [nx, ny, nz], dx, origin, spacing (particle spacing, dx / 2),
 //   materials: ['concrete', ...] (the materials used, by name; their ids are their places in this list + 1), gravity,
@@ -41,8 +44,8 @@
 // await s.readColliders() -> [{ p0, p1, velocity, impulse (total N s given to the material) }]
 import * as THREE from 'three/webgpu';
 import {
-  Fn, If, Loop, float, int, vec3, vec4, ivec3, instancedArray, instanceIndex, uniform, uniformArray,
-  atomicAdd, atomicLoad, atomicStore, floor, max, min, clamp, select, sqrt, dot, cross, length, normalize, abs, round, log, exp, pow,
+  Fn, If, Loop, float, int, uint, vec3, vec4, ivec3, uvec4, instancedArray, instanceIndex, uniform, uniformArray, floatBitsToUint, uintBitsToFloat,
+  atomicAdd, atomicLoad, atomicStore, floor, max, min, clamp, select, sqrt, dot, cross, length, normalize, abs, log, exp, pow,
 } from 'three/tsl';
 import { solidParams, SOLIDS } from './mpm-solid-materials.js';
 
@@ -61,7 +64,23 @@ const FP = 524288;              // 2^19: grid momentum and mass (node mass <= ~2
 const FPC = 4096;               // collider impulses
 const R0 = 1e-3;                // residual stiffness of broken material (CD-MPM's r)
 const MATW = 6;                 // vec4 per material
-const fix = x => int(round(x));
+
+// four offsets in (0, 1), evenly spread and independent from one substep to the next: pcg4d (Jarzynski & Olano 2020, Hash
+// functions for GPU rendering, JCGT 9(3)) of an index, the substep, what they are for and a second index
+const offsets = (id, step, use, k = 0) => {
+  const h = uvec4(uint(id), step, uint(use), uint(k)).mul(uvec4(1664525)).add(uvec4(1013904223)).toVar();
+  const mix = () => { h.x.addAssign(h.y.mul(h.w)); h.y.addAssign(h.z.mul(h.x)); h.z.addAssign(h.x.mul(h.y)); h.w.addAssign(h.y.mul(h.z)); };
+  mix(); h.assign(h.bitXor(h.shiftRight(uvec4(16)))); mix();
+  return vec4(h.shiftRight(uvec4(9))).add(0.5).mul(2 ** -23);
+};
+const FOR_GRID = 1, FOR_PUSH = 2, FOR_MOVE = 3, FOR_DUST = 4, FOR_COLLIDER = 5;
+// p + d, d rounded with the offset u to whole steps of the larger one's 32 bits, so a way shorter than half such a step is not
+// lost. (Counted in steps: with the offset added to d instead, the graphics driver, free to regroup a sum, added d to p first
+// and lost it.) What does not move stays where it is to the bit
+const moved = (p, d, u) => {
+  const ulp = uintBitsToFloat(floatBitsToUint(max(max(abs(p), abs(d)), vec3(1e-20))).bitAnd(uint(0x7f800000))).mul(2 ** -23).toVar();
+  return p.add(floor(d.div(ulp).add(u)).mul(ulp));
+};
 
 // symmetric 3x3 eigen-decomposition by cyclic Jacobi (TSL, unrolled): a = [a00, a11, a22, a01, a02, a12] (vars), V = 9 vars
 // (row-major, V[r * 3 + c]: column c is an eigenvector); sweeps of three rotations
@@ -125,7 +144,8 @@ export function createSolidMPM(renderer, o = {}) {
   const gAcc = instancedArray(NG * 5, 'int').toAtomic();     // momentum xyz, mass, mass x damage
   const gVel = instancedArray(NG, 'vec4');                   // velocity, damage
   const cols = instancedArray(MAXC * 5, 'vec4');             // p0 + r, p1 | normal + kind, v + 1/mass, (friction, sticky, gravity, 0), impulse
-  const cAcc = instancedArray(MAXC * 4, 'int').toAtomic();
+  const cAcc = instancedArray(MAXC * 4, 'int').toAtomic();   // the push each has taken this substep; the first one's w counts the substeps
+  const substep = () => uint(atomicLoad(cAcc.element(int(3))));
 
   const row = k => S.element(int(instanceIndex).mul(ROW).add(k));
   // a collider's signed distance and outward normal at X: capsule (kind 0: p0, p1, radius), plane (1: point, normal), box
@@ -182,20 +202,28 @@ export function createSolidMPM(renderer, o = {}) {
       // tau rows (symmetric): xx yy zz in r5.w r6.w r7.w, xy r8.w, xz r9.x, yz r9.y
       const t0 = vec3(r5.w, r8.w, r9.x).mul(k).toVar(), t1 = vec3(r8.w, r6.w, r9.y).mul(k).toVar(), t2 = vec3(r9.x, r9.y, r7.w).mul(k).toVar();
       const st = stencil(P.xyz), v = V.xyz.toVar(), md = mp.mul(V.w).toVar();
+      // (left: what the nodes so far were not given of the momentum and the mass, leftD of the mass x damage)
+      const left = offsets(instanceIndex, substep(), FOR_GRID).toVar(), leftD = left.w.toVar();
       each27(st, (ci, w, dp) => {
         // C dp (columns c0 c1 c2) and tau dp (rows t0 t1 t2)
         const cdp = c0.mul(dp.x).add(c1.mul(dp.y)).add(c2.mul(dp.z));
         const tdp = vec3(dot(t0, dp), dot(t1, dp), dot(t2, dp));
-        const mom = v.add(cdp).mul(mp).add(tdp).mul(w).mul(FP);
+        const give = vec4(v.add(cdp).mul(mp).add(tdp), mp).mul(w).mul(FP).add(left).toVar(), q = floor(give).toVar();
+        const giveD = w.mul(md).mul(FP).add(leftD).toVar(), qD = floor(giveD).toVar();
+        left.assign(give.sub(q)); leftD.assign(giveD.sub(qD));
         const b = ci.mul(5);
-        atomicAdd(gAcc.element(b), fix(mom.x)); atomicAdd(gAcc.element(b.add(1)), fix(mom.y)); atomicAdd(gAcc.element(b.add(2)), fix(mom.z));
-        atomicAdd(gAcc.element(b.add(3)), fix(w.mul(mp).mul(FP))); atomicAdd(gAcc.element(b.add(4)), fix(w.mul(md).mul(FP)));
+        atomicAdd(gAcc.element(b), int(q.x)); atomicAdd(gAcc.element(b.add(1)), int(q.y)); atomicAdd(gAcc.element(b.add(2)), int(q.z));
+        atomicAdd(gAcc.element(b.add(3)), int(q.w)); atomicAdd(gAcc.element(b.add(4)), int(qD));
       });
     });
   })().compute(NP);
 
   // ---- grid: velocities, gravity, colliders (and the push they take), the edge of the domain
-  const qc = x => int(round(x.mul(FPC)));
+  // (a push onto collider ck, J in mass units x m/s, rounded with the offsets u)
+  const pushed = (ck, J, u) => {
+    const q = floor(J.mul(FPC).add(u.xyz)).toVar(), cb = ck.mul(4);
+    atomicAdd(cAcc.element(cb), int(q.x)); atomicAdd(cAcc.element(cb.add(1)), int(q.y)); atomicAdd(cAcc.element(cb.add(2)), int(q.z));
+  };
   const gridPass = Fn(() => {
     const id = int(instanceIndex), b = id.mul(5);
     const cz = id.div(G[0] * G[1]), cy = id.sub(cz.mul(G[0] * G[1])).div(G[0]), cx = id.sub(cz.mul(G[0] * G[1])).sub(cy.mul(G[0]));
@@ -223,8 +251,7 @@ export function createSolidMPM(renderer, o = {}) {
             const vt = vr.sub(n.mul(vn)).toVar(), lt = length(vt), dvn = vn.negate().mul(float(1).sub(keepN));
             vnew.assign(vc.add(n.mul(vn.mul(keepN))).add(vt.mul(max(float(0), float(1).sub(r3.x.mul(dvn).div(max(lt, 1e-9)))))));
           });
-          const J = v.sub(vnew).mul(m), cb = ck.mul(4);
-          atomicAdd(cAcc.element(cb), qc(J.x)); atomicAdd(cAcc.element(cb.add(1)), qc(J.y)); atomicAdd(cAcc.element(cb.add(2)), qc(J.z));
+          pushed(ck, v.sub(vnew).mul(m), offsets(id, substep(), FOR_PUSH, ck));
           v.assign(vnew);
         });
       });
@@ -239,6 +266,8 @@ export function createSolidMPM(renderer, o = {}) {
 
   // ---- colliders: the free ones take the push the grid gave them (one thread)
   const colPass = Fn(() => {
+    const at = substep().toVar();
+    atomicAdd(cAcc.element(int(3)), int(1));
     Loop({ start: int(0), end: U.nc, type: 'int', condition: '<', name: 'cj' }, ({ cj }) => {
       const b = cj.mul(5), cb = cj.mul(4);
       const J = vec3(float(atomicLoad(cAcc.element(cb))), float(atomicLoad(cAcc.element(cb.add(1)))), float(atomicLoad(cAcc.element(cb.add(2))))).mul(MU / FPC).toVar();
@@ -248,8 +277,9 @@ export function createSolidMPM(renderer, o = {}) {
       const v = r2.xyz.add(J.mul(r2.w)).toVar();
       If(r2.w.greaterThan(0).and(r3.z.greaterThan(0.5)), () => { v.y.subAssign(U.gravity.mul(U.dt)); });
       cols.element(b.add(2)).xyz.assign(v);
-      cols.element(b).xyz.addAssign(v.mul(U.dt));
-      If(cols.element(b.add(1)).w.lessThan(0.5), () => { cols.element(b.add(1)).xyz.addAssign(v.mul(U.dt)); });   // (a capsule's other end; a plane's normal and a box's size stay)
+      const way = v.mul(U.dt).toVar(), u = offsets(cj, at, FOR_COLLIDER).xyz.toVar();
+      cols.element(b).xyz.assign(moved(cols.element(b).xyz, way, u));
+      If(cols.element(b.add(1)).w.lessThan(0.5), () => { cols.element(b.add(1)).xyz.assign(moved(cols.element(b.add(1)).xyz, way, u)); });   // (a capsule's other end; a plane's normal and a box's size stay)
     });
   })().compute(1);
 
@@ -262,7 +292,7 @@ export function createSolidMPM(renderer, o = {}) {
       const mat = int(P.w.sub(100).add(0.5)), mp = mrow(mat, 0).z;
       const v = row(1).xyz.toVar();
       v.y.subAssign(U.gravity.mul(U.dt));
-      const X = P.xyz.add(v.mul(U.dt)).toVar();
+      const X = moved(P.xyz, v.mul(U.dt), offsets(instanceIndex, substep(), FOR_MOVE).xyz).toVar();
       Loop({ start: int(0), end: U.nc, type: 'int', condition: '<', name: 'dk' }, ({ dk }) => {
         const r0 = cols.element(dk.mul(5)), r1 = cols.element(dk.mul(5).add(1)), r2 = cols.element(dk.mul(5).add(2)), r3 = cols.element(dk.mul(5).add(3));
         const sd = float(0).toVar(), n = vec3(0, 1, 0).toVar();
@@ -273,8 +303,7 @@ export function createSolidMPM(renderer, o = {}) {
           If(vn.lessThan(0), () => {
             const vt = vr.sub(n.mul(vn)).toVar(), lt = length(vt);
             const vnew = vc.add(vt.mul(max(float(0), float(1).sub(r3.x.mul(vn.negate()).div(max(lt, 1e-9)))))).toVar();
-            const J = v.sub(vnew).mul(mp), cb = dk.mul(4);
-            atomicAdd(cAcc.element(cb), qc(J.x)); atomicAdd(cAcc.element(cb.add(1)), qc(J.y)); atomicAdd(cAcc.element(cb.add(2)), qc(J.z));
+            pushed(dk, v.sub(vnew).mul(mp), offsets(instanceIndex, substep(), FOR_DUST, dk));
             v.assign(vnew);
           });
         });
@@ -504,7 +533,7 @@ export function createSolidMPM(renderer, o = {}) {
       const tau = sym((i, j) => td[0].mul(comp(u[0], i)).mul(comp(u[0], j)).add(td[1].mul(comp(u[1], i)).mul(comp(u[1], j))).add(td[2].mul(comp(u[2], i)).mul(comp(u[2], j)))
         .add(kfd.mul(comp(Fa, i)).mul(comp(Fa, j)))).map((x, k) => x.add(kv.mul(Dv[k])));
       // ---- move; particles that reach the edge of the domain (or go wrong) leave it
-      const Xn = P.xyz.add(v.mul(dt)).toVar();
+      const Xn = moved(P.xyz, v.mul(dt), offsets(instanceIndex, substep(), FOR_MOVE).xyz).toVar();
       const lo = U.origin.add(dx * 2), hi = U.origin.add(vec3(G[0] - 3, G[1] - 3, G[2] - 3).mul(dx));
       const bad = Xn.x.lessThan(lo.x).or(Xn.y.lessThan(lo.y)).or(Xn.z.lessThan(lo.z)).or(Xn.x.greaterThan(hi.x)).or(Xn.y.greaterThan(hi.y)).or(Xn.z.greaterThan(hi.z))
         .or(J.lessThan(0.05)).or(J.greaterThan(20)).or(Xn.x.equal(Xn.x).not());
@@ -554,6 +583,7 @@ export function createSolidMPM(renderer, o = {}) {
         A[o4 + 8 * 4] = g[0]; A[o4 + 8 * 4 + 1] = g[1]; A[o4 + 8 * 4 + 2] = g[2];
       }
       S.value.needsUpdate = true; computed = false;
+      cAcc.value.array.fill(0); cAcc.value.needsUpdate = true;   // (the substeps count from nothing again: the same run, the same bits)
       api.count = n;
     },
     setColliders(list) {

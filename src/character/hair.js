@@ -5,10 +5,11 @@
 // (0 at the root, 1 at the tip), for a darker root and for motion that grows toward the tips. Plain JavaScript,
 // browser-safe, deterministic.
 //
-//   strandAtlas({ width, height, cards, strands, seed }) -> { width, height, data (RGBA8), cards }
+//   strandAtlas({ width, height, cards, strands, seed, locks, gather, curl }) -> { width, height, data (RGBA8), cards }
 //     card k fills u in [k / cards, (k + 1) / cards], v from 0 (root) to 1 (tip); alpha: the hairs' coverage (a strand a
 //     texel or two wide, each with its own length and a little wave); red: each hair's own shade (0.5 is the mean); green:
-//     how far along (0 root .. 1 tip); blue: each hair's own number
+//     how far along (0 root .. 1 tip); blue: each hair's own number. gather (0..1): the hairs drawn together toward the tips in
+//     `locks` locks a card, as wet hair's are; curl: { across (a share of the card's width), turns }: each hair in coils
 //   hairCards(surface, opts) -> mesh
 //     surface: { positions, index, normals? } (triangles to grow from: a scalp, a hair shell); opts: { count, where(p, n)
 //     -> 0..1 (how many grow here), flow(p, n) -> [x, y, z] (which way they lie; made tangent to the surface), length:
@@ -33,7 +34,7 @@ const nrm = a => { const l = len(a) || 1; return [a[0] / l, a[1] / l, a[2] / l];
 const rotAbout = (v, k, a) => { const c = Math.cos(a), s = Math.sin(a), kv = cross(k, v), kd = dot(k, v); return [0, 1, 2].map(i => v[i] * c + kv[i] * s + k[i] * kd * (1 - c)); };
 export function mulberry(seed) { let a = seed >>> 0; return () => { a = (a + 0x6d2b79f5) >>> 0; let t = a; t = Math.imul(t ^ (t >>> 15), t | 1); t ^= t + Math.imul(t ^ (t >>> 7), t | 61); return ((t ^ (t >>> 14)) >>> 0) / 4294967296; }; }
 
-export function strandAtlas({ width = 1024, height = 512, cards = 8, strands = 70, seed = 7 } = {}) {
+export function strandAtlas({ width = 1024, height = 512, cards = 8, strands = 70, seed = 7, locks = 3, gather = 0, curl = null } = {}) {
   const data = new Uint8Array(width * height * 4), cov = new Float32Array(width * height), shade = new Float32Array(width * height), id = new Uint8Array(width * height);
   const rnd = mulberry(seed), cw = width / cards;
   for (let k = 0; k < cards; k++) {
@@ -41,9 +42,9 @@ export function strandAtlas({ width = 1024, height = 512, cards = 8, strands = 7
       // (a hair: where it sits across the card, how long it is, how wide, its wave)
       const x0 = (k + 0.04 + 0.92 * rnd()) * cw, end = 0.55 + 0.45 * Math.pow(rnd(), 0.6), start = rnd() * 0.04;
       const w = 0.7 + 0.9 * rnd(), amp = (0.4 + 2.2 * rnd()) * cw / 128, fr = 3 + 6 * rnd(), ph = rnd() * 6.28, sh = 0.2 + 0.6 * rnd(), sid = Math.floor(rnd() * 255);
-      const drift = (rnd() - 0.5) * cw * 0.12;
+      const drift = (rnd() - 0.5) * cw * 0.12, lock = (k + (s % locks + 0.5) / locks) * cw, coil = curl ? curl.across * cw : 0, turns = curl ? 2 * Math.PI * curl.turns * (0.8 + 0.4 * sh) : 0;
       for (let y = Math.floor(start * height); y < Math.ceil(end * height); y++) {
-        const v = y / height, taper = 1 - Math.max(0, (v - (end - 0.2)) / 0.2), xc = x0 + amp * Math.sin(v * fr + ph) + drift * v, hw = w * Math.max(0.25, taper) * 0.5 + 0.35;
+        const v = y / height, taper = 1 - Math.max(0, (v - (end - 0.2)) / 0.2), xf = x0 + amp * Math.sin(v * fr + ph) + drift * v + (coil ? coil * Math.sin(v * turns + ph) : 0), xc = gather ? xf + (lock - xf) * gather * Math.pow(v / end, 1.3) : xf, hw = w * Math.max(0.25, taper) * 0.5 + 0.35;
         for (let x = Math.max(Math.floor(k * cw), Math.floor(xc - hw - 1)); x <= Math.min(Math.ceil((k + 1) * cw) - 1, Math.ceil(xc + hw + 1)); x++) {
           const c = Math.max(0, Math.min(1, hw + 0.5 - Math.abs(x + 0.5 - xc))) * Math.min(1, taper * 1.4 + 0.15), o = y * width + x;
           if (c > cov[o]) { shade[o] = sh; id[o] = sid; }

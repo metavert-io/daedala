@@ -176,3 +176,25 @@ gpuTest('cloth folds stay smooth across triangles whose corners are in different
   const w = await drawFolds(gpu, FOLD_COLUMNS.waist, ALONG.smooth);
   assert.ok(w.tilted > w.drawn * 0.8 && w.steep === 0, `one region: ${w.tilted} of ${w.drawn} pixels tilted, ${w.steep} past 60 deg`);
 });
+
+test('wet skin, hair and the surf garments (neoprene, lycra, boardshorts) build; dry, nothing changes', () => {
+  const tex = new Texture();
+  // a film of water over the skin: a clear coat where there was none
+  const dry = skinMaterial({ map: tex }), wet = skinMaterial({ map: tex, wet: 1 });
+  assert.ok(!dry.clearcoatNode && wet.clearcoatNode && wet.clearcoatRoughnessNode);
+  // wet: 0 is the material as before (the option is opt-in)
+  const zero = skinMaterial({ map: tex, wet: 0 });
+  assert.equal(!!zero.clearcoatNode, !!dry.clearcoatNode);
+  // hair soaked darker and glossier
+  const hd = hairMaterial({ map: tex }), hw = hairMaterial({ map: tex, wet: 1 });
+  assert.ok(hw.roughness < hd.roughness);
+  // the garments: each look builds its colour, roughness, sheen and relief; wet ones a film of water
+  const suits = clothMaterial({ looks: [{ look: 'neoprene', tint: [0.03, 0.03, 0.04], accent: [0.1, 0.4, 0.5], accentX: [0.12, 0.15], wet: 1 }, { look: 'lycra', tint: [0.7, 0.2, 0.1], wet: 1 }, { look: 'boardshort', tint: [0.1, 0.2, 0.3], stripes: [[0.15, 0.17]], wet: 0.8 }], garment: attribute('garment', 'float') });
+  assert.ok(suits.colorNode && suits.roughnessNode && suits.sheenNode && suits.normalNode && suits.clearcoatNode);
+  const dryCloth = clothMaterial({ looks: [{ look: 'boardshort', tint: [0.1, 0.2, 0.3] }] });
+  assert.ok(!dryCloth.clearcoatNode);
+  // a knit's own gloss is measured, far under a smooth plastic's; a suit's bare rubber keeps a full one; folds build
+  assert.ok(suits.specularIntensityNode);
+  assert.ok(!clothMaterial({ looks: [{ look: 'neoprene', skin: 'smooth' }] }).specularIntensityNode);
+  assert.ok(clothMaterial({ looks: [{ look: 'boardshort', folds: 0.005 }, { look: 'neoprene', folds: 0.002 }], garment: attribute('garment', 'float') }).normalNode);
+});

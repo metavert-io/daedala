@@ -17,7 +17,9 @@
 //   knuckles turned diagonally across the palm
 // gripPose(rig, side, { kind, radius }) -> Map(bone -> quaternion): the fingers and thumb closed round a cylinder of that
 //   radius until each phalanx touches it (power), the tips meeting (pinch), slightly cupped ('cup', shielding a flame),
-//   'relaxed' (a hand at rest: a little more curl toward the little finger), or 'open'
+//   'relaxed' (a hand at rest: a little more curl toward the little finger), 'loose' (carried in the air with nothing to do: the
+//   fingers side by side, each a little bent, most at its middle joint, the palm a little hollow, the thumb along the index
+//   finger's side), or 'open'; beside: true lays an open hand's fingers side by side and its thumb along them too
 // applyGrip(rig, pose, side, grip, weight) blends a grip into a pose's fingers (weight 0..1)
 import { add, sub, scale, dot, cross, normalize, length, clamp, qid, qmul, qconj, qnorm, qrot, qbasis, qslerp, qaxis } from './math.js';
 import { fk, restPose, fromAngles, tailOf } from './rig.js';
@@ -94,13 +96,41 @@ function posedHand(rig, side, grip) {
 }
 
 const gripCache = new WeakMap();
-export function gripPose(rig, side, { kind = 'power', radius = 0.015 } = {}) {
+/** A loose hand (kind 'loose'), chosen: how far each finger bends at the knuckle, its middle and its last joint (deg, index to little; at rest the middle joint is bent the most:
+ *  Lee and Jung 2014, Int. J. Occup. Saf. Ergon. 20(1):91-101), how far the ring and the little finger's metacarpals bend in, the hollow of the palm (deg), and how far a
+ *  finger's middle joint, last joint and tip lie from its neighbour across the hand, as shares of the knuckles' own spacing (side by side: a finger is a little narrower than its knuckle, and
+ *  tapers); an open hand's (beside) bend OPEN_BEND as much. The thumb's tip lies beside the index finger's first bone: this share of the way along it, and off it across the hand and
+ *  toward the palm by these shares of that spacing. */
+const LOOSE = Object.freeze({ bend: [[20, 26, 12], [23, 29, 14], [26, 33, 16], [30, 37, 18]], hollow: [0, 0, 5, 10], apart: [0.92, 0.84, 0.8], thumb: [0.8, 1.15, 0.45] }), OPEN_BEND = 0.25;
+function besideGrip(rig, side, S, share, set) {
+  const out = new Map(), D = Math.PI / 180, F = handFrame(rig, side), put = (i, flex, abd = 0) => { if (i >= 0) { out.set(i, fromAngles(rig, i, { flex: flex * D, abd: abd * D })); set(i, flex, abd); } };
+  const joints = f => { const H = posedHand(rig, side, out), ch = S.fingers[f]; return [H.head(ch[0]), H.head(ch[1]), H.head(ch[2]), H.tip(ch[2])]; }, have = FINGERS.filter(f => S.fingers[f]);
+  FINGERS.forEach((f, k) => { const ch = S.fingers[f]; if (!ch) return; if (S.metacarpals.length === 4) put(S.metacarpals[k], LOOSE.hollow[k] * share); LOOSE.bend[k].forEach((b, j) => put(ch[j], b * share)); });
+  const base = have.map(f => joints(f)[0]), gap = base.slice(1).reduce((a, p, i) => a + length(sub(p, base[i])), 0) / Math.max(base.length - 1, 1);
+  // (how far a point lies from a finger's line across the hand: one bent further lies under its neighbour too, which is no distance between them)
+  const off = (p, line) => { let near = null, least = Infinity; line.slice(1).forEach((b, i) => { const a = line[i], v = sub(b, a), u = clamp(dot(sub(p, a), v) / Math.max(dot(v, v), 1e-12), 0, 1), d = sub(p, add(a, scale(v, u))), l = length(d); if (l < least) { least = l; near = d; } }); return Math.abs(dot(near, F.across)); };
+  // (from the middle finger out, each turned about its knuckle, as far as a knuckle turns, until it lies beside its neighbour)
+  for (const [f, by] of [['index', 'middle'], ['ring', 'middle'], ['little', 'ring']]) {
+    const ch = S.fingers[f], k = FINGERS.indexOf(f); if (!ch || !S.fingers[by]) continue;
+    const to = joints(by); let best = 0, least = Infinity;
+    for (let a = -18; a <= 18; a += 1) { put(ch[0], LOOSE.bend[k][0] * share, a); const J = joints(f), miss = LOOSE.apart.reduce((m, w, j) => m + Math.abs(off(J[j + 1], to) - w * gap), 0); if (miss < least - 1e-9) { least = miss; best = a; } }
+    put(ch[0], LOOSE.bend[k][0] * share, best);
+  }
+  const th = S.fingers.thumb, ix = S.fingers.index; if (!th || !ix) return;
+  put(th[1], 10); put(th[2], 12);
+  const J = joints('index'), [along, aside, in_] = LOOSE.thumb, at = add(add(J[0], scale(sub(J[1], J[0]), along)), add(scale(F.across, aside * gap), scale(F.palm, in_ * gap))); let best = [0, 0], least = Infinity;
+  for (let a = -25; a <= 55; a += 2.5) for (let b = -35; b <= 40; b += 2.5) { put(th[0], a, b); const d = length(sub(posedHand(rig, side, out).tip(th[2]), at)) + 1e-4 * (Math.abs(a) + Math.abs(b)) / 10; if (d < least) { least = d; best = [a, b]; } }
+  put(th[0], ...best);
+}
+
+export function gripPose(rig, side, { kind = 'power', radius = 0.015, beside = false } = {}) {
   let byRig = gripCache.get(rig); if (!byRig) { byRig = new Map(); gripCache.set(rig, byRig); }
-  const key = `${side}:${kind}:${radius.toFixed(4)}`;
+  const key = `${side}:${kind}:${radius.toFixed(4)}${beside ? ':beside' : ''}`;
   if (byRig.has(key)) return byRig.get(key);
   const S = rig.roles.sides[side], out = new Map(), D = Math.PI / 180;
   const set = (i, flex, abd = 0) => { if (i >= 0) out.set(i, fromAngles(rig, i, { flex: flex * D, abd: abd * D })); };
-  if (kind === 'relaxed' || kind === 'cup' || kind === 'open') {
+  if (kind === 'loose' || (kind === 'open' && beside)) besideGrip(rig, side, S, kind === 'loose' ? 1 : OPEN_BEND, set);
+  else if (kind === 'relaxed' || kind === 'cup' || kind === 'open') {
     // a hand at rest: the fingers drawn together (each turned toward the middle finger's line, keeping a little of
     // their spread) and curled more toward the little finger; cupped round a flame, curled further; open (laid flat on
     // the ground, a treat on the palm), together and all but straight

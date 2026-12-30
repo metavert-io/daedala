@@ -1,8 +1,8 @@
 // cloth: awnings, tarps, banners, flags and laundry (src/solvers/cloth.js): a triangle mesh held by its edges and bending,
 // pushed by the wind, tied to anchors that can break, stopped by the ground, and filling with rain that spills off its edges.
-import { triangulate } from '../geo/geometry.js';
+import { triangulate, Geometry } from '../geo/geometry.js';
 import { fail } from '../errors.js';
-import { createCloth } from '../solvers/cloth.js';
+import { createCloth, tearMaterial, edgesAlong, tornFrames, TEAR_MATERIALS } from '../solvers/cloth.js';
 import { plannedFits, plannedWork } from '../geo/limits.js';
 
 const checkTies = (v, key, op, node) => v.map((t, k) => {
@@ -40,8 +40,22 @@ export function clothWork(points, triangles, { steps, substeps, holds, ties, box
     product: `point passes (${steps} frames x (${substeps} substeps x (${points} points x (1 + ${boxes} boxes) + 3 x ${triangles} triangles + ${ties} ties + ${tethers} tethers) + 8 x (${points} points + ${triangles} triangles)) and ${ties} ties x ${points} points to find)` };
 }
 
+const checkTear = (v, key, op, node) => {
+  const bad = m => fail('setting_type', `${op.name} tear (node '${node}'): ${m}`, { node, op: op.name });
+  for (const k of Object.keys(v)) if (!['material', 'strength', 'stiffness', 'strain', 'energy', 'grain', 'weave', 'cut', 'tip', 'every', 'perCheck'].includes(k)) bad(`unknown key '${k}'.`);
+  if (v.material !== undefined && !Object.hasOwn(TEAR_MATERIALS, v.material)) bad(`material must be one of ${Object.keys(TEAR_MATERIALS).join(', ')}.`);
+  const num = x => typeof x === 'number' && Number.isFinite(x) && x > 0, pair = x => num(x) || (Array.isArray(x) && x.length === 2 && x.every(num));
+  for (const k of ['strength', 'stiffness', 'strain']) if (v[k] !== undefined && !pair(v[k])) bad(`${k} must be a number above 0 or two of them [along, across].`);
+  if (v.energy !== undefined && !(pair(v.energy))) bad('energy must be a number above 0 (J/m) or two of them.');
+  if (Object.keys(v).length && v.material === undefined && v.strain === undefined) bad('give a material or a strain at break.');
+  if (v.grain !== undefined && !(Array.isArray(v.grain) && v.grain.length === 3 && v.grain.every(Number.isFinite) && v.grain.some(x => x !== 0))) bad('grain must be [x, y, z], not zero.');
+  if (v.cut !== undefined && !(Array.isArray(v.cut) && v.cut.length <= 256 && v.cut.every(c => Array.isArray(c) && c.length === 2 && c.every(p => Array.isArray(p) && p.length === 3 && p.every(Number.isFinite))))) bad('cut must be [[[x, y, z], [x, y, z]], ...] (at most 256).');
+  for (const k of ['tip', 'every', 'perCheck']) if (v[k] !== undefined && !(num(v[k]) && v[k] <= 1000)) bad(`${k} must be a number above 0.`);
+  return structuredClone(v);
+};
+
 const cloth = {
-  name: 'cloth', version: 3, category: 'simulate',
+  name: 'cloth', version: 4, category: 'simulate',
   summary: 'Cloth (awnings, tarps, banners, flags, laundry): a mesh held along its edges and against bending (XPBD), pushed by the wind across each triangle, pinned or tied to anchors that break past their strength, stopped by the ground, and filling with rain that runs downhill and pours off a free edge once it drops below the pool. Outputs the mesh where it ended (water per point) and optionally its frames.',
   inputs: { min: 1, max: 2, doc: "The cloth (polygons; a point attribute 'pin' > 0 holds a point still), then an optional ground (its first height field)." },
   settings: {
@@ -62,6 +76,10 @@ const cloth = {
     obstacles: { type: 'array', default: [], check: (v, key, op, node) => v.map((b, k) => { const ok = q => Array.isArray(q) && q.length === 3 && q.every(Number.isFinite); if (!b || !ok(b.min) || !ok(b.max) || b.min.some((x, c) => x > b.max[c])) fail('setting_type', `${op.name} obstacle ${k} (node '${node}') must be { min: [x, y, z], max: [x, y, z] } with min <= max.`, { node, op: op.name }); return { min: b.min.slice(), max: b.max.slice() }; }), doc: 'Boxes the cloth cannot pass through: [{ min: [x, y, z], max: [x, y, z] }] (signs, poles, crates).' },
     thickness: { type: 'number', default: 0.01, min: 0, doc: 'How far off the ground and the obstacles the cloth stops (m).' },
     bakeFps: { type: 'int', max: 1000, default: 0, min: 0, doc: 'Frames recorded per second (0: only the end). Must divide fps.' },
+    tear: {
+      type: 'object', default: {}, check: checkTear,
+      doc: "Tearing: { material: 'paper' | 'cardboard' | 'fabric', strength: [u, v] (N/m), strain: [u, v] (strain at break), energy (tear energy, J/m), grain: [x, y, z] (machine direction or warp), weave (tears only along threads), cut: [[[x, y, z], [x, y, z]], ...] (starter cuts along the mesh's edges between two points) }. The sheet parts where it is strained past what the material holds; the output has a point for each copy made where it parted (its attributes from the point it was copied from), and frames of every point (each copy where its point was until it parted). {} (default): no tearing.",
+    },
   },
   reads: ['P', 'pin?', 'height fields (second input)'], writes: ['P', 'v', 'water', 'frames: P', 'detail.cloth'],
   example: "g.cloth('awning', sheet, { seconds: 4, wind: [3, 0, 0], gust: 0.5, ties: [{ at: [0, 3, 0], anchor: [0, 3.2, 0], length: 0.2 }] })",
@@ -75,9 +93,12 @@ const cloth = {
     // what the node comes out with (the input's attributes, the points' v and water, and the frames it records, every point's
     // position in each) and what it holds while it cooks (the solver's arrays, the frames as they are made and once more
     // joined into one, the last state's attributes), before any is made or the solver is started
+    // (a sheet that tears has room for twice its points and 64 more, the copies made where it parts: its output, frames and
+    // solver are planned for that many)
     const steps = Math.round(s.seconds * s.fps), every = s.bakeFps ? s.fps / s.bakeFps : 0, nf = every ? Math.floor(steps / every) : 0;
+    const tearing = Object.keys(s.tear).length ? s.tear : null, room = tearing ? 2 * n + 64 : n;
     let held = 0; for (const t of [src.points, src.verts, src.prims]) for (const a of t.map.values()) held += a.data.length;
-    plannedFits(ctx.limits, { values: held + (src.points.has('v') ? 0 : 3 * n) + (src.points.has('water') ? 0 : n) + (nf ? nf * n * 3 + nf : 0) }, `cloth (${n} points${nf ? `, ${nf} frames of them` : ''})`);
+    plannedFits(ctx.limits, { values: held * room / n + (src.points.has('v') ? 0 : 3 * room) + (src.points.has('water') ? 0 : room) + (nf ? nf * room * 3 + nf : 0) }, `cloth (${room} points${nf ? `, ${nf} frames of them` : ''})`);
     let holds = s.ties.length; if (pin) for (let i = 0; i < n; i++) if (pin[i] > 0) holds++;
     // the work, before the solver is made (clothWork)
     const work = clothWork(n, nt, { steps, substeps: s.substeps, holds, ties: s.ties.length, boxes: s.obstacles.length });
@@ -85,7 +106,10 @@ const cloth = {
     for (const [v, what] of clothArrays(n, nt, holds)) ctx.reserve(v, `the cloth solver's ${what} (${n} points, ${nt} triangles)`);
     // (and a step's own arrays, made each frame: the air's push on every point, with rain the water's moves and catch)
     ctx.reserve((s.rain ? 10 : 6) * n, `a cloth step's arrays (${n} points)`);
-    if (nf) { ctx.reserve(nf * n * 3, `the frames (${nf} of ${n} points)`); ctx.reserve(nf * n * 3, 'the frames joined'); }
+    if (nf) { ctx.reserve(nf * room * 3, `the frames (${nf} of ${room} points)`); ctx.reserve(nf * room * 3, 'the frames joined'); }
+    // (tearing: the room for copies in every point array, about 40 values a point; each triangle's rest shape and its edges'
+    // records, about 90 values a triangle; and the starter cuts' search, a set of neighbours a point)
+    if (tearing) ctx.reserve(40 * room + 90 * nt + (tearing.cut?.length ? 16 * n : 0), `a tearing cloth's room for copies and its triangles' rest shapes (${room} points, ${nt} triangles)`);
     const tris = ctx.alloc(Int32Array, tri.length, "the cloth's triangles' points");
     for (let k = 0; k < tri.length; k++) tris[k] = src.vertPoint[tri[k]];
     const nearest = at => { let best = 0, d = Infinity; for (let i = 0; i < n; i++) { const e = (P[i * 3] - at[0]) ** 2 + (P[i * 3 + 1] - at[1]) ** 2 + (P[i * 3 + 2] - at[2]) ** 2; if (e < d) { d = e; best = i; } } return best; };
@@ -94,7 +118,9 @@ const cloth = {
     const ground = hf ? (() => { const h = hf.layer('height'), [nx, nz] = hf.dims; return (x, z) => { const qx = (x - hf.origin[0]) / hf.dx - 0.5, qz = (z - hf.origin[2]) / hf.dx - 0.5, i = Math.floor(qx), k = Math.floor(qz), tx = qx - i, tz = qz - k; const at = (a, b) => h[Math.min(nz - 1, Math.max(0, k + b)) * nx + Math.min(nx - 1, Math.max(0, i + a))]; return (at(0, 0) * (1 - tx) + at(1, 0) * tx) * (1 - tz) + (at(0, 1) * (1 - tx) + at(1, 1) * tx) * tz; }; })() : null;
     const pinned = pin ? ctx.alloc(Uint8Array, pin.length, "the cloth's pinned points") : null;
     if (pin) for (let i = 0; i < pin.length; i++) pinned[i] = pin[i] > 0 ? 1 : 0;
-    const sim = createCloth({ P, tris, density: s.density, pinned, ties: s.ties.map(t => ({ point: nearest(t.at), anchor: t.anchor, length: t.length, strength: t.strength })),
+    const tear = tearing ? tearMaterial({ ...tearing, cut: (tearing.cut ?? []).flatMap(([a, b]) => edgesAlong(P, tris, a, b)), capacity: 2 * n + 64 }) : null;
+    if (tear) ctx.reserve(24 * (n + 64), "a tearing cloth's room for copies and its triangles' rest shapes");
+    const sim = createCloth({ P, tris, density: tear && !s.density ? tear.density : s.density, pinned, tear, ties: s.ties.map(t => ({ point: nearest(t.at), anchor: t.anchor, length: t.length, strength: t.strength })),
       stretch: s.stretch, tension: s.tension, bend: s.bend, damping: s.damping, drag: s.drag, ground, boxes: s.obstacles, thickness: s.thickness, rain: s.rain / 3600, capacity: s.capacity });
     const base = s.wind, gust = s.gust;
     const wind = (base[0] || base[1] || base[2]) ? (x, y, z, t) => { const f = 1 + gust * (Math.sin(t * 1.3 + x * 0.2) * 0.6 + Math.sin(t * 3.1 + z * 0.37) * 0.4); return [base[0] * f, base[1] * f, base[2] * f]; } : null;
@@ -104,17 +130,45 @@ const cloth = {
       sim.step(1 / s.fps, s.substeps, wind, k / s.fps);
       for (const e of sim.spills) spilled += e.mass;
       waterMax = Math.max(waterMax, sim.waterTotal());
-      if (every && (k + 1) % every === 0) frames.push(Float32Array.from(sim.P));
+      if (every && (k + 1) % every === 0) frames.push(Float32Array.from(sim.P.subarray(0, sim.n * 3)));
       if (!Number.isFinite(sim.P[0])) ctx.fail('sim_diverged', 'The cloth blew up.', { hint: 'Use more substeps, or less drag or wind.' });
     }
+    if (sim.n !== n) return tornOutput(ctx, src, sim, frames, s, { spilled, waterMax, steps });
     const out = src.clone(), f32 = (a, what) => { const c = ctx.alloc(Float32Array, a.length, `the cloth's ${what}`); c.set(a); return c; };
     out.points.set('P', 'f32', 3, f32(sim.P, 'positions'));
     out.points.set('v', 'f32', 3, f32(sim.V, 'velocities'));
     out.points.set('water', 'f32', 1, f32(sim.water, 'water'));
     if (frames.length) { const data = new Float32Array(frames.length * n * 3); frames.forEach((f, q) => data.set(f, q * n * 3)); out.frames = { fps: s.bakeFps, times: Float32Array.from(frames, (_, q) => (q + 1) / s.bakeFps), attribs: new Map([['P', { size: 3, data }]]) }; }
-    out.detail.cloth = { points: n, triangles: tris.length / 3, seconds: steps / s.fps, broken: sim.broken, spilled, waterMax, water: sim.waterTotal(), stretch: sim.stretch() };
+    out.detail.cloth = { points: n, triangles: tris.length / 3, seconds: steps / s.fps, broken: sim.broken, spilled, waterMax, water: sim.waterTotal(), stretch: sim.stretch(), ...(tear ? { torn: 0, cuts: sim.cuts } : {}) };
     return out;
   },
 };
+
+// A torn sheet's output: a point for every point the solver has (copies where it parted take the attributes of the input point
+// they come from), its triangles as the solver has them now, and frames of every point (a copy where its point was until it
+// parted: the solver's root and the time it parted say which and when).
+function tornOutput(ctx, src, sim, frames, s, { spilled, waterMax, steps }) {
+  const N = sim.n, root = sim.root, parent = sim.parent, g = Geometry.fromPositions(ctx.alloc(Float32Array, N * 3, "the torn cloth's positions").fill(0));
+  g.P.set(sim.P.subarray(0, N * 3));
+  for (const name of src.points.names()) {
+    if (name === 'P') continue;
+    const a = src.points.get(name), d = a.data, size = a.size;
+    if (!ArrayBuffer.isView(d)) continue;
+    const out = ctx.alloc(d.constructor, N * size, `the torn cloth's ${name}`);
+    for (let i = 0; i < N; i++) for (let q = 0; q < size; q++) out[i * size + q] = d[root[i] * size + q];
+    g.points.set(name, a.type, size, out);
+  }
+  const f32 = (a, size, what) => { const c = ctx.alloc(Float32Array, N * size, `the torn cloth's ${what}`); c.set(a.subarray(0, N * size)); return c; };
+  g.points.set('v', 'f32', 3, f32(sim.V, 3, 'velocities'));
+  g.points.set('water', 'f32', 1, f32(sim.water, 1, 'water'));
+  const tri = sim.tris, polys = []; for (let t = 0; t < tri.length; t += 3) polys.push([tri[t], tri[t + 1], tri[t + 2]]);
+  g.setPolys(polys, true);
+  if (frames.length) {
+    const data = tornFrames(frames, parent, N);
+    g.frames = { fps: s.bakeFps, times: Float32Array.from(frames, (_, q) => (q + 1) / s.bakeFps), attribs: new Map([['P', { size: 3, data }]]) };
+  }
+  g.detail = { ...src.detail, cloth: { points: N, input: src.pointCount, triangles: tri.length / 3, seconds: steps / s.fps, broken: sim.broken, spilled, waterMax, water: sim.waterTotal(), stretch: sim.stretch(), torn: N - src.pointCount, cuts: sim.cuts, full: N >= sim.capacity } };
+  return g;
+}
 
 export default [cloth];

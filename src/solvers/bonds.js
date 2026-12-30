@@ -184,7 +184,7 @@ export function faceSection(pts, n) {
   }
   const sgn = Iuu + Ivv < 0 ? -1 : 1; Iuu *= sgn; Ivv *= sgn; Iuv *= sgn;
   // principal axes: angle th turns u, v to t1, t2
-  const th = 0.5 * Math.atan2(-2 * Iuv, Ivv - Iuu), c = Math.cos(th), s = Math.sin(th);
+  const th = 0.5 * Math.atan2(2 * Iuv, Ivv - Iuu), c = Math.cos(th), s = Math.sin(th);
   const t1 = [u[0] * c + v[0] * s, u[1] * c + v[1] * s, u[2] * c + v[2] * s], t2 = cross(n, t1);
   // I1 about t1 = integral of (distance along t2)^2
   let I1 = 0, I2 = 0, c1 = 0, c2 = 0, r = 0;

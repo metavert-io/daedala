@@ -100,7 +100,7 @@ export function* createShardsJob(o, batch = 1500) {
     const corners = []; for (let k = 0; k < fr.length; k += 2) corners.push([fr[k], fr[k + 1], -h / 2], [bk[k], bk[k + 1], h / 2]);
     let rb = 0; for (const p of corners) rb = Math.max(rb, Math.hypot(...p));
     // the long axis (for where a strike snaps it)
-    const ang = 0.5 * Math.atan2(-2 * Iuv, Iu - Iv);
+    const ang = 0.5 * Math.atan2(2 * Iuv, Iu - Iv);
     const props = { front: fr, back: bk, c, area: A, mass: m, IbInv: inv3(Ib), corners, rb, axis: [Math.cos(ang), Math.sin(ang)] };
     if (Array.isArray(front)) PROPS.set(front, { back, h, rho, pc: props });
     const pc = { id: pieces.length, ...props, gen: 0, parent: -1, born: 0, died: Infinity, ...extra };
@@ -111,14 +111,14 @@ export function* createShardsJob(o, batch = 1500) {
   // breaks up against it there (the time it crosses, exact for a flight or a slide)
   const xMin = o.bounds?.[0] ?? -Infinity, xMax = o.bounds?.[1] ?? Infinity;
   const crossing = s => {
-    const x0 = s.p[0], vx = s.v[0];
+    const x0 = s.p[0], vx = s.v[0]; if (vx === 0) return Infinity;
     if (s.kind === 0) { if (vx > 0 && xMax < Infinity) return s.t0 + Math.max((xMax - x0) / vx, 0); if (vx < 0 && xMin > -Infinity) return s.t0 + Math.max((xMin - x0) / vx, 0); return Infinity; }
     if (s.kind === 1 && s.dur > 0) {
       // x = x0 + vx (tau - tau^2 / (2 dur)), furthest at tau = dur
       const wall = vx > 0 ? xMax : xMin, reach = x0 + vx * s.dur / 2;
       if (!Number.isFinite(wall) || (vx > 0 ? reach < wall : reach > wall)) return Infinity;
-      const a = -vx / (2 * s.dur), b = vx, c = x0 - wall, disc = Math.max(b * b - 4 * a * c, 0);
-      return s.t0 + (-b + Math.sqrt(disc)) / (2 * a);
+      // (the first of the two roots, whichever way it slides; one already past the bound is there now)
+      return s.t0 + s.dur * (1 - Math.sqrt(1 - Math.min(Math.max(2 * (wall - x0) / (vx * s.dur), 0), 1)));
     }
     return Infinity;
   };

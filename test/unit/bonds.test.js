@@ -26,6 +26,12 @@ test('Voronoi cells of a box fill it, and a shared face is the same on both side
   const s = faceSection([[0, 0, 0], [0.2, 0, 0], [0.2, 0.1, 0], [0, 0.1, 0]], [0, 0, 1]);
   const lo = Math.min(s.I1, s.I2), hi = Math.max(s.I1, s.I2);
   assert.ok(Math.abs(lo - 0.2 * 0.1 ** 3 / 12) < 1e-12 && Math.abs(hi - 0.1 * 0.2 ** 3 / 12) < 1e-12, `I ${s.I1} ${s.I2}`);
+  // turned in its plane, a 4 x 1 face has the same two
+  for (const deg of [22.5, 45, 100]) {
+    const c = Math.cos(deg * Math.PI / 180), d = Math.sin(deg * Math.PI / 180), f = faceSection([[-2, -0.5], [2, -0.5], [2, 0.5], [-2, 0.5]].map(([x, y]) => [x * c - y * d, x * d + y * c, 0]), [0, 0, 1]);
+    assert.ok(Math.abs(Math.min(f.I1, f.I2) - 4 / 12) < 1e-9 && Math.abs(Math.max(f.I1, f.I2) - 64 / 12) < 1e-9, `turned ${deg} degrees: I ${f.I1} ${f.I2}`);
+    assert.ok(Math.abs(Math.min(f.c1, f.c2) - 0.5) < 1e-9 && Math.abs(Math.max(f.c1, f.c2) - 2) < 1e-9, `turned ${deg} degrees: c ${f.c1} ${f.c2}`);
+  }
   assert.ok(Math.abs(cellVolume(cells[0].faces).volume - cells[0].volume) < 1e-12);
 });
 

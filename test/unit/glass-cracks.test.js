@@ -125,3 +125,25 @@ test('a shard flying toward either bound is there until it reaches it, and not a
     S.step(0.02); assert.ok(Math.abs(S.pieces[0].died - 0.05) < 0.002, `${way > 0 ? 'right' : 'left'}: gone at ${S.pieces[0].died} s`);
   }
 });
+
+test('a shard sliding toward either bound is there when its slide takes it there', () => {
+  const chip = [-0.01, -0.01, 0.01, -0.01, 0.01, 0.01, -0.01, 0.01], f = { origin: [0, 0.03, 0], U: [1, 0, 0], V: [0, 0, 1], N: [0, -1, 0] };
+  const reach = way => {
+    // (3 m/s from 3 cm up: down within 0.3 m, then a slide of a metre or so: the bound is 0.6 m off)
+    const S = createShards({ pieces: [{ front: chip, back: chip, t: 0, v: [3 * way, 0, 0], w: [0, 0, 0] }], frame: f, thickness: 0.004, bounds: [-0.6, 0.6], record: true });
+    for (let k = 0; k < 400 && S.pieces[0].died === Infinity; k++) S.step(0.0025);
+    return S.pieces[0].died;
+  };
+  const right = reach(1), left = reach(-1);
+  assert.ok(right > 0.2 && right < 0.5, `right: there at ${right} s`);
+  assert.ok(Math.abs(left - right) < 1e-3, `left: there at ${left} s, right at ${right} s`);
+});
+
+test('a long shard\'s axis runs along it however it lies in the pane', () => {
+  for (const a of [0, 22.5, 45, 90, 135, 160]) {
+    const c = Math.cos(a * Math.PI / 180), s = Math.sin(a * Math.PI / 180), P = [[-0.05, -0.01], [0.05, -0.01], [0.05, 0.01], [-0.05, 0.01]].flatMap(([x, y]) => [x * c - y * s, x * s + y * c]);
+    const S = createShards({ pieces: [{ front: P, back: P, t: 0, v: [0, 0, 0], w: [0, 0, 0] }], frame: { origin: [0, 1, 0], U: [0, 0, -1], V: [0, 1, 0], N: [1, 0, 0] }, thickness: 0.004 });
+    const x = S.pieces[0].axis;
+    assert.ok(Math.abs(x[0] * c + x[1] * s) > 0.999, `at ${a} degrees: axis ${x}`);
+  }
+});

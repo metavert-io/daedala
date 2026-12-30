@@ -19,6 +19,8 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { graph, cook } from '../../src/index.js';
 import { createCloth, tearSheet, tearMaterial, edgesAlong, tornFrames, TEAR_MATERIALS } from '../../src/solvers/cloth.js';
+import { Geometry } from '../../src/geo/geometry.js';
+import cloth from '../../src/ops/cloth.js';
 import { tempDir, rejectsWith } from './helpers.js';
 
 // pieces of a mesh: triangles joined by shared points
@@ -213,4 +215,44 @@ test('a ball through a framed paper panel tears about as much at the page\'s res
   assert.ok(bake.len > 0.1, `the bake tore ${(bake.len * 1000).toFixed(0)} mm`);
   const ratio = live.len / bake.len;
   assert.ok(ratio > 0.5 && ratio < 2, `live tore ${(live.len * 1000).toFixed(0)} mm, the bake ${(bake.len * 1000).toFixed(0)} mm (${ratio.toFixed(2)})`);
+});
+
+// (a sheet with room for copies and none made, and one that tears: what was laid on its points, corners and polygons stays)
+const patch = (N, size) => {
+  const P = new Float32Array(N * N * 3), polys = [];
+  for (let j = 0; j < N; j++) for (let i = 0; i < N; i++) P.set([i / (N - 1) * size - size / 2, 2 - j / (N - 1) * size, 0], (j * N + i) * 3);
+  for (let j = 0; j + 1 < N; j++) for (let i = 0; i + 1 < N; i++) { const a = j * N + i; polys.push([a, a + 1, a + N + 1, a + N]); }
+  const src = Geometry.fromPositions(P).setPolys(polys);
+  src.points.set('pin', 'f32', 1, Float32Array.from({ length: N * N }, (_, i) => (i < N ? 1 : 0)));
+  return { src, P, polys, n: N * N };
+};
+const cookCloth = (src, settings) => {
+  const ctx = { limits: undefined, reserve() {}, alloc: (T, n) => new T(n), fail: (code, m) => { throw new Error(`${code}: ${m}`); } };
+  const op = cloth.find(o => o.name === 'cloth'), s = Object.fromEntries(Object.entries(op.settings).map(([k, v]) => [k, structuredClone(v.default)]));
+  return op.cook(ctx, [src], Object.assign(s, settings));
+};
+test('a sheet that may tear and does not comes out with the points it had', () => {
+  const out = cookCloth(patch(2, 0.3).src, { seconds: 0.1, fps: 60, bakeFps: 60, tear: { material: 'paper' } });
+  assert.equal(out.pointCount, 4); assert.equal(out.P.length, 12); assert.equal(out.detail.cloth.torn, 0);
+  assert.ok([...out.P, ...out.points.data('v'), ...out.points.data('water')].every(Number.isFinite));
+});
+
+test('a torn sheet keeps its names, corners and polygons: strings, vertex and primitive attributes', () => {
+  // (a string on each point, a uv on each corner and a material on each polygon)
+  const { src, P, polys, n } = patch(13, 0.3);
+  src.points.set('name', 'str', 1, Array.from({ length: n }, (_, i) => `p${i}`));
+  src.verts.set('uv', 'f32', 2, Float32Array.from({ length: src.vertCount * 2 }, (_, k) => P[src.vertPoint[k >> 1] * 3 + (k & 1)]));
+  src.prims.set('material', 'str', 1, polys.map((_, p) => `m${p}`));
+  const out = cookCloth(src, { seconds: 1, fps: 200, substeps: 20, density: 0.5, tear: { material: 'paper', strain: 2e-5, cut: [[[0, 2, 0], [0, 1.95, 0]]] } });
+  const uv = out.verts.data('uv'), name = out.points.data('name'), mat = out.prims.data('material');
+  assert.ok(out.detail.cloth.torn > 4, `copies made: ${out.detail.cloth.torn}`);
+  assert.equal(name.length, out.pointCount); assert.equal(mat.length, out.primCount); assert.equal(uv.length, out.vertCount * 2);
+  for (let v = 0; v < out.vertCount; v++) {
+    const i = Number(name[out.vertPoint[v]].slice(1));   // the input point this corner's point is, or was copied from
+    assert.ok(uv[v * 2] === P[i * 3] && uv[v * 2 + 1] === P[i * 3 + 1], `corner ${v}: its uv is its own point's`);
+  }
+  for (let t = 0; t < out.primCount; t++) {
+    const poly = polys[Number(mat[t].slice(1))];
+    for (let k = 0; k < 3; k++) assert.ok(poly.includes(Number(name[out.vertPoint[t * 3 + k]].slice(1))), `triangle ${t} lies in the polygon its material names`);
+  }
 });

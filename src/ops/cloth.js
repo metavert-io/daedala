@@ -85,7 +85,7 @@ const cloth = {
   example: "g.cloth('awning', sheet, { seconds: 4, wind: [3, 0, 0], gust: 0.5, ties: [{ at: [0, 3, 0], anchor: [0, 3.2, 0], length: 0.2 }] })",
   pitfalls: ['Coarse meshes (a few hundred points) are enough for awnings and tarps, and fast; fine ones need more substeps to stay unstretched.', 'A point needs a pin or a tie somewhere, or the cloth just falls.'],
   cook(ctx, [src, groundGeo], s) {
-    const { tri } = triangulate(src);
+    const { tri, prim } = triangulate(src);
     if (!tri.length) ctx.fail('nothing_to_simulate', 'The cloth input has no polygons.');
     ctx.reserve(tri.length * 4 / 3, "the cloth's triangles");
     if (s.bakeFps && s.fps % s.bakeFps) ctx.fail('setting_range', `bakeFps (${s.bakeFps}) must divide fps (${s.fps}).`);
@@ -133,11 +133,12 @@ const cloth = {
       if (every && (k + 1) % every === 0) frames.push(Float32Array.from(sim.P.subarray(0, sim.n * 3)));
       if (!Number.isFinite(sim.P[0])) ctx.fail('sim_diverged', 'The cloth blew up.', { hint: 'Use more substeps, or less drag or wind.' });
     }
-    if (sim.n !== n) return tornOutput(ctx, src, sim, frames, s, { spilled, waterMax, steps });
-    const out = src.clone(), f32 = (a, what) => { const c = ctx.alloc(Float32Array, a.length, `the cloth's ${what}`); c.set(a); return c; };
-    out.points.set('P', 'f32', 3, f32(sim.P, 'positions'));
-    out.points.set('v', 'f32', 3, f32(sim.V, 'velocities'));
-    out.points.set('water', 'f32', 1, f32(sim.water, 'water'));
+    if (sim.n !== n) return tornOutput(ctx, src, { tri, prim }, sim, frames, s, { spilled, waterMax, steps });
+    // (a sheet that may tear and did not has its room for copies still empty behind its points: left out)
+    const out = src.clone(), f32 = (a, size, what) => { const c = ctx.alloc(Float32Array, n * size, `the cloth's ${what}`); c.set(a.subarray(0, n * size)); return c; };
+    out.points.set('P', 'f32', 3, f32(sim.P, 3, 'positions'));
+    out.points.set('v', 'f32', 3, f32(sim.V, 3, 'velocities'));
+    out.points.set('water', 'f32', 1, f32(sim.water, 1, 'water'));
     if (frames.length) { const data = new Float32Array(frames.length * n * 3); frames.forEach((f, q) => data.set(f, q * n * 3)); out.frames = { fps: s.bakeFps, times: Float32Array.from(frames, (_, q) => (q + 1) / s.bakeFps), attribs: new Map([['P', { size: 3, data }]]) }; }
     out.detail.cloth = { points: n, triangles: tris.length / 3, seconds: steps / s.fps, broken: sim.broken, spilled, waterMax, water: sim.waterTotal(), stretch: sim.stretch(), ...(tear ? { torn: 0, cuts: sim.cuts } : {}) };
     return out;
@@ -145,24 +146,21 @@ const cloth = {
 };
 
 // A torn sheet's output: a point for every point the solver has (copies where it parted take the attributes of the input point
-// they come from), its triangles as the solver has them now, and frames of every point (a copy where its point was until it
+// they come from), its triangles as the solver has them now (each corner with the attributes of the input vertex it was cut
+// from, each triangle with its polygon's), and frames of every point (a copy where its point was until it
 // parted: the solver's root and the time it parted say which and when).
-function tornOutput(ctx, src, sim, frames, s, { spilled, waterMax, steps }) {
-  const N = sim.n, root = sim.root, parent = sim.parent, g = Geometry.fromPositions(ctx.alloc(Float32Array, N * 3, "the torn cloth's positions").fill(0));
-  g.P.set(sim.P.subarray(0, N * 3));
-  for (const name of src.points.names()) {
-    if (name === 'P') continue;
-    const a = src.points.get(name), d = a.data, size = a.size;
-    if (!ArrayBuffer.isView(d)) continue;
-    const out = ctx.alloc(d.constructor, N * size, `the torn cloth's ${name}`);
-    for (let i = 0; i < N; i++) for (let q = 0; q < size; q++) out[i * size + q] = d[root[i] * size + q];
-    g.points.set(name, a.type, size, out);
-  }
+function tornOutput(ctx, src, cut, sim, frames, s, { spilled, waterMax, steps }) {
+  const N = sim.n, root = sim.root, parent = sim.parent, g = new Geometry();
+  const carry = (table, from, what) => { let v = 0; for (const a of table.map.values()) v += a.size * from.length; if (v) ctx.reserve(v, `the torn cloth's ${what} attributes`); return table.select(from); };
   const f32 = (a, size, what) => { const c = ctx.alloc(Float32Array, N * size, `the torn cloth's ${what}`); c.set(a.subarray(0, N * size)); return c; };
+  g.points = carry(src.points, root.subarray(0, N), 'point');
+  g.points.set('P', 'f32', 3, f32(sim.P, 3, 'positions'));
   g.points.set('v', 'f32', 3, f32(sim.V, 3, 'velocities'));
   g.points.set('water', 'f32', 1, f32(sim.water, 1, 'water'));
   const tri = sim.tris, polys = []; for (let t = 0; t < tri.length; t += 3) polys.push([tri[t], tri[t + 1], tri[t + 2]]);
   g.setPolys(polys, true);
+  g.verts = carry(src.verts, cut.tri, 'vertex'); g.prims = carry(src.prims, cut.prim, 'primitive');
+  for (const [k, f] of src.fields) g.fields.set(k, f.clone());
   if (frames.length) {
     const data = tornFrames(frames, parent, N);
     g.frames = { fps: s.bakeFps, times: Float32Array.from(frames, (_, q) => (q + 1) / s.bakeFps), attribs: new Map([['P', { size: 3, data }]]) };

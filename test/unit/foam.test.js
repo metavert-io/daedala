@@ -222,3 +222,25 @@ gpuTest('foamSheet: its thickness is 1 on average at any moment of the cycle and
     assert.ok(Math.sqrt(err / tot) < 0.05, `t ${t}, ${share}: slope off by ${(100 * Math.sqrt(err / tot)).toFixed(1)} %`);
   }
 });
+
+gpuTest('holes.share: a side with no share leaves water without foam as it is, a side with all of it draws none; both are numbers', async () => {
+  const pts = grid(60, 0.031);
+  for (const footprint of [0.002, 2]) {
+    const none = await cover(pts, { amount: 0, footprint, holes: { ...FRESH_HOLES, share: float(0) } }), all = await cover(pts, { amount: 0, footprint, holes: { ...FRESH_HOLES, share: float(1) } });
+    assert.ok(none.every(v => v === 1), `no share: ${Math.min(...none)} to ${Math.max(...none)}`); assert.ok(all.every(v => v >= 0 && v < 1e-3), `all of it: ${Math.max(...all)}`);
+  }
+});
+
+test('no edge of the lace is a smoothstep between two equal edges, and no power of nought is asked for: by the shader\'s own text', async () => {
+  // (what a card makes of either is its own affair: many give a number, WGSL promises none)
+  const src = await (await import('node:fs/promises')).readFile(new URL('../../src/nodes/foam.js', import.meta.url), 'utf8');
+  assert.match(src, /pow\(max\(some, 1e-6\), node\(hz\.share\)\)/); assert.match(src, /smoothstep\(rad\.sub\(max\(half, 1e-6\)\), rad\.add\(max\(half, 1e-6\)\), f1\)/); assert.match(src, /hz\.rim === null && hz\.film > 0 \?/);
+});
+
+gpuTest('holes with a rim of no breadth: numbers all of them, and the cover of a rim as thin as can be', async () => {
+  const pts = grid(100, 0.0173), law = [0.08, 0.215];
+  for (const [bare, thin] of [[{ film: 0, law }, { film: 1e-3, law }], [{ ...FRESH_HOLES, rim: 0 }, { ...FRESH_HOLES, rim: 0.01 }]]) {
+    const a = await cover(pts, { amount: 0.5, footprint: 0.002, holes: bare }), b = await cover(pts, { amount: 0.5, footprint: 0.002, holes: thin });
+    assert.ok(a.every(Number.isFinite)); assert.ok(Math.abs(mean(a) - mean(b)) < 2e-3, `${mean(a)} against ${mean(b)}`);
+  }
+});

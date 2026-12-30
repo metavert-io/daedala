@@ -183,8 +183,9 @@ export function laceFoam({ p, flow = null, time, amount, scale = 0.35, cycle = 5
             let f1;
             if (hz.gates && st[j]) { f1 = float(1e3).toVar(); If(kj.greaterThan(0), () => { f1.assign(cell()); }); } else f1 = cell();
             const yj = ys[k].mul(cp.w), rad = radiusOf(yj);
+            // (a rim with no breadth is a step: smoothstep between two equal edges is no number)
             const half = hz.rim === null ? rad.mul(hz.film) : min(rad.mul(hz.film), fp.mul(hz.rim / sz));
-            c = c.mul(mix(exp(yj.negate()), hz.rim === null ? smoothstep(rad.mul(1 - hz.film), rad.mul(1 + hz.film), f1) : smoothstep(rad.sub(half), rad.add(half), f1), kj));
+            c = c.mul(mix(exp(yj.negate()), hz.rim === null && hz.film > 0 ? smoothstep(rad.mul(1 - hz.film), rad.mul(1 + hz.film), f1) : smoothstep(rad.sub(max(half, 1e-6)), rad.add(max(half, 1e-6)), f1), kj));
             // (holes.even: no thinning about the rims, so no outline: the raft's thickness at its mean)
             if (!hz.even) r = r.mul(mix(raftMeanOf(yj), f1.sub(rad).div(rad.mul(hz.halo)).clamp(0, 1), kj));
           });
@@ -219,7 +220,8 @@ export function laceFoam({ p, flow = null, time, amount, scale = 0.35, cycle = 5
     nearV.assign(smoothstep(w.mul(wv).add(soft), w.mul(wv).sub(soft), big).max(smoothstep(wf.mul(wv).add(softF), wf.mul(wv).sub(softF), fine).mul(smoothstep(0.3, 0.7, ap))));
     edgeV.assign(smoothstep(w.mul(0.6), 0, big).mul(keep));
   });
-  const some = smoothstep(0.0, 0.03, a), cover = (hz ? holeOut.cover : mix(mean, nearV, keep)).mul(hz && hz.share !== null ? pow(some, node(hz.share)) : some);
+  // (a side with no share leaves the others' covers as they are, on water without foam too, where 0^0 is no number)
+  const some = smoothstep(0.0, 0.03, a), cover = (hz ? holeOut.cover : mix(mean, nearV, keep)).mul(hz && hz.share !== null ? pow(max(some, 1e-6), node(hz.share)) : some);
   const edge = hz ? holeOut.edge : edgeV;
   const height = cover.mul(0.02).add(a.mul(0.01)).add(mx_noise_float(vec3(p.mul(4.3), node(time).mul(0.3))).mul(0.006).mul(cover));
   // the bubbles themselves: a few millimetres to a centimetre, darker between them (for the foam's shading, near only)

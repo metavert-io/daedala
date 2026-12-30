@@ -50,6 +50,42 @@ The icons' sources, authors and licences, one by one, are in
 [console/src/icons/icons-credits.json](console/src/icons/icons-credits.json). The licence texts for the icons and the
 fonts are in [console/public/licenses](console/public/licenses), which the build copies to `dist/console/licenses`.
 
+## Code ported from other projects
+
+Parts of Daedala's surf, water-forces, wet-sand and wind-wave solvers are ported from Swash, a real-time ocean, surf and
+sand simulation for the browser. Each ported file names what it took, and from which of Swash's files, in its `Origin:`
+header. None of Swash's assets (textures, models, plants) is used.
+
+| project | licence | copyright | source |
+|---|---|---|---|
+| Swash | MIT | 2026 Zicore | https://github.com/Zicore/swash |
+
+Swash's licence:
+
+```text
+MIT License
+
+Copyright (c) 2026 Zicore
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+```
+
 ## Used to build and test, not shipped
 
 The console is built and tested with TypeScript, Vite, Vitest, Testing Library, happy-dom, Playwright and the React and

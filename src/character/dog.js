@@ -260,9 +260,12 @@ function shapesFor(skel, PR = dogProportions()) {
     deep(ell('chest', J(0, 0.428, 0.07), [0.107, 0.148, 0.185])), deep(ell('chest', J(0, 0.388, 0.226), [0.079, 0.092, 0.07])),
     ell('spine2', J(0, 0.472, -0.045), [0.098, 0.088, 0.13]), deep(ell('spine2', J(0, 0.405, -0.03), [0.088, 0.07, 0.12])),
     ell('spine1', J(0, 0.497, -0.17), [0.083, 0.064, 0.11]), ell('root', J(0, 0.478, -0.305), [0.09, 0.076, 0.1]),
-    // the neck: deep where it meets the chest, a crest along its top, the throat
-    cone('neck', J(0, 0.47, 0.21), J(0, 0.59, 0.3), 0.102, 0.08), cone('neck1', J(0, 0.59, 0.3), J(0, 0.672, 0.368), 0.084, 0.066),
-    ell('neck', J(0, 0.565, 0.245), [0.062, 0.068, 0.088]), ell('neck1', J(0, 0.565, 0.315), [0.052, 0.058, 0.055]),
+    // the neck: deep where it meets the chest, a crest along its top, the throat; narrowing toward the head, so that behind
+    // the skull it is narrower than the head across its cheekbones and shallower than it, as a dog's is at the atlas
+    // (deeper than wide there: a round neck as deep as the head made it as wide as the head too)
+    cone('neck', J(0, 0.47, 0.21), J(0, 0.59, 0.3), 0.102, 0.08), cone('neck1', J(0, 0.59, 0.3), J(0, 0.672, 0.368), 0.066, 0.046),
+    along('neck1', J(0, 0.62, 0.324), [0.05, 0.06, 0.064], [0, 0.082, 0.068]),
+    ell('neck', J(0, 0.565, 0.245), [0.06, 0.068, 0.088]), ell('neck1', J(0, 0.565, 0.315), [0.045, 0.056, 0.055]),
     // the tail, tapering (the fur makes the brush)
     // (`tail.girth` thickens it most at the root: an otter's tail is thick there and tapers)
     ...[['tail0', 'tail1', 0.03, 0.026], ['tail1', 'tail2', 0.026, 0.022], ['tail2', 'tail3', 0.022, 0.018], ['tail3', 'tail4', 0.018, 0.015], ['tail4', 'tail5', 0.015, 0.012], ['tail5', 'tailTip', 0.012, 0.007]]
@@ -290,7 +293,8 @@ function shapesFor(skel, PR = dogProportions()) {
   // third of it at the nose; from the side the forehead stands over the muzzle at a clear stop between the eyes)
   const head = [
     // the braincase, long and a little domed; the occiput running into the neck; the temporal muscles filling its sides
-    ell('head', J(0, 0.747, 0.42), [0.044, 0.044, 0.062]), ell('head', J(0, 0.726, 0.39), [0.041, 0.043, 0.04]),
+    // (the crown standing a little over the brows, the occiput's ridge at the back: the head's mass behind the eyes)
+    ell('head', J(0, 0.75, 0.418), [0.045, 0.048, 0.064]), ell('head', J(0, 0.728, 0.388), [0.042, 0.045, 0.042]),
     // the forehead: between and over the eyes, falling to the stop
     // (ending at the eyes' inner corners: the stop just ahead of the eyes; `stop` how high it rises over the bridge)
     along('head', J(0, 0.738 + 0.0125 * PR.stop, 0.452), [0.03, 0.038, 0.02], [0, -0.42, 1]),
@@ -518,8 +522,15 @@ export function dogGroom(p, n, tag = 0) {
       len = mixf(0.0072, 0.0024, k); lift = mixf(0.26, 0.2, k); dens = MUZZLE_DENSITY;
       dir = n[1] > 0.5 ? [0, 0.12, -1] : n[1] > -0.3 ? [sg * 0.08, mixf(-0.2, -0.55, sm(0.71, 0.69, y)), -1] : [0, 0.2, -1];
     } else if (z > 0.465) { len = 0.0062; lift = 0.12; dens = 3.6; }
-    if (ax > 0.03 && y < 0.73 && z < 0.5) { dir = [sg * 0.2, -0.45, -1]; len = z < 0.47 ? 0.015 : 0.008; lift = 0.14; }
     if (z < 0.43) { len = mixf(0.011, 0.034, sm(0.43, 0.37, z)); dir = [0, -0.3, -1]; lift = mixf(0.1, 0.3, sm(0.43, 0.37, z)); }
+    // (the cheeks, and back from them under the ears: the hair longer and standing a little off them, out and back toward
+    // the ruff, so a shepherd's face is framed by it and the head is as broad with its coat as the neck behind it)
+    const cheek = z < 0.5 ? sm(0.025, 0.04, ax) * sm(0.735, 0.715, y) : 0;
+    if (cheek > 0) {
+      const fore = sm(0.42, 0.47, z);
+      len = mixf(len, z < 0.47 ? mixf(0.038, 0.016, fore) : 0.008, cheek); lift = mixf(lift, z < 0.47 ? mixf(0.52, 0.25, fore) : 0.14, cheek);
+      dir = lerp(dir, [sg * 0.45, -0.45, -1], cheek);
+    }
     // (under the jaw: short under the chin, lengthening back toward the throat)
     if (n[1] < -0.4) { dir = [0, -0.3, -1]; len = Math.max(len, mixf(0.014, 0.0075, sm(0.47, 0.57, z))); }
     // (round the eye the hair parts: short, pointing away from it, for about a centimetre from the lids)
@@ -534,6 +545,10 @@ export function dogGroom(p, n, tag = 0) {
     // the neck: down from the head toward the shoulders and the chest; the ruff longer
     if (z > 0.2 && y > 0.42) {
       dir = n[1] > 0.2 ? [0, -0.75, -1] : [0, -1, -0.25]; len = mixf(0.038, 0.064, sm(0.43, 0.56, y) * sm(0.37, 0.25, z)) * mixf(1, 0.72, sm(0.31, 0.4, z)); lift = mixf(0.42, 0.3, sm(0.31, 0.4, z));
+      // (behind the ears and down the sides of the upper neck the coat lies closer and shorter: the ruff stands out at the
+      // throat and in front of the shoulders, the head standing clear of it)
+      const nape = sm(0.27, 0.34, z) * sm(0.56, 0.64, y);
+      len *= mixf(1, 0.64, nape); lift = mixf(lift, 0.2, nape);
       // (down the front of the throat the hair lies back along it toward the chest, closer, so the throat keeps its slope
       // instead of a curtain hanging straight down from the jaw)
       const front = sm(0.2, 0.6, n[2]) * sm(0.2, -0.1, n[1]);

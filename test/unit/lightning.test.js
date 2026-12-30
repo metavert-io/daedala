@@ -128,13 +128,23 @@ test('thunder, the striking distance and the flash timing', () => {
   assert.ok(single > 3 && single < 30, `${single} of 60 flashes single-stroke`);
 });
 
-test('a bolt in a 400 m x 400 m x 1 km box at 4 m cells takes tens of milliseconds', () => {
+test('a bolt in a 400 m x 400 m x 1 km box at 4 m cells relaxes a window round each step, not the whole lattice', () => {
+  // What keeps a bolt here to tens of milliseconds, counted rather than timed so it holds on any machine (a shared CI
+  // runner once took 2 s for a bolt that takes 50 ms on a desktop): the sites the solver visits (`work`: the lattice set
+  // up, each relaxation's sites, the candidates each step looks at) are a few passes over the lattice, and a step's share
+  // is about its window's (13^3 sites, 4 sweeps). Measured: 3.3 to 5.1 passes in all, and past two passes 6 to 8 thousand
+  // sites a step. Relaxing the whole lattice at every step is some 600 passes (4 s a bolt); candidate lists never pruned
+  // grow with the steps, to 30 to 50 thousand sites a step.
   const base = { cloud: { y: 1000, center: [0, 0], radius: 100 }, groundAt: () => 0, bounds: { min: [-200, 0, -200], max: [200, 1000, 200] } };
-  createLightning({ ...base, seed: 99 });
-  const t0 = performance.now();
-  for (let seed = 1; seed <= 5; seed++) createLightning({ ...base, seed });
-  const ms = (performance.now() - t0) / 5;
-  assert.ok(ms < 300, `${ms.toFixed(0)} ms a bolt`);   // about 60 when measured; generous for a busy machine
+  const sites = (400 / 4 + 1) * (1000 / 4 + 1) * (400 / 4 + 1), win = 13 ** 3 * 4;
+  for (let seed = 1; seed <= 5; seed++) {
+    let work = 0;
+    const { steps } = createLightning({ ...base, seed, work: { add(n) { work += n; } } });
+    assert.ok(steps > 300, `seed ${seed}: ${steps} steps for a bolt of 1 km at 4 m`);
+    assert.ok(work > sites + steps * 13 ** 3, `seed ${seed}: ${work} sites counted (the lattice and every step's window are)`);
+    assert.ok(work < 8 * sites, `seed ${seed}: ${(work / sites).toFixed(1)} passes over the lattice`);
+    assert.ok((work - 2 * sites) / steps < 2 * win, `seed ${seed}: ${((work - 2 * sites) / steps).toFixed(0)} sites a step, against ${win} in a step's window`);
+  }
 });
 
 test('createLightning refuses what it cannot do', () => {

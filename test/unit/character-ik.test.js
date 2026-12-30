@@ -7,7 +7,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createRig, ROLES_MAKEHUMAN, humanoidSkeleton, restPose, fk, tailOf, limitExcess, fromAngles, jointAngles, localQuats, skinMatrices } from '../../src/character/rig.js';
 import { solveLimb, lookAt, solveDLS, setChain } from '../../src/character/ik.js';
-import { gripPose, gripContact, gripOffset, handFrame } from '../../src/character/hand.js';
+import { gripPose, gripContact, gripOffset, handFrame, turnInPalm, palmPoint } from '../../src/character/hand.js';
 import { qaxis, qrot, qangle, qmul, sub, dist, dot, normalize, length } from '../../src/character/math.js';
 
 const rig = createRig(humanoidSkeleton({ height: 1.75 }), { roles: ROLES_MAKEHUMAN });
@@ -114,6 +114,26 @@ test('hand: a power grip closes every finger onto the cylinder until it touches 
     // a pinch holds a thing between the thumb's and the index finger's tips
     const off = gripOffset(rig, s, { kind: 'pinch' });
     assert.ok(off.pos.every(Number.isFinite));
+  }
+});
+
+test('hand: a handle held diagonally across the palm (oblique): turned about the palm\'s normal, its index end toward the fingers, about where the palm holds it', () => {
+  const D = Math.PI / 180;
+  for (const s of ['L', 'R']) {
+    const F = handFrame(rig, s), radius = 0.012;
+    for (const deg of [25, 40]) {
+      const off = gripOffset(rig, s, { kind: 'power', radius, oblique: deg * D }), Y = qrot(off.rot, [0, 1, 0]);
+      // (the axis in the palm's plane, `deg` off the knuckles' line, its index end nearer the fingers than the line's)
+      assert.ok(Math.abs(Math.acos(Math.min(1, dot(Y, F.across))) / D - deg) < 0.5, `${s} ${deg}: ${(Math.acos(Math.min(1, dot(Y, F.across))) / D).toFixed(1)} degrees off the knuckles`);
+      assert.ok(Math.abs(dot(Y, F.palm)) < 1e-6 && dot(Y, F.along) > dot(F.across, F.along) + 0.2, `${s} ${deg}: not turned toward the fingers in the palm's plane`);
+      // (a hold along the knuckles turned in the palm by as much lies the same way)
+      const turned = turnInPalm(rig, s, gripOffset(rig, s, { kind: 'power', radius }), deg * D);
+      assert.ok(dot(qrot(turned.rot, [0, 1, 0]), Y) > 1 - 1e-9, `${s} ${deg}: turnInPalm and the oblique grip disagree`);
+      // (turned about the point of it the palm holds: that point, the handle's nearest the palm's point, is on it still)
+      const base = gripOffset(rig, s, { kind: 'power', radius }), bx = qrot(base.rot, [0, 1, 0]), gp = base.pos.map((v, i) => v + bx[i] * dot(sub(palmPoint(rig, s), base.pos), bx));
+      const v = sub(gp, turned.pos), k = dot(v, Y);
+      assert.ok(length(sub(v, [Y[0] * k, Y[1] * k, Y[2] * k])) < 1e-9, `${s} ${deg}: turned off the point the palm holds`);
+    }
   }
 });
 

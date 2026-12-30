@@ -95,6 +95,10 @@ settings and functions in full.
   blazes, splits once the sticks do, logs on a bed of coals: a big piece on a small fire smothers it. Give it the ring's
   stones as `solids: (x, z) => y` (the height of their top there, -Infinity off them: a heightfield sampled from the
   stones as drawn) so a broken piece that falls toward them rests against them and not inside them.
+  Someone blowing on it: `blow: [[t0, t1, at, speed, mouth]]`; with the mouth (say, the lips' bone from the blower's baked
+  motion) each span is a breath whose jet strikes the fuel and spreads over it; the fire's course is the breaths' average,
+  so the gates a camper waits on hold, and each breath's quick response is recorded for the page: `dTb` (K, the char's
+  heating at the out-breath's height, per segment) and `series().blow`/`blowDir` (the jet at the fire, for the flames' lean).
 - **Fire in a town:** `daedala/solvers/urbanfire` spreads fire building to building over a graph of footprints (`poly`,
   `height`, `storeys`, `wall`: timber | board | brick | stone | metal | concrete | glass, `roof`: thatch | shingle | tile |
   slate | metal | flat, `use`, `sprinklers`): `createUrbanFire({ buildings, wind: { speed, toward: [x, z] }, seed })`, then

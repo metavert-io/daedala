@@ -287,3 +287,19 @@ test('a region at sea that ends before it settles reports its flux from its star
   const f = values.get('sea').detail.liquid.sea.flux;
   assert.equal(f.imbalance, 0, JSON.stringify(f));
 });
+
+test("floating bodies the collider builder refuses float as Rapier's hull of them, listed; a flat one fails as bad geometry", { skip: gpuReason ?? false }, async () => {
+  // (a thin piece, 16 points of a plate 40 mm square and 0.42 mm thick turned at random, whose hull Rapier makes a quarter off;
+  // the builder refuses it, and at every edition the liquid's bodies take Rapier's own hull instead, as before the builder)
+  const P = [-0.0046353, 0.016561, 0.00877679, 0.0150681, 0.000389803, 0.0174536, 0.00922706, -0.00697345, 0.00421429, -0.00151459, 0.00812207, 0.00493776, -0.00831788, 0.0100108, -0.000476712, 0.00943212, -0.0127083, -0.000603271, 0.00200095, -0.0125362, -0.00826995, 0.00433506, 0.0106664, 0.0147605, 0.00673634, -0.00692983, 0.00204932, -0.0107865, 0.0026111, -0.00981714, 0.0140428, 0.0039777, 0.0194164, 0.0130397, -0.00895599, 0.00691177, 0.00386413, -0.00884221, -0.00289559, -0.00946846, 0.00587422, -0.00542315, -0.00775507, -0.00966784, -0.0178656, -0.0101117, 0.013145, -0.000608585];
+  // (the points joined in a fan of triangles, one connected part (no uvs, which would split the points): one body, at the box's
+  // middle)
+  const body = (pts, name) => g => g.generate(name, { params: { pts }, code: ({ kit, params }) => { const p = params.pts, m = kit.mesh(), n = p.length / 3; for (let i = 0; i < n; i++) m.vert([p[i * 3] + 0.3, p[i * 3 + 1] + 0.4, p[i * 3 + 2] + 0.2]); for (let i = 1; i + 1 < n; i++) m.face([0, i, i + 1]); return m.build({ uvs: false }); } });
+  const { values } = await run(g => { const none = g.points('none', { positions: [] }); g.liquid('l', [none, none, body(P, 'thin')(g)], { ...box, seconds: 0.1, fps: 30, fills: [{ min: [0, 0, 0], max: [0.6, 0.2, 0.4] }] }); });
+  const cf = values.get('l').detail.liquid.colliderFallback;
+  assert.ok(cf && cf.count === 1 && cf.bodies[0] === 0 && /volume off/.test(cf.why), JSON.stringify(cf));
+  // (a flat body, its points in one plane: no hull, a bad_geometry error naming it)
+  const flat = []; for (const [x, z] of [[-0.02, -0.02], [0.02, -0.02], [0.02, 0.02], [-0.02, 0.02]]) flat.push(x, 0, z);
+  const err = await rejectsWith('bad_geometry', () => run(g => { const none = g.points('none', { positions: [] }); g.liquid('l', [none, none, body(flat, 'flat')(g)], { ...box, seconds: 0.1, fps: 30 }); }));
+  assert.match(err.message, /Body 0 of the third input, 4 points, has no convex hull/);
+});

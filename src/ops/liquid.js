@@ -236,7 +236,7 @@ function checkSea(v, key, op, node) {
 const liquid = {
   name: 'liquid', version: 1, category: 'simulate',
   summary: 'Water in 3D in a box on the GPU: particles on a staggered grid (FLIP or APIC), a pressure projection that converges (multigrid-preconditioned conjugate gradients), a sub-cell free surface, volume kept. Filled from boxes, spheres, closed meshes or points; jets; obstacles from closed meshes, height fields or a signed-distance volume; floating bodies pushed by the liquid\'s own pressure. Outputs the particles and a volume field.',
-  inputs: { min: 0, max: 3, doc: 'Optional liquid to start with (closed meshes are filled; loose points are particles as they are, with v), then optional obstacles (closed meshes, a height field below its height layer, a volume field with an sdf layer), then optional floating bodies (each connected part a body; density per piece or the setting). An input you skip: an empty g.points(name, { positions: [] }).' },
+  inputs: { min: 0, max: 3, doc: 'Optional liquid to start with (closed meshes are filled; loose points are particles as they are, with v), then optional obstacles (closed meshes, a height field below its height layer, a volume field with an sdf layer), then optional floating bodies (each connected part a body; density per piece or the setting; one the collider builder refuses collides as Rapier\'s own hull of it, listed in detail.liquid.colliderFallback: { count, bodies, why }). An input you skip: an empty g.points(name, { positions: [] }).' },
   settings: {
     min: { type: 'vec3', required: true, doc: 'Lower corner of the box (m).' },
     max: { type: 'vec3', required: true, doc: 'Upper corner of the box (m).' },
@@ -429,7 +429,7 @@ const liquid = {
     plannedFits(lim, { points: NP + WW, values: (6 + (WW ? 3 : 0)) * (NP + WW) + 6 * NC }, `liquid (${NP} particles${WW ? ` and ${WW} of whitewater` : ''} at most, and a grid of ${NX} x ${NY} x ${NZ} cells)`);
 
     // bodies: each connected part of the third input, a rounded box in the liquid and a convex body in Rapier
-    let world = null, bodyList = [];
+    let world = null, bodyList = [], fellBack = null;
     if (bodyIn?.pointCount) {
       const { getRapier } = await import('../host/physics.js');
       const { createRigidWorld } = await import('../solvers/rigid.js');
@@ -466,7 +466,13 @@ const liquid = {
         for (let k = 0; k < tri.length; k++) I[k] = obstacles.vertPoint[tri[k]];
         world.addStatic(Float32Array.from(obstacles.P), I);
       }
-      world.addPieces(bodyList.map(b => ({ local: b.local, c: b.c, density: b.density })));
+      // (a body the collider builder refuses collides as Rapier's own hull of it, as before the builder, at every edition, and
+      // is listed (detail.liquid.colliderFallback); one with no hull, flat or a single point, fails the cook)
+      try { world.addPieces(bodyList.map(b => ({ local: b.local, c: b.c, density: b.density }))); } catch (e) {
+        if ((e?.code !== 'bad_geometry' && e?.code !== 'over_limit') || e.piece === undefined) throw e;
+        const n = bodyList[e.piece].idx.length;
+        ctx.fail(e.code, /no convex hull/.test(e.message) ? `Body ${e.piece} of the third input, ${n} points, has no convex hull: it is flat or a single point.` : `Body ${e.piece} of the third input (${n} points): ${String(e.message).replace(/^Piece \d+: /, '')}`, { hint: 'A floating body needs some thickness: give it a closed, solid shape.' });
+      }
     }
 
     // and what it and its solver hold while it cooks (liquidMemory), and the work at its capacity (with the rays a mesh's fill
@@ -730,6 +736,7 @@ const liquid = {
     for (const [name, d] of [['density', den], ['pressure', pre], ['vx', vx], ['vy', vy], ['vz', vz], ['type', type]]) f.setLayer(name, d);
     g.fields.set('liquid', f);
     if (world) {
+      fellBack = world.fallbacks();
       bodyState().forEach((b, k) => bodyOut.push({ meanX: means[k] ? means[k][0] / means[k][3] : b.position[0], meanY: means[k] ? means[k][1] / means[k][3] : b.position[1], meanZ: means[k] ? means[k][2] / means[k][3] : b.position[2], x: b.position[0], y: b.position[1], z: b.position[2], qx: b.quaternion[0], qy: b.quaternion[1], qz: b.quaternion[2], qw: b.quaternion[3], vx: b.velocity[0], vy: b.velocity[1], vz: b.velocity[2], half: bodyList[k].half, density: bodyList[k].density }));
       world.free();
     }
@@ -789,6 +796,7 @@ const liquid = {
       ...(bodyTrack.length ? { bodyTrack } : {}),
       ...(seaM ? { sea: await seaReport() } : {}),
       ...(bodyOut.length ? { bodies: bodyOut, ...Object.fromEntries(bodyOut.map((b, k) => [`body${k}`, b])) } : {}),
+      ...(fellBack?.length ? { colliderFallback: { count: fellBack.length, bodies: fellBack.slice(0, 100).map(f => f.piece), why: fellBack[0].why } } : {}),
     };
     return g;
   },

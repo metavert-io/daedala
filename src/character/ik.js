@@ -3,9 +3,9 @@
 // the neck, the head and the eyes, and a damped least-squares solver for anything else (the torso bending and turning so
 // the hands can reach). Plain JavaScript, browser-safe.
 //
-// solveLimb(rig, pose, side, 'arm' | 'leg', { pos, rot, pole }) -> { error (m), reach (0..1) }: puts the hand's (or
-//   the ankle's) head at pos, its rotation at rot (if given), the elbow or knee toward the pole (a direction).
-//   Modifies pose.d.
+// solveLimb(rig, pose, side, 'arm' | 'leg', { pos, rot, pole }) -> { error (m), reach (0..1), twistAsked }: puts the
+//   hand's (or the ankle's) head at pos, its rotation at rot (if given), the elbow or knee toward the pole (a direction);
+//   twistAsked (rad) is the forearm's (shin's) twist the rotation asked for, before that bone's limit. Modifies pose.d.
 // lookAt(rig, pose, point, { weight, eyes, eyePoint }) spreads the turn over the neck and the head (each within its limits)
 //   and turns the eyes for the rest (or to eyePoint: the eyes leading the head).
 // setChain(rig, pose, bones, { flex, abd, twist }) spreads a bend over a chain (the spine), each bone within its limits.
@@ -103,12 +103,15 @@ export function solveLimb(rig, pose, side, kind, target, world = fk(rig, pose)) 
   }
   pose.d[upper] = limitJoint(rig, upper, pose.d[upper]); refresh(rig, pose, world, upper);
   // 4. the hand or foot: turned to the target's rotation; twist it cannot take goes to the forearm (shin) twist bone
+  // (`twistAsked`: the twist the turn asked of that bone, before its limit: within half a turn of where it was)
+  let twistAsked = null;
   if (target.rot) {
     let F = parentFrame(rig, world, pose, end), want = qnorm(qmul(qconj(F), target.rot));
     const { swing, twist } = swingTwist(want, [0, 1, 0]);
     if (lowerTwist >= 0) {
       const tw = 2 * Math.atan2(twist[1], twist[3]);
       const prev = jointAngles(rig, lowerTwist, pose.d[lowerTwist]).twist;
+      twistAsked = prev + tw;
       pose.d[lowerTwist] = limitJoint(rig, lowerTwist, qaxis([0, 1, 0], prev + tw));
       refresh(rig, pose, world, lowerTwist);
       F = parentFrame(rig, world, pose, end); want = qnorm(qmul(qconj(F), target.rot));
@@ -116,7 +119,18 @@ export function solveLimb(rig, pose, side, kind, target, world = fk(rig, pose)) 
     pose.d[end] = limitJoint(rig, end, want);
     refresh(rig, pose, world, end);
   }
-  return { error: dist(world.pos[end], T), reach, world };
+  return { error: dist(world.pos[end], T), reach, world, twistAsked };
+}
+
+// set a limb's forearm (shin) twist bone to `twist` (rad, within its limits) and turn the hand (foot) as near `rot` as
+// its own limits let it from there -> world
+export function setTwist(rig, pose, side, kind, twist, rot, world = fk(rig, pose)) {
+  const S = rig.roles.sides[side], lowerTwist = kind === 'arm' ? S.forearmTwist : S.shinTwist, end = kind === 'arm' ? S.hand : S.foot;
+  if (lowerTwist < 0) return world;
+  pose.d[lowerTwist] = limitJoint(rig, lowerTwist, qaxis([0, 1, 0], twist));
+  refresh(rig, pose, world, lowerTwist);
+  if (rot) { pose.d[end] = limitJoint(rig, end, qnorm(qmul(qconj(parentFrame(rig, world, pose, end)), rot))); refresh(rig, pose, world, end); }
+  return world;
 }
 
 // spread a bend over a chain of bones, each within its limits (what one cannot take, the next does)

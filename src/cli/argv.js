@@ -11,13 +11,13 @@ import { DaedalaError } from '../errors.js';
 export const CORE_FLAGS = ['json', 'force', 'manifest', 'add', 'follow', 'prune', 'unused', 'all', 'dry-run', 'verify', 'stale', 'from-page', 'bake', 'no-bake', 'if-stale', 'yes', 'no-trust', 'allow-loose',
   'wireframe', 'normals', 'axes', 'audit-hit', 'fail-on-error'];
 export const CORE_VALUES = ['out', 'view', 'color', 'frame', 'size', 'depth', 'project', 'since', 'limit', 'run', 'source', 'type', 'older-than', 'at', 'key', 'by', 'max-size', 'keep-recent', 'daedala', 'checker', 'url', 'alt', 'kind', 'category', 'diff', 'to', 'root',
-  'frames', 'cam', 'fov', 'clip', 'target', 'wait', 'timeout', 'ready', 'query'];
+  'frames', 'cam', 'fov', 'clip', 'target', 'wait', 'timeout', 'ready', 'query', 'cells', 'prediction', 'scale', 'cube', 'places'];
 // `daedala plugin`'s own
 export const PLUGIN_FLAGS = ['json', 'trust', 'namespaced', 'yes', 'help'];
 export const PLUGIN_VALUES = ['project', 'dir', 'subdir'];
 // the core's commands (plugins' commands may not take these names)
 export const CORE_COMMANDS = new Set(['find', 'describe', 'graph', 'cook', 'inspect', 'render', 'test', 'doctor', 'project', 'bake', 'log', 'cache', 'outputs',
-  'params', 'profile', 'history', 'init', 'demo', 'skill', 'plugin', 'mcp', 'version', 'console', 'catalog', 'guide', 'view', 'build-page', 'shot']);
+  'params', 'profile', 'history', 'init', 'demo', 'skill', 'plugin', 'mcp', 'version', 'console', 'catalog', 'guide', 'view', 'build-page', 'shot', 'check']);
 const HELP_ONLY = new Set(['--help', '-h', '--json']);
 
 // What an agent may run through the MCP server (cli/mcp.js), and so what the command line may run in a process an MCP call

@@ -6,7 +6,10 @@
 //
 // createOcean({ wind (m/s), heading (radians: the way the wind blows, 0 = +x, pi/2 = +z), fetch (m), depth (m; Infinity: deep),
 // swell: { height (m, significant), period (s), heading }, components, swellComponents, seed, choppiness (0..1: how far the
-// crests lean, and how much of the most a sea can take without folding), tile (m), gravity })
+// crests lean, and how much of the most a sea can take without folding), tile (m), gravity, cutoff (m: the wind sea's waves
+// only longer than this, carrying the share of JONSWAP's energy below its frequency; the shorter ones are windwaves.js's FFT
+// cascades, so the two make one sea; the tile grows to 16 cutoffs if it is smaller. Left out: every wind-sea wave, as
+// before) })
 // -> { waves, stats: { Hs, Tp, ... }, setWind(speed, heading?), setSwell(height), setScale(s),
 //      displacement(x, z, t), heightAt(x, z, t), velocityAt(x, y, z, t), slopeAt(x, z, t), foamAt(x, z, t),
 //      floatPose(x, z, yaw, t, { length, beam, samples }) (a hull's heave, pitch and roll on it: floatPose below),
@@ -23,6 +26,14 @@ export function jonswap(U, F, g = 9.81) {
   const wp = 22 * Math.cbrt(g * g / (U * F)), alpha = 0.076 * Math.pow(U * U / (F * g), 0.22), gamma = 3.3;
   const S = w => { if (w <= 0) return 0; const s = w <= wp ? 0.07 : 0.09, r = Math.exp(-((w - wp) ** 2) / (2 * s * s * wp * wp)); return alpha * g * g * w ** -5 * Math.exp(-1.25 * (wp / w) ** 4) * gamma ** r; };
   return { wp, alpha, S };
+}
+// the share of a JONSWAP spectrum's energy below the frequency w1 (log-spaced midpoints from 0.3 wp, where it is under 1e-20
+// of its peak, to 60 wp, and the w^-5 tail beyond exactly)
+export function jonswapShare(J, w1) {
+  const part = (a, b) => { let s = 0; const n = 4000, r = Math.log(b / a) / n; for (let i = 0; i < n; i++) { const w = a * Math.exp((i + 0.5) * r); s += J.S(w) * w * r; } return s; };
+  const lo = 0.3 * J.wp, hi = 60 * J.wp, tail = J.S(hi) * hi / 4, all = part(lo, hi) + tail;
+  if (w1 <= lo) return 0;
+  return w1 >= hi ? 1 - J.S(hi) * hi ** 5 / 4 * w1 ** -4 / all : part(lo, w1) / all;
 }
 // wavenumber for a frequency: w^2 = g k tanh(k d), by Newton's method
 export function wavenumber(w, d = Infinity, g = 9.81) {
@@ -58,7 +69,10 @@ export function floatPose(heightAt, x, z, yaw, { length = 20, beam = 6, samples 
 }
 
 export function createOcean(o = {}) {
-  const g = o.gravity ?? 9.81, d = o.depth ?? Infinity, L = o.tile ?? 256, dk = TAU / L, Nw = o.components ?? 48, Ns = o.swellComponents ?? 8;
+  // (with a cutoff, the wind sea's waves are all longer than it: the tile at least 16 cutoffs (chosen), so its lattice has room
+  // for them under the cutoff's wavenumber; a 256 m tile has only three for a 200 m cutoff)
+  const kmax = o.cutoff > 0 ? TAU / o.cutoff : Infinity;
+  const g = o.gravity ?? 9.81, d = o.depth ?? Infinity, L = Math.max(o.tile ?? 256, o.cutoff > 0 ? 16 * o.cutoff : 0), dk = TAU / L, Nw = o.components ?? 48, Ns = o.swellComponents ?? 8;
   const r = rng(o.seed ?? 1);
   // fixed wave vectors and phases (chosen once, so the sea changes smoothly when the wind does): wind-sea waves spread across
   // the frequencies a calm to a gale makes (log-spaced) and around the wind's heading; swell narrow, from its own heading
@@ -70,12 +84,30 @@ export function createOcean(o = {}) {
     let m = Math.round(k0 * Math.cos(theta) / dk), n = Math.round(k0 * Math.sin(theta) / dk);
     if (m === 0 && n === 0) m = 1;
     for (let tries = 0; used.has(`${m},${n}`) && tries < 8; tries++) { if (tries % 2) m += Math.sign(Math.cos(theta)) || 1; else n += Math.sign(Math.sin(theta)) || 1; }
+    // (a wind-sea wave under a cutoff: where that left it shorter than the cutoff, or on a point taken, the free lattice point
+    // nearest the wave's own wave vector among those no shorter)
+    if (kind === 'sea' && Number.isFinite(kmax) && (Math.hypot(m, n) * dk > kmax * (1 + 1e-9) || used.has(`${m},${n}`))) {
+      const tx = k0 * Math.cos(theta) / dk, tz = k0 * Math.sin(theta) / dk, R = Math.floor(kmax / dk);
+      let best = null, bd = Infinity;
+      for (let a = -R; a <= R; a++) for (let b = -R; b <= R; b++) {
+        if ((a === 0 && b === 0) || Math.hypot(a, b) > R + 1e-9 || used.has(`${a},${b}`)) continue;
+        const dd = (a - tx) ** 2 + (b - tz) ** 2; if (dd < bd) { bd = dd; best = [a, b]; }
+      }
+      if (!best) throw new Error(`createOcean: no room under the cutoff (${o.cutoff} m) for the wind sea's ${Nw} waves on a ${L} m tile; fewer components or a larger tile.`);
+      [m, n] = best;
+    }
     used.add(`${m},${n}`);
     const kx = m * dk, kz = n * dk, k = Math.hypot(kx, kz), w = Math.sqrt(g * k * (Number.isFinite(d) ? Math.tanh(k * d) : 1));
     waves.push({ kind, kx, kz, k, dir: [kx / k, kz / k], w, phase: r() * TAU, a: 0, band, theta: Math.atan2(kz, kx) });
   };
   // wind sea: frequencies from 0.75 to 9 rad/s (periods 8.4 s to 0.7 s), directions cos^2-spread about the heading
-  const w0 = 0.75, w1 = 9;
+  // (with a cutoff, up to the frequency of a wave cutoff metres long: shallow-water theory's w^2 = g k tanh(k d))
+  // (a cutoff whose frequency falls under 1.5 rad/s, a wave longer than about 27 m in deep water: from half its frequency, so
+  // the long waves it keeps carry their share where the spectrum has it. Measured on JONSWAP's energy below the cutoff, for a
+  // 15 m/s wind over 200 km (its peak at 0.70 rad/s), eight seeds: from 0.75 rad/s the waves' energy-weighted mean frequency
+  // came out 19, 16 and 11 % high at cutoffs of 40, 60 and 100 m; from half the cutoff's, 4.9, 0.4 and 0.1 %; within 2.3 %
+  // either way for seas peaking above 0.75)
+  const w1 = o.cutoff > 0 ? Math.sqrt(g * (TAU / o.cutoff) * (Number.isFinite(d) ? Math.tanh(TAU / o.cutoff * d) : 1)) : 9, w0 = Math.min(0.75, 0.5 * w1);
   for (let i = 0; i < Nw; i++) {
     const t = (i + r()) / Nw, w = w0 * Math.pow(w1 / w0, t), band = (w1 / w0) ** (1 / Nw);
     const spread = (r() + r() + r() - 1.5) * 1.1;   // about +-60 degrees, most near the wind
@@ -99,14 +131,14 @@ export function createOcean(o = {}) {
     }
     // renormalise so the sea's significant height is JONSWAP's growth law, g Hs / U^2 = 0.0016 (g F / U^2)^(1/2) (the
     // spectrum's shape sets how the energy spreads over the waves; its integral and the growth law disagree by 10 to 30 %)
-    const HsLaw = 0.0016 * Math.sqrt(g * fetch / (Math.max(wind, 0.5) ** 2)) * Math.max(wind, 0.5) ** 2 / g, target = (HsLaw / 4) ** 2;
+    const HsLaw = 0.0016 * Math.sqrt(g * fetch / (Math.max(wind, 0.5) ** 2)) * Math.max(wind, 0.5) ** 2 / g, share = o.cutoff > 0 ? jonswapShare(J, w1) : 1, target = share * (HsLaw / 4) ** 2;
     const f = m0 > 0 ? Math.sqrt(target / m0) : 0; for (const v of sea) v.a *= f * scale;
     const swl = waves.filter(v => v.kind === 'swell'), each = swellH > 0 ? (swellH / 4) * Math.sqrt(2 / swl.length) : 0;
     for (const v of swl) v.a = each * scale;
     // how far crests lean: the choppiness share of the most the sea can take without folding (sum of k a <= 1)
     const ka = waves.reduce((t, v) => t + v.k * v.a, 0); lambda = ka > 0 ? Math.min(1, chop / ka) : 0;
     const var_ = waves.reduce((t, v) => t + v.a * v.a / 2, 0);
-    Object.assign(stats, { Hs: 4 * Math.sqrt(var_), HsSea: HsLaw * scale, HsJonswap: HsLaw * scale, Tp: TAU / J.wp, wp: J.wp, lambda, foldMargin: 1 - lambda * ka, wind, fetch, swell: swellH });
+    Object.assign(stats, { Hs: 4 * Math.sqrt(var_), HsSea: HsLaw * scale, HsJonswap: HsLaw * scale, Tp: TAU / J.wp, wp: J.wp, lambda, foldMargin: 1 - lambda * ka, wind, fetch, swell: swellH, ...(o.cutoff > 0 ? { cutoff: o.cutoff, share } : {}) });
     writeUniforms();
   }
   // ---- CPU evaluation

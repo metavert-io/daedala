@@ -39,6 +39,17 @@ with `daedala guide 5`). This skill is the short version; where they differ, the
 - Wrangles declare `reads` and `writes`; changing a read-only attribute or writing NaN is an error naming the element.
 - Simulations refuse unstable time steps and say how many substeps they need; GPU validation errors fail the op.
 - Units are metres, seconds, kilograms; y is up.
+- Skin that looks plastic is usually energy added (a wrap that returns more light than Lambert), a highlight sharper
+  than measured skin, or a map yellower than living skin: `nodes/human`'s close-up skin is pre-integrated and measured
+  (references/city-characters.md); judge it in a neutral light before the scene's.
+- Motion people watch is judged by its jerks at the rate a page draws (60 frames a second: a frame whose velocity jumps,
+  a direction reversed, an angle snapped), not by its speed: a quick turn of a bell is natural. Keep a pose a function of
+  the time; smooth it by averaging what it would be over the last moments (as `character/quadruped`'s look does), never
+  by carrying state from frame to frame, or seeking breaks it. A page that time-lapses the story should pass its rate to
+  what has a life of its own (`character/quadruped`'s `rate`), or every habit flickers.
+- A character that reads wrong in its proportions (a head small on its body) is measured, not judged by eye: its silhouette
+  with its hair or fur against published ratios (a breed's standard, anthropometry). The bones may be right and the neck
+  or the coat round them wrong.
 - **Editions.** A project's `daedala.json` says which edition of Daedala's defaults its scenes use (`"edition"`; none means 1).
   New projects (`daedala init`) are edition 2, which turns collisions and containment on in the machine op. Never raise an
   existing project's edition without asking its person: it changes what the project makes. To show them what would change:
@@ -53,8 +64,8 @@ with the ops' and modules' names to look up):
 - [references/mechanics-physics.md](references/mechanics-physics.md): `machine` (bodies drawn from models with `drawFrom`, the audit, ropes, gears, fuses, couplings), `tracks`, `mpm` and `mpm-bodies`, `rigid`, floating, `fracture`, `cloth`, the director, sound and impacts.
 - [references/geometry-hardsurface.md](references/geometry-hardsurface.md): `facade`, `boolean`, `bevel`, `remesh`, `uv`, `stone`, `streambed`, `occlusion`, `weather`, wood, `sdf`, `settle`, `bake`, `load` and `export` (materials, empties, skins, morphs), `generate`'s `kit`, hulls.
 - [references/nature-fire-alpine.md](references/nature-fire-alpine.md): corals, `pattern`, `creature`, `boids`, moss, conifers, leaves, blades, desert plants, fire (wildland, campfire, town), `lightning`, `succession`, snow, cornices, rime, icicles, glaciers, rock faces, `crag`, routes, ropes, terrain.
-- [references/city-characters.md](references/city-characters.md): `daedala/city` (buildings, economy, harbours, airfields, traffic, churches, plumes), aircraft, `dmath`, `gait`, `body`, `crowd`, `daedala/character/*` (rigs, hands, motion, faces, clothes, hair).
-- [references/page-webgpu.md](references/page-webgpu.md): three.js WebGPU performance, `nodes/surface` (bumps and triplanar), `nodes/ground`, `nodes/water`, `nodes/grass`, sky, twilight, stars, sun shadows, impostors, forests, VAT, `perf`, collide/walk/pick, the camera path, `daedala shot`.
+- [references/city-characters.md](references/city-characters.md): `daedala/city` (buildings, economy, harbours, airfields, traffic, churches, plumes), aircraft, `dmath`, `gait`, `body`, `crowd`, `daedala/character/*` (rigs, hands, motion, faces, clothes, hair, four-legged animals and where they look).
+- [references/page-webgpu.md](references/page-webgpu.md): three.js WebGPU performance (lights never switched at runtime, materials warmed under the loading bar), `nodes/surface` (bumps and triplanar), `nodes/ground`, `nodes/water`, `nodes/grass`, sky, twilight, stars, sun shadows, impostors, forests, VAT, `perf`, collide/walk/pick, the camera path, `daedala shot`.
 - [references/projects-plugins.md](references/projects-plugins.md): plugins, projects (`project show`, `log`, `bake`, `history`, `outputs`, `cache`, `profile`, params, pages, thumbnails), trust, the console, and MCP in full.
 
 - Examples: Daedala's built-in example projects in `examples/` (hello, wind, growth, destruction, sand, erosion, liquid-lab):

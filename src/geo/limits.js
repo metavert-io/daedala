@@ -76,6 +76,7 @@ export const WORK_LIMITS = Object.freeze({
   kernel: 2 ** 33,          // kernel: point runs, max(points, 8,192) x iterations
   cloth: 3e9,               // cloth: point passes, frames x (substeps x (points x (1 + boxes) + 3 x triangles + ties + tethers) + 8 x (points + triangles)), ties x points
   rigid: 8e7,               // rigid: body steps, frames x substeps x (max(bodies, 4) + points / 32 + static triangles / 128 + floating x 4 or 64 + moorings), points + static triangles
+  rigidShapes: 2 ** 24,     // rigid: making its pieces' colliders, points made into hulls + corners tried / 512 (the collider builder's, counted as they go)
   sdf: 5e10,                // sdf: distance tests, inputs x cells x (56 x sweeps + 8) + the triangles' bands + rows + 128 a triangle, and each cell no triangle reached x triangles
   fill: 2 ** 31,            // fill: lattice steps, walks x layers x (1 + rows x (1 + sites))
   lightning: 2 ** 34,       // lightning: site visits, its lattices set up and relaxed, and every candidate and site each leader step looks at (counted as they go)
@@ -104,6 +105,7 @@ export const WORK_LIMITS = Object.freeze({
   smooth: 2 ** 36,          // smooth: point reads, passes x (points + two neighbours an edge)
   treeskeleton: 2 ** 29,    // treeskeleton: node moves, smoothIterations x nodes
   ocean: 2 ** 29,           // ocean: wave terms, the grid's points x its waves (components and swell)
+  windwaves: 2 ** 36,       // windwaves: texel passes, its steps x texels x cascades x (2 log2 size + 2), and the grid's points x (cascades + its Gerstner waves)
   uplift: 2 ** 33,          // uplift: cell tests, cells x (16 + plates + every spine's segments)
   glacier: 1.2e10,          // glacier: cell steps, its time steps x max(cells, 1,024), every run's (counted as they go)
   settle: 2 ** 35,          // settle: its tries (eight, and one a sphere placed) and looks in its hash (one a cell, one a sphere in it) (counted as they go)

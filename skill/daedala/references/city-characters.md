@@ -32,36 +32,51 @@ settings and functions in full.
   `fitSkeleton`, `parseWeights`, `parseProxy` + `fitProxy` + `proxyWeights` for clothes, hair, eyes, brows, teeth;
   `renderMesh` for the GPU; check each asset's licence line) or `humanoidSkeleton({ height })`; then
   `createRig(skeleton, { roles: ROLES_MAKEHUMAN })` (`fk`, `localQuats` for three.js bones, `limitJoint`). Pose it with
-  `character/ik` (`solveLimb(rig, pose, 'L', 'arm', { pos, rot, pole })` is exact within the limits; `lookAt`) and
+  `character/ik` (`solveLimb(rig, pose, 'L', 'arm', { pos, rot, pole })` is exact within the limits and reports the
+  forearm's `twistAsked`; keep a twist on its side from frame to frame with `character/motion`'s `twistOnSide` and
+  `setTwist`, or the forearm turns over in a frame where a target asks past half a turn; `lookAt`) and
   `character/hand` (`gripOffset` is where a thing sits in the hand: hand target = thing's pose x offset^-1;
   `gripPose` closes the fingers until they touch). For a whole performance, `character/motion`'s
   `createPerformer(rig, { actions: [{ t0, t1, kind, target }], objects, ground, start })` and `run({ t0, t1, fps,
   onFrame(t, pose, info) })` (info.holds: item, hand, offset: an item's pose is the hand bone's pose x offset). Kinds:
   walk { path }, turn { facing }, crouch, kneel { knee }, sit { at, facing }, stand, pick { pieces | prop, hand 'L' |
-  'R' | 'both', hold 'one-hand' (gathered into the left hand) | 'armful' | 'two-hands' }, place { piece, hand, pose }
+  'R' | 'both', hold 'one-hand' (gathered into the left hand) | 'armful' | 'two-hands' (a piece over `TWO_HAND_DIAMETER`
+  across: taken by its ends, carried level across in front, palms up under it; a walk's `carryAside` holds it to one side
+  while passing someone) }, place { piece, hand, pose }
   (released at 72% of the action; a piece carried in that hand is turned in the fingers to its setting grip on the
   way, and `info.holds`' offset changes with it, so record each hold's offset per frame or as a blend; the last of the
   way in it pivots in the fingers about the grip until it lies exactly as it is let go: `info.hands[h].target.settle`
   gives that stage's window (`u0`, `u1` of the action), a second blend for a page to replay; every change of hold, a
   place's turn, a pick's slide down a fork, an eat's slide up it and back, carries its `u0`, `u1`: record them as stages
   and blend them in turn), give | take
-  { item } (to: 'dog': held out low at `extra.meet`), strike, shield { point }, blow { point }, stretch (both arms up over the head and down), look-at. Bake with
+  { item } (to: 'dog': held out low at `extra.meet`), strike, shield { point }, blow { point }, eat { food, prop, bites }
+  (the left hand takes the food off the fork `extra.forkPose` holds up (`extra.foodPose`), then four bites, each the
+  food's end to the lips: the mouth is `extra.mouthAt(world, rig)` or the lips' bones' middle, as the head was a frame
+  ago, `frame.face` its axes; the fork carried on once the food is off it; give the jaw's cues with the bite: open by
+  0.4 of its cycle, held on the food to 0.48), stretch (both arms up and out by the sides of the head, the elbows out,
+  fisted, the palms in and back: never across the face), look-at. `extraAt` may also return `trunk: { pitch, flex }`
+  (a lean from outside) and `easeBack` (rad/s, the trunk's pace back from a reach). Bake with
   `character/clip` (`clipRecorder`, `finish({ tolerance })`, `packClip`; pages `unpackClip` + `createSampler`: any time,
   any order, so a page can jump). A planted foot whose target cannot be kept is the usual sign of a posture asking too
   much: kneel nearer, or give the reach a hip hinge. Dogs: `character/dog`: `dogSkeleton(proportions)` (`DOG_PROPORTIONS`:
   height, length, legs, girth, bone, chest, head, muzzle, skull, muzzleWidth, muzzleDepth, stop, neck `{ length, carriage, girth
   }`, eyes `{ angle }`, ears `{ length, width, type: 'erect' | 'semi' | 'drop', fold }`, tail `{ length, girth, carriage, curl }`;
   or a breed: `dogBreed('german-shepherd' | 'labrador' | 'border-collie' | 'husky' | { mix: { name: weight } }, overrides)` ->
-  `{ proportions, hair, coat, tip, targets }`, and check a dog you change with `dogMeasure(body)` against `targets`; pass the
+  `{ proportions, hair, coat, tip, targets }`, and check a dog you change with `dogMeasure(body)` against `targets` (a head that reads small is usually its neck and coat, not its skull: keep the neck behind the skull narrower and shallower than the head, coats and all, before raising `head` past the breed's target); pass the
   breed's `tip` to `dogFur`, as it tips some of a mask's hairs lighter by where they grow), `dogBody(skeleton,
   { coat: (p, n, tag) => rgb })` (the pattern is the caller's, on the reference dog's points; `dogSkinColor(tag)` for the
   bare parts, `coatNoise` for ragged edges), `dogFur(body, { count, tip })`, `createDogMotion(rig)`. Animals that walk on
   four legs: `character/quadruped` `createQuadruped(rig, spec)` (roles, gaits `{ offsets, duty(v), freq(v), lift }`,
   postures, transitions and their order, habits; a dog's in `dogMotionSpec`): `plan([{ t, kind: 'sit' | 'stand' | 'lie',
   at, facing, mood }, { t, kind: 'visit', to, arrive, leave }, { t, kind: 'go', to }, { kind: 'lie', circle: 1, doze: true
-  }], { ground, seed })` once, then `pose(plan, t, { attention: t => [{ point, weight }], events: [{ t, point }] })` -> `{
-  pose, feet, face, breath, state }` at any time in any order; `footfalls` for checks. Measure planted feet on the rig's
-  own fk (what is drawn), not on the targets. Fur on any skinned creature: `daedala/nodes/fur` `furRoots(pieces, { count,
+  }], { ground, seed })` once, then `pose(plan, t, { attention: t => [{ point, weight }], events: [{ t, point, strength }]
+  })` -> `{ pose, feet, face, breath, state, gaze }` at any time in any order; `footfalls` for checks. The head follows
+  the look over the last moments (`spec.lookKernel`), so `attention` must give the points as they were at the time it is
+  asked (a moving thing's point a function of that time, not of the frame's), and `events` the last few seconds' (an
+  event's point may be a function of the time, for a sound that moves); habits `glanceEvery` (seconds, or by mood),
+  `glanceMin`, `glanceStay`. Pass `rate` (story seconds a real second as the page plays it, e.g. a tour's time-lapse):
+  the habits and the look keep to the viewer's time. Judge a head, a tail and a jaw by their jerks at 60 frames a second
+  of real time (a change of velocity in a frame), not their speed. Measure planted feet on the rig's own fk (what is drawn), not on the targets. Fur on any skinned creature: `daedala/nodes/fur` `furRoots(pieces, { count,
   groom (maps per vertex or a field), color, tip, clump })` then `furStrands({ data, skeleton })` (one draw; `setCount`
   for the level of detail, `U.pixel` from the camera each frame); the skin under it `furBaseMaterial()` with the grooming
   in the geometry's `tangent`. Locks (clump) are what make a coat read as hair; strands as wide as a few real hairs.
@@ -87,8 +102,9 @@ settings and functions in full.
   the walk ratio (a short first step after the weight shifts onto the standing foot, a closing step), `gaitAt(plan, t)`
   rolls each planted foot heel-flat-ball-toes without sliding, swings the other along the published hip/knee curves
   (`GAIT_NORMS`, `norm(name, phase)`: Perry, Winter, Kadaba), sets the pelvis's height from the standing knee's curve
-  and its tilt, drop and turn, the thorax against it, the arms with the opposite leg. Measure a walk as a gait lab
-  does: `gaitAngles(rig, world, rootRot)` per frame, `compareGait(strides)` -> r, RMS, peaks per joint (expect r > 0.9).
+  (coming down into each landing within the landing leg's reach, not dropping as the foot lands) and its tilt, drop and
+  turn, the thorax against it, the arms with the opposite leg. Measure a walk as a gait lab does: `gaitAngles(rig,
+  world, rootRot)` per frame, `compareGait(strides)` -> r, RMS, peaks per joint (expect r > 0.9).
   Chairs (`character/seat`): a `sit` with `{ at, facing, armrest: { out, up, fwd } }` and a `stand` out of it run
   Schenkman's phases (feet drawn back and bottom forward in the last second seated, nose over toes, seat-off at 34%,
   hips and knees extending together; sitting: two steps back, a reach for the armrests, the seat taken at 72%); seated
@@ -96,7 +112,12 @@ settings and functions in full.
   action (a wait, `rotate-stick`, `eat`), the seat is taken at the end of the sit's window and the settling back runs
   1.1 s into that action (`sitTiming`), so give a sit 1.5 s and the action after it the rest. A hand holding something
   keeps it and stays off the armrests; a long one held by its handle (a roasting fork, `hold: 'stick'`) is carried pointing
-  ahead and up, never trailing on the ground. Squatting to set a thing down low, the trunk leans no further than a squat lift
+  ahead and up, never trailing on the ground, and into or out of a chair goes from the standing carry to the seated one
+  with the hips (`carryBlend`), held further along the thigh while the trunk leans over it. Roasting with a fork longer
+  than `ROAST_LONG`, the hand turns the handle diagonally across its palm (`ROAST_OBLIQUE`, 40 degrees off the knuckles:
+  index knuckle to the heel of the hand) as the roasting starts and back as it ends; plan the fork's hold
+  for that grip (`turnInPalm(rig, side, offset, ROAST_OBLIQUE)` from `character/hand`). `gripOffset` takes `oblique`
+  for a handle held so. Squatting to set a thing down low, the trunk leans no further than a squat lift
   (`squatTrunk(h)`: 42 degrees for hands 29 cm up, 61 at 5 cm) and the hips drop instead; the head bows at most 45
   degrees, the eyes doing the rest. Looks turn by angle round the front of the body (a look swapped from behind to ahead
   no longer bows the head on the way); the hat fidget takes the brim's edge from beside the head, the head levelled, the
@@ -134,8 +155,8 @@ settings and functions in full.
   clear of it, a straight way in preferred, and `peak` (the brief heat a hand may take) for drops let go straight over
   their place. Several sticks taken in one grab are drawn together in the hand (`target.regrips`: a stage each); a piece
   taken in both hands is taken from above, each wrist out on its own side. `skewer { prop, food }` loads a roasting fork:
-  its hand slides up the shaft, the other takes the food from where it lies and pushes it onto the tines (give the food
-  an object with a pose). A thing to be put away rather than set down (a matchbox after the match) goes in
+  its hand slides up the shaft as the fork swings out about it, the other takes the food from where it lies and pushes it
+  onto the tines (give the food an object with a pose). A thing to be put away rather than set down (a matchbox after the match) goes in
   `stow: [{ item, t }]`: the hand takes it to the front trouser pocket (on the thigh's front) and the hold ends at t (otherwise it stays in the hand
   for good and is carried as that hand's bundle). Sticks taken one by one from a bundle in the other hand are held out
   to the taking hand and pushed out of the bundle first; tosses also try release points beside the line to the thrower
@@ -154,19 +175,31 @@ settings and functions in full.
   rims and tear ducts, an oily T-zone as a clear-coat lobe. `eyeMaterial({ map, irises: [{ c, r }] })` (limbal ring, iris
   fibres) plus `corneaMaterial()` on the eye mesh's cornea faces (additive: only the catchlight and reflections);
   `cardMaterial({ role: 'brows' | 'lashes' })` blends hair cards; `hairMaterial({ strands })`; `tongueMaterial`.
-  Expressions: `character/face` `faceAt(t, seed, cues)` (blinks, squints, smiles, brows, speech shapes, yawns, chewing as
-  seeded functions of time), `applyFace(rig, pose, controls)` (jaw, lids as bones), `unitWeights(controls)` (weights of
-  MakeHuman's CC0 expression-unit targets as morphs), `faceFromBones(rig, quats, t, seed, cues)` (a played clip's jaw and
-  lids, with the morph-only controls added: a page needs no extra track). Clothes: `clothMaterial` options `seams`
+  Expressions: `character/face` `faceAt(t, seed, cues)` (blinks, squints, smiles, brows, speech shapes, yawns with the
+  eyes narrowed, chewing, a jaw held at least `cues.jaw` rad open, as seeded functions of time), `applyFace(rig, pose,
+  controls)` (jaw, lids as bones), `unitWeights(controls)` (weights of MakeHuman's CC0 expression-unit targets as
+  morphs), `faceFromBones(rig, quats, t, seed, cues)` (a played clip's jaw and lids, with the morph-only controls added: a
+  page needs no extra track). A jaw that is a bone is the mouth's whole opening: the lips part with it (`part`); `open`
+  (MakeHuman's mouth-open drops the jaw in the mesh, about 35 mm) is for a face without a jaw bone, and drawn over one
+  opens the mouth twice over. Clothes: `clothMaterial` options `seams`
   (a [seam distance, along, hem distance] attribute: raised seams, rows of stitches in the look's thread, folded hems,
   dark cut edges), `wrinkles: { attr, act: uniformArray(9) }` (folds where elbows, knees, hips, shoulders and the waist
-  bend, set each frame from the joints), `body` + `wear` + `dust` + `knees` (denim fades and whiskers, sun-faded canvas,
+  bend, set each frame from the joints; the attribute's region (1-9, 0 none) is read per vertex only, so a triangle
+  whose corners are in different regions blends their bends as values: an index read at the pixel would pass through
+  the numbers of other regions; where the regions' `along` values disagree across a triangle the folds fade rather
+  than run several waves across it), `body` + `wear` + `dust` + `knees` (denim fades and whiskers, sun-faded canvas,
   hem and boot dust), `details` (pockets, flaps with their shadow, buttons, snaps, rivets, belt loops, a placket, a
   fly, placed in rest space), `inside` (both faces, the inside darker). `bumpNormal(height, baseNormal)` turns any
   height in metres into a normal.
 - **People at 0.3 to 0.5 m (skin, hands, hair, headwear, real seams):** `skinMaterial({ ..., subsurface: true })` switches
-  to light scattered by colour (red wraps furthest and ignores the pores, transmitted through thin parts by their `thin`),
-  pores as pits that dull the highlight, and a second sharper specular lobe where oily (forehead, nose) or wet (lips);
+  to skin from measurements: its diffuse pre-integrated over the surface's curvature from skin's diffusion profile (pass
+  `curvature: attribute('curv', 'float')` from `skinCurvature(positions, normals, index)` on the rest mesh, else it is
+  estimated per pixel; interleave it with `thin` if the mesh is near WebGPU's eight vertex buffers), Lambert's energy with
+  red reaching furthest past the terminator round the nose, ears and fingers; light through thin parts by their `thin`
+  (from behind; not round the mouth or eyes); the face's specular measured by region (Fresnel 0.028, two lobes, the
+  sharper one more where oily or wet) dimmed in pores, lines and creases; `skinType` (1..6), `blood`, `vellus`.
+  A texture's colour matters as much: light skin measures near hue 51-52 degrees in CIELAB (Xiao et al. 2017), and many
+  painted skin maps are yellower; correct the tint, not the shader. Judge skin in a neutral light first;
   add `freckles` (0..1), `marks: [{ at, r, kind: 'mole' | 'spot' }]` (rest-space points on the skin), `beard: { amount,
   length, colour }` (with `face`: hairs and their shadow over the jaw, chin, upper lip, cheeks below their line, under the
   jaw, in front of the ears; the same every frame) and `hands: attribute('hand', 'vec4')` from `character/skinmap`'s
@@ -182,9 +215,13 @@ settings and functions in full.
   (six puffed panels, eyelets as `details`, a button, a stitched bill, the opening over its strap) or `hatMesh(band, {
   crease, dents, pinch, brim })` (felt crown, band, bound brim, sweatband, a `stain` line), all on the head bone; push hair
   under it with `mesh.inside(p)`. Seams: `character/tailor` lines (`lineAlong` a limb's side, `lineAround` the trunk,
-  `lineThrough` points on the front, back or top) into `seamField(...)`, then `clothMaterial({ seams: attribute('seam',
-  'vec4'), seamStyle: 'designed' })`: stitches only where the garment has seams, per look `thread`, `rowGap`, `hem`,
-  `edgeRows`; `body.hipX`/`crotchY` add denim's whiskers and honeycombs; `stain: { attr, amount }` for sweat at a band;
+  `lineThrough` points on the front, back or top; pass `index`, the triangles, so each point is on the surface: on a
+  coarse mesh the vertex lookup jumps) into `seamField(...)`, then `clothMaterial({ seams: attribute('seam', 'vec4'),
+  seamStyle: 'designed' })`: stitches only where the garment has seams, per look `thread`, `rowGap`, `hem`, `edgeRows`.
+  On a garment of triangles centimetres across, also bake `seamMap({ positions, normals, uvs, index }, { size, lines,
+  borders })` (uvs as sampled, v down; `borders(vertex)` the rows for uv-island borders that are seams, null for none;
+  pixels of 1.5 mm or less), write it lossless, load it without colour space and pass `seamMap: { map, seam, edge, below,
+  texel }`: the per-vertex field alone crosses zero inside triangles and draws seams as patches; `body.hipX`/`crotchY` add denim's whiskers and honeycombs; `stain: { attr, amount }` for sweat at a band;
   `{ look: 'felt', matted: true }` for fur felt; `shadowOffset: 0.006` on a hat or cap (no self-shadow blotches where
   the sun grazes a brim) and a little `shadowLift` for thin felt.
 - **Buildings close up:** `daedala/city` `detailBuildings(mb)` after `buildBuildings(list, { mb: new MeshBuilder({ record: true,

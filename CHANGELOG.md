@@ -6,122 +6,398 @@ may change the stable interface described in the README, and a patch version (0.
 
 ## [Unreleased]
 
-**Upgrading from 0.1.2:** a project trusted here whose `daedala.json` gives `page.preview` or `page.url` shows as
-changed once and runs nothing until it is trusted again (`daedala project trust <dir>` shows the addresses): a page shot
-and a thumbnail from the page open those addresses, so they are now part of what is trusted. `daedala init --manifest`
-writes `page.preview` from a project's preview script, so projects made that way are among them. A project with neither
-keeps its trust as it is. A `daedala.json` whose `page.dist` or `page.entry` names a dot folder or file (`.output/public`),
-`node_modules`, `.git` or `.daedala` is refused: point it at the build's output in a plain folder (the console and a page
-shot never serve from those, through a link either).
+### Added
+
+- Glass, traced live in a page: `daedala/solvers/turned` (turned shapes as a field), `daedala/nodes/glass` (the tracer: walls,
+  coats, canes, a white layer, metal flakes, a casing over a clear foot, seeds, a pipe's end, the sag of soft glass), `daedala/solvers/glassoptics` (colour and glow from measured
+  spectra, cooling, viscosity) and `daedala/solvers/glasscaustics` (the coloured light a glass throws, turning with it). White
+  canes are lit from both sides and from within, so they shine with the glow of a hot wall round them and a pattern melts into it.
+  How bright they are, what gets past them and how they glow follow light paths counted one by one, for canes whole, cut by the skin, or
+  wound so close that they are one layer, and a cane may turn clear in the heat (`canes.keeps`).
+  `viewFactors` tells how much light a hot piece throws on what it stands on, and the other way round.
+- `daedala/solvers/glasslight`: how bright it is inside hot glass, in its wall, where its own light runs to and fro between the skins, and in
+  its hollow. That is what mostly lights white canes in glass that glows (the node's `inside`, and part of its `light`). Plain JavaScript, about a millisecond a piece.
+- Glass while it is made: `daedala/solvers/hotglass` (hot glass on a turning pipe as the liquid it is: gathered, rolled, twisted, blown, broken off,
+  opened and spun out, its stiffness following its heat over eight powers of ten; every point keeps its own place in the piece, so colour laid
+  on it stays sharp however far it is drawn out) and `daedala/solvers/piecefield` (such a piece as textures made afresh every frame).
+  `daedala/nodes/glass` draws it (`fit()` after each change), with canes that begin and stop (`ends`), blur for what turns while the shutter is open
+  (`U.sweep`), its depth for solid things that stand on it (`deep`) and the pipe it hangs from (`core.meets`). Chips and lumps stand out of its
+  skin (`raised`), each a solid piece of coloured glass where a coat says how deep it goes (`under`); what laps the pipe may sit aside of it and tipped (`askew`). Weak
+  images of the glass in its own skin, the hot rim of an open bowl as a line thinner than a hair, can be left out (`U.itself`) or be as soft as handmade skin has them (`U.vague`). Bubbles
+  may be few, drawn out and bright by where they lie (`seeds.share`, `drawn`, `shine`), and a solid that stands in the glass may have a soft edge (`core.stands`),
+  as may the image of one outside it (`core.edged`). Metal lies in it as single flakes, as a crowd of plates wherever a map says (`flecks.within`), or as leaf that tears into islands as the glass under it is drawn out (`flecks.torn`); `glasscaustics` takes the shadow of the last two into the light on the ground. Light that is still in the wall when the bounces run out goes on through glass like what it has crossed so far (`U.leaves`): so in a heavy piece of hot
+  glass six bounces come up to a third nearer to what forty show than if that light were let out at once, and what is hot keeps its own light in a dark room.
+- `daedala/perf/shaderlets`: a page's big shaders on every browser. Safari refuses a shader whose variables take more than 8,192 bytes, and what wears it is not there; Chrome does not mind. `shaderLets(renderer)`
+  writes what a shader sets once as a value instead of a variable (three.js makes a variable of every step of a node graph): a glass bowl with coats, canes and chips went from 25,000 bytes to 5,800, and compiles in three quarters of the time.
+- `daedala/perf`: `createResolution`'s `reset(scale, most)` starts anew at a scale, for another view, and no step up goes past `most` until the next reset.
+- `daedala/solvers/lightbake`: light for a still set, path-traced on the GPU beforehand, each source kept apart so a page can dim or
+  flicker it on its own; a panel's beam can be narrowed (`focus`), as a grid over a lamp does. Jobs are kept to about 10 ms and leave room for whatever else the GPU is drawing.
+
+## [0.1.5] - 2026-12-21
+
+**Upgrading from 0.1.4:** what changes without asking is how things collide. Colliders now match their drawings at every
+edition, not only at edition 3: the collider fixes under Changed are bug fixes, so they apply to every project whatever
+its `"edition"`, and a machine whose run is chaotic (a chain reaction, a part balanced on an edge) can come out
+differently when it upgrades. Measured on a 26-stage chain-reaction machine (32 checks): a jug struck by flying shards
+teetered on its cradle for 2.9 s before it poured, so the pour came 2.6 s later (15.49 s against 12.89 s) and every
+later stage 2.61 to 2.66 s later with it, each still inside its window (all 32 checks pass on 0.1.4 and now). After
+upgrading, look at such a machine's stage times. A machine's breakable body now keeps its set mass and its gravity scale
+through its breaks (see Changed). Edition 3's new defaults (`scale` 100, `air`, `checks` and the rigid op's
+`strictColliders`) apply only to a project that sets `"edition": 3`: `daedala init` now writes 3, and
+`daedala project edition --set 3 --dry-run` lists what moving would change. With `strictColliders` a rigid piece the
+collider builder refuses fails the cook; at editions 1 and 2 it collides as Rapier's own hull of it, as before, and
+`detail.rigid.colliderFallback` lists it (a survey of dense Voronoi fractures at edition 1, 69,000 pieces, found none).
+The surf solvers are new settings that change nothing unless a scene sets them: the shallow op's `surf`, `sea.swell`,
+`gauges` and `sand`, the rigid op's water `forces: 'hull'`, its third input with `water.shallow`, ocean's `cutoff` and
+the `windwaves` op. A project keeps its old results until it moves the Daedala version it pins; cache keys change
+(Daedala's code is part of every key), so each scene cooks once more, and `daedala cache --prune --stale` removes what
+0.1.4 made.
 
 ### Added
 
-- `character/skinmap`: coordinates on a hand's skin from a fitted skeleton (`handCoords`: along each finger from its
-  knuckle to its tip, across it, its back or palm side; the back and palm of the hand), for shading nails and creases the
-  mesh is too coarse for.
-- `character/tailor`: the seams a garment really has (`lineAlong` a limb's side, `lineAround` the trunk, `lineThrough`
-  points on the front, back or top, `smoothLine`) and the per-vertex field a material stitches from (`seamField`: signed
-  distance, how far along, the edge distance, rows on one side or each).
-- `character/headwear`: a band fitted round a head (`headBand`), a six-panel cap (`capMesh`: puffed panels, eyelets, a
-  covered button, a curved bill with rows of stitching, the opening over its strap) and a wide-brimmed felt hat
-  (`hatMesh`: crown creased, dented and pinched, a band, a bound brim curled at the sides, a sweatband, the stain line),
-  each with its parts, seams and a function to push hair under the crown.
-- `character/hair`: strand-edged hair cards (`strandAtlas`, `hairCards` grown from a scalp along a flow, `ponytail` with
-  its tie), with tangents along the strands and how far along each point is; `turnCards` turns a ponytail's cards about
-  its tie (positions, normals, tangents) for it to hang.
-- `nodes/human`: `skinMaterial` options `subsurface` (light scattered by colour, transmission by thickness, an oily second
-  lobe), `freckles`, `marks`, `beard`, `hands`, `debug`; `hairMaterial` options `tangents`, `along`, `soft` (lit along
-  the strands with two shifted highlights, a blended edge pass); `HairNodeMaterial`;
-  `eyeMaterial` option `sclera`; `clothMaterial` options `seamStyle: 'designed'` (stitches at designed seams only, per
-  look `thread`, `threadWidth`, `stitch`, `rowGap`, `hem`, `edgeRows`), `stain`, `ao`, a `felt` look's `matted`, denim's
-  whiskers and honeycombs from `body.hipX`/`crotchY`, `details` on any surface (`normal`) including `eyelet`s, and
-  `shadowOffset` (shadows looked up out along the normal, for thin curved things like a brim) and `shadowLift` (light
-  thin cloth lets into its shadows).
+Collisions and rigid bodies (the machine and the rigid op):
 
-- `character/gait`: walking driven by the gait cycle's published joint-angle curves (`GAIT_NORMS`: hip, knee, ankle,
-  pelvic tilt, obliquity and rotation, shoulder and elbow, after Perry, Winter and Kadaba; `norm`), steps and cadence by
-  the walk ratio (`walkRatio`, `stepAt`), a short first step after an anticipatory shift of weight and a closing step
-  (`planGait`), feet rolling over heel, ball and toes with the contact fixed, the swinging leg on the curves, the pelvis's
-  height from the standing knee's curve, the thorax counter-rotating, the arms swinging (`gaitAt`); a walk measured as a
-  laboratory would (`gaitAngles`, `compareGait`).
-- `character/seat`: sitting down into a chair and standing up out of it in phases (Schenkman et al.), with or without
-  armrests (`chairOf`, `prepareRise`, `sitState`, `riseState`, `hands`); backing in, each foot lifts only once the
-  weight is over the other, and the hips follow a foot once it has landed.
-- `character/idle`: breathing at 12-16 breaths a minute that varies, an aperiodic sway, and a seeded library of fidgets and
-  shifts that never repeat back to back, all functions of time (`breathAt`, `swayAt`, `idlePlan`, `idleAt`, `FIDGETS`).
-- `character/collide`: body capsules fitted to a clothed mesh (`bodyCapsules`, `posed`, `segSeg`), self-penetration in a
-  pose (`penetrations`) and over a baked clip (`clipPenetration`, `worldFromLocal`), the centre of mass from Winter's
-  segment fractions (`massCentre`, `SEGMENT_MASS`) and support polygons (`supportHull`, `insideHull`); thighs tapered
-  to the knee as fitted (`radiusAt`); what is worn and hair (`extra`: a hat's brim and crown, a cap's bill, a ponytail
-  hanging down and back from the face, or laid from its tie to a second bone with `b: { bone, at }`) on their bones,
-  kept out of the arms.
-- `character/hazard`: a hazard field from a baked grid (`hazardGrid`), the far-end grip (`farEndGrip`), a release outside
-  a hot zone (`safeRelease`), exposure against peak and sustained limits with the thermal dose (`exposure`).
-- `character/motion`: the performer walks with `character/gait`, sits and stands with `character/seat` (preparing in the
-  last second seated; a turn to a chair finishes while backing into it), lives with `character/idle` in every wait over
-  six seconds, keeps its balance over its feet (anticipating each lift), keeps its limbs out of its body when given
-  `capsules` (hand targets moved onto the surface, elbows and knees swivelled smoothly from where they were a frame
-  ago), places carefully into a `hazard` (far-end grip, low approach, release from outside the hot zone, a flinch back;
-  `hazard.mode(piece)` may ask for `'drop'`, let go a few centimetres over its place where the heat allows, or
-  `'none'`), moves a hand that a new action would start elsewhere over a third of a second instead of a jump, takes a
-  leaning stick where its shaft is easiest to reach and slides the hand down to its handle, closes grips on an object's
-  thickness where it is held (`profile`), and leads every look with the eyes (a gaze that the head follows, turning only
-  as far as the head and what it wears stay clear of the hands, the arms as their own solve puts them and the legs; the
-  limbs are kept out of the body after the head has turned, so the two never pull against each other, and the trunk
-  straightens or turns off a hand or a working arm its bowed head would be on). Squatting, a bundle held in one hand
-  rests past that hand's knee; a round stick lying on the ground is taken from above, palm down. Changing posture, the
-  hands' rest and what they carry go from the one posture's place to the other's with the body, and a resting or
-  carrying hand follows a jump in its place no faster than a hand moves; reaching low, the trunk may fold onto the thighs
-  as far as the belly's soft fold. `ik.lookAt` takes an `eyePoint`.
-- `character/face`: a face that lives, as seeded functions of time: blinks (about fifteen a minute, a fast close and a
-  slower open, some double, some half), speech in syllables (open, wide, round and closed shapes at about four and a half
-  a second, in phrases), smiles and brow raises while talking or listening, squints against light, smoke or heat, yawns,
-  chewing and blowing (`faceAt`, `blinkAt`, `visemeAt`); the jaw and the lids as bones (`applyFace`); weights for
-  MakeHuman's CC0 expression-unit targets as morphs (`FACE_UNITS`, `unitWeights`); the controls read back from a played
-  clip (`faceFromBones`); a face's landmarks from its bones and mesh (`faceLandmarks`).
-- `nodes/human`: faces close up (`skinMaterial`'s `face`, `age`, `male`: pores, age-scaled lines, colour by region, lips,
-  the mouth's inside, wet lid rims and tear ducts, a clear-coat lobe on the T-zone), eyes with a limbal ring and iris
-  fibres (`eyeMaterial`'s `irises`) under a clear cornea (`corneaMaterial`), blended brow and lash cards, hair cards
-  with strand edges, a tongue (`tongueMaterial`); cloth detail as options of `clothMaterial`: seams with rows of stitches,
-  folded hems and cut edges (`seams`), folds driven by the joints' bends (`wrinkles`), wear and dust by body region
-  (`body`, `wear`, `dust`, `knees`), procedural indigo twill (`look: 'denim', procedural: true`), pockets, flaps,
-  buttons, snaps, rivets, belt loops, plackets and flies (`details`), the inside drawn (`inside`); `bumpNormal`.
+- `daedala/solvers/colliders`: one collider builder for every convex piece the machine and the rigid op hand Rapier.
+  A face of more than 4 corners is cut until none is (Rapier's contact takes 4 corners of a face: a cube resting on a
+  6- to 24-sided post sank 19-41 % of its size into it; cut, 0.06-0.10 %), a piece longer than 100 times its thickness
+  is cut across (contacts were exact to 200, wrong from 300-500), a prism that is not convex is cut into its convex
+  pieces, and each piece goes to Rapier as its own faces, checked outward and closed, Rapier's volume of it checked
+  (Rapier's own hull of a slender box lost a third of its volume, or all of it). Every cut's pieces must hold the volume
+  cut, to within a layer 2 um thick over them, the builder's own corner tolerance (`keepsVolume`): a 4-corner cut that
+  does not is refused and counted (`refused`), a cut across a length that does not is an error. A slice round a face's
+  middle that would span 180 degrees is two: corners crowded to one side of a face lost volume from 391 of 20,000 random
+  prisms, up to 32 %. Slivers less than 2 um high lying in a face (three corners in a row) join it, so a float32 hull
+  closes. A machine's hull the builder refuses fails the run, naming the body and shape (only a hull flatter than it
+  takes goes to Rapier's own hull). What cutting makes counts against the ops' limits, once for each shape (a piece
+  broken off is made from its parts again, nothing counted twice): a machine's hull parts against
+  `MACHINE_LIMITS.colliders` and its memory, the work on `WORK_LIMITS.machineShapes` and, for the rigid op, the new
+  `WORK_LIMITS.rigidShapes`. What a machine refuses as it runs (a rule naming a body it does not have) is its own error,
+  not a crash.
+- `daedala check colliders <scene> [node...] [--json]`: a cube dropped on every face of a machine's fixed colliders as
+  its run makes them (its scale, prediction distance and `faceCut`), at its own settings and a coarser step (how deep,
+  held off the drawn surface at rest; down a drawn bore too, sensors left out), its colliders against what it draws (the
+  surface of their union, faces they share facing the same way on it; a body's own shapes when it does not collide as
+  drawn, a primitive exact only at the drawn one's size and place, turned the same way as far as its symmetry shows),
+  bodies that start inside each other; the settings it ran with in its result, `--prediction` to run at another
+  prediction distance, `--places` (1 to 5) for drops towards a face's corners.
+- `machine` `surroundings`: the room a machine stands in, given once as draw pieces; it collides as drawn at every
+  edition and machine.json gives it to the page once (`surroundings`; the body of its colliders, `__surroundings`, gives
+  no draw). `detail.machine.fell`: a part that falls past every fixed body, or is still falling at the end, with when,
+  read from its recorded motion: it falls where nothing holds it, its vertical acceleration within a quarter of g of
+  free fall (times its gravity scale, with its own drag when the air is on) for 50 ms or more (chosen); a joint, rope,
+  motor, slider's friction, kinematic body or ramp that holds it shows in its motion, and one too weak to (friction
+  holding a tenth of a weight) does not.
+- Bodies held up only by contacts Rapier predicted ahead (at rest, a gap to everything they rest on: the least of what
+  its contacts read and a contact query's now, as a contact's distance is the one it was found at while Rapier keeps
+  it, and a cube that had settled onto a box from 0.5 mm read 0.52 mm off it): listed in
+  `detail.machine.hovering` and `detail.rigid.hovering` with the gap and the run's `prediction`, and shown by
+  `daedala check colliders`, which also drops a cube down every hole of a fixed body's drawn extrusion: a 2.55 mm cube was
+  held 7.4 mm into a 4.85 mm bore at a prediction of 20 mm (the rigid op's for metre-sized pieces), and fell at 0.2 mm.
+- The rigid op's and `createRigidWorld`'s `faceCut` (off): a rigid piece's faces of more than 4 corners cut so none is.
+- The rigid op's `strictColliders` (edition 3: true): a piece the collider builder refuses fails the cook; left out, it
+  collides as Rapier's own hull of it and `detail.rigid.colliderFallback` lists it (`{ count, pieces, why }`).
+- Options for the rigid op's and the machine's Rapier worlds, each off unless a node (or, from edition 3, its project's
+  edition: `scale` 100, `air` and `checks`) asks for it, so a scene that gives none cooks as
+  it did and keeps its cache key:
+  - `scale`: Rapier's units a metre. Its contacts between hulls under about 0.02 of its units across go wrong: a 1 cm
+    cube dropped on a 2 cm hull block fell through it in 7 of 20 placements at 1 unit a metre, none at 3 or more.
+    Positions, speeds, forces and masses read the same at any scale.
+  - `predictionDistance` (m): how far apart two shapes may be and still get a contact. Rapier's own is 0.02 of the length
+    unit (20 mm in a world sized in metres), and something narrow between two walls closer than that hovered on contacts
+    it never reached; under 0.3 mm a thin piece went through a thin wall face first, and at 0.5 mm a 1 m block dropped at
+    6.3 m/s at 240 steps a second sank 23 mm into the ground in a step (0.07 mm at Rapier's own 21 mm). Left to Rapier at every edition.
+  - `positionPass`: after each step, every body lying in another (or in a closed convex part of the static colliders) is
+    moved back out (but for pairs the world's contacts leave out, the machine's `joined`), positions only but for, with
+    `stopInto`, its speed into a fixed body it is pushed out of
+    (`daedala/solvers/position-pass`: Gauss-Seidel position correction with shock
+    propagation, Guendelman, Bridson and Fedkiw 2003; a corner deeper than `deepDepth`, 0.5 mm, comes back at once). Balls,
+    capsules, cylinders and cones are parts too. In the worlds a body moved out of something fixed also loses its speed
+    into it (`stopInto`) and one resting within 1 mm of something fixed stands on it (`groundMargin`): without them a
+    pane's shards on a floor, one pressed down by a neighbour crossing it edge to edge, sank 30 mm.
+  - `fresh`: a pair's contacts are found again once they move 1e-3 of Rapier's units, not kept while they move under 5 %
+    of the length unit.
+  - `keepMotion`: single precision's rounding of each substep's move no longer adds up (`daedala/solvers/rigid-motion`);
+    the rigid op's `origin: 'pieces'` keeps Rapier's world about the pieces.
+  - `air`: quadratic drag from each body's shadow along its motion (`daedala/solvers/air-drag`: rho 1.204 kg/m^3, cd 0.47
+    for a ball and 1.05 for any other body, Hoerner 1965).
+  - `checks`: the run checks itself (`daedala/solvers/bake-checks`): its steps never make energy (a body's height energy
+    m g h times its gravity scale), momentum is conserved in every group of bodies that touch only each other (along the
+    axes none of them is locked on), masses and inertias are ones a body can have and its shape and density give, and no
+    frame loses motion to rounding. Reported in `detail.rigid.options` / `detail.machine.options` and
+    as one of the scene's checks.
+
+Water, the surf and the sea:
+
+- Surf solvers ported from Swash (https://github.com/Zicore/swash, MIT, Copyright (c) 2026 Zicore; each ported file names
+  what it took in its `Origin:` header, the licence is in THIRD_PARTY_NOTICES.md), all of it off unless asked for, so a
+  scene that gives none cooks as it did and keeps its cache key:
+  - The shallow op's `surf` (`daedala/solvers/surf`): where the water breaks (the surface rising fast for the local wave
+    speed and steep), the bores' fronts with a roller each, carried at the speed the shallow-water jump relation gives from
+    the water behind and the depth ahead, and the foam, bubbles and stirred sand they make: foam filled under a roller in
+    50 ms and shed into the current behind it, made where water breaks and at the advancing wet edge, gathering where the
+    flow converges, thick foam collapsing in a second or two and its lace lasting, sooner on sand. Layers `surfFoam`,
+    `bubbles`, `stirredSand`, `breaking`, `roller`, `rollerSpeed`; `detail.shallow.surf` lists the fronts. None is made
+    in the sea's band. A dam break onto 0.1 m of water sends its bore out at 6.175 m in 2 s against Stoker's 6.210 m, and
+    the roller on it runs at 3.22 m/s against the jump relation's 3.105 (Swash takes 1.5 cm off the jump: +2 % here).
+  - The shallow op's `sea.swell` (`daedala/solvers/swell`): Swash's swell forcing the band, a groundswell and a younger
+    swell crossing it, summed into one wave with the cnoidal profile its Ursell number asks for, forced only where the
+    bed lies below the sea's level and ramped in from calm (two periods). The same sea shoaled to deeper water beyond the
+    rim (`open()`, CPU and TSL) draws the open sea so it meets the band at the seam. A regular swell's height just inside
+    the band measured 0.415 m against the 0.424 m set; its run-up on 1:20 and 1:30 beaches 0.308 and 0.332 m against
+    Hunt's 0.301 and 0.276 m; a solitary wave's on a 1:19.85 beach 0.0844 m against Synolakis' 0.0861 m.
+  - The shallow op's `gauges` (`{ at: [[x, z], ...], from }`): the water's surface at points each frame, as statistics
+    in `detail.shallow.gauges` (mean, sd, Hs, the waves between zero up-crossings: Hmean, Hmax, Tmean).
+  - The rigid op's `water.forces: 'hull'` (`daedala/solvers/water-forces`; `addWaterBody` on `createRigidWorld`): each
+    piece's hull cut by the water's surface, buoyancy through the centroid of the part below, the sloping water's push,
+    pressure drag on its wet faces against a current slowed toward the bed, added mass, the bobbing it loses to the waves
+    it makes and the blow of going in. A box, a driftwood log and a float come to rest with 0.5854, 0.5073 and 0.1171 of
+    them under, their densities over the water's.
+  - The rigid op's third input, a height field, with `water.shallow` (the shallow op's settings): the shallow op runs on
+    it in step with the pieces, each piece's patch of water read on the GPU each frame (`daedala/solvers/surf-bodies`:
+    `coupleSurf`, `createProbes`, `heightfieldMesh` for the bed as a static collider); one way, the pieces do not push the
+    water. A log on the sand floats off on the rising tide 1.90 mm below the water's level (Archimedes: 1.95 mm); a float
+    in the surf is carried up the beach and left there.
+  - `daedala/solvers/windwaves` and the `windwaves` op: the wind sea shorter than a cutoff (8 m) as an inverse FFT over three
+    or four turned periodic tiles (Swash's cascades, 61.7, 10.13 and 1.637 m at 256 texels, waves down to 2 cm), each frame on
+    the GPU: displacement, fold, slope at the displaced point and whitecaps (Monahan and O'Muircheartaigh's cover, the crest
+    threshold from the band's statistics). Drawn from ocean's own JONSWAP spectrum (cos^2 spreading, scaled to the growth
+    law), every mode on the dispersion relation of gravity-capillary waves at the depth. `ocean`'s and `createOcean`'s new
+    `cutoff` keeps the Gerstner waves longer than it, carrying the spectrum's share below its frequency, so the two make one
+    sea (left out, ocean is as it was). Its waves are all longer than the cutoff (the tile grows to 16 cutoffs where it is
+    smaller), and a cutoff longer than about 27 m in deep water (its frequency under 1.5 rad/s) starts them from half its
+    frequency: for a 15 m/s wind over 200 km, their energy's mean frequency came out 4.9 % over JONSWAP's below the cutoff
+    at 40 m and within 0.4 % at 60 and 100 m (eight seeds' mean), against 19, 16 and 11 % over from 0.75 rad/s. Every cascade is cut to waves shorter than the cutoff,
+    one it leaves nothing of carrying nothing; the one carrying the most of the wind waves makes the whitecaps, the share
+    of them breaking at once carried over from the largest tile's by their period (a crest dwells over a point about that
+    long): under 0.6 and 0.97 m cutoffs, 8 % under and 1 % over Monahan's cover at 14 m/s. Measured: the two together carry the growth law's Hs within 1 % (winds 6 to 12
+    m/s, deep and 5 m water), each cascade its band's share of the spectrum within 3.3 %, whitecaps 4 % and 10 % over
+    Monahan's cover at 10 and 14 m/s; the GPU's transform is the direct sum over its modes to 1e-6 of a band's spread.
+  - `shallow`'s `sand` and `daedala/solvers/wetsand`: wet sand under the water (off unless asked: `{}` is off, so no
+    project's results change). The bed moves by the Exner equation with Meyer-Peter and Mueller's bed load over Shields'
+    threshold for the grain (Soulsby and Whitehouse 1997; the grains' own roughness by Strickler), never below a floor
+    (a layer, and every obstacle), slumping past the angle of repose (half of it where ground water seeps out of a face),
+    the slope's whole magnitude taken at each face from sand cells only, so a wall or a rock, which gives no sand, digs no
+    trench beside it, and a ridge slumps alike along the grid or across it;
+    water soaks into the sand and seeps out of it to and from a ground water table, a Boussinesq aquifer, conserved; the
+    surface's moisture follows the water and then the capillary band over the table (Hallin et al. 2023's retention curve,
+    dry above 0.9 m as Schmutz and Namikas measured), a glassy film fades after the water leaves, and swash marks are laid
+    where the up-rush stops, from the foam it carries. Writes `height` (moved), `moisture`, `film`, `marks`, `table`,
+    `dryFor`, `erosion`; `detail.shallow.sand`. Measured: a tide's range and lag in a beach's water table within 0.2 % and
+    0.003 rad of Nielsen's (1990) solution, a step in the table within 1e-4 m of erfc, bed load at Meyer-Peter and Mueller's
+    rate (to 0.1 %), none under the threshold, a lake at rest leaving its sand untouched to the last bit. The bed and the
+    ground water each step in substeps short enough for their explicit diffusion, counted in shallow's work before it
+    runs (a field of tenth-millimetre cells is refused, not queued); the ground water reads the water from a snapshot and
+    its new depths are written after, so the exchange keeps every drop (to 1e-8) and comes out the same on every run.
+  - Limits: the water moves the bodies but the bodies do not push the water; the drag coefficients on hulls are Swash's
+    (1.1 on faces into the current, 0.35 on faces away: about 0.73 for a ball, where 0.47 is measured), not tested against
+    drag data; shallow water is hydrostatic, without dispersion, so waves steepen and break sooner than real ones (a
+    regular swell's run-up on a 1:30 beach came out 20 % over Hunt's); the grid's edges are walls, so an oblique swell
+    reflects off the sides unless the sea's band runs along them too.
+
+### Changed
+
+- A machine's fixed bodies' hull shapes are cut where a face has more than 4 corners (`faceCut`: 'fixed'; 'all' cuts a
+  moving body's too: a pot's shards so cut, at 1 unit a metre, struck a bench 11.8 mm deep, against 3.7 mm uncut), and
+  any hull longer than 100 times its thickness is cut across, one compound collider each; a drawn `roundBox` collides as its drawn hull (Rapier's round cuboid stood outside the drawn facets);
+  a drawn `extrude` that is not convex collides as its convex pieces (its hull filled its notches). The rigid op's pieces
+  go to Rapier as their own faces. These are collider fixes, at every edition; the built-in examples' checks all pass.
+- A breakable machine body's pieces are judged by the contact force events (Rapier reads back no impulses for a compound
+  of several parts).
+- A machine's breakable body keeps the mass it is given (`mass`, `massGroups` or a shape's own `mass`) through its
+  breaks: a 5 kg tile of three boxes ended as 0.864 kg of pieces once all three broke off; now 5 kg. A set mass is spread
+  over the body's colliders by their exact volumes, not Rapier's (a 3 mm plate folded 0.012 rad beside a box of the same
+  volume held 0.4545 kg of a 1 kg body). A piece broken off keeps its body's gravity scale (it fell at 1 from a body at
+  0), damping, allowed motions, whether it may sleep and its dominance group (a damped tile turning only about y lost its
+  damping, fell 4 m and tumbled). Bug fixes, at every edition.
+- A machine's `roundBox` shape weighs its own volume, the inner box grown by its rounding (Rapier's round cuboid took
+  its mass from the inner box: an oak cube 4 cm inside rounded by 1 cm weighed 0.046 kg instead of 0.145), and a sensor
+  on a body with solid shapes weighs nothing (a 3 cm sensor ball added 0.081 kg to a 4 cm oak box); a body that is all
+  sensors carries its mass on them, a mass given it spread over them, and so do the sensors left on a breakable body
+  once its solid pieces are all off (the checks count the energy they bring in as going in). A rounded box with a
+  half-extent of 0 (a rounded plate, rod or ball) turns with its own inertia, not none (one with a radius of 0 as well
+  has no volume, and no mass, as before); with density 0 its volume shares a mass given its body; a sensor's own mass is
+  not given it on a body with solid shapes. The mass check agrees, and flags a body with a mass and no inertia. Bug
+  fixes, at every edition.
+- The liquid op's floating bodies the collider builder refuses take Rapier's own hull at every edition, listed in
+  `detail.liquid.colliderFallback` (a 40 mm floating piece 0.42 mm thick stopped an edition-1 cook as op_crashed).
+- The checks (`checks`): a piece broken off a body that is not dynamic brings its energy in; two pieces the pieces'
+  contacts push apart are weighed as one group for momentum; and an excess of energy is a share of `scaleJ`, the most
+  energy the bodies had with a body pulled up by its gravity counted by its size (two slabs, one with gravity scale -1,
+  read Rapier's own 25 uJ as 2.5e25 times the energy).
+
+## [0.1.4] - 2026-12-19
+
+**Upgrading from 0.1.3:** nothing to do. Scenes, projects and what is trusted carry over as they are (the `campfire`
+op's `blow` entries may now take a mouth; without one a blow is what it was). Cache keys change (Daedala's code is part
+of every key), so each scene cooks once more; `daedala cache --prune --stale` removes what 0.1.3 made. In a page,
+`daedala/nodes/human`'s close-up skin is drawn differently (see Changed) and `skinMaterial`'s `subsurface.wrap` is gone
+(it is ignored; `subsurface.radius` scales the diffusion profile).
+
+### Added
+
+- `daedala/character/motion`: a walk's `carryAside` (m, to the walker's right) holds a piece carried in both hands that
+  far to the side, eased in and out over `CARRY_ASIDE_EASE` s at the walk's ends: walking past someone, it is held away
+  from them, as one does.
+- `daedala/character/motion`: a performer returns `faceOf(world)` (the mouth, the face's forward, up and left as a world
+  pose has them), so a page can say where a breath goes; `TWO_HAND_DIAMETER`, `SQUAT_HAND_FROM`, `BLOW_DIST`,
+  `BLOW_SIDE` and `BLOW_UP` are exported.
+- `daedala/solvers/campfire`: blowing on the fire, breath by breath. `blow` entries take a mouth after the speed:
+  `[t0, t1, at, speed, mouth]`. With a mouth each span is a breath, an in-breath and then an out-breath that rises at
+  once and tails off, its jet striking the fuel at `at` and spreading over it some 15 cm round, more on the side it runs
+  toward. The fire's own course follows the breaths' average (the steady stream of `speed` it has always had), so when
+  things catch does not move with which half-second a breath falls in; each breath's quick response is worked out on top
+  and recorded: the char it reaches heats as its oxidation, diffusion-limited, speeds with the square root of the air's
+  speed (`dTb`, K, a new field in `runCampfire`'s record, at the out-breath's height), its momentum leans the flames
+  away from the mouth (`series().blow`, its speed at the fire, and `blowDir`), and each out-breath lifts sparks from
+  what glows there. Without a mouth a blow is what it was.
+- `daedala/nodes/human`: skin's optics as functions and constants: `skinScatter(theta, k)` (the light scattered under
+  skin of curvature k (1/mm), pre-integrated from skin's diffusion profile round a ring of that radius),
+  `preintegratedSkin()` (its table by N.L and curvature), `skinCurvature(positions, normals, index)` (a mesh's curvature
+  per vertex, 1/m), `SKIN_PROFILE` (the six Gaussians, by colour), `SKIN_SPECULAR` (the face's measured roughness and
+  strength by region), `SKIN_IOR` (1.4: Fresnel 0.028), `SKIN_SIGMA_TR` (the measured transport by colour, 1/mm).
+  `skinMaterial` options `curvature` (a per-vertex node, 1/m; else estimated from the pixel's derivatives), `skinType`
+  (1..6: melanin fades the blood's flush, `skinFlush(skinType, blood)`; none given keeps the flush as drawn), `blood`,
+  `vellus` (the fine hairs' sheen at grazing angles, by region).
+
+### Changed
+
+- `daedala/character/dog`: the head no longer reads small on its body. Its bones were already a shepherd's (the head 43%
+  of the withers, the skull about as broad as it is long, the skull and the muzzle 1:1), but the neck behind the skull
+  was wider than the head across its cheekbones (1.13 times) and as deep, and its ruff ran up to the ears while the
+  head's hair lay flat. The neck now narrows toward the head as a dog's does at the atlas (behind the skull about 0.95
+  of the head's width and 0.8 of its depth), the crown stands a little higher, the cheeks' hair is longer and stands off
+  them out and back toward the ruff (no step in it where the cheek meets the back of the head), and behind the ears the
+  coat lies closer and shorter than the ruff lower down. With their coats the head is now broader and deeper than the
+  neck behind it.
+- `daedala/nodes/human`: close-up skin (`subsurface: true` or `hands`) is drawn from measurements. Its diffuse is
+  pre-integrated over the surface's curvature (Lambert's energy, moved past the terminator by colour, red furthest, more
+  round a tighter curve) instead of a wrap by colour, which returned 1.75 times Lambert's light in red on a lit sphere
+  and drew the same wide orange band at every terminator. Its specular has Fresnel 0.028 at normal incidence, the
+  roughness and strength measured by face region, two lobes (1.3 and 0.75 times the measured roughness, the sharper
+  one's share of the reflectance 0.15, more where oily or wet; its f90 that share, not 1), dimmed in pores, lines and
+  creases and widened where they are finer than a pixel. Light comes through thin parts by the measured transport, from
+  behind only, and not round the mouth or the eyes. `subsurface.wrap` is gone: `subsurface.radius` scales the profile.
+  Far skin (neither option) is unchanged.
+
+### Fixed
+
+- `daedala/character/motion`: a piece too big for one hand (`hold: 'two-hands'`: a log, a split; over 7.6 cm across, the
+  widest a power grip takes, Edgren, Radwin & Irwin 2004) is lifted and carried in both hands. Each hand takes its own
+  end (taken end for end, still at its own end); as the piece comes up, each grip goes over to the one it is carried by,
+  out along the piece first and then turning under it; it is carried level across close in front of the belly, the hands
+  no more than `TWO_SPREAD` from its middle so the elbows stay in (lower and past the knees squatting or kneeling, and
+  never further below the shoulders than the arms reach as the body gets up), both hands under its ends, palms up, its
+  turn about its length and each grip chosen once for the piece by trying both arms as the solver takes them, so it is
+  carried level and the hands at one height (chosen for ease alone, a hand asked past what its forearm takes left the
+  piece 30-45 degrees on end). It hung from one hand at the side, the other hand let go of it, and a grip taken a little
+  off held it on end.
+- `daedala/character/motion`: a hand at rest no longer shivers. A resting hand's place inside the body was pushed out,
+  eased back into it the next frame and pushed out again, several millimetres back and forth six times a second. Seated,
+  a hand at rest (idle or relaxed, its place still or moving slowly) is now eased back slowly and only as far as it
+  stays `CLEAR_GAP` clear of the body, and an elbow's turn back into contact costs `CLEAR_BACK` a radian, so it settles
+  where it touches. A hand at work, or on its way, goes on to its mark as before. Seated and leaning in with the elbows
+  on the thighs, the hands are `LEAN_UP` 0.216 m over the knees (0.176): as the lean began, the upper arm came down into
+  the thigh; scratching a knee, the wrist is `SCRATCH_KNEE` 9.5 cm over the knee joint (7.5), not down in the thigh.
+- `daedala/character/motion`: going down into a squat or onto a knee at an adult's pace (`SQUAT_HAND_FROM` s or more),
+  or getting up again, a free hand goes to the front of the thigh by the knee and takes some of the weight on the way;
+  getting up it pushes there without the trunk bending further to reach it, the elbow out to the side, and first the
+  weight goes forward over the feet (`RISE_SHIFT` of the time, the hips `RISE_FWD` forward) before the hips rise.
+- `daedala/character/motion`: blowing on a fire, the head is kept `BLOW_DIST` back from the point it blows at, low and
+  over to the side of the knee that is down (`BLOW_SIDE`, `BLOW_UP`), not bowed over the fire with a hat's brim over the
+  flames; the hands are braced further out for it, or on top of the raised knee and the front of the thigh that is down
+  where the ground is out of the arm's reach from there.
+
+## [0.1.3] - 2026-12-16
+
+**Upgrading from 0.1.2:** a project trusted here whose `daedala.json` gives `page.preview` or `page.url` shows as
+changed once and runs nothing until it is trusted again (`daedala project trust <dir>` shows the addresses): a page shot
+and a thumbnail from the page open those addresses, so they are now part of what is trusted. `daedala init --manifest`
+writes `page.preview` from a project's preview script, so projects made that way are among them; a project with neither
+keeps its trust as it is. A `daedala.json` whose `page.dist` or `page.entry` names a dot folder or file
+(`.output/public`), `node_modules`, `.git` or `.daedala` is refused (`bad_manifest`): point it at the build's output in
+a plain folder (the console and a page shot never serve from those, through a link either). A machine has at most
+`MACHINE_LIMITS.bodies` (16,384) bodies, whatever they collide as (a body only drawn, `collide: false`, counts too): one
+with more fails when its graph is built (`setting_range`), and things that never move apart can be one body of several
+pieces. A render (`daedala render`, its MCP tools, `render()`) is held to `RENDER_LIMITS`: at most 8192 x 8192 pixels,
+16 frames and 8 nodes, and 2^26 pixels in all (width x height x frames x nodes), refused past them with `over_limit`
+before the GPU is asked for anything; `--size` takes whole pixels. Through MCP, `daedala_run`'s values are checked for
+their type, range and length before anything runs, as the command line checks them (`usage`). The page module
+`daedala/character/dog` is made again, with other functions and bones (see Changed). Cache keys change (Daedala's code
+is part of every key), so each scene cooks once more; `daedala cache --prune --stale` removes what 0.1.2 made.
+
+### Added
+
+- `daedala render`: `--cam x,y,z,tx,ty,tz` and `--fov` (a camera of your own), `--clip 'y<2.5'` (every triangle, line
+  and cell cut at an axis plane, the side named kept and framed), `--frames 0,15,30,45` (a filmstrip of up to 16
+  recorded frames, framed alike), `--wireframe`, `--normals` (faces coloured by their world normal), `--axes` (the
+  world's axes and a 1 m grid), several nodes drawn together (`a,b`, each tinted; false colour on one scale where a node
+  has the attribute) and `--audit-hit` (a machine's deepest interpenetration, close up at the point the audit measured
+  it and at the frame of its time where a node drawn records frames; `auditHit` says which pair, how deep, when, and
+  what the picture shows). `render()` takes a list of geometries and the same options.
+- `RENDER_LIMITS` (`src/geo/limits.js`): a render is at most 8192 x 8192 pixels, 16 frames and 8 nodes, and draws at most
+  2^26 pixels in all (width x height x frames x nodes); past it, `over_limit` before the GPU is asked for anything.
+- `daedala inspect --by <prim attribute>`: each group's prims, corners and box (`part` by the parts' names from `load`).
+- `daedala shot [project]`: a picture of a trusted project's page in a headless browser, once the page says it is ready
+  (`window.__daedalaReady`, or `--ready <selector>`), with its console errors and warnings; its built page served on
+  127.0.0.1 for the shot alone through the console's page-file code, or a running one (`--url`, page.preview, page.dev,
+  page.url); what it reports (results, errors, hints, details) never names the served address or its secret. `--size`,
+  `--wait`, `--timeout`, `--query`, `--out`, `--fail-on-error`. Playwright when it is installed, else Chrome or Chromium
+  over the DevTools protocol; never a browser download. The built-in examples' pages say when they are ready, or that
+  they could not start.
+- MCP: typed tools `daedala_catalog`, `daedala_inspect` (`by`), `daedala_render` (every render option; the picture comes
+  back) and `daedala_test`, each argument checked for its type, range and length before anything runs, from the limits
+  the command line holds to; `daedala_run` takes the render options and `by` too, checked the same way. A tool and an
+  argument are looked up by their own names only (`constructor`, `toString` or `__proto__` is no tool and no argument).
+- `daedala catalog`: a page module's entry lists its exports with each function's parameters (`details.signatures`).
+- Types for every page module: `types/modules.d.ts` (generated by `scripts/gen-types.mjs` from the modules' own exports,
+  every name each exports, its functions' parameters), every subpath export's `types` condition, so a page that imports
+  only `daedala/solvers/cloth` type-checks; `render`'s types take a list of geometries and the new options.
+- The agent skill in parts: a short `SKILL.md` and topic references (`references/`: fluids and water, machines and
+  physics, hard surface and glTF, nature, fire and the alpine, cities and characters, pages, projects and plugins),
+  every pattern of the old one kept. `daedala skill --target claude|agy|gemini|cursor` says where each agent keeps its
+  skills; `--out <dir>` writes the folder there.
+- The skill's page reference (`references/page-webgpu.md`): never switch a light's `castShadow` or `visible` at runtime
+  (every lit material's shader is rebuilt at once, a stall of seconds on a small GPU; change `intensity`, and stop a
+  shadow with `shadow.autoUpdate`), and warm the materials under the loading bar by drawing the page's main shots once
+  with the picture hidden.
+- `daedala doctor`: no GPU adapter on an Apple Silicon Mac says that a sandbox (an agent's sandboxed terminal, a
+  container) or a virtual machine most likely keeps the process from Metal.
+- `load`: each triangle's material by name (prim attribute `mat`, the names in `detail.load.materials`), the model's
+  empty nodes (`detail.load.empties`: name, position, quaternion, scale and their custom properties, `extras`), and with
+  `weld` a corner's own uv and normal where they differ from its welded point's (vertex attributes `uv`, `N`).
+- `machine`: a body's `drawFrom` takes its draw pieces from one of the machine's inputs, a model from `g.load` or any
+  cooked node (inputs 2 onward; a machine takes up to 16), a piece a group of its prims (`by`: mat, else part, else one;
+  `only`), placed by a glTF empty (`pivot`); with collideAsDrawn it collides as drawn. Counted on the node's account and
+  the colliders' work budget, each piece held to `MACHINE_LIMITS`.
+- `daedala/pieces` (and `daedala`): `geoToDrawPieces(geo, { by, only, frame, ... })`, a geometry's polygons as machine
+  draw pieces, and `emptiesOf(geo)`, a loaded model's empties by name (an object with no prototype: a name is only ever
+  its own entry).
+- `daedala/solvers/hull` is exported, as 0.1.2's notes said it was: `convexHullFaces`, `hullPlanes`, `hullDistance` and
+  `HULL_LIMITS`, the hull of a set of points measured from its own planes.
+- `daedala/nodes/surface`: shading helpers for any surface. `surfaceBump(height, { scale, space, normal, faces })` turns a
+  height in metres (noise, a texture read, anything) into a normal with no UVs or tangents, by Mikkelsen's surface
+  gradient from the screen derivatives of the position and the height: metric (a ramp's slope tilts the normal by its
+  angle from any distance), in view or world space, the same on a mirrored mesh, with a back face showing the front's
+  relief (`faces: 'front'`) or its own (`'both'`), and never a NaN where the derivatives degenerate.
+  `surfaceGradient` gives the gradient itself (gradients add; with `dh` and `dp` given it takes no derivatives, for
+  branches and loops), `perturbNormal` tilts a normal by one (any control flow, a 3-D gradient projected onto the
+  surface). `triplanarSample(tex, { scale, sharpness, space, position, normal, level, grad })` reads a texture along three
+  world or object axes blended by the normal (weights that sum to one, every face the right way round, an explicit
+  `level` for loops and compute or `grad` for branches), `triplanarWeights` the weights, and `triplanarGradient` a
+  triplanar height's surface gradient, each plane's own blended so the blend adds no false slope.
 - `daedala/nodes/sunshadow`: cascaded shadows for the sun. `sunShadows(light, { camera, splits, mapSize })` is a shadow
-  node (`light.shadow.shadowNode = node`) that keeps the light's own map for the far scene and adds small, sharp maps near
-  the camera, one per slice of the view by depth: each the bounding sphere of its slice (the same size however the camera
-  turns), placed on its own texel grid across the light (no crawling as the camera moves), its depth bias and normal offset
-  in its own texels with the depth bias scaled by the slope, handed over to the next map over the end of its slice
-  (`blend`, 0 to 0.5; at 0 a hard hand-over, the shader's starting a float32 step short of the slice's end, as WGSL's
-  smoothstep may not have its edges meet) and to the light's own map after the last, which is snapped to its grid too
-  and fades out at its edges. `base` gives the light's own map the same slope-scaled bias; `active` skips a map that
+  node (`light.shadow.shadowNode = node`) that keeps the light's own map for the far scene and adds small, sharp maps
+  near the camera, one per slice of the view by depth: each the bounding sphere of its slice (the same size however the
+  camera turns), placed on its own texel grid across the light (no crawling as the camera moves), its depth bias and
+  normal offset in its own texels with the depth bias scaled by the slope, handed over to the next map over the end of
+  its slice (`blend`, 0 to 0.5; at 0 a hard hand-over, the shader's starting a float32 step short of the slice's end, as
+  WGSL's smoothstep may not have its edges meet) and to the light's own map after the last, which is snapped to its grid
+  too and fades out at its edges. `base` gives the light's own map the same slope-scaled bias; `active` skips a map that
   could shadow nothing. Each map is a three.js ShadowNode, so a material's received shadow position and shadow work as
-  before. Plain-JavaScript helpers (`sliceSphere`,
-  `cascadeLayout`, `lightFrame`, `snapToTexels`, `cascadeBias`) are checked against brute force: every corner of a slice in
-  its sphere and no smaller sphere on the axis, each hand-over inside the next sphere, the light's frame equal to its shadow
-  camera's, and the maps moving only by whole texels across the light as the camera moves.
-- `daedala/ground/marks`: `time`, each cell's story time when it was first marked (`when(t)` for the marks that follow,
-  `walk(path, { t0, t1 })` timing each print by its distance along the path); `bake().time`. `daedala/nodes/ground`:
-  `timeTexture`, and `pavedGround`'s `marks.time` and `marks.now`, so only the marks made by now show: prints appear as
-  they are made and go when the story is wound back. Off by default, and the map's bytes are the same with it on.
-- `daedala/solvers/campfire`: `solids: (x, z) => y`, fixed things the wood can fall against but not into (a fire ring's
-  stones, a rock), as the height of their top surface. A piece that falls rests on them: a ball of its radius along its
-  axis and out to its ends clears their surface, and where it would have to rise or lie steeper than it can it slides back
-  toward the fire's middle; a piece resting on one counts it as a support. Without solids, or with none under a falling
-  piece, every fall is exactly as before. Checked by a stick dropped half over a block: without the solid it lies through
-  the block, with it it rests on the block's edge, clear by its own radius, its other end on the ground. The line it
-  lies along is read from its samples' upper hull (`restLine`): the same pair of samples as trying every pair against
-  every sample, in about the square of the samples rather than the cube (a 5 m stick 6 mm across has some 1,700 over a
-  solid); an op's `work` count is told the samples squared.
-- `daedala/nodes/ground`: `pavedGround`'s `distant`, the relief past the march as shading, so nothing changes where the
-  march fades out: the wind ripples carried on with their exact slope (faded where a ripple is narrower than about two
-  pixels, the sand's ripple shade going to its mean there, so they never shimmer), an undulation of hummocks and scours
-  too small for the mesh (`undulate` says where; two octaves of 0.77 and 0.32 m at a few millimetres by default), and the
-  shadows toward the light by the march's own test on the stones as their mip level has them and on the ripples, as the
-  ripples' mean where they are too fine to draw (checked: the same mean as drawn). Off by default: without it nothing
-  changes.
-- `cloth`: `tension`, pre-tension: the rest lengths shortened by a share, so a sheet pinned where it was laid out pulls
-  taut between its holds (a tent's fly over its poles, a sail) instead of only sagging. Checked against a catenary: a strip
-  5 % longer than its span hangs to the catenary's sag, and 6 % of tension pulls it nearly straight.
+  before. Plain-JavaScript helpers (`sliceSphere`, `cascadeLayout`, `lightFrame`, `snapToTexels`, `cascadeBias`) are
+  checked against brute force: every corner of a slice in its sphere and no smaller sphere on the axis, each hand-over
+  inside the next sphere, the light's frame equal to its shadow camera's, and the maps moving only by whole texels
+  across the light as the camera moves.
 - `vat`: `normals: 'oct16'` stores a soft animation's normals at 16 + 16 bits (octahedral) in a second texel per point,
   within a hundredth of a degree of the source's, where the 8 + 8 bits in the offset's texel miss by tenths and band on
   smooth cloth; `daedala/nodes/vat` and `decodeRaw` read either. `detail.vat.normalError` reports the normals' error in
@@ -134,8 +410,16 @@ shot never serve from those, through a link either).
   that thin it), pressed in where the ground is trodden, faded to their mean colour at the cover kept where they are
   smaller than a pixel; the tile's occlusion when it has one (fading with the stones that cast it); `stone(colour, S)`
   to change the stones by place, each by its own `S.stoneHash` (stones turned over on a path); `tintChroma` for the
-  repeats' tints; `shadow.bias` against self-shadow acne at the stones' edges; the matrix's colour, ash and soot, and anything over it from the caller. With `stoneTextures`,
-  `mapTexture` and `sampleMap`. Opt-in: nothing in nodes/ground that was there before changes.
+  repeats' tints; `shadow.bias` against self-shadow acne at the stones' edges; the matrix's colour, ash and soot, and
+  anything over it from the caller. With `stoneTextures`, `mapTexture` and `sampleMap`. Opt-in: nothing in nodes/ground
+  that was there before changes.
+- `daedala/nodes/ground`: `pavedGround`'s `distant`, the relief past the march as shading, so nothing changes where the
+  march fades out: the wind ripples carried on with their exact slope (faded where a ripple is narrower than about two
+  pixels, the sand's ripple shade going to its mean there, so they never shimmer), an undulation of hummocks and scours
+  too small for the mesh (`undulate` says where; two octaves of 0.77 and 0.32 m at a few millimetres by default), and the
+  shadows toward the light by the march's own test on the stones as their mip level has them and on the ripples, as the
+  ripples' mean where they are too fine to draw (checked: the same mean as drawn). Off by default: without it nothing
+  changes.
 - `daedala/ground/stones` (plain JavaScript, for a worker): `stoneTile`, a wrapping tile of packed stones: rounded convex
   slabs of `sides` worn round by `wear`, power-law sizes laid largest first to a `cover`, standing `proud` of a fine silt
   matrix, coloured from a `palette` of kinds (varnish darkening their tops, granite speckled), ranked so a density thins
@@ -159,6 +443,10 @@ shot never serve from those, through a link either).
   `MARKS_LIMITS.stampTexels` cells, and the cells all of a map's marks look at to `MARKS_LIMITS.work` (2^31, or a
   caller's `work` count), counted before each is drawn; a mark's sizes are above zero (a drag's `wobble` under its
   `width`, a fire's `streak` width and fade too).
+- `daedala/ground/marks`: `time`, each cell's story time when it was first marked (`when(t)` for the marks that follow,
+  `walk(path, { t0, t1 })` timing each print by its distance along the path); `bake().time`. `daedala/nodes/ground`:
+  `timeTexture`, and `pavedGround`'s `marks.time` and `marks.now`, so only the marks made by now show: prints appear as
+  they are made and go when the story is wound back. Off by default, and the map's bytes are the same with it on.
 - `daedala/ground/relief` (plain JavaScript) and the `microrelief` op: the small relief of ground people use: swells calm
   at a centre and growing outward, coppice mounds trailing downwind, hollows, rills down the ground's fall, placed clear
   of the sites and routes; on the sites the ground is the settled ground exactly. `reliefMaps` makes the windblown sand,
@@ -177,18 +465,260 @@ shot never serve from those, through a link either).
   size, coloured from a stone palette), twigs and bark chips, placed by a function, a density (`keep`), exclusions and
   sources (`aroundSources`: under shrubs, blown downwind; `annulus`), from one seeded draw; pebbles' `jitter` of
   saturation; `pebbleGeometry`'s `cuts` (planes through it: an angular clast).
+- `daedala/solvers/campfire`: `solids: (x, z) => y`, fixed things the wood can fall against but not into (a fire ring's
+  stones, a rock), as the height of their top surface. A piece that falls rests on them: a ball of its radius along its
+  axis and out to its ends clears their surface, and where it would have to rise or lie steeper than it can it slides back
+  toward the fire's middle; a piece resting on one counts it as a support. Without solids, or with none under a falling
+  piece, every fall is exactly as before. Checked by a stick dropped half over a block: without the solid it lies through
+  the block, with it it rests on the block's edge, clear by its own radius, its other end on the ground. The line it
+  lies along is read from its samples' upper hull (`restLine`): the same pair of samples as trying every pair against
+  every sample, in about the square of the samples rather than the cube (a 5 m stick 6 mm across has some 1,700 over a
+  solid); an op's `work` count is told the samples squared.
+- `cloth`: `tension`, pre-tension: the rest lengths shortened by a share, so a sheet pinned where it was laid out pulls
+  taut between its holds (a tent's fly over its poles, a sail) instead of only sagging. Checked against a catenary: a
+  strip 5 % longer than its span hangs to the catenary's sag, and 6 % of tension pulls it nearly straight.
+- `daedala/character/motion`: the performer walks with `character/gait`, sits and stands with `character/seat`
+  (preparing in the last second seated; a turn to a chair finishes while backing into it), lives with `character/idle`
+  in every wait over six seconds, keeps its balance over its feet (anticipating each lift), keeps its limbs out of its
+  body when given `capsules` (hand targets moved onto the surface, elbows and knees swivelled smoothly from where they
+  were a frame ago), places carefully into a `hazard` (far-end grip, low approach, release from outside the hot zone, a
+  flinch back; `hazard.mode(piece)` may ask for `'drop'`, let go a few centimetres over its place where the heat allows,
+  or `'none'`), moves a hand that a new action would start elsewhere over a third of a second instead of a jump, takes a
+  leaning stick where its shaft is easiest to reach and slides the hand down to its handle, closes grips on an object's
+  thickness where it is held (`profile`), and leads every look with the eyes (a gaze that the head follows, turning only
+  as far as the head and what it wears stay clear of the hands, the arms as their own solve puts them and the legs; the
+  limbs are kept out of the body after the head has turned, so the two never pull against each other, and the trunk
+  straightens or turns off a hand or a working arm its bowed head would be on). Squatting, a bundle held in one hand
+  rests past that hand's knee; a round stick lying on the ground is taken from above, palm down. Changing posture, the
+  hands' rest and what they carry go from the one posture's place to the other's with the body, and a resting or
+  carrying hand follows a jump in its place no faster than a hand moves; reaching low, the trunk may fold onto the
+  thighs as far as the belly's soft fold. `ik.lookAt` takes an `eyePoint`.
+- `daedala/character/motion`: roasting with a fork longer than `ROAST_LONG`, the hand turns its handle diagonally across
+  the palm (`ROAST_OBLIQUE`, 40 degrees: from the index finger's knuckle to the heel of the hand) over `ROAST_REGRIP`
+  (0.1 to 0.9 s into the roasting), and back to the grip it was carried by as the roasting ends. Held along the
+  knuckles, a fork pointing on from the forearm at the fire bends the wrist 60 degrees toward the little finger.
+- `daedala/character/motion`: `run`'s `extraAt` may return `easeBack` (rad/s): how fast the trunk comes back from a
+  reach when nothing is reached for (1 by default, the body's own pace), for an action that eases out of a lean slowly;
+  `trunk: { pitch, flex }` (a lean from outside: back from a fire's heat, say); `face` cues for `character/face`; and
+  `fire` for the idle life's warming hands.
+- `daedala/character/motion`, keeping limbs out of the body (`capsules`): each candidate turn of an elbow or knee pays
+  for its overlap at the frame and halfway from the last frame, as playback blends two frames (less what the last frame
+  had itself), and for what the elbow or knee travels in the frame; an overlap under 3 mm is let be. A precise hand's
+  elbow turn goes on from the last frame's, a change paying for the elbow's travel. The kept turn is bounded
+  (`SWIVEL_LIMIT`: 1.6 rad for an arm, 0.6 for a leg), and a turn past the bound comes back at `SWIVEL_UNWIND` (0.02
+  rad) a frame from the last turn chosen (`swivelTurns(prev, kind, last)`), so an elbow kept clear of small contacts
+  through minutes of crouching never winds round to come up beside the neck.
+- `daedala/character/motion`, tosses: a piece let go short of its place goes on a free flight under gravity (`seg.rel`:
+  `{ pose, T, tRel, v0, arc }`, at most 4.5 m/s) whose whole flight is clear of what `hazard.clear` says is there, down
+  to within its own thickness of its place; the hand winds up back along the throw's way over the ground, swings through
+  the release with the piece's own speed across it, follows through and is snatched back. A drop from rest straight over
+  its place falls for its own time. Release points on the line to the thrower, to either side of it (`TOSS_AZIMUTHS`,
+  within reach) and, kneeling or squatting, higher over the place (`TOSS_LIFTS`, as far out as the low one) are tried,
+  so a stick that must come down over others in the fire goes on an easy lob from the chest rather than nearly straight
+  up from the knee (a teepee's finger sticks: 71 to 40 degrees). The flight taken is the cheapest by a cost that counts
+  most the points where it would meet something, then how far its launch is over 40 degrees (an easy underarm lob), then
+  its speed, then its place among the candidates. A stick from a bundle is held by its other end when only that end can
+  be dropped onto its place or thrown clear; a split or log tossed in both hands is held wider (`BOTH_SPREAD`: closer,
+  the upper arms came in against the waist).
+- `daedala/character/motion`: `stow: [{ item, t }]` puts a held thing away (a matchbox into a pocket) instead of setting
+  it down. Over `STOW_IN` (0.65 s) before t the hand goes, bowed out over the pocket's front, to the pocket's mouth on
+  the thigh's front a fifth of the way down from the hip joint (`POCKET_AT`; further down the thigh where the trunk
+  covers the hip's crease, as when the thigh is raised), its fingers pointing the way the body faces, laid along the
+  thigh and tipped into it (`POCKET_TILT`), and slides in (`POCKET_IN`) as the thing goes; the hold ends at t, and the
+  hand comes back over `STOW_OUT` (0.4 s). The pocket rides on the thigh, so kneeling with the knee up it faces up and
+  out. Before, a thing taken into a hand stayed there for the rest of the run, and a bundle later gathered into that
+  hand was carried and turned as the box. A hand braced on the ground while holding something stays closed on it.
+- `daedala/character/motion`, setting a hat right (a fidget): the hand takes the brim, or a cap's bill, between finger
+  and thumb at its edge on the hand's side (`HAT_SIDE`), the fingers in over the top of it and the thumb under it, the
+  elbow out. It rises in front of the shoulder to beside the face at the brim's height (`HAT_FWD`, `HAT_LOW`, its way
+  level whatever the head's pitch), bowed out round the side of the head, the palm toward the head and the fingers
+  loosely curled, turning palm down over the edge as the reach comes up, while the head comes level (`HAT_LEVEL`: a face
+  turned up to the sky comes level for it); `HAT_WAIT` after the reach is up it goes in to the edge from beside the
+  temple (`HAT_IN`) without stopping, the finger and thumb closing as they come onto it (`HAT_CLOSE`; its target carries
+  `pinch`, 0..1).
+- `daedala/character/motion`, rests and fidgets: a hand at rest, or held somewhere by a fidget, is no further from its
+  shoulder than a relaxed arm reaches (`REST_REACH`: the elbow bent about 20 degrees), wherever it rests (beside the
+  thigh that is down, kneeling; toward the fire, seated). Hands clasped in the lap rest side by side on the thighs'
+  tops; with hair hanging down the back the head is scratched at the side, not the nape through the hair.
+- `daedala/character/motion`: seated, `makeWay` (0..1, a frame's extras) draws the feet back toward the chair
+  (`MAKE_WAY`, 20 cm) while someone passes in front.
+- `daedala/character/gait`: walking driven by the gait cycle's published joint-angle curves (`GAIT_NORMS`: hip, knee,
+  ankle, pelvic tilt, obliquity and rotation, shoulder and elbow, after Perry, Winter and Kadaba; `norm`), steps and
+  cadence by the walk ratio (`walkRatio`, `stepAt`), a short first step after an anticipatory shift of weight and a
+  closing step (`planGait`), feet rolling over heel, ball and toes with the contact fixed, the swinging leg on the
+  curves, the pelvis's height from the standing knee's curve, the thorax counter-rotating, the arms swinging (`gaitAt`);
+  a walk measured as a laboratory would (`gaitAngles`, `compareGait`).
+- `daedala/character/gait`: no planned step is longer than 0.82 of the leg (`STEP_MAX`): a slow walk over a long window
+  takes more steps instead. A walk takes as many steps as it needs, up to `GAIT_STEPS` (16,384, some ten kilometres);
+  one longer is refused by name. Round a corner each foot lands on its own side of the last by at least `FOOT_GAP` (7
+  cm) across the heading the walker now has. The hips come down into each landing: each swinging leg's reach from where
+  the hips will be at its landing limits their height over the last 60% of the swing, from 8 cm above it to none.
+- `daedala/character/seat`: sitting down into a chair and standing up out of it in phases (Schenkman et al.), with or
+  without armrests (`chairOf`, `prepareRise`, `sitState`, `riseState`, `hands`); backing in, each foot lifts only once
+  the weight is over the other, and the hips follow a foot once it has landed.
+- `daedala/character/seat`: sitting down at a person's pace (`sitTiming(d, tail)`). Given a seated action after it, the
+  seat is taken at the end of the sit's own window (`SEAT_ON_LATE`) and the settling back runs on into what follows
+  (`SIT_SETTLE`, 1.1 s): about 2.4 s from the first step back to settled for a 1.5 s window (2 to 3 s in Kralj et al.
+  1990 and Ashford and De Souza 2000), the hips going down over about a second, easing in and slowing to the seat
+  (Mourey et al. 1998), the trunk leaning from as the second step back ends, about as far as it does rising
+  (`SIT_PITCH`, `SIT_FLEX`: 41 degrees from upright, pelvis to neck), and the head held nearly level, still in space as
+  Mourey et al. found it (`SIT_HEAD`: the neck takes back 70% of the lean). The two steps back have a moment on both
+  feet between them, the weight crossing from one foot to the other, and the body turns round with the feet as they step
+  (a little with the first, the rest with the second), staying over the foot it stands on; when one foot has only a
+  little way to go (`PIVOT_MAX`, 9 cm), it turns on its ball where it stands while the other steps back, the weight over
+  it the while, and the body turns over the step and a little after at a turn's pace. Standing up, the trunk leans to
+  about 40 degrees from upright at its most (`RISE_PITCH`, `RISE_FLEX`). `sitState`, `hands` and `phasesOf` take the
+  timing; with no seated action after it, a sit keeps to its own window, quicker and leaning further.
+- `daedala/character/seat`: into and out of a chair the free hands' way to and from the armrests bows out round the
+  thighs, 10 cm and a little up (`HAND_ROUND`); they reach the armrests by the time the hips are some 60% of the way
+  down and, sitting down into a chair with arms, stay on them to the end, the hand's root a little over the strap
+  (`GRIP_LIFT`). On and off a thigh, a hand lifts first, then goes over (`liftedWay`, `OFF_LIFT`, 8 cm). `sitState` and
+  `riseState` give `carryBlend` (`{ from, to, w }`): what a hand carries goes from where it is carried standing to where
+  it is carried seated over the second half of the way down (and back as the hips rise), and `character/motion` blends
+  the carry by it. Getting up out of a chair (or sitting down), `character/motion` turns a hand from as it was when the
+  action began onto the chair's way over `SEAT_TURN_FROM` (0.3 s), not at once.
+- `daedala/character/idle`: breathing at about 12 to 16 breaths a minute that varies, an aperiodic sway, and a seeded
+  library of fidgets that never repeat back to back, all functions of time (`breathAt`, `swayAt`, `idlePlan`, `idleAt`,
+  `FIDGETS`); standing, the weight goes from one foot to the other again and again, onto the other foot each time
+  (`idlePlan`'s weight track may repeat).
+- `daedala/character/collide`: body capsules fitted to a clothed mesh (`bodyCapsules`, `posed`, `segSeg`),
+  self-penetration in a pose (`penetrations`) and over a baked clip (`clipPenetration`, `worldFromLocal`), the centre of
+  mass from Winter's segment fractions (`massCentre`, `SEGMENT_MASS`) and support polygons (`supportHull`,
+  `insideHull`); thighs tapered to the knee as fitted (`radiusAt`); what is worn and hair (`extra`: a hat's brim and
+  crown, a cap's bill, a ponytail hanging down and back from the face, or laid from its tie to a second bone with `b: {
+  bone, at }`) on their bones, kept out of the arms and legs.
+- `daedala/character/collide`: `sections` (with `fit`): the limbs ('hand', 'forearm', 'upperarm', 'thigh', 'shin', or
+  `true`) measured by direction round their axis, the outer layer's distance in 12 sectors in three bands along each,
+  turning with the limb; `radiusToward(c, u, n)` and `pairDepth(A, B)`, which measures a pair where an arm meets a leg
+  by their sections (and the rest by their radii). A thigh's bone runs well behind its middle, so a round capsule about
+  it falls 2 to 5 cm short of a clothed thigh's front, where a seated hand rests, and passes hands sunk into the
+  trousers. Checked on a thigh whose flesh lies in front of its bone: 11 cm in front, 3 behind, turning up as the hip
+  bends; a hand laid on the round capsule's top is found 3 cm into it.
+- `daedala/character/hazard`: a hazard field from a baked grid (`hazardGrid`), the far-end grip (`farEndGrip`), a
+  release outside a hot zone (`safeRelease`), exposure against peak and sustained limits with the thermal dose
+  (`exposure`).
+- `daedala/character/hazard`: `tossArc(from, to, T)`, a piece's free flight under gravity alone from where it is let go
+  to where it lands T seconds later (its release velocity, speed, launch angle, the arc's height g T^2 / 8 over the
+  straight line, a steady turn, and its pose at any moment), and `tossTime` (a drop from rest falls for sqrt(2 h / g)).
+  Checked: the acceleration g straight down, the landing exact, the turn steady.
+- `daedala/character/face`: a face that lives, as seeded functions of time: blinks (about fifteen a minute, a fast close
+  and a slower open, some double, some half), speech in syllables (open, wide, round and closed shapes at about four and
+  a half a second, in phrases), smiles and brow raises while talking or listening, squints against light, smoke or heat,
+  yawns, chewing and blowing (`faceAt`, `blinkAt`, `visemeAt`); the jaw and the lids as bones (`applyFace`); weights for
+  MakeHuman's CC0 expression-unit targets as morphs (`FACE_UNITS`, `unitWeights`); the controls read back from a played
+  clip (`faceFromBones`); a face's landmarks from its bones and mesh (`faceLandmarks`).
+- `daedala/character/face`: a `part` control (the lips parted alone, no jaw: what goes with a jaw that is a bone);
+  `faceAt`'s cues take `jaw` (rad: the jaw at least this open, a bite say); a yawn narrows the eyes (the upper lids more
+  than half down at its height, with the squint). `faceFromBones` takes a jaw that is a bone as the mouth's opening: the
+  lips part with it (`part`) and `open` stays 0, so the mouth opens as far as the bone and not again in the mesh
+  (MakeHuman's mouth-open unit drops the jaw itself); a jaw held past speech's range (a yawn, a bite) keeps one shape
+  instead of syllables coming and going on it.
+- `daedala/character/hand`: a handle held diagonally across the palm: `gripOffset`'s `oblique` (radians) turns a power
+  grip's axis about the palm's normal, its index end toward the fingers; `gripAxis` (that axis), `turnInPalm` (a hold
+  turned so in the palm, about the point of it the palm holds), `palmPoint`.
+- `daedala/character/skinmap`: coordinates on a hand's skin from a fitted skeleton (`handCoords`: along each finger from
+  its knuckle to its tip, across it, its back or palm side; the back and palm of the hand), for shading nails and
+  creases the mesh is too coarse for.
+- `daedala/character/tailor`: the seams a garment really has (`lineAlong` a limb's side, `lineAround` the trunk,
+  `lineThrough` points on the front, back or top, `smoothLine`) and the per-vertex field a material stitches from
+  (`seamField`: signed distance, how far along, the edge distance, rows on one side or each).
+- `daedala/character/tailor`: `seamMap`, a garment's seams and open edges drawn into a texture over its uv layout
+  (signed and unsigned distance to the nearest seam, distance to its own island's open edges), so a material draws seams
+  at the pixel instead of from values at the vertices: designed lines measured across the surface and only on faces
+  turned the same way, the uv islands' borders stitched on one side (an island meeting itself too), a mesh split where
+  its uvs are not no seam, each island's field carried on outward so a filtered lookup at its edge is exact.
+  `lineAlong`, `lineAround` and `lineThrough` take `index` (the triangles): each point exactly where the surface is met,
+  not the nearest vertices. (A per-vertex seam field interpolated over a coarse mesh's triangles changes sign inside
+  them wherever neighbouring vertices have different nearest seams, drawing seams that are not there: on a coarse
+  garment use `seamMap`.)
+- `daedala/character/headwear`: a band fitted round a head (`headBand`), a six-panel cap (`capMesh`: puffed panels,
+  eyelets, a covered button, a curved bill with rows of stitching, the opening over its strap) and a wide-brimmed felt
+  hat (`hatMesh`: crown creased, dented and pinched, a band, a bound brim with its thickness (the underside apart from
+  the top) curled at the sides, a sweatband, the stain line), each with its parts, seams and a function to push hair
+  under the crown.
+- `daedala/character/hair`: strand-edged hair cards (`strandAtlas`, `hairCards` grown from a scalp along a flow,
+  `ponytail` with its tie), with tangents along the strands and how far along each point is; `turnCards` turns a
+  ponytail's cards about its tie (positions, normals, tangents) for it to hang.
+- `daedala/nodes/human`: `clothMaterial` option `seamMap` (from `character/tailor`'s `seamMap`): with `seamStyle:
+  'designed'`, the seams' and the open edges' distances read at the pixel; where the signed distance crosses zero
+  between two seams' sides, far from both, no seam is drawn.
+- `daedala/nodes/human`: `skinMaterial` options `subsurface` (light scattered by colour, transmission by thickness, an
+  oily second lobe), `freckles`, `marks`, `beard`, `hands`, `debug`; `hairMaterial` options `tangents`, `along`, `soft`
+  (lit along the strands with two shifted highlights, a blended edge pass); `HairNodeMaterial`; `eyeMaterial` option
+  `sclera`; `clothMaterial` options `seamStyle: 'designed'` (stitches at designed seams only, per look `thread`,
+  `threadWidth`, `stitch`, `rowGap`, `hem`, `edgeRows`), `stain`, `ao`, a `felt` look's `matted`, denim's whiskers and
+  honeycombs from `body.hipX`/`crotchY`, `details` on any surface (`normal`) including `eyelet`s, and `shadowOffset`
+  (shadows looked up out along the normal, for thin curved things like a brim) and `shadowLift` (light thin cloth lets
+  into its shadows).
+- `daedala/nodes/human`: faces close up (`skinMaterial`'s `face`, `age`, `male`: pores, age-scaled lines, colour by
+  region, lips, the mouth's inside, wet lid rims and tear ducts, a clear-coat lobe on the T-zone), eyes with a limbal
+  ring and iris fibres (`eyeMaterial`'s `irises`) under a clear cornea (`corneaMaterial`), blended brow and lash cards,
+  hair cards with strand edges, a tongue (`tongueMaterial`); cloth detail as options of `clothMaterial`: seams with rows
+  of stitches, folded hems and cut edges (`seams`), folds driven by the joints' bends (`wrinkles`), wear and dust by
+  body region (`body`, `wear`, `dust`, `knees`), procedural indigo twill (`look: 'denim', procedural: true`), pockets,
+  flaps, buttons, snaps, rivets, belt loops, plackets and flies (`details`), the inside drawn (`inside`); `bumpNormal`.
+- `daedala/nodes/human`: `clothMaterial`'s folds (`wrinkles`) read each vertex's folding region in the vertex stage
+  only: its bend (its region's, by its weight), how loosely its region folds and the hips' and elbows' weights for
+  denim's whiskers and canvas's worn elbows go to the pixel as values, blended smoothly, so no dark dashes show where a
+  garment's folding regions meet (a region's index read at the pixel passes through every region's number between two
+  corners). The folds and whiskers fade where their phase runs over 1.5 to 3 times faster across the surface than one
+  wave a wavelength (from the pixel's derivatives in the rest space), so regions measuring `along` from their own joints
+  draw no fine stripes where they meet in a triangle.
 - `daedala/character/quadruped`: a four-legged animal's motion as a function of time and a seed, so a page can show any
   moment: a plan made once from activities (sit, stand or lie at a place facing a way; go somewhere; visit a point held
-  out and come back; lie down after turning round on the spot and doze) and any moment's pose from it. Gaits as each leg's
-  phase and duty with the stride's rate by speed (a lateral-sequence walk, a trot in diagonal pairs), the cycle advancing
-  with the distance covered and on until the last feet land; every foot planted under its hip at mid-stance and fixed
-  until it lifts, rolling onto its toes as it pushes off; routes that never turn tighter than a radius (Dubins), slower
-  round tight turns and stepping more often while turning. Postures from the trunk's pitches and where the feet go, and
-  the changes between them in the animal's own order (lying down front first, the back sloping down to the front for a
-  moment; up from a sit hind end first, the forepaws staying where they are). Habits by mood: breathing (a sigh now and
-  then asleep), panting in bouts with the jaw open and the tongue out, licking the lips, blinking, eyes shut asleep, the
-  head tilting and turning to what it is offered and to sounds, the ears perking and turning, the tail's sweep and a
-  sleeper's thump, a paw lifted and set down, a dozing animal's twitches. `dubins`, `poseFromFrames`, `frameXY`.
+  out and come back; lie down after turning round on the spot and doze) and any moment's pose from it. Gaits as each
+  leg's phase and duty with the stride's rate by speed (a lateral-sequence walk, a trot in diagonal pairs), the cycle
+  advancing with the distance covered and on until the last feet land; every foot planted under its hip at mid-stance
+  and fixed until it lifts, rolling onto its toes as it pushes off; routes that never turn tighter than a radius
+  (Dubins), slower round tight turns and stepping more often while turning. Postures from the trunk's pitches and where
+  the feet go, and the changes between them in the animal's own order (lying down front first, the back sloping down to
+  the front for a moment; up from a sit hind end first, the forepaws staying where they are). Habits by mood: breathing
+  (a sigh now and then asleep), panting in bouts with the jaw open and the tongue out, licking the lips, blinking, eyes
+  shut asleep, the head tilting and turning to what it is offered and to sounds, the ears perking and turning, the
+  tail's sweep and a sleeper's thump, a paw lifted and set down, a dozing animal's twitches. `createQuadruped`,
+  `dubins`, `poseFromFrames`, `frameXY`, `LEGS`.
+- `daedala/character/quadruped`: habits `glanceEvery` may give seconds by mood (`{ eager: 4, content: 12 }`),
+  `glanceMin` (the least hold between glances, 0.6 s by default) and `glanceStay` (how likely a glance keeps to what it
+  watches); an event's `point` may be a function of the time (a sound that moves: the head follows the one who got up);
+  `pose` returns `gaze` (`{ yaw, pitch, tilt, focus, near }`, the head's own angles from the body); `spec.lookKernel`
+  (the look's timing, below).
+- `daedala/character/quadruped`: `pose(plan, t, { rate })`, the story's rate as a page plays it (story seconds a real
+  second, default 1). Faster than life (a time-lapse) the animal's habits (glances, blinks, the ears' flicks and perks,
+  tilts, licks, panting in bouts, the tail's wag and its bouts, the breath, a lifted forepaw, a dozing animal's
+  twitches) run at the time the viewer sees (`t / rate`), its look's kernel and samples and the eases of its moods and
+  of sleep are `rate` times as long in story time, and its actions keep to the story (played at 18x with a rate of 1, a
+  turn of 0.3 s of the story lands in one frame and the tail wags at 36 Hz). At a given rate a pose is a function of the
+  time alone.
+- `daedala/character/quadruped`: the head follows its look as a dog's does. The raw look (what it takes, what it heard,
+  what it glances at, its rest) is read every 1/30 s over the last 0.75 s and averaged under a kernel (a 0.32 s bell and
+  a 0.75 s one, 65/35), in angles from the body as it is now: a change of what it looks at is a quick turn whose speed
+  rises and falls in a bell, most of it in about a quarter of a second; a moving thing is followed a little behind, not
+  held to its every jiggle; the pose stays a function of the time (seeking and playing agree). `attention(t)` is asked
+  for those past moments, so it must give the points as they were then. A look beyond the neck's reach eases onto
+  `look.yaw` and, further round, fades toward rest (judged from the body as it was at that moment), so a thing passing
+  behind the dog never throws the head from one side to the other, and a sound or a glance never switches it in a frame.
+- `daedala/character/quadruped`: dropping off to sleep eases over two seconds (the lids, the ears laid back, the head
+  laid down, the breath slowing with its phase carried on, the relaxed carriage and the small movements fading), and
+  waking in what follows over half a second; the ears ease from one mood's set to the next; a tilt keeps going if the
+  mood changes and one begun before the last has ended adds to it, with quintic ramps; the ears' perk is the last two's;
+  the tail's bouts ease from one strength to the next, and it lifts with how far the animal is moving. The head's small
+  movements drift more slowly (0.13 and 0.17 Hz).
+- `daedala/character/quadruped`: the tail's wag rate, sweep, bouts and carriage, how hard it pants and the lids' set
+  ease over a second from one mood to the next (the wag's phase carried on); lying down the tail goes over to its lying
+  shape as the hindquarters go down; licks, panting bouts and the tail's bouts that overlap take over from each other
+  without a jump; the base of the tail hangs from the croup at most to straight down; a lifted forepaw, a lick and
+  chewing start and end at rest.
+- `daedala/character/quadruped`: nothing jumps in a frame on the move or between postures. The path is carried on past
+  its ends, so the heading is never read along a chord shortened to nothing; the heading eases from the one it starts
+  with and onto the one it ends with and is read along a long chord, so the turning rate eases where an arc meets a
+  straight; the speed along the path is carried smoothly between its centimetre samples; the spine's bend eases onto its
+  limit. A sit after a walk starts from where the walk left the body; a resting animal's weight shifting fades out and
+  in round a move; lying, the slope under the body and the rest a look returns change with how far down it is; the
+  trunk's bow lying down starts and ends at rest. Getting up from a sit the tail keeps to its own side; a tail kept
+  above the ground comes off it and down onto it without a jolt, its heading never read off a direction pointing nearly
+  straight down; the panting after a move carries on as the next one starts, and the jaw eases into chewing.
+- `daedala/character/quadruped`: `spec.carriage`, `spec.headIdle`, `spec.tailRest`, `spec.tongueLoll` (each tongue
+  bone's bend fully out) and `habits.tongueSway`.
 - `daedala/nodes/fur`: fur for any furred creature in a page. `furRoots` samples strands over any skinned mesh by area and
   density, with the grooming (the way the hair lies, its length, its lift, its density) and the colour from root to tip
   given as maps per vertex or as fields, a hair mask per triangle, strands placed by hand (whiskers), longer guard hairs
@@ -199,6 +729,12 @@ shot never serve from those, through a link either).
   white highlight toward the root, a coloured one toward the tip, and the light through the hair that makes a backlit coat
   and ears glow) over a soft diffuse, dimmed deep in the coat; `furBaseMaterial` lights the skin under the fur the same
   way along its grooming.
+- `daedala/nodes/fur`: `furBaseMaterial({ streaks })` and `hairStreaks`: the coat's grain drawn on the skin under the
+  strands (streaks along the grooming, in its colour and its sheen, faded out where narrower than about a pixel);
+  `HairLightingModel` takes a sheen from the sky's light (a black coat has no colour of its own to show it by).
+- `daedala/nodes/fur`: `furStrands` takes `shadows` (default off: the strands' own shading carries their self-shadowing)
+  and `shading` ('fast', in sine space, the default; or 'full'); `hairSpec` scales a hair material's highlights (the
+  skin under the fur hardly shines); a hair seen end on does not glow.
 - `daedala/character/dog`: the muzzle furred to the nose leather (hair from 7 mm at the stop to 2.4 mm at the leather,
   dense enough to cover the skin); where the head's throat and the neck's top slide past each other, both grow hair.
 - `daedala/character/dog`: the flews (`flewsL`, `flewsR`, `FLEWS`): a thin flap from the corner of the mouth round under
@@ -211,17 +747,18 @@ shot never serve from those, through a link either).
 - `daedala/character/dog`: each piece's `thin` (0..1: how thin the tissue is, for light through it): the tongue's edges
   and tip, the ears' leather toward the rim and the tip.
 - `daedala/character/dog`: the `muzzle` proportion draws the muzzle out or in ahead of the stop only, the skull and the
-  eyes in it unmoved (it used to stretch the whole head along itself).
+  eyes in it unmoved.
 - `daedala/character/dog`: whisker pads, the whiskers' roots found on the skin; slimmer forearms; compact paws with arched
   toes, clefts, short nails and a larger carpal pad; short hair down the front of the forelegs, feathering behind; ears
   relaxed back asleep, keeping their shape; the lids' hair lying back; irregular lip papillae.
 - `daedala/character/dog`: breeds. `DOG_BREEDS` (`german-shepherd`, `labrador`, `border-collie`, `husky`): each its
   proportions, its coat (length, pattern, colours), its ears and tail, and what it should measure (the FCI standard's
-  ratios where it gives them, anatomy's elsewhere); `dogBreed(name | { mix: { name: weight } }, overrides)` blends breeds by
-  weight (numbers, colours, the ears' fold, the tail's carriage) and takes any proportion, `hair` or `coat` key over them.
-  `dogMeasure(body)` measures a built dog from its side, front and top silhouettes and its joints (withers, trunk, chest,
-  head length, skull to muzzle, skull breadth, stop, muzzle depths, the eye's place and angle, the neck's carriage, length
-  and depth, the ears, the tail); `dogSilhouette(body, { view })` gives the outline. As measured:
+  ratios where it gives them, anatomy's elsewhere); `dogBreed(name | { mix: { name: weight } }, overrides)` blends
+  breeds by weight (numbers, colours, the ears' fold, the tail's carriage) and takes any proportion, `hair` or `coat`
+  key over them. `dogMeasure(body)` measures a built dog from its side silhouettes, its vertices and its joints
+  (withers, trunk, chest, head length, skull to muzzle, skull breadth, stop, muzzle depths, the eye's place and angle,
+  the neck's carriage, length and depth, the ears, the tail); `dogSilhouette(body, { view })` gives the outline. As
+  measured (at `detail: 0`):
 
   | breed | withers | trunk | chest | head | skull : muzzle | ears | tail |
   |---|---|---|---|---|---|---|---|
@@ -230,341 +767,203 @@ shot never serve from those, through a link either).
   | border-collie | 0.52 m | 1.15 | 0.47 | 0.43 | 1.03 | semi-erect | low, swirling up |
   | husky | 0.56 m | 1.13 | 0.51 | 0.42 | 1.0 | erect | curled over the back |
 
-  (trunk, chest and head as shares of the withers.) New proportions, each the reference's own by default: `chest` (depth),
-  `skull` (breadth behind the stop: the eyes and ears set apart with it), `muzzleWidth`, `muzzleDepth`, `stop`, `neck {
-  length, carriage (degrees), girth }`, `eyes { angle }`, `ears { width, fold (0 erect, 0.5 the tip folded forward, 1 dropped
-  beside the head) }`, `tail { length, girth (thick at the root), carriage, curl }`; `dogProportions()` fills them in.
-  `dogCoatPattern(spec)` (`COAT_DEFAULTS`): a base colour, a saddle, sable over the nape, a mask fading from the nose up the
-  bridge and round the eyes (no line), a cap with goggles, tan points, white (blaze, collar, chest, belly, socks, the tail's
-  tip, a pale face), paler undersides, all with soft edges; its `earEdge` colours the ears' edges. `dogCoatTip(spec)`. `dogMotionSpec`
-  moves a dropped ear only a little of what it moves an erect one.
-- `daedala/character/dog`: the face from the front a wedge: the muzzle narrower over the bridge and wider at the lips, the
-  upper lips flaring beside a smaller nose leather, fuller cheeks, the neck's top no wider than them; the mask by value
-  (`mask.brown`, `mask.vary`: near-black at the nose and lips, browner over the bridge's top and round the eyes, lighter on
-  the cheeks), with lighter hairs through it (`tips.grizzle`); a short coat short all over and lying closer, over a
-  smoother body; dropped ears with a thick rolled edge and a heavy fold. `dogMotionSpec`: `carriage` (the nose a little
-  lower than the gaze, the eyes making up the rest), `headIdle` (small movements of the head while it holds still), both
-  fading as the muzzle reaches something near; `tailRest` (a tail curled or carried at rest keeps that shape as it moves);
-  a lower neck standing and sitting.
-- `daedala/character/quadruped`: `spec.carriage`, `spec.headIdle` and `spec.tailRest`.
-- `daedala/character/dog`: the head's stop moved back to the inner corners of the eyes (the forehead a ramp, not a bulge
-  over them), a deeper muzzle and chin tapering moderately, the throat and the neck behind the jaw filled, the ears set
-  further back; ears are built along a bent centreline (folded at the tip, or dropped and lying beside the head, the
-  leather flattening as it drops).
-- `daedala/character/quadruped`: `spec.tongueLoll` (each tongue bone's bend fully out) and `habits.tongueSway`.
-- `daedala/nodes/fur`: `furBaseMaterial({ streaks })` and `hairStreaks`: the coat's grain drawn on the skin under the
-  strands (streaks along the grooming, in its colour and its sheen, faded where finer than a couple of pixels);
-  `HairLightingModel` takes a sheen from the sky's light (a black coat has no colour of its own to show it by).
+  (trunk, chest and head as shares of the withers.) Further proportions, each the reference's own by default: `chest`
+  (depth), `skull` (breadth behind the stop: the eyes and ears set apart with it), `muzzleWidth`, `muzzleDepth`, `stop`,
+  `neck { length, carriage (degrees), girth }`, `eyes { angle }`, `ears { width, fold (0 erect, 0.5 the tip folded
+  forward, 1 dropped beside the head) }`, `tail { length, girth (thick at the root), carriage, curl }`;
+  `dogProportions()` fills them in. `dogCoatPattern(spec)` (`COAT_DEFAULTS`): a base colour, a saddle, sable over the
+  nape, a mask fading from the nose up the bridge and round the eyes (no line), a cap with goggles, tan points, white
+  (blaze, collar, chest, belly, socks, the tail's tip, a pale face), paler undersides, all with soft edges; its
+  `earEdge` colours the ears' edges. `dogCoatTip(spec)`. `dogMotionSpec` moves a dropped ear only a little of what it
+  moves an erect one.
+- `daedala/character/dog`: the face from the front a wedge: the muzzle narrower over the bridge and wider at the lips,
+  the upper lips flaring beside a smaller nose leather, fuller cheeks, the neck's top no wider than them; the mask by
+  value (`mask.brown`, `mask.vary`: near-black at the nose and lips, browner over the bridge's top and round the eyes,
+  lighter on the cheeks), with lighter hairs through it (`tips.grizzle`); a short coat short all over and lying closer,
+  over a smoother body; dropped ears with a thick rolled edge and a heavy fold. `dogMotionSpec`: `carriage` (the nose a
+  little lower than the gaze, the eyes making up the rest), `headIdle` (small movements of the head while it holds
+  still), both fading as the muzzle reaches something near; `tailRest` (a tail curled or carried at rest keeps that
+  shape as it moves); a lower neck standing and sitting.
+- `daedala/character/dog`: the head's stop at the inner corners of the eyes (the forehead a ramp to it, not a bulge over
+  them), a deep muzzle and chin tapering moderately, the throat and the neck behind the jaw filled, the ears set well
+  back; ears are built along a bent centreline (folded at the tip, or dropped and lying beside the head, the leather
+  flattening as it drops).
 - `daedala/solvers/body`: `cuts`, shapes carved out of the skin after the blend (a mouth's slit, an eye's socket,
   nostrils), their walls tagged with each cut's own `tag` or `cutTag`.
 - `daedala/solvers/body`: a cut's `soft` (metres) rounds the edge it leaves over about that width (a smooth maximum), as a
   lip's edge is round, instead of a sharp edge that the grid shows as steps where the cut is not square to it.
-- `daedala render`: `--cam x,y,z,tx,ty,tz` and `--fov` (a camera of your own), `--clip 'y<2.5'` (every triangle, line and
-  cell cut at an axis plane, the side named kept and framed), `--frames 0,15,30,45` (a filmstrip of up to 16 recorded
-  frames, framed alike), `--wireframe`, `--normals` (faces coloured by their world normal), `--axes` (the world's axes and a
-  1 m grid), several nodes drawn together (`a,b`, each tinted; false colour on one scale where a node has the attribute)
-  and `--audit-hit` (a machine's deepest interpenetration, close up at the point the audit measured it and at the frame of
-  its time where a node drawn records frames; `auditHit` says which pair, how deep, when, and what the picture shows).
-  `render()` takes a list of geometries and the same options.
-- `RENDER_LIMITS` (`src/geo/limits.js`): a render is at most 8192 x 8192 pixels, 16 frames and 8 nodes, and draws at most
-  2^26 pixels in all (width x height x frames x nodes); past it, `over_limit` before the GPU is asked for anything.
-- `daedala inspect --by <prim attribute>`: each group's prims, corners and box (`part` by the parts' names from `load`).
-- `daedala shot [project]`: a picture of a trusted project's page in a headless browser, once the page says it is ready
-  (`window.__daedalaReady`, or `--ready <selector>`), with its console errors and warnings; its built page served on
-  127.0.0.1 for the shot alone through the console's page-file code, or a running one (`--url`, page.preview, page.dev,
-  page.url); what it reports (results, errors, hints, details) never names the served address or its secret. `--size`,
-  `--wait`, `--timeout`, `--query`, `--out`, `--fail-on-error`. Playwright when it is installed, else Chrome or Chromium
-  over the DevTools protocol; never a browser download. The built-in examples' pages say when they are ready, or that
-  they could not start.
-- MCP: typed tools `daedala_catalog`, `daedala_inspect` (`by`), `daedala_render` (every render option; the picture comes
-  back) and `daedala_test`, each argument checked for its type, range and length before anything runs, from the limits
-  the command line holds to; `daedala_run` takes the render options and `by` too, checked the same way. A tool and an
-  argument are looked up by their own names only (`constructor`, `toString` or `__proto__` is no tool and no argument).
-- `load`: each triangle's material by name (prim attribute `mat`, the names in `detail.load.materials`), the model's empty
-  nodes (`detail.load.empties`: name, position, quaternion, scale and their custom properties, `extras`), and with `weld` a
-  corner's own uv and normal where they differ from its welded point's (vertex attributes `uv`, `N`).
-- `machine`: a body's `drawFrom` takes its draw pieces from one of the machine's inputs, a model from `g.load` or any cooked
-  node (inputs 2 onward; a machine takes up to 16), a piece a group of its prims (`by`: mat, else part, else one; `only`),
-  placed by a glTF empty (`pivot`); with collideAsDrawn it collides as drawn. Counted on the node's account and the
-  colliders' work budget, each piece held to `MACHINE_LIMITS`.
-- `daedala/pieces` (and `daedala`): `geoToDrawPieces(geo, { by, only, frame, ... })`, a geometry's polygons as machine draw
-  pieces, and `emptiesOf(geo)`, a loaded model's empties by name (an object with no prototype: a name is only ever its own
-  entry).
-- Types for every page module: `types/modules.d.ts` (generated by `scripts/gen-types.mjs` from the modules' own exports,
-  every name each exports, its functions' parameters), every subpath export's `types` condition, so a page that imports
-  only `daedala/solvers/cloth` type-checks; `render`'s types take a list of geometries and the new options.
-- `daedala catalog`: a page module's entry lists its exports with each function's parameters (`details.signatures`).
-- The agent skill in parts: a short `SKILL.md` and topic references (`references/`: fluids and water, machines and
-  physics, hard surface and glTF, nature and the alpine, cities and characters, pages, projects and plugins), every
-  pattern of the old one kept. `daedala skill --target claude|agy|gemini|cursor` says where each agent keeps its skills;
-  `--out <dir>` writes the folder there.
-- `daedala doctor`: no GPU adapter on an Apple Silicon Mac says that a sandbox (an agent's sandboxed terminal, a container)
-  or a virtual machine most likely keeps the process from Metal.
-- `daedala/nodes/surface`: shading helpers for any surface. `surfaceBump(height, { scale, space, normal, faces })` turns a
-  height in metres (noise, a texture read, anything) into a normal with no UVs or tangents, by Mikkelsen's surface
-  gradient from the screen derivatives of the position and the height: metric (a ramp's slope tilts the normal by its
-  angle from any distance), in view or world space, the same on a mirrored mesh, with a back face showing the front's
-  relief (`faces: 'front'`) or its own (`'both'`), and never a NaN where the derivatives degenerate.
-  `surfaceGradient` gives the gradient itself (gradients add; with `dh` and `dp` given it takes no derivatives, for
-  branches and loops), `perturbNormal` tilts a normal by one (any control flow, a 3-D gradient projected onto the
-  surface). `triplanarSample(tex, { scale, sharpness, space, position, normal, level, grad })` reads a texture along three
-  world or object axes blended by the normal (weights that sum to one, every face the right way round, an explicit
-  `level` for loops and compute or `grad` for branches), `triplanarWeights` the weights, and `triplanarGradient` a
-  triplanar height's surface gradient, each plane's own blended so the blend adds no false slope.
 
 ### Changed
 
-- `character/rig`: the hip's extension limit is 30 degrees (was 25): a trailing leg at a sharp turn reaches its foot.
-- `character/motion`: `run`'s `extraAt` may return `trunk: { pitch, flex }` (a lean from outside: back from a fire's
-  heat, say), `face` cues for `character/face`, and `fire` for the idle life's warming hands.
-- `character/ik`: `solveDLS` holds a variable that its step would take past a bound at that bound and solves the step
-  again for the rest. Clamping the whole step afterwards left it no longer downhill: every step was refused and a reach
-  stalled at the first bound it met (a standing toss 0.4 m short).
-- `character/motion`, reaching and setting down: the belly folding onto a thigh is measured against the thigh beyond the
-  hip (from 40% of the way to the knee): the hip's own flesh counted as the trunk in the thigh and held every kneeling or
-  squatting reach 15-20 cm short. A piece's grip is chosen with the shoulder where the reach will bring it, a stick not yet
-  in the placing hand may be taken end for end, and the last of the way in the piece pivots in the fingers about where
-  they hold it (at most 35 degrees; the hand's target carries `settle: { id, pose, w, u0, u1 }`) while the wrist is
-  brought to where the fingers then hold that point at its place: it is let go exactly where it goes, nothing left to
-  slide. A thing carried in a hand no longer drives the trunk's reach (its place follows the body, so the bend fed
-  itself). A toss from standing is let go from a standing reach at about hip height; one from further than 0.45 m is held
-  pointing at the fire, the end it is held by toward oneself, and turns to how it lies in its flight. `hazard.mode`
-  `'drop'` sets the piece down on its place by hand (it was let go 5 cm over it, through the pieces it leans on).
-- `character/seat`: standing up, the trunk leans to about 45 degrees from upright at its most (`RISE_PITCH`, `RISE_FLEX`;
-  it folded to 60 and more, the chest onto the thighs); sitting down, the lean starts once the feet have stepped back and
-  the body turns round with them as they step (on one foot, turned out the old way, a lean along the new facing went off
-  its edge).
-- `character/motion`: up from a squat or a knee hips first, on an even rise (a cubic ease: its peak speed half again the
-  mean, not nearly twice), the trunk over the feet until the legs finish. A hand's target may say where its elbow goes
-  (`pole`); scratching the nape or the temple the wrist is a hand's length off it and the elbow goes up and out (the
-  forearm crossed the chest). Eating off a fork longer than 0.8 m, the hand slides up its shaft while the hot dog is
-  taken off and back down to the handle once the fork is laid to rest; `frame.gripAlong(id)` says where along a held
-  thing the hand is, and every change of hold (`regrip`, `settle`) carries its window (`u0`, `u1`) for a page to replay
-  in turn.
-- `character/gait`: no planned step longer than four fifths of the leg (`STEP_MAX`); a slow walk over a long window takes
-  more steps instead (a short walker's long step at a slow cadence left the trailing leg short of its pushing-off foot).
-  A walk longer than forty of those steps (about 30 m for a 1.75 m figure) takes as many as it needs, up to
-  `GAIT_STEPS` (16,384); one longer is refused by name.
-- `character/seat`: sitting down, the body turns round with the feet as they step back (a little with the first, the rest
-  with the second), staying over the foot it stands on.
-- `character/motion`, bundles and tosses: kneeling, a bundle in one hand is held lying forward with its loose ends out in
-  front; a stick taken from it for a toss is taken by the end that sticks out, away from the body; blowing on a fire from
-  one knee, the hand on the raised knee's side is braced inside it. `hazard.clear(piece, pose, t)`, when given, says
-  whether a piece let go there would be in what is already in the fire: a toss is then held pointing at the fire and
-  tipped up until it is clear, and a `'drop'` piece too hot to set down by hand is let go straight over its place, as
-  little above it as clears what is there. Resting and fidgeting hands sit on the thighs and knees, not in them (the lean
-  rests the elbows on the thighs' outer sides; rubbed hands touch, not overlap).
-- `character/gait`: round a corner each foot lands on its own side of the last by at least `FOOT_GAP` (7 cm) across the
-  heading the walker now has (offsets across each footfall's own heading alone could bring the feet in line).
-- `character/motion`, gathering and tossing: sticks taken in one grab are drawn together in the closing hand as it lifts
-  (side by side along the one taken by its middle: none left hanging where it lay; a target's `regrips` carries each
-  one's stage for a page). With both hands each takes the end on its own side, nearer the middle when squatting, so the
-  arms come down between the knees. A short toss is let go lying as it will lie, drawn back along its own line toward its
-  outer end until the hand is out of the heat, when that end points back at the thrower (it slides in end first); a toss
-  whose straight way in is clear (`hazard.clear` along it) is preferred; a `'drop'` piece may be let go straight over its
-  place where the hand takes no more than `hazard.peak` for that moment. Hands resting on the thighs sitting down or
-  rising sit on top of them (`seat.hands`' `above`), the elbows out; squatting, the forearms rest over the knees with the
-  elbows out beside them.
-- `character/collide`: `sections` (with `fit`): the limbs ('hand', 'forearm', 'upperarm', 'thigh', 'shin', or `true`)
-  measured by direction round their axis, the outer layer's distance in 12 sectors in three bands along each, turning
-  with the limb; `radiusToward(c, u, n)` and `pairDepth(A, B)`, which measures a pair where an arm meets a leg by their
-  sections (and the rest by their radii, as before). A thigh's bone runs well behind its middle: a round capsule about it
-  fell 2 to 5 cm short of a clothed thigh's front, where a seated hand rests, and the check passed hands sunk into
-  the trousers. Checked on a thigh whose flesh lies in front of its bone: 11 cm in front, 3 behind, turning up as the
-  hip bends; a hand laid on the round capsule's top is found 3 cm into it.
-- `character/hazard`: `tossArc(from, to, T)`, a piece's free flight under gravity alone from where it is let go to where
-  it lands T seconds later (its release velocity, speed, launch angle, the arc's height g T^2 / 8 over the straight line,
-  a steady turn, and its pose at any moment), and `tossTime` (a drop from rest falls for sqrt(2 h / g)). Checked: the
-  acceleration g straight down, the landing exact, the turn steady.
-- `character/motion`, tosses: a piece let go short of its place goes on a free flight (`seg.rel`: `{ pose, T, tRel, v0,
-  arc }`), the gentlest lob a hand gives (at most 4.5 m/s) whose whole flight is clear of what `hazard.clear` says is
-  there, down to within its own thickness of its place; the hand winds up back along the throw's way over the ground
-  and swings through the release with the piece's own speed across it, follows through and is snatched back. Before, the flight was whatever the
-  caller drew (a line, or an arc up to 0.4 m high in 0.2 s, several times gravity). A drop from rest straight over its
-  place falls for its own time.
-- `character/motion`: `stow: [{ item, t }]` puts a held thing away (a matchbox into a pocket) instead of setting it
-  down: the hand takes it to the trouser pocket over the half second before t (the pocket rides on the thigh, so kneeling
-  with the knee up it faces up and out) and the hold ends at t. Before, a thing taken into a hand stayed there for the
-  rest of the run, and a bundle later gathered into that hand was carried and turned as the box. A hand braced on the
-  ground while holding something stays closed on it.
-- `character/motion`, taking one stick from a bundle in the other hand: that hand holds the bundle out toward the middle,
-  a little up, at least a third of a metre in front of the shoulders, and pushes the stick out along itself until the
-  two hands' grips are a hand's width apart; a hand's way from one side of the body to the other bows forward
-  (`HAND_ROUND`). Before, the taking hand crossed close in front of the belly to the bundle at the far knee, the forearm
-  through the chest, and could close on the stick where the other hand already held it. A stick taken to be tossed
-  starts its swing from where it was taken (it jumped part way to the wind-up the frame it changed hands). Kneeling, a
-  thing in the hand on the side of the knee that is down rests on its own side in front of the knees. A lying tinder
-  bundle is taken from above like a round stick.
-- `character/motion`, tosses: release points to either side of the line to the thrower (`TOSS_AZIMUTHS`, within reach)
-  are tried as well, and of the clear flights the one nearest an easy underarm lob is taken: launched at 40 degrees or
-  less if any is, then the least speed, then the candidates' order. Before, the slowest clear flight from the line
-  itself was taken, often a steep lob, and a toss whose way in from the thrower was blocked had none.
-- `character/seat`: on their way between hanging at the sides and a chair's armrests the hands bow out round the thighs
-  and a little up (`HAND_ROUND`, 6 cm); the straight way ran along the thighs as the hips bent.
-- `character/motion`, the hands' pace: a hand an action moves goes no faster than a quick reach (`WORK_SPEED` 2.4 m/s,
-  `WORK_TURN` 20 rad/s, about the posture's own pelvis, the place and the turn each to its own pace), held so both before the
-  trunk's reach and again after its target is moved out of the body and off the legs; a toss's swing and follow-through,
-  a piece being set down and a hand braced on the ground or an armrest go as they must. Before, a phase that began
-  somewhere new jumped the hand there (up to 36 cm in a frame), and a target moved off a thigh flicked to its other side.
-  A hand that has set a piece down goes back to rest over the last 22% of the place (it went in the last tenth, 6 m/s).
-  The bow forward of a hand's way across the body is judged about the posture's pelvis and grows with how far the two
-  ends lie to either side; judged about the chest, which the reach moves, it switched on and off every frame, the hand
-  flicking 30 cm and back.
-- `character/motion`, keeping limbs out of the body: each candidate turn of an elbow or knee also pays for its overlap
-  halfway from the last frame, as playback blends two frames (less what the last frame had itself): a limb clear at both
-  frames passed through the body between them.
-- `character/motion`, tosses: kneeling or squatting, releases from higher over the place (`TOSS_LIFTS`, as far out as the
-  low one) are tried too, so a stick that must come down over others in the fire goes on an easy lob from the chest
-  rather than nearly straight up from the knee (a teepee's finger sticks: 71 to 40 degrees); a stick from a bundle is
-  held by its other end when only that end can be dropped onto its place or thrown clear; a split or log tossed in both
-  hands is held wider (`BOTH_SPREAD`: the upper arms came in against the waist).
-- `character/motion`, `stow`: the hand goes to the pocket's mouth at the front of the hip, its fingers down along the
-  thigh and tipped into it, and slides in as the thing goes (`POCKET_AT`, `POCKET_TILT`, `POCKET_IN`); it lay flat on
-  top of the thigh near the knee. After the last of several blows the braced hands come up off the ground over the
-  last 38% of it (`BLOW_OFF`; they came up at 3 m/s).
-- `character/motion`, rests and fidgets: a hand at rest, or held somewhere by a fidget, is no further from its shoulder than a
-  relaxed arm reaches (`REST_REACH`); out of reach (beside the thigh that is down, kneeling; to the fire seated) it was
-  held straight and 6 to 15 cm short for minutes. Hands clasped in the lap rest side by side on the thighs' tops; with
-  hair hanging down the back the head is scratched at the side, not the nape through the hair.
-- `character/motion`, picks: a lying tinder bundle is drawn into the palm as the hand closes on it; squatting, a split or
-  log in both hands is held past the knees (`TWO_LOW_FWD`, `TWO_LOW_UP`; a log lifted straight there, a split by way of
-  the chest) and an armful further out (`ARMFUL_LOW_FWD`), clear of the thighs and the bowed face; the knee on the side of a hand reaching down in front of its own foot opens
-  further (`CROUCH_SPLAY_OWN`); sticks gathered into a hand that already holds some are brought to it where it rests
-  (`GATHER_BESIDE`); taking from a bundle, the hands' grips are 14 cm apart along the stick (`TAKE_GAP`); a hand going
-  out to a hand-over rises over the thigh it rested on (`HANDOVER_RISE`); squatting, a prop put back comes down onto where
-  it rests from higher and from its own side (`PROP_ABOVE`: the forearm came down over the thigh); setting off with wood in front, or sitting down
-  into a chair, is for the caller to keep the head with the body (a hat's brim swung into the arms).
-- `character/seat`: the hands' way to and from the armrests bows 10 cm out (`HAND_ROUND`; at 6 a hand still passed
-  through the side of the thigh rising under it); sitting down into a chair with arms the hands stay on them to the end
-  (they left them as the body settled back, over the thigh), the hand's root a little over the strap (`GRIP_LIFT`).
-- `character/headwear`: a hat's brim has its thickness again: the underside lay on the top (its offset was side squared),
-  so the vertex normals, shared by place, summed the two and pointed either way at random: a hard seam and ragged dark
-  patches on the underside where the fire lit it.
-- `character/motion`: `skewer { prop, food }` loads a roasting fork crouched: the fork's hand slides up the shaft and
-  holds the tines out in front, the other hand takes the food from where it lies, lines it up with the tines and pushes
-  it on (its middle 7 cm from the tip), lets go, and the hand slides back down to the handle (before, the food appeared
-  on the fork). `objNow(id)` gives where a held thing is now.
-- `character/motion`, resting on the legs: a hand resting on a thigh (seated, a bundle on a knee, the lap) is placed on
-  the thigh's own surface by its section; a hand's target, with its forearm's wrist half, is kept off the legs with the
-  hand turned as it really was a frame ago (its knuckles dipped into the thigh while its wrist was clear); a hand back
-  from a hand-over swings out round its own knee. Squatting to reach down in front, the knees open a little (at a
-  body's pace), so the chest goes down between the thighs. Kneeling, the hand beside the thigh that is down rests off
-  its outer surface, and (away from a fire's heat) a bundle on the raised knee's side rests with the forearm along that
-  thigh. A toss's last candidate release is the piece already lying as it will lie (its flight sweeps nothing).
-- `character/motion`: a piece taken in both hands is taken from above with each wrist out on its own side, so the hands
-  never cross as they lift it, however it lies (checked every 30 degrees round); a hand going up to the head for a
-  fidget (the nape, the temple, the hat's brim) bows out round the side on its way, not past the face, the neck or a
-  ponytail.
-- `character/motion`, keeping limbs out of the body: a turn of the elbow or knee costs what it travels in the frame and
-  an overlap under 3 mm is let be (a millimetre bought a 0.2 rad flick of the elbow, chasing a pinned hand's contact
-  with the head from frame to frame); a precise hand's elbow turn goes on from the last frame's, a change paying for the
-  elbow's travel (chosen afresh each frame it flipped between two near-equal turns, several centimetres at the elbow).
-- `character/seat`: sitting down at a person's pace (`sitTiming(d, tail)`). Given time seated after it, the seat is taken
-  at the end of the sit's own window (`SEAT_ON_LATE`) and the settling back runs on into what follows (`SIT_SETTLE`,
-  1.1 s): about 2.4 s from the first step back to settled for a 1.5 s window (2 to 3 s in Kralj et al. 1990 and Ashford
-  and De Souza 2000), the hips going down over about a second, easing in and slowing to the seat (Mourey et al. 1998),
-  the trunk leaning about as far as it does rising (`SIT_PITCH`, `SIT_FLEX`: 41 degrees; it was 60 in 0.55 s, the head
-  at the knees) and the head held nearly level, still in space as Mourey et al. found it (`SIT_HEAD`: the neck takes back
-  70% of the lean). When one foot has only a little way to go (`PIVOT_MAX`, 9 cm), it turns on its ball where it stands
-  while the other steps back, the weight over it the while, and the body turns over the step and a little after at a
-  turn's pace; else the two steps back have a moment on both feet between
-  them, the weight crossing from one foot to the other over it (straight from one step to the next, the weight was
-  still over a foot as it lifted, and the hips swung 20 cm across in a tenth of a second). The hands reach the armrests
-  by the time the hips are half way down; on and off a thigh, a hand lifts first, then goes over (`liftedWay`,
-  `OFF_LIFT`). `sitState`, `hands` and `phasesOf` take the timing; without time after it, the sit is as it was.
-- `character/motion`: sitting down, the settling back runs on into a seated action after it (a wait, a fork held to the
-  fire, a meal); a hand holding something (a roasting fork) goes on carrying it, sitting down or getting up, and only the
-  free hands' armrests count as support (on the armrest, the fork swung round behind the chair); food eaten leaves the
-  hand with the last bite (`EAT_DONE`: carried on, it was a thing in each hand for the rest of the evening, and getting
-  up it went to the knee instead of the armrest); seated with the ankles crossed, the legs go out only as far as they
-  reach from the hips (`ANKLES_SPARE`: further, the hips came down through the seat to the feet, 22 cm on a shorter
-  figure); the hat fidget takes the front edge of the brim or the cap's bill where the worn capsules have it, between
-  finger and thumb (it aimed 10 cm over the head along the world's up); a pocket's mouth is on the thigh's front below
-  the hip's crease, slid down the thigh past the trunk when the thigh is raised, the hand comes to it from in front and
-  its fingers point the way the body faces, laid along the thigh and tipped into it (at the hip joint, pushed out of the
-  pelvis, it was the side of the hip; down a raised thigh turned out to the side, the hand was turned back on its wrist
-  and its fingers went 9 cm into the thigh); a thing taken in a hand-over is held in the fingers as the hand means to
-  hold it (`take`: held where it happened to be against a hand whose wrist fell short of the hand-over's turn, a matchbox
-  sat 14 cm off the hand all evening); a split or a log in both hands moves at a heavier pace (`WORK_SPEED_HEAVY`);
-  getting ready to stand, a hand going from an armrest to a thigh lifts over it, and seated, the hands going to lean on
-  the knees or to the lap go up over the thighs (`lifted`), the leaning hands 8 cm apart and a little higher over the
-  knees (`LEAN_UP`).
-- `character/motion`, keeping limbs out of the body: an elbow's (or a knee's) kept turn is bounded (`SWIVEL_LIMIT`) and
-  a turn past the bound comes back at `SWIVEL_UNWIND` a frame from the last turn chosen (`swivelTurns(prev, kind,
-  last)`). The bound used to grow with the turn the elbow had, measured from each frame's own solve: as a hand's target
-  circled slowly through minutes of small contacts, the kept turn wound round 160 degrees and the upper arm came up
-  beside the neck.
-- `character/motion`, squatting to reach low: the trunk leans no further from upright than people hold it in a squat lift
-  (`squatTrunk(h)`: 42 degrees with the hands 29 cm over the ground, 61 at 5 cm, after Kingma, Faber, Bakker and van
-  Dieen 2006, Phys Ther 86:1091, fig. 4) while setting a thing down under 35 cm, the hips dropping up to 14 cm lower
-  instead; and the head bows no more than 45 degrees below the level, the eyes looking the rest of the way (`SQUAT_HEAD_DOWN`). A
-  hand at a fork leaning on a cooler put the trunk 70 degrees over with the face turned straight down and the hat at the
-  knees.
-- `character/motion`: a long thing carried by its handle (a roasting fork, `hold: 'stick'` and longer than `STICK_LONG`)
-  points ahead and up (`STICK_UP`, about 30 degrees) from the hand at the hip, from over the thigh seated and from past
-  the knee squatting; hung from a relaxed hand it pointed at the ground, the tines and the hot dog on them dragging there
-  through a walk and a sit-down.
-- `character/motion`: the hat fidget takes the brim or the cap's bill at its edge on the hand's side (`brimEdge(world,
-  hf, side, toSide)`, `HAT_SIDE`), the hand coming up beside the head out to its side and back, waiting there until the
-  head has come level (`HAT_LEVEL`: a face turned up to the sky comes level for it) and then in to the edge from beside the
-  temple (`HAT_IN`), the fingers in over the top of it and the thumb under it, the elbow out. Taken from in front, the
-  fingers pointing back at the head, the hand crossed before the eyes under the bill.
-- `character/motion`, a hand-over: each hand comes to the thing from its own body, turned the way it reaches (not the way
-  the body faces), and holds the end nearer it (`HANDOVER_END`): reaching back over a shoulder for a matchbox held out
-  from behind, the taker's hand came at it from the giver's side, into the giver's hand.
-- `character/motion`: the hat fidget's hand goes up beside the face at the brim's height (`HAT_FWD`, `HAT_LOW`, its way
-  level whatever the head's pitch), the palm toward the head and the fingers loosely curled, turning palm down over the edge
-  as the reach comes up, placed by where its pinch is: out to the side, up and back, and placed as if already palm down,
-  it rose a hand's length over the head palm out, as a hand waves (22 cm over the bill under a face turned to the sky).
-  Its target carries `pinch` (0..1), the finger and thumb closing.
-- `character/motion`: the hat fidget's hand goes in to the brim's edge as soon as its reach is up (`HAT_WAIT`, then
-  `HAT_CLOSE`), the finger and thumb closing as they come onto it: held out beside the brim a quarter second with the
-  finger and thumb already shut, it hovered over the brim before it took it.
-- `character/idle`: standing, the weight goes from one foot to the other again and again, onto the other foot each time
-  (`idlePlan`'s weight track may repeat): it shifted once, and a figure waiting half a minute and more stood as still as a
-  post after it.
-- `character/motion`: seated, `makeWay` (0..1, a frame's extras) draws the feet back toward the chair (`MAKE_WAY`, 20 cm)
-  while someone passes in front.
-- `character/motion`, the gaze: the eyes and the head's spring move by angle about the eyes, the way round the front of
-  the body, and by distance (`GAZE_NEAR`), not as a point in a straight line: a look that swapped from behind to in front
-  went through the body and under the head, the head bowing toward the feet half way (a turn into a chair, a walk
-  setting off the other way). Looking steeply up or down (`GAZE_STEEP`), where a bearing means little, it moves as a point.
 - `daedala/character/dog` is made again: a dog built from proportions (`DOG_PROPORTIONS`, `dogJointsFor`: height,
   length, legs, girth, bone, head, muzzle, ears erect, half-folded or dropped, tail) on a reference dog of 0.58 m at the
-  withers, with a fuller skeleton (two neck bones, a jaw and a four-bone tongue, ears of two bones, eyes, upper and lower
-  lids, shoulder blades, pasterns and paws, six tail bones). `dogBody` builds the trunk and legs from shapes on the bones,
-  the head finer with its mouth cut between the lips and sockets for the eyes, paws with toes, pads, nails and dewclaws,
-  cupped ears, eyes with a cornea, lids that close, a tongue and teeth; each vertex with its tag, the coat's colour from the
-  caller's pattern (`coat(p, n, tag)` on the reference dog, so a pattern means the same on any proportions;
-  `dogCoatPlain`, `dogSkinColor`, `coatNoise`), the fur's grooming (back along the spine, down the legs, whorls at the
-  elbows and flanks; short on the face, longer in the ruff, the britches and the tail) and how much it moves with the
-  breath. `dogFur` samples its fur and whiskers with `nodes/fur`. `dogMotionSpec` and `createDogMotion` give
-  `character/quadruped` a dog's roles, gaits, postures and habits. `dogJoints`, `poseFromJoints`, `dogParts`,
-  `dogTongueParts` and `dogCoat` are gone. The face: a nose leather of its own (its plate, the wings round the nostrils, the
-  nostrils and the groove down its middle cut in, dark inside), a muzzle that is a wedge in section with flat cheek planes,
-  the mouth's corners on bones of their own (`face.smile` says how far a panting dog draws them back), gums with the teeth
-  set in them, almond eyes whose lids meet when shut (`LID_OPEN`, `LID_TRAVEL`, `LID_CORNER`), cupped ears with an occluded
-  bowl (a per-vertex `ao`). A lying dog rolls onto a hip, one hind leg out to the side and one folded under (postures' feet
-  may differ by side: `feet.hind.L`, `feet.hind.R`), its tail down along the ground and curled round (`tailCurl`); its ears
-  give and twitch awake (habits `earGive`, `earTwitchEvery`). Where pieces overlap, the coat's pattern and grooming go by
-  the body's own surface, so no seam shows. `nodes/fur`: `furStrands` takes `shadows` (default off: the strands' own
-  shading carries their self-shadowing) and `shading` ('fast', in sine space, the default; or 'full'); `hairSpec` scales a
-  hair material's highlights (the skin under the fur hardly shines); a hair seen end on does not glow. The head is
-  modelled again from a dog's anatomy: a wedge from above (the skull across the cheekbones about twice the muzzle's width
-  at the stop and three times at the nose), a clear stop under the forehead, brows over the eyes, cheekbones and a cheek
-  that runs forward into the corner of the mouth, a muzzle tapering in width and depth to the nose; the eyes set deeper,
-  the lids' outer surface no higher than the face round them, the hair round the eyes parting (short, pointing away). The
-  ears have a rounded tip (`EAR_SHAPE`: width, tip, wrap, fold), a thick base standing in a muscular cushion, the inner
-  edge rolled in low down, ridges low in the bowl, fur fringing their edges, and pale hair growing out of the lower half of
-  the bowl (inner-ear triangles grow hair now, with a finer down higher up). The mouth's slit follows a lips' line that
-  dips under the flews and rises into the corners (`lipLineY`), its edges round; the upper canine is long and curved back
-  with the lower in front of it, small incisors sit behind the lips, spaced premolars and the carnassial under the flews,
-  gums show only at the mouth's walls, the lower lip has its papillae (piece `lipEdge`), a dark wall that stretches as the
-  jaw drops closes the back of the mouth (piece `mouthBack`), and the tongue is narrow where it passes between the lower
-  canines and broad beyond them.
-- `daedala render`'s default file says how it was drawn (`-cam`, `-audit`, `-strip`, `-clip`, `-wire`, `-normals`, `-axes`
-  after the view), so a picture drawn one way never writes over one drawn another; `--size` takes whole pixels, `--checker`
-  1 to 1024 squares, `--frame` a negative number from the end, `--color` an attribute's name.
+  withers, with a fuller skeleton (two neck bones, a jaw and a four-bone tongue, ears of two bones, eyes, upper and
+  lower lids, shoulder blades, pasterns and paws, six tail bones). `dogBody` builds the trunk and legs from shapes on
+  the bones, the head finer with its mouth cut between the lips and sockets for the eyes, paws with toes, pads, nails
+  and dewclaws, cupped ears, eyes with a cornea, lids that close, a tongue and teeth; each vertex with its tag, the
+  coat's colour from the caller's pattern (`coat(p, n, tag)` on the reference dog, so a pattern means the same on any
+  proportions; `dogCoatPlain`, `dogSkinColor`, `coatNoise`), the fur's grooming (back along the spine, down the legs,
+  whorls at the elbows and flanks; short on the face, longer in the ruff, the britches and the tail) and how much it
+  moves with the breath. `dogFur` samples its fur and whiskers with `nodes/fur`. `dogMotionSpec` and `createDogMotion`
+  give `character/quadruped` a dog's roles, gaits, postures and habits. `dogJoints`, `poseFromJoints`, `dogParts`,
+  `dogTongueParts` and `dogCoat` are gone, and `dogSkeleton` takes proportions (or joints) with joints and bones of its
+  own (the joint `muzzle` is `snout`, the bone `tail` is `tail0`). The face: a nose leather of its own (its plate, the
+  wings round the nostrils, the nostrils and the groove down its middle cut in, dark inside), a muzzle that is a wedge
+  in section with flat cheek planes, the mouth's corners on bones of their own (`face.smile` says how far a panting dog
+  draws them back), gums with the teeth set in them, almond eyes whose lids meet when shut (`LID_OPEN`, `LID_TRAVEL`,
+  `LID_CORNER`), cupped ears with an occluded bowl (a per-vertex `ao`). A lying dog rolls onto a hip, one hind leg out
+  to the side and one folded under (postures' feet may differ by side: `feet.hind.L`, `feet.hind.R`), its tail down
+  along the ground and curled round (`tailCurl`); its ears give and twitch awake (habits `earGive`, `earTwitchEvery`).
+  Where pieces overlap, the coat's pattern and grooming go by the body's own surface, so no seam shows. The head is
+  modelled again from a dog's anatomy: a wedge from above (the skull across the cheekbones about 1.6 times the muzzle's
+  width at the stop and 2.3 times near the nose), a clear stop under the forehead, brows over the eyes, cheekbones and a
+  cheek that runs forward into the corner of the mouth, a muzzle tapering in width and depth to the nose; the eyes set
+  deeper, the lids' outer surface no higher than the face round them, the hair round the eyes parting (short, pointing
+  away). The ears have a rounded tip (`EAR_SHAPE`: width, tip, wrap, fold), a thick base standing in a muscular cushion,
+  the inner edge rolled in low down, ridges low in the bowl, fur fringing their edges, and pale hair growing out of the
+  lower half of the bowl (inner-ear triangles grow hair now, with a finer down higher up). The mouth's slit follows a
+  lips' line that dips under the flews and rises into the corners (`lipLineY`), its edges round; the upper canine is
+  long and curved back with the lower in front of it, small incisors sit behind the lips, spaced premolars and the
+  carnassial under the flews, gums show only at the mouth's walls, the lower lip has its papillae (piece `lipEdge`), a
+  dark wall that stretches as the jaw drops closes the back of the mouth (piece `mouthBack`), and the tongue is narrow
+  where it passes between the lower canines and broad beyond them.
+- `daedala/character/motion`: a long thing carried by its handle (a roasting fork, `hold: 'stick'` and longer than
+  `STICK_LONG`) points ahead and up (`STICK_UP`, about 30 degrees) from the hand at the hip, from over the thigh seated
+  and from past the knee squatting or kneeling: hung from a relaxed hand, it pointed at the ground, the tines and the
+  hot dog on them dragging there through a walk. Seated, it is held further along the thigh as the trunk leans forward
+  over it (`STICK_LEAN`), and getting into or out of a chair its standing carry is taken from where the shoulder is over
+  the hips with the trunk upright.
+- `daedala/character/rig`: the hip's extension limit is 30 degrees (was 25): a trailing leg at a sharp turn reaches its
+  foot.
+- `daedala/character/motion`, eating: each bite brings the food's end to the lips (its tip just in front of the mouth,
+  its line under the upper lip), the hand holding it out along a line from the mouth that the arm reaches with the wrist
+  well inside its bend and the forearm's twist, the hand and the food clear of the face's front and of a hat's brim or a
+  cap's bill (`biteHold`, once a bite, from the face as the bite begins); the hand rises to it from its rest (the first
+  bite from where it drew the food off the tines), stays from 0.4 to 0.48 of the bite and draws away along the food's
+  line. Off a fork the food is reached for as the fork comes up and taken nearer its end deeper on the tines
+  (`EAT_HOLD_AT`), so the end out at the tines' tip is held out from the fingers to be bitten (taken by its middle, the
+  fist came up over the mouth and hid it). The mouth is the lips' bones' middle carried with the head (or
+  `MOUTH_FROM_EYES` from the eyes' middle on a face without lip bones), and `frame.face` its forward, up and left, both
+  as the head was at the end of the last frame (the head turns after the arms); `extra.mouthAt(world, rig)` is now given
+  that world. Held at the chin with a fixed turn, the food came up to the forehead under a hat's brim with the mouth
+  open at nothing. The fork the food came off is carried on as a long thing is carried by 0.36 of the meal (laid on the
+  ground, it was swung up in a frame as the next action took it), and while eating both hands are held where the body
+  has them, so the trunk no longer reaches for them (it bent and straightened by steps, the shoulders jumping several
+  centimetres a frame and a fork's tines with them).
+- `daedala/character/motion`, `stretch`: the arms go up and out by the sides of the head, the elbows bent out to the sides
+  (`STRETCH_UP`, `STRETCH_OUT` of the arm's length over and out from the shoulder, bowed out `STRETCH_BOW` on the way),
+  fisted, the palms in toward the head and back, the trunk not bending for them. Straight up from the lap with the palms
+  in, the hands passed open across the face and met over it in a triangle, the palms to the front: a gesture.
+- `daedala/character/ik`: `solveDLS` holds a variable that its step would take past a bound at that bound and solves the
+  step again for the rest. Clamping the whole step afterwards left it no longer downhill: every step was refused and a
+  reach stalled at the first bound it met (a standing toss 0.4 m short).
+- `daedala/character/motion`, reaching and setting down: the belly folding onto a thigh is measured against the thigh
+  beyond the hip (from 40% of the way to the knee): the hip's own flesh counted as the trunk in the thigh and held every
+  kneeling or squatting reach 15-20 cm short. A piece's grip is chosen with the shoulder where the reach will bring it,
+  a stick not yet in the placing hand may be taken end for end, and the last of the way in the piece pivots in the
+  fingers about where they hold it (at most 35 degrees; the hand's target carries `settle: { id, pose, w, u0, u1 }`)
+  while the wrist is brought to where the fingers then hold that point at its place: it is let go exactly where it goes,
+  nothing left to slide. A thing carried in a hand no longer drives the trunk's reach (its place follows the body, so
+  the bend fed itself). A toss from standing is let go from a standing reach at about hip height; one from further than
+  0.45 m is held pointing at the fire, the end it is held by toward oneself, and turns to how it lies in its flight.
+  `hazard.mode` `'drop'` sets the piece down on its place by hand (it was let go 5 cm over it, through the pieces it
+  leans on).
+- `daedala/character/motion`: up from a squat or a knee hips first, on an even rise (a cubic ease: its peak speed half
+  again the mean, not nearly twice), the trunk over the feet until the legs finish. A hand's target may say where its
+  elbow goes (`pole`); scratching the nape or the temple the wrist is a hand's length off it, the elbow up and out for
+  the nape and out and a little down for the temple (the forearm crossed the chest). Eating off a fork longer than 0.8
+  m, the hand slides up its shaft while the hot dog is taken off and back down to the handle as the fork goes to where a
+  long thing is carried; `frame.gripAlong(id)` says where along a held thing the hand is, and every change of hold
+  (`regrip`, `settle`) carries its window (`u0`, `u1`) for a page to replay in turn.
+- `daedala/character/motion`, bundles and tosses: kneeling, a bundle in one hand is held lying forward with its loose
+  ends out in front; a stick taken from it for a toss is taken by the end that sticks out, away from the body; blowing
+  on a fire from one knee, the hand on the raised knee's side is braced inside it. `hazard.clear(piece, pose, t)`, when
+  given, says whether a piece let go there would be in what is already in the fire: a toss is then held pointing at the
+  fire and tipped up until it is clear, and a `'drop'` piece too hot to set down by hand is let go straight over its
+  place, as little above it as clears what is there. Resting and fidgeting hands sit on the thighs and knees, not in
+  them (the lean rests the elbows on the thighs' outer sides; rubbed hands touch, not overlap).
+- `daedala/character/motion`, blowing on a fire: after the last of several blows the braced hands come up off the ground
+  over the last 38% of it (`BLOW_OFF`; they came up at 3 m/s).
+- `daedala/character/motion`, gathering and tossing: sticks taken in one grab are drawn together in the closing hand as
+  it lifts (side by side along the one taken by its middle: none left hanging where it lay; a target's `regrips` carries
+  each one's window (`u0`, `u1`) for a page). With both hands each takes the end on its own side, nearer the middle when
+  squatting, so the arms come down between the knees. A short toss is let go lying as it will lie, drawn back along its
+  own line toward its outer end until the hand is out of the heat, when that end points back at the thrower; a `'drop'`
+  piece may be let go straight over its place where the hand takes no more than `hazard.peak` for that moment. Hands
+  resting on the thighs sitting down or rising sit on top of them (`seat.hands`' `above`), the elbows out; squatting,
+  the forearms rest over the knees with the elbows out beside them.
+- `daedala/character/motion`, taking one stick from a bundle in the other hand: that hand holds the bundle out toward the
+  middle, a little up, at least a third of a metre in front of the shoulders, and pushes the stick out along itself
+  until the two hands' grips are `TAKE_GAP` (14 cm) apart; a hand's way from one side of the body to the other bows
+  forward (`HAND_ROUND`). Before, the taking hand crossed close in front of the belly to the bundle at the far knee, the
+  forearm through the chest, and could close on the stick where the other hand already held it. A stick taken to be
+  tossed starts its swing from where it was taken (it jumped part way to the wind-up the frame it changed hands).
+  Kneeling, a thing in the hand on the side of the knee that is down rests on its own side in front of the knees. A
+  lying tinder bundle is taken from above like a round stick.
+- `daedala/character/motion`, the hands' pace: a hand an action moves goes no faster than a quick reach (`WORK_SPEED`
+  2.4 m/s, `WORK_TURN` 20 rad/s, about the posture's own pelvis, the place and the turn each to its own pace), held so
+  both before the trunk's reach and again after its target is moved out of the body and off the legs; a toss's swing and
+  follow-through, a piece being set down and a hand braced on the ground or an armrest go as they must. Before, a phase
+  that began somewhere new jumped the hand there (up to 36 cm in a frame), and a target moved off a thigh flicked to its
+  other side. A hand that has set a piece down goes back to rest over the last 22% of the place (it went in the last
+  tenth, 6 m/s). The bow forward of a hand's way across the body is judged about the posture's pelvis and grows with how
+  far the two ends lie to either side; judged about the chest, which the reach moves, it switched on and off every
+  frame, the hand flicking 30 cm and back.
+- `daedala/character/motion`, picks: a lying tinder bundle is drawn into the palm as the hand closes on it; squatting or
+  kneeling, a split or log in both hands is held past the knees (`TWO_LOW_FWD`, `TWO_LOW_UP`; a log lifted straight
+  there, a split by way of the chest) and an armful further out (`ARMFUL_LOW_FWD`), clear of the thighs and the bowed
+  face; the knee on the side of a hand reaching down in front of its own foot opens further (`CROUCH_SPLAY_OWN`); sticks
+  gathered into a hand that already holds some are brought to it where it rests (`GATHER_BESIDE`); taking from a bundle,
+  the hands' grips are 14 cm apart along the stick (`TAKE_GAP`); a hand going out to a hand-over rises over the thigh it
+  rested on (`HANDOVER_RISE`); squatting, a prop put back comes down onto where it rests from higher and from its own
+  side (`PROP_ABOVE`: the forearm came down over the thigh); setting off with wood in front, or sitting down into a
+  chair, is for the caller to keep the head with the body (a hat's brim swung into the arms).
+- `daedala/character/motion`: `skewer { prop, food }` loads a roasting fork crouched: the fork's hand slides up the
+  shaft and holds the tines out in front, the other hand takes the food from where it lies, lines it up with the tines
+  and pushes it on (its middle 7 cm from the tip), lets go, and the hand slides back down to the handle (before, the
+  food appeared on the fork). The fork is swung out to where it is held and back about the hand that holds it, and held
+  out turned about its shaft, once, by the least turn that keeps the twist the forearm holding it needs within
+  `FORK_TWIST` (60 degrees; `rollWithin(asked, limit)`). The performer's `objNow(id)` gives where a held thing is now.
+- `daedala/character/motion`, resting on the legs: a hand resting on a thigh (seated, a bundle on a knee, the lap) is
+  placed on the thigh's own surface by its section; a hand's target, with its forearm's wrist half, is kept off the legs
+  with the hand turned as it really was a frame ago (its knuckles dipped into the thigh while its wrist was clear); a
+  hand back from a hand-over swings out round its own knee. Squatting to reach down in front, the knees open a little
+  (at a body's pace), so the chest goes down between the thighs. Kneeling, the hand beside the thigh that is down rests
+  off its outer surface, and (away from a fire's heat) a bundle on the raised knee's side rests with the forearm along
+  that thigh. At each release point a toss's last candidate is the piece already lying as it will lie (its flight sweeps
+  nothing).
+- `daedala/character/motion`: a piece taken in both hands is taken from above with each wrist out on its own side, so
+  the hands never cross as they lift it, however it lies (checked every 30 degrees round); a hand going up to the head
+  for a fidget (the nape, the temple, the hat's brim) bows out round the side on its way, not past the face, the neck or
+  a ponytail.
+- `daedala/character/motion`: sitting down, the settling back runs on into a seated action after it (a wait, a fork held
+  to the fire, a meal); a hand holding something (a roasting fork) goes on carrying it, sitting down or getting up, and
+  only the free hands' armrests count as support (on the armrest, the fork swung round behind the chair); food eaten
+  leaves the hand 1.5 s before the meal ends (`EAT_DONE`; carried on, it was a thing in each hand for the rest of the
+  evening, and getting up it went to the knee instead of the armrest); seated with the ankles crossed, the legs go out
+  only as far as they reach from the hips (`ANKLES_SPARE`: further, the hips came down through the seat to the feet, 22
+  cm on a shorter figure); a thing taken in a hand-over is held in the fingers as the hand means to hold it (`take`:
+  held where it happened to be against a hand whose wrist fell short of the hand-over's turn, a matchbox sat 14 cm off
+  the hand all evening); a split or a log in both hands moves at a heavier pace (`WORK_SPEED_HEAVY`); getting ready to
+  stand, a hand going from an armrest to a thigh lifts over it, and seated, the hands going to lean on the knees or to
+  the lap go up over the thighs (`lifted`), the leaning hands 8 cm apart and a little higher over the knees (`LEAN_UP`).
+- `daedala/character/motion`, squatting to reach low: the trunk keeps to how far from upright people hold it in a squat
+  lift (`squatTrunk(h)`: 42 degrees with the hands 29 cm over the ground, 61 at 5 cm, after Kingma, Faber, Bakker and
+  van Dieen 2006, Phys Ther 86:1091, fig. 4) while setting a thing down under 35 cm, the hips dropping up to 14 cm lower
+  instead; and the head bows no more than 45 degrees below the level, the eyes looking the rest of the way
+  (`SQUAT_HEAD_DOWN`). A hand at a fork leaning on a cooler put the trunk 70 degrees over with the face turned straight
+  down and the hat at the knees.
+- `daedala/character/motion`, a hand-over: each hand comes to the thing from its own body, turned the way it reaches
+  (not the way the body faces), and holds the end nearer it (`HANDOVER_END`): reaching back over a shoulder for a
+  matchbox held out from behind, the taker's hand came at it from the giver's side, into the giver's hand.
+- `daedala/character/motion`, the gaze: the eyes and the head's spring move by angle about the eyes, the way round the
+  front of the body, and by distance (`GAZE_NEAR`), not as a point in a straight line: a look that swapped from behind
+  to in front went through the body and under the head, the head bowing toward the feet half way (a turn into a chair, a
+  walk setting off the other way). Looking steeply up or down (`GAZE_STEEP`), where a bearing means little, it moves as
+  a point.
+- `daedala render`'s default file says how it was drawn (`-cam` or `-audit` in the view's place, then `-strip`, `-clip`,
+  `-wire`, `-normals`, `-axes`), so a picture drawn one way never writes over one drawn another; `--size` takes whole
+  pixels, `--checker` 1 to 1024 squares, `--frame` a negative number from the end, `--color` an attribute's name.
 - package.json's subpath exports are `{ types, default }` (the file as before, and `types/modules.d.ts`).
 - `daedala project thumbnail --from-page` takes the first of page.preview, page.dev and page.url that is not empty.
 - Project trust: `page.preview` and `page.url` are part of a project's fingerprint and its trust review, beside
@@ -572,9 +971,22 @@ shot never serve from those, through a link either).
 
 ### Fixed
 
-- `daedala/nodes/vat`: drawn as a mesh, `vatNodes`' normal is decoded in the vertex stage and passed on as a varying. Read in
-  a material's `normalNode` (as `createVatInstances` and the docs do), a soft animation's normal was decoded at each
-  fragment's interpolated point index, a different texel every few pixels: striped shading.
+- `daedala/character/motion`: a forearm no longer rolls over to the other side of its twist in a frame. A hand's target
+  turned past the forearm's 85 degrees asked a twist that wrapped round at half a turn, and the forearm went from one
+  limit to the other between two frames (the hand turning over: taking sticks from a bundle, a hand at rest, a
+  hand-over). The twist asked is now followed round from frame to frame (`twistOnSide`, `TWIST_SIDE`): held at the limit
+  on its side until it asks `hold` past half a turn, then taken over to the other side over `T` s and more, its speed
+  bell-shaped; the re-solves that keep the arm clear of the body keep that side. Where keeping it so would turn the hand
+  further into the body, where the hand works by the other (gathering an armful) and where it holds a prop or loads a
+  fork (beside someone whose hands it cannot see), it goes over at once as before: turned over slowly there, it swept
+  through the other hand and the cap's bill, and a fork's tines through a quarter of a metre. Warming the hands at a
+  fire, the palms are turned `WARM_TURN` of the way out to their sides: square to the fire, the forearm was asked for
+  half a turn, and as the hand turned now and then it rolled over and back. `character/ik`: `solveLimb` returns
+  `twistAsked` (the twist the turn asked of the forearm or shin, before its limit); `setTwist(rig, pose, side, kind,
+  twist, rot)` sets that twist and turns the hand as near `rot` as its limits let it.
+- `daedala/nodes/vat`: drawn as a mesh, `vatNodes`' normal is decoded in the vertex stage and passed on as a varying.
+  Read in a material's `normalNode` (as `createVatInstances` and the docs do), a soft animation's normal was decoded at
+  each fragment's interpolated point index, a different texel every few pixels: striped shading.
 - `daedala inspect` and `daedala render` cook with `--force` when it is given (they cooked from the cache regardless).
 - A render gives back what it made on the GPU (its geometries, materials and textures) once its pixels are read: the MCP
   server, which renders again and again in one process, no longer grows with every picture.
@@ -1522,7 +1934,10 @@ version runs; browsers sign in once more (old sessions have no key, and `/login?
 - Tested on macOS on Apple Silicon. Linux and Windows run the CPU parts; the GPU solvers need a WebGPU adapter through
   Dawn and are untested there. `daedala doctor` explains what is missing and what to do.
 
-[Unreleased]: https://github.com/metavert-io/daedala/compare/v0.1.2...HEAD
+[Unreleased]: https://github.com/metavert-io/daedala/compare/v0.1.5...HEAD
+[0.1.5]: https://github.com/metavert-io/daedala/releases/tag/v0.1.5
+[0.1.4]: https://github.com/metavert-io/daedala/releases/tag/v0.1.4
+[0.1.3]: https://github.com/metavert-io/daedala/releases/tag/v0.1.3
 [0.1.2]: https://github.com/metavert-io/daedala/releases/tag/v0.1.2
 [0.1.1]: https://github.com/metavert-io/daedala/releases/tag/v0.1.1
 [0.1.0]: https://github.com/metavert-io/daedala/releases/tag/v0.1.0

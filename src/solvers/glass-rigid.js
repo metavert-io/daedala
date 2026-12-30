@@ -232,13 +232,14 @@ export function* createShardWorldJob(R, o, batch = 200) {
     return true;
   };
 
-  // what a piece at rest touches (but for what never moves), and where each of those was
-  const touching = (i, b) => {
+  // what a piece at rest lies on (what it touches from above, but for what never moves), and where each of those was; what
+  // only stands beside it holds nothing up (in a tempered pane's pile it would let pieces go again and again)
+  const lyingOn = (i, b) => {
     const on = [], col = b.collider(0);
     world.contactPairsWith(col, c2 => {
       const j = pieceOfCollider.get(c2.handle), b2 = c2.parent(), gt = gateOf.get(c2.handle);
       if (!b2 || (j === undefined ? !gt && !tileBodies.has(b2.handle) : pieces[j].held)) return;
-      let touch = false; world.contactPair(col, c2, m => { if (m.numContacts() > 0) touch = true; });
+      let touch = false; world.contactPair(col, c2, (m, flip) => { if (m.numContacts() > 0 && (flip ? 1 : -1) * m.normal().y > 0.3) touch = true; });
       if (touch) { const p = b2.translation(); on.push({ j, b: b2, h: b2.handle, p: [p.x, p.y, p.z], since: j === undefined ? 0 : pieces[j].settled }); }
     });
     return on;
@@ -301,7 +302,7 @@ export function* createShardWorldJob(R, o, batch = 200) {
       // every 32 steps: a piece that has left the studio (past its walls, or off its floor) is gone from the shot; one that
       // has come to rest (slower than 5 cm/s and 1 rad/s for a tenth of a second) is settled: fixed where it lies, still
       // there for what lands on it, no longer stepped (the pile of a tempered pane's fragments jitters and never sleeps),
-      // until something it touches is taken away or moves off: then it is let go again
+      // until something it lies on is taken away or moves off: then it is let go again
       if ((++sweep & 31) === 0) for (let i = 0; i < pieces.length; i++) {
         const b = bodyOf[i], pc = pieces[i]; if (!b || !pc.free) continue;
         if (pc.settled) { if (!pc.on.some(gone)) continue; b.setBodyType(R.RigidBodyType.Dynamic, true); pc.settled = undefined; pc.slowSince = -1; }
@@ -311,7 +312,7 @@ export function* createShardWorldJob(R, o, batch = 200) {
         const v = b.linvel(), w = b.angvel(), slow = Math.hypot(v.x, v.y, v.z) < 0.05 && Math.hypot(w.x, w.y, w.z) < 1;
         if (!slow) { pc.slowSince = -1; continue; }
         if (pc.slowSince < 0 || pc.slowSince === undefined) { pc.slowSince = time; continue; }
-        if (time - pc.slowSince > 0.1) { pc.on = touching(i, b); b.setLinvel({ x: 0, y: 0, z: 0 }, false); b.setAngvel({ x: 0, y: 0, z: 0 }, false); b.setBodyType(R.RigidBodyType.Fixed, false); pc.settled = time; pc.lastPose = true; }
+        if (time - pc.slowSince > 0.1) { pc.on = lyingOn(i, b); b.setLinvel({ x: 0, y: 0, z: 0 }, false); b.setAngvel({ x: 0, y: 0, z: 0 }, false); b.setBodyType(R.RigidBodyType.Fixed, false); pc.settled = time; pc.lastPose = true; }
       }
       if (rec && time >= nextKeep - 1e-12) {
         frameTimes.push(time);

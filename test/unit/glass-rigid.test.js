@@ -106,3 +106,13 @@ test('shards at rest are let go again when what they lie on goes, and each frame
     T.pose(i, S.time, P, Q); assert.ok(Math.abs(P[1] - y(i)) < 5e-5, `piece ${i} played back at ${P[1]}, lies at ${y(i)}`);
   }
 });
+
+test('a shard at rest on the floor stays at rest when what stood beside it goes', () => {
+  // (a box standing 0.1 mm from the chip's edge until the ball goes through it at 1.4 s)
+  const chip = sq(-0.01, -0.01, 0.02), post = { id: 'post', min: [0.0098, 0, -0.1], max: [0.05, 0.1, 0.1], hole: { at: [0.03, 0.05, 0], r: 0.3, t: 1.4 } };
+  const S = createShardWorld(R, { pieces: [{ front: chip, back: chip, t: 0, v: [0, 0, 0], w: [0, 0, 0] }], frame: { origin: [0, 0.01, 0], U: [1, 0, 0], V: [0, 0, 1], N: [0, -1, 0] }, thickness: 0.004, dt: 1 / 1000, lazy: true, maxGen: 0, gates: [post] });
+  S.step(1.35); const at = S.pieces[0].settled;
+  assert.ok(at > 0, 'at rest beside the post');
+  S.step(0.6);
+  assert.equal(S.pieces[0].settled, at, 'and not let go when it went');
+});

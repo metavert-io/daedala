@@ -234,6 +234,7 @@ cells want at least three through a thin target's thickness (a 9 mm porcelain pl
 across at three). The
 explicit step is stiff-limited (`dtMax(cfl, extraSpeed)`: 0.1 to 0.3 microseconds at mm cells), so a solid is run only
 over its impact and handed to rigid bodies after: `daedala/solvers/mpm-fragments` cuts the pieces (`fragments(...)`; with
+`apart` crushed grains that flew that far apart are grit, not pieces, and with
 `erodedLayer` what eroded is kept out of the fragments' crack bands and grown into dust pieces one chunk each), meshes
 them in the rest shape and gives each its mass, velocity and spin (`pieceMotion`); `daedala/nodes/fragments` draws them
 (their broken faces as each material's inside: oak's end grain with its pores and rays, torn fibres in relief, concrete's

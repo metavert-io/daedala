@@ -88,3 +88,21 @@ test('its clock keeps to the time asked for, in steps of any length', () => {
     assert.ok(S.time >= n * d - 1e-9 && S.time < n * d + 1 / 2000 + 1e-9, `${n} steps of ${d} s: ${S.time} s`);
   }
 });
+
+test('shards at rest are let go again when what they lie on goes, and each frame keeps one pose', () => {
+  // two chips let go one after the other over a shelf (a target with a hole wider than itself, open from 1.4 s); the second
+  // lies on the first
+  const chip = sq(-0.01, -0.01, 0.02), shelf = { id: 'shelf', min: [-0.1, 0.5, -0.1], max: [0.1, 0.52, 0.1], hole: { at: [0, 0.51, 0], r: 0.3, t: 1.4 } };
+  const S = createShardWorld(R, { pieces: [0, 0.5].map(t => ({ front: chip, back: chip, t, v: [0, 0, 0], w: [0, 0, 0] })), frame: { origin: [0, 0.54, 0], U: [1, 0, 0], V: [0, 0, 1], N: [0, -1, 0] }, thickness: 0.004, dt: 1 / 1000, lazy: true, maxGen: 0, gates: [shelf], record: {} });
+  const y = i => S.bodyOf[i].translation().y;
+  S.step(1.35);
+  assert.ok(S.pieces.every(p => p.settled > 0) && y(0) > 0.52 && y(1) > y(0) + 0.003, `at rest on the shelf, one on the other: ${y(0)}, ${y(1)}`);
+  S.step(1.2);
+  assert.ok(y(0) < 0.02 && y(1) < 0.02, `on the floor once the shelf is gone: ${y(0)}, ${y(1)}`);
+  assert.ok(S.pieces.every(p => p.settled > 1.4), 'and at rest there');
+  const T = shardTracks(S.pieces, S.tracks, S.frameTimes), P = [0, 0, 0], Q = [0, 0, 0, 1];
+  for (let i = 0; i < 2; i++) {
+    const f = S.tracks[i].f; for (let k = 1; k < f.length; k++) assert.ok(f[k] > f[k - 1], `piece ${i}: frame ${f[k]} after ${f[k - 1]}`);
+    T.pose(i, S.time, P, Q); assert.ok(Math.abs(P[1] - y(i)) < 5e-5, `piece ${i} played back at ${P[1]}, lies at ${y(i)}`);
+  }
+});

@@ -147,7 +147,7 @@ export function* createShardWorldJob(R, o, batch = 200) {
   // the pane still standing (lazy: its fragments are not bodies): slabs a few fragments across, each there while every
   // fragment in it stands and gone when the first is let go, so falling fragments land on what stands and slide down its
   // faces instead of passing through it (o.standing: the slab's width, m; default 4 fragments' when lazy)
-  const tileOf = new Int32Array(pieces.length).fill(-1), tiles = [];
+  const tileOf = new Int32Array(pieces.length).fill(-1), tiles = [], tileBodies = new Set();
   const standing = lazy ? (o.standing ?? 4 * Math.sqrt(pieces.reduce((a, pc) => a + pc.area, 0) / Math.max(pieces.length, 1))) : 0;
   if (standing > 0) {
     const key = new Map();
@@ -161,7 +161,7 @@ export function* createShardWorldJob(R, o, batch = 200) {
       const c = W((tl.iu + 0.5) * standing, (tl.iv + 0.5) * standing);
       const b = world.createRigidBody(R.RigidBodyDesc.fixed().setTranslation(c[0], c[1], c[2]).setRotation({ x: q0[0], y: q0[1], z: q0[2], w: q0[3] }));
       world.createCollider(R.ColliderDesc.cuboid(standing / 2 - gap, standing / 2 - gap, h / 2).setFriction(mu).setRestitution(e), b);
-      tl.body = b;
+      tl.body = b; tileBodies.add(b.handle);
     }
   }
   const unstand = i => { const t = tileOf[i]; if (t < 0 || !tiles[t].body) return; world.removeRigidBody(tiles[t].body); tiles[t].body = null; };
@@ -232,6 +232,25 @@ export function* createShardWorldJob(R, o, batch = 200) {
     return true;
   };
 
+  // what a piece at rest touches (but for what never moves), and where each of those was
+  const touching = (i, b) => {
+    const on = [], col = b.collider(0);
+    world.contactPairsWith(col, c2 => {
+      const j = pieceOfCollider.get(c2.handle), b2 = c2.parent(), gt = gateOf.get(c2.handle);
+      if (!b2 || (j === undefined ? !gt && !tileBodies.has(b2.handle) : pieces[j].held)) return;
+      let touch = false; world.contactPair(col, c2, m => { if (m.numContacts() > 0) touch = true; });
+      if (touch) { const p = b2.translation(); on.push({ j, b: b2, h: b2.handle, p: [p.x, p.y, p.z], since: j === undefined ? 0 : pieces[j].settled }); }
+    });
+    return on;
+  };
+  // has it gone, or moved by more than 2 mm? (one still settled since then has not)
+  const gone = s => {
+    if (s.j === undefined) return !world.bodies.contains(s.h);
+    if (bodyOf[s.j]?.handle !== s.h) return true;
+    if (pieces[s.j].settled && pieces[s.j].settled === s.since) return false;
+    const p = bodyOf[s.j].translation(); return Math.hypot(p.x - s.p[0], p.y - s.p[1], p.z - s.p[2]) > 0.002;
+  };
+
   function step(dtWant) {
     events = [];
     // (whole inner steps, up to one ahead of the time asked for so far: what one call goes over, the next ones take less)
@@ -281,19 +300,22 @@ export function* createShardWorldJob(R, o, batch = 200) {
       });
       // every 32 steps: a piece that has left the studio (past its walls, or off its floor) is gone from the shot; one that
       // has come to rest (slower than 5 cm/s and 1 rad/s for a tenth of a second) is settled: fixed where it lies, still
-      // there for what lands on it, no longer stepped (the pile of a tempered pane's fragments jitters and never sleeps)
+      // there for what lands on it, no longer stepped (the pile of a tempered pane's fragments jitters and never sleeps),
+      // until something it touches is taken away or moves off: then it is let go again
       if ((++sweep & 31) === 0) for (let i = 0; i < pieces.length; i++) {
-        const b = bodyOf[i], pc = pieces[i]; if (!b || !pc.free || pc.settled) continue; const t = b.translation(), Z = o.studio;
+        const b = bodyOf[i], pc = pieces[i]; if (!b || !pc.free) continue;
+        if (pc.settled) { if (!pc.on.some(gone)) continue; b.setBodyType(R.RigidBodyType.Dynamic, true); pc.settled = undefined; pc.slowSince = -1; }
+        const t = b.translation(), Z = o.studio;
         if (Z && (t.x < Z.min[0] || t.x > Z.max[0] || t.z < Z.min[2] || t.z > Z.max[2] || t.y < Z.min[1])) { world.removeRigidBody(b); bodyOf[i] = null; pc.died = time; continue; }
         if (o.settle === false) continue;
         const v = b.linvel(), w = b.angvel(), slow = Math.hypot(v.x, v.y, v.z) < 0.05 && Math.hypot(w.x, w.y, w.z) < 1;
         if (!slow) { pc.slowSince = -1; continue; }
         if (pc.slowSince < 0 || pc.slowSince === undefined) { pc.slowSince = time; continue; }
-        if (time - pc.slowSince > 0.1) { b.setLinvel({ x: 0, y: 0, z: 0 }, false); b.setAngvel({ x: 0, y: 0, z: 0 }, false); b.setBodyType(R.RigidBodyType.Fixed, false); pc.settled = time; if (rec) keepPose(i, frameK - 1); }
+        if (time - pc.slowSince > 0.1) { pc.on = touching(i, b); b.setLinvel({ x: 0, y: 0, z: 0 }, false); b.setAngvel({ x: 0, y: 0, z: 0 }, false); b.setBodyType(R.RigidBodyType.Fixed, false); pc.settled = time; pc.lastPose = true; }
       }
       if (rec && time >= nextKeep - 1e-12) {
         frameTimes.push(time);
-        for (let i = 0; i < pieces.length; i++) if (bodyOf[i] && !bodyOf[i].isFixed() && !bodyOf[i].isSleeping()) keepPose(i, frameK);   // (a piece in the pane that has not moved is asleep)
+        for (let i = 0; i < pieces.length; i++) if (bodyOf[i] && (pieces[i].lastPose || (!bodyOf[i].isFixed() && !bodyOf[i].isSleeping()))) { pieces[i].lastPose = false; keepPose(i, frameK); }   // (a piece in the pane that has not moved is asleep; one just settled is kept where it lies)
         frameK++; nextKeep = time + 1 / keepRate(time);
       }
     }

@@ -112,7 +112,7 @@ export function* createShardsJob(o, batch = 1500) {
   const xMin = o.bounds?.[0] ?? -Infinity, xMax = o.bounds?.[1] ?? Infinity;
   const crossing = s => {
     const x0 = s.p[0], vx = s.v[0];
-    if (s.kind === 0) { if (vx > 0 && xMax < Infinity) return s.t0 + Math.max(xMax - x0, 0) / vx; if (vx < 0 && xMin > -Infinity) return s.t0 + Math.max(xMin - x0, 0) / vx; return Infinity; }
+    if (s.kind === 0) { if (vx > 0 && xMax < Infinity) return s.t0 + Math.max((xMax - x0) / vx, 0); if (vx < 0 && xMin > -Infinity) return s.t0 + Math.max((xMin - x0) / vx, 0); return Infinity; }
     if (s.kind === 1 && s.dur > 0) {
       // x = x0 + vx (tau - tau^2 / (2 dur)), furthest at tau = dur
       const wall = vx > 0 ? xMax : xMin, reach = x0 + vx * s.dur / 2;

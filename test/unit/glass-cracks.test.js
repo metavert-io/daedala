@@ -115,3 +115,13 @@ test('laminated glass holds the standards\' balls and tears under a fast one', (
   const lost = [55 - g.ball.vThrough[0], -g.ball.vThrough[1] - 9.81 * g.ball.tThrough, -g.ball.vThrough[2]].map(x => x * 0.5138), J = g.ball.impulseThrough;
   assert.ok(Math.hypot(...lost.map((x, k) => x - J[k])) < 1e-6, `${lost} vs ${J}`);
 });
+
+test('a shard flying toward either bound is there until it reaches it, and not after', () => {
+  const chip = [-0.01, -0.01, 0.01, -0.01, 0.01, 0.01, -0.01, 0.01], f = { origin: [0, 5, 0], U: [0, 0, -1], V: [0, 1, 0], N: [1, 0, 0] };
+  for (const way of [1, -1]) {
+    // (10 m/s over 0.5 m: there at 50 ms)
+    const S = createShards({ pieces: [{ front: chip, back: chip, t: 0, v: [10 * way, 0, 0], w: [0, 0, 0] }], frame: f, thickness: 0.004, bounds: [-0.5, 0.5] });
+    S.step(0.04); assert.equal(S.pieces[0].died, Infinity, `${way > 0 ? 'right' : 'left'}: gone at ${S.pieces[0].died} s, 10 cm short of the bound`);
+    S.step(0.02); assert.ok(Math.abs(S.pieces[0].died - 0.05) < 0.002, `${way > 0 ? 'right' : 'left'}: gone at ${S.pieces[0].died} s`);
+  }
+});

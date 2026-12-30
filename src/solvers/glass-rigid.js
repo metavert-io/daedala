@@ -81,7 +81,7 @@ export function* createShardWorldJob(R, o, batch = 200) {
   };
 
   const pieces = [], bodyOf = [], pieceOfCollider = new Map();
-  let time = 0, events = [];
+  let time = 0, asked = 0, events = [];
   const allEvents = [], rec = o.record ?? null;
   const tracks = [], frameTimes = [];
   const emit = ev => { events.push(ev); if (rec) allEvents.push(ev); };
@@ -234,8 +234,9 @@ export function* createShardWorldJob(R, o, batch = 200) {
 
   function step(dtWant) {
     events = [];
-    const tEnd = time + dtWant;
-    while (time < tEnd - 1e-12) {
+    // (whole inner steps, up to one ahead of the time asked for so far: what one call goes over, the next ones take less)
+    asked += dtWant;
+    while (time < asked - 1e-12) {
       const t1 = time + dt;
       // let go the pieces whose time has come, with what the impact gave them
       while (next < pending.length && pieces[pending[next]].release <= t1) launch(pending[next++]);

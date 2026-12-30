@@ -79,3 +79,12 @@ test('a recorded run plays back where the world had its pieces', () => {
     assert.ok(Math.hypot(P[0] - b.x, P[1] - b.y, P[2] - b.z) < 1e-6, `piece ${i}: ${P} vs ${[b.x, b.y, b.z]}`);
   }
 });
+
+test('its clock keeps to the time asked for, in steps of any length', () => {
+  const world = () => createShardWorld(R, { pieces: [{ front: sq(0, 0, 0.01), back: sq(0, 0, 0.01), t: 0, v: [1, 0, 0], w: [0, 0, 0] }], frame: upright(0, 1.3), thickness: 0.004, gravity: 0, dt: 1 / 2000 });
+  // (a page at 60 frames a second, and slow motion with frames a tenth of an inner step long)
+  for (const [n, d] of [[60, 1 / 60], [500, 1 / 20000]]) {
+    const S = world(); for (let k = 0; k < n; k++) S.step(d);
+    assert.ok(S.time >= n * d - 1e-9 && S.time < n * d + 1 / 2000 + 1e-9, `${n} steps of ${d} s: ${S.time} s`);
+  }
+});

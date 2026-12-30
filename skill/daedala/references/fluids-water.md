@@ -21,6 +21,10 @@ settings and functions in full.
 - **One solver's air driving another:** a page's `createSmoke(renderer, { ..., origin })` gives `velocityNode(p)` (a TSL node
   of a world position: pass it as `particles`' `windNode` or use it in any compute pass) and `readVelocity()` +
   `velocityAt(snapshot, x, y, z)` on the CPU (for cables and cloth; refresh the snapshot every few frames).
+- **Bursts and replays:** `inject({ at, radius, mass, temperature, velocity, t })` puts a puff in at a point (dust where
+  something breaks, a valve's blast), at once or held until the clock reaches `t`; each burst is a uniforms-only pass compiled
+  with the solver, so it costs no shader compile. `reset()` returns the fields to how they were made and the clock to 0: to
+  scrub a run back, reset and step it forward again to the time wanted.
 - **Where water has been:** `shallow` with `record: true` adds `wetTime` (s) and `runLength` (m) layers: long wet and slow
   is where silt and grime settle; long runs are clean, washed channels.
 - **Seaweed and other strands:** `strands` grows a chain from each root point (attributes `dir`, `length`) that floats up
@@ -142,7 +146,10 @@ settings and functions in full.
   `step(dt)` after the liquid's; its `pool` is a particles pool (kind 0 spray, 1 foam, 2 bubbles), drawn like any other.
   Drawing: `createLiquidSurface(renderer, liquid, { foam: whitewater.pool })` (`liquid-surface`): add `.mesh` to the scene
   and call `update(camera)` each frame before rendering (it renders its own passes); `whitewaterMesh(pool)` draws the spray,
-  foam and bubbles. `createLiquidMesh(renderer, liquid)` (`liquid-mesh`): a GPU mesh, `update()` each frame (its shader
+  foam and bubbles. Water spilled on a floor (a puddle a particle or two deep): `sink: 'auto'` (drawn at its own height),
+  `floor: { y, depth }` (within `depth` of the floor it is a film, flat as the floor) and `edge: { width, lip }` (its outline
+  a smooth curve where it covers half of a disc `width` across, the normal rounding down over that width).
+  `createLiquidMesh(renderer, liquid)` (`liquid-mesh`): a GPU mesh, `update()` each frame (its shader
   takes a while to compile the first time).
   Caches: `cache: { dir, fps, whitewater }` on the liquid op, or `g.cache(name, node, { dir })` (rigid `bakeFps` frames,
   points, or a volume `field`); pages: `createCachePlayer(renderer, { url })` from `daedala/cache`, `await player.ready`,

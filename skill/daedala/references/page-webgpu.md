@@ -1,6 +1,6 @@
 # Daedala: Pages: WebGPU, surfaces, ground, water, grass, sky, impostors, VAT and checking a page
 
-What is in here: three.js WebGPU performance (lights, warming materials), nodes/surface, nodes/ground, nodes/water, nodes/grass, nodes/sky, twilight, stars, sun shadows, impostors, forests, VAT, glass, baked light, lattices, perf, collide/walk/pick, the camera path, daedala shot. Read SKILL.md first; `daedala describe <op>` and `daedala catalog <name>` give the
+What is in here: three.js WebGPU performance (lights, warming materials), nodes/surface, nodes/wear, nodes/ground, nodes/water, nodes/grass, nodes/sky, twilight, stars, sun shadows, impostors, forests, VAT, glass, baked light, lattices, perf, collide/walk/pick, the camera path, daedala shot. Read SKILL.md first; `daedala describe <op>` and `daedala catalog <name>` give the
 settings and functions in full.
 
 - **A tour's camera path:** `daedala/solvers/path`: `makePath({ keys: [[t, eye, look], ...], clearance, relax })` makes a
@@ -8,6 +8,16 @@ settings and functions in full.
   for surfaces sampled with normals and things as balls, or `clearanceFromSdf(sdf, want)`), timed by arc length (a
   monotone cubic: even speed, holds where two keys share a place), its gaze on a critically damped spring; `playPath(path)`
   gives `{ eye, look }` at any time for a page; `path.report` has the least clearance and the acceleration (`motion`).
+- **Wear on hard surfaces (props, machines, frames):** `daedala/nodes/wear`. `wear(material, { kind: 'paint' | 'metal' |
+  'chrome' | 'anodised' | 'rubber', seed, amount: { edge, grime, dust, smudge, breakup, scuff, base }, edgeRadius, space,
+  relief, hands: [lo, hi], floor: y | { y, reach } })` sets a node material's colour, roughness and metalness (and the
+  chips' relief) in its own shader: chipped convex edges, grime in concave corners, dust on faces looking up, smudges on
+  polished metal, broken-up roughness; with `hands` (world heights) scuffs and sideways scratches in that band, with
+  `floor` grime rising from the floor. A sub-pixel bevel shows no edge wear from afar (the mask fades so it cannot
+  sparkle): what reads at a distance is the scuffs, the base grime and the knocks. Edges come from the
+  curvature of the interpolated normal, so round the edges you want worn (the bevel op, or a profile with fillets): a
+  flat-shaded hard edge has none. World space (the default) suits static meshes merged by material; give moving parts
+  `space: 'object'`. Call it outside `If` and `Loop` (screen derivatives); `wearMasks()` gives the masks themselves.
 - **The sun's shadow close up:** one directional shadow map over a whole scene is centimetres a texel: brims, faces,
   hands and stones show its steps, and its depth bias lifts small things' shadows off the ground. `daedala/nodes/sunshadow`'s
   `sunShadows(sun, { camera, splits: [5], mapSize: 4096, base: { bias: 0.5, slopeBias: 1, normalBias: 1 } })` ->

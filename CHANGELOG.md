@@ -35,6 +35,42 @@ may change the stable interface described in the README, and a patch version (0.
 - `daedala/perf`: `createResolution`'s `reset(scale, most)` starts anew at a scale, for another view, and no step up goes past `most` until the next reset.
 - `daedala/solvers/lightbake`: light for a still set, path-traced on the GPU beforehand, each source kept apart so a page can dim or
   flicker it on its own; a panel's beam can be narrowed (`focus`), as a grid over a lamp does. Jobs are kept to about 10 ms and leave room for whatever else the GPU is drawing.
+- Glass that breaks as it is measured to, plain JavaScript for a bake or a page. `daedala/solvers/glass-cracks`:
+  `annealedFracture` grows a struck pane's crack network in time (the Hertzian cone, radial cracks by the measured law, branching,
+  concentric arcs; crack fronts capped at soda-lime's terminal 1,510 m/s) and gives its faces as shards; `temperedFracture`
+  dices tempered glass at the size its stored stress gives; `en12150Count` and `z97Largest` count fragments as the standards do.
+  `glass-shards` flies the pieces with the ball's momentum, `glass-rigid` as Rapier bodies that hit one another, `glass-laminate`
+  holds both cracked plies on a PVB sheet that stretches, holds or tears, and `glass-bottle` bursts a bottle of water at its
+  hoop stress. Each has a job form that spreads its work over frames.
+- `daedala/nodes/broken-glass`: those pieces in a page, thousands in one draw: edges green by the light's path, fracture faces with
+  rib marks and hackle, cracks drawn as far as the front has run, a laminate's whitened interlayer, a pane's prints and dust.
+- `daedala/solvers/mpm-solid`: solids that crack, on WebGPU compute. MLS-MPM with phase-field damage that takes the material's
+  measured fracture energy, wood with a grain of its own, plastic clay and ice, crushing and rate effects for concrete.
+  `mpm-solid-materials` has concrete, porcelain, ice, wet clay, granite, white oak and white pine, each constant with its
+  source. `mpm-fragments` cuts what is left into pieces with a mesh, mass, velocity and spin for a rigid hand-off, and
+  `daedala/nodes/fragments` draws them with the inside of their material on the broken faces.
+- `daedala/solvers/bonds`: pieces held by bonds that carry stress and break in tension, compression or shear once their fracture energy is
+  spent; steel bonds yield, and slip bonds let a bar pull out of concrete. `brickWall` and `rcBeam` build a brick wall and a
+  reinforced beam. The rigid world runs them with `addBonds(specs)`.
+- `daedala/solvers/rigid`, for pages and bakes: `addBonds`, `addSphere` (a projectile), `body(k)`, a piece's own `friction`,
+  `restitution` and `groups`, `maxSpeed` (Rapier holds a body under 400 of the world's `size` a second, 20 m/s for 5 cm pieces;
+  given, none is held below it) and `contactHz`. A world that uses none of them moves exactly as before.
+- `daedala/solvers/shell`: thin metal that dents, folds, crumples and tears: membranes and hinges that yield and harden, plates
+  that press and report their load, balls, folds that pile up. `SHELL_MATERIALS`, `shellCan`, `shellSheet`, `recordShell`.
+- Sheets that tear: `createCloth({ ..., tear })` and the `cloth` op's `tear` setting take `'paper'`, `'cardboard'`, `'fabric'` or a
+  material's own strength, strain at break and tear energy; the sheet parts where it is strained most, a weave along its
+  threads. The op's output then has more points than its input, and `detail.cloth.torn` and `.cuts` count them. Paper and
+  board need less force to tear here than measured (a third and a fifth of it in a trouser test). A cloth without `tear`
+  moves exactly as before.
+- `daedala/nodes/wear`: chipped paint, worn edges, grime, dust, smudges and scuffs in a material's own shader, with no texture,
+  pass or attribute, from the curvature of its normals and a seed.
+- `daedala/sound/fracture`: `fractureSound` makes a break's sound from a solver's event (material, energy, mass, size, count) for glass,
+  wood, ceramic, ice, concrete, brick and sheet metal; `createFractureBank` reuses them.
+- `daedala/solvers/smoke`: `inject({ at, radius, mass, temperature, velocity, t })` puts a burst in at a point, now or at a time,
+  and `reset()` returns the fields and the clock to their start, so a page can replay a run.
+- `daedala/solvers/liquid-surface`: `floor` and `edge` draw water spilled on a floor as a flat puddle with a smooth outline, and
+  `refractionDepth` caps the water the refraction counts. Its passes keep only the channels they use, about
+  half the memory at 1080p, for every page that draws water this way.
 
 ## [0.1.5] - 2026-12-21
 

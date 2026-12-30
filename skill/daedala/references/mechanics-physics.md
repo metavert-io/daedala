@@ -1,6 +1,6 @@
 # Daedala: Machines, rigid bodies, cloth, sand, the director and sound
 
-What is in here: machine (and drawFrom), tracks, mpm and mpm-bodies, rigid, floating, fracture, cloth, the director, sound and impacts. Read SKILL.md first; `daedala describe <op>` and `daedala catalog <name>` give the
+What is in here: machine (and drawFrom), tracks, mpm and mpm-bodies, rigid, floating, fracture, bonds, broken glass, solids that crack, shells, cloth, the director, sound, impacts and fracture sounds. Read SKILL.md first; `daedala describe <op>` and `daedala catalog <name>` give the
 settings and functions in full.
 
 - **Cloth:** `cloth` takes a polygon sheet (`pin` > 0 holds points), `ties` to anchors with a `strength` (N) that break,
@@ -14,6 +14,27 @@ settings and functions in full.
   the wind on it included), and `setPin(i, [x, y, z])` moves a pinned point (a sail's mast, a curtain's ring); the sheet
   follows. In `machine`, cloths pin to bodies and pull on them, and `pleats: { depth, width }` makes a sheet folded so it
   hangs gathered (each pleat several cells wide).
+- **Glass that breaks:** pages import `daedala/solvers/glass-cracks` (plain JS): `annealedFracture({ width, height, thickness, impact: [u, v],
+  speed, ball })` gives a struck pane's `cracks` (polylines `[u, v, t, ...]`, times from first contact), `shards` and the
+  cone's `plug` (polygons on each face, per-corner crack times); `annealedFractureJob` yields every few hundred events
+  (work it out over frames while the ball flies in); `temperedFracture({ width, height, thickness, impact, surface })`
+  gives `cells` (the dicing is kept for the next pane of the same size: only the front's times are new). Then
+  `daedala/solvers/glass-shards`: `launchAnnealed` / `launchTempered(fracture, { frame, ball, clamps })` -> each piece's
+  release time, velocity and spin and the ball's velocity after; `createShards({ pieces, frame, thickness, record })`,
+  `step(dt)`, `pose(i, p, q)`; a recorded run's `segments` play back with `shardPlayer`. `daedala/solvers/glass-laminate`'s
+  `createLaminate({ width, height, frame, impact, ball })` runs a laminate on the cloth solver (`torn`, `through`,
+  `held`, `pose(i, p, q)` for its fragments). Draw with `daedala/nodes/broken-glass`: `pieceGeometry` + `pieceTransforms` +
+  `glassPieceMaterial({ transforms, thickness, time, env: studioEnvironment(THREE) })`, `crackFaces(THREE, lines,
+  { frame, thickness, time })` (a `time` uniform reveals them as the front runs), `glassDust`. The pane's frame is
+  `{ origin, U, V, N }`: u, v in the plane, N the way the ball travels. Checks: `en12150Count`, `z97Largest`,
+  `radialCrackCount`, `coneAngle`, `crackSpeed`. For shards that collide (piles, stands, the next target), use
+  `daedala/solvers/glass-rigid`'s `createShardWorld(R, ...)` (Rapier; its length unit 0.25: Rapier caps speed at 400 x
+  lengthUnit); a bake keeps `shardTracks`. `createLaminateJob` and `shardsFromNetworkJob` spread the work over frames.
+  `daedala/solvers/glass-bottle` bursts a bottle of water at its hoop stress. For the look: give the materials
+  `surface: { map: glassSurfaceMap(THREE), offset }` (prints, smudges and dust, seen in the highlights) and `origin` (the
+  break's start, for the fracture faces' rib marks and hackle); a laminate's whitening interlayer is
+  `interlayerBridges(THREE, lines, pieces, { transforms })`, its cut edge `interlayerEdge`. Look values (the edge's green,
+  the film, the whitening) are chosen from photographs; the physics' are measured.
 - **Rigid bodies live:** `daedala/solvers/rigid` is the rigid op's world (convex-hull pieces, glue that breaks past
   `glueStrength`, static triangle meshes). A page loads Rapier (`@dimforge/rapier3d-simd-compat`, `await R.init()`), makes
   `createRigidWorld(R, {...})`, `addStatic(V, I)`, `addPieces(pieces, { cluster, velocity })`, then `step()` and
@@ -50,6 +71,15 @@ settings and functions in full.
 - **Checking a machine's water and sand stayed put:** a region's `keep: [{ body, box } or { body, cyl: { r: [r0, r1], y: [y0, y1] } }]`
   says where it belongs; assert `detail.machine.regions.<name>.outsideMax <= 0.02` and a measure's
   `detail.machine.measures.<name>.fraction >= 0.97` (the share of it all that ends where it should).
+- **Solids that crack (concrete, porcelain, ice, clay, wood):** `daedala/solvers/mpm-solid`' `createSolidMPM(renderer,
+  { particles, grid, dx, origin, materials: ['concrete'] })`; fill with `fillSolid({ min, max, spacing: dx / 2, inside })`
+  (its `lattice` is what `mpm-fragments` needs), wood's grain with `grainField(pos, { axis, slope, tilt, knots })`, strength
+  scatter with `weibullField(pos, m, grain)`; `setColliders([{ kind: 'capsule', p0, radius, velocity, mass }, { kind: 'box',
+  centre, halfExtents, sticky }])`; step at `dtMax(0.3, ballSpeed)` (stiff: ~0.2 us at 2.5 mm), `read()` for the particles
+  (`ROW` vec4 each: position + material, velocity + damage, ...) and `readColliders()` for the ball and the impulses. Keep a
+  domain three cells past every collider, or what leaves its edge is lost. Then `mpm-fragments`' `fragments({ rest,
+  lattice, damage, current, sdf })` for the pieces and their mesh, `pieceMotion` to hand them to `rigid`, and
+  `nodes/fragments` to draw them. Each material's constants and sources: `mpm-solid-materials`' `SOLIDS`.
 - **Sand that pushes on what holds it:** `daedala/solvers/mpm-bodies`' `createMpmColliders({ maxBodies, particleMass, floor, dx })`
   gives the material point method rounded boxes that sand, snow or mud cannot enter (Coulomb friction on their faces) and that
   take the push of what they stop: pass `boundary: col.boundary, collide: col.collide, ghostWalls: true` to `createMPM`, then
@@ -130,6 +160,40 @@ settings and functions in full.
   plate, disc, Rayleigh shell, Lamb sphere) ring. Samples are at an absolute level (0.25 v sqrt(m / 0.02 kg), softened):
   louder hits are louder. For many hits (a machine's contact events), `createImpactBank()` makes each bucket once
   (material pair, shapes, size, mass, speed) and `get(hit)` returns `{ samples, gain }` to `play(samples, { gain })`.
+- **Fracture sounds:** `daedala/sound/fracture`'s `fractureSound({ material, kind, speed, energy, mass, size, count, seed })`
+  makes a break's sound from a fracture solver's event. Materials: 'annealed glass' (or 'glass'), 'tempered glass',
+  'laminated glass', 'wood', 'ceramic', 'ice', 'concrete', 'clay brick', 'brick wall', 'sheet metal', 'steel' (FRACTURE_MATERIALS;
+  'brick', 'stoneware', 'pine', 'aluminium' map to them). Kinds: 'break', 'shatter', 'crack', 'split', 'crumble', 'creak',
+  'snap', 'tear', 'dent', 'hit', 'land' (a fragment of the material on a concrete floor: give its mass, size and speed). Give
+  `energy` (J) when the solver reports it, else the level comes from 1/2 m v^2; samples are at an absolute level (up to
+  3.5) like impacts'. `result.parts` says what it is made of. For a run's hundreds of events, `createFractureBank()` and
+  `get(event)` -> `{ samples, gain }` to `play(samples, { gain })`; make a page's few big breaks under the loading bar (a
+  few ms each), the landings lazily through the bank.
+- **Bonds that carry stress:** `daedala/solvers/bonds` (`brickWall`, `voronoiCells`, `faceSection`, `MASONRY`, `BRICK`,
+  `CONCRETE`, `REBAR`) with the rigid world's `addBonds(specs)`: every piece its own body (no `cluster`), a `gap` of a
+  millimetre, a substep under `stableDt()` (about 5-10 us for brick masonry: bake it), restitution 0 between pieces. A
+  bond breaks by tension, compression or Mohr-Coulomb shear after softening through its fracture energy (without one,
+  brittle). Live: `soften` (stiffness / soften, strengths / sqrt(soften)) to step at a page's rate. `net.events` gives the
+  breaks (kind, mode, where) for dust and sound; `state(i)` a bond's force and stresses. `rcBeam` gives reinforced concrete
+  (pass its `groupOf` to `addBonds` so the bars do not collide with their concrete; about 2 us substeps). Give the
+  rigid world `maxSpeed` (m/s) for a fast ball: Rapier otherwise holds bodies under 400 x the piece size a second.
+  Build bonded assemblies about the origin and move their poses out: Rapier's float32 positions are a micrometre coarse 10 m
+  out, as large as a bond's stretch at its strength.
+- **Metal that bends:** `daedala/solvers/shell` (`createShell`, `shellCan`, `shellSheet`, `SHELL_MATERIALS`,
+  `recordShell`). Explicit: the stable step is about the smallest triangle height / 5,000 m/s (`stableDt()`), so live
+  impacts need slow motion (1/1000 to 1/2000) and coarse meshes (a few hundred points); a press is quasi-static: give the
+  points `massScale` 100 and push at a few cm/s (`velocity` as a function: ramp it up smoothly; a sudden start rings with
+  the wave impedance). A can's wall needs about 96 segments round to buckle at the right load (fewer is too stiff: 48
+  give 1.5 kN against 1.03 measured); give it `imperfection` = its thickness. A dent under a ball wants triangles a few
+  times smaller than the dent (`grade` draws a sheet's triangles in toward its centre). Tearing (`tear: true`) splits the
+  mesh: `tris()` and `count()` change; allocate a page's buffers at `maxPoints` and set the draw range, or bake with
+  `recordShell`.
+- **Tearing:** `cloth` with `tear: { material: 'paper' | 'cardboard' | 'fabric' }` (or `strength`, `strain`, `energy`,
+  `grain`, `weave`, `cut`) tears. An edge opens at the strain at break across it, or at a tip when the out-of-plane pull
+  reaches the tear energy (J/m, twice a trouser or Elmendorf tear force). Points are copied where it parts, and the output
+  has more points than the input. Pages: `createCloth({ tear })`, re-read `tris` on `version`, uv by `root[i]`, and
+  `tornFrames` for baked playback. Fine sheets need small substeps: about 4 us for 80 g/m^2 paper at 4 mm, so 250 a frame at
+  1,000 fps for a bake. Live: 15-20 mm spacing, 10 substeps at 60 fps, `every: 4`, `perCheck: 1`.
 - **Breaking things:** `fracture` cuts a closed mesh into Voronoi pieces (cut faces marked `inside`); `rigid` simulates them.
   Give fitted pieces a `gap` of a millimetre or two, or rounding makes them overlap and fly apart. `glue` (an attribute) makes
   pieces start as one body; `glueStrength` (N) lets pieces break off on impact, but it must exceed the static loads (weight).

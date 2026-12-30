@@ -50,7 +50,7 @@
 //   void fraction in bubbles of that size: bubbleScatter 1.5 voidAt1 / radius, and the white the bubbly water's diffuse
 //   reflectance; radiusChannel: a channel of the aeration's texture holding radius / r32 over radiusScale, the cell's own
 //   bubbles' Sauter mean radius r32, so b = 1.5 alpha / r32 sample by sample; the surface foam stays on the aeration), foam: ({ p, n, aer, vel, flow, tear, before, top, air, young, footprint, sunVis, skyVis }) -> { cover, color } (surface foam,
-//   optional; flow() and tear(): the velocity as what lies on the surface is carried by it, and the size of its gradient (1/s), read when called; before(age): where the water there was age s ago, along its own way; young (with crest): the share of aer that
+//   optional; flow() and tear(): the velocity as what lies on the surface is carried by it, and the size of its gradient (1/s), read when called; before(age, j): where the water there was age s ago, along its own way (j, with below.carry: the place's number, whose way back is then worked out once for all who ask); young (with crest): the share of aer that
 //   comes of a lip's edge breaking up there now; footprint: a pixel's width there, m, where the eye's own ray meets it; sunVis and skyVis (vec3): the share of the sun's and the sky's light the water about the point lets reach it),
 //   aerationChannel ('x', or 'y' when aeration shares the distance's texture), aerationFloor (0..1: aeration under it read as
 //   none, the rest rescaled; for a measure that also reads thin sheets as aerated), host: { height: (xz) -> TSL world y of the
@@ -133,7 +133,7 @@
 import * as THREE from 'three/webgpu';
 import { fract, cameraWorldMatrix, textureSize, textureLoad, ivec2, floor, sign, uniformArray, textureStore, instanceIndex, uvec3, ivec3, log, Fn, If, Loop, Break, Discard, property, float, int, vec2, vec3, vec4, uniform, texture3D, bool, normalize, dot, cross, length, max, min, abs, exp, mix, clamp, select, smoothstep, refract, reflect, sqrt, pow, positionWorld, cameraPosition, cameraViewMatrix, cameraProjectionMatrix, cameraNear, cameraFar, viewZToPerspectiveDepth, viewZToReversedPerspectiveDepth, viewportSharedTexture, mx_noise_float, screenUV, screenSize } from 'three/tsl';
 import { sceneViewZ } from './water.js';
-import { fresnel, fresnelJS, sunGlitter, glitterSparkle, skyReflection, skyShare, waveFace, hgPhase, waterPhase, seaOptics, mixOptics, rrsWith, chopOnFace, slopeAccount, undrawnSlopes, windFrame, PHASE_G, forwardOrders, seaFromBelow, SEA_IOR } from './sea.js';
+import { fresnel, fresnelJS, sunGlitter, glitterSparkle, sunImage, skyReflection, skyShare, waveFace, hgPhase, waterPhase, seaOptics, mixOptics, rrsWith, chopOnFace, slopeAccount, undrawnSlopes, windFrame, PHASE_G, forwardOrders, seaFromBelow, SEA_IOR } from './sea.js';
 import { puffScatter } from './spray.js';
 import { carriedBack, laceCopies } from './foam.js';
 
@@ -985,11 +985,12 @@ export function createSdfWater(o) {
       const gl = sunGlitter({ normal: Nw, view: V, sunDir: env.sunDir, wind: env.wind?.dir ?? vec2(1, 0), variance: varianceHere, ior });
       let spk = float(1);
       if (o.sparkle) {
-        const sv = float(1).toVar(), fpS = hi.mul(pixelAngle).div(max(abs(dot(Nw, V)), o.chopMinCos ?? 0.15));
+        const sv = float(1).toVar(), fpS = hi.mul(pixelAngle).div(max(abs(dot(Nw, V)), 0.02));
         If(gl.greaterThan(1e-3), () => { sv.assign(glitterSparkle({ glitter: gl, position: Pw.xz, footprint: fpS, view: V, normal: Nw, time: o.sparkle.time, ...(o.sparkle.density ? { density: o.sparkle.density } : {}), ...(o.sparkle.rate ? { rate: o.sparkle.rate } : {}) })); });
         spk = sv;
       }
-      const glint = env.sunColor.mul(gl).mul(spk).mul(sunVis);
+      // (no glint brighter than the sun's own image mirrored there, as sea.js's: one counted where hardly any was expected would pass a half float)
+      const counted = env.sunColor.mul(gl).mul(spk), glint = (o.sparkle ? min(counted, sunImage(env.sunColor, dot(Nw, V), ior)) : counted).mul(sunVis);
       // into the water: refracted, marched to where it leaves, meets the scene, or goes deep
       // (o.entrySpread (opt-in, with exitSpread): the ripples here too small to draw turn the light on its way in, as they spread the
       // reflection and the glitter, by the same slopes left (varianceHere): four facets, sqrt 2 standard deviations along and across the
@@ -1389,7 +1390,7 @@ export function createSdfWater(o) {
         N = normalize(N0.sub(cs.slope)); V2 = slopes.exact ? undrawnSlopes(slopes, cs.variance) : max(vec2(cm.up, cm.cross).sub(vec2(...chopAll).sub(cs.variance)), vec2(cm.up * 0.2, cm.cross * 0.2)); }
       const Nw = dirToWorld(N).toVar(), aer = aerAt(P).mul(o.below.foamShare != null ? (join ? mix(float(1), float(o.below.foamShare), easeW(P)) : o.below.foamShare) : 1).toVar();
       let foam = null;
-      if (o.foam) { const f = o.foam({ p: Pw, n: Nw, aer, vel: dirToWorld(velAt(P)), flow: () => dirToWorld(flowOf(P)), tear: () => tearAt(P), before: (age, j) => toWorld(places ? places[j].q : carriedBack({ p: P, flow: flowOf, age })), footprint: foot, below: true }); foam = { cover: f.cover, thickness: (o.below.foamThickness ?? (a => a.add(0.05)))(aer) }; }
+      if (o.foam) { const f = o.foam({ p: Pw, n: Nw, aer, vel: dirToWorld(velAt(P)), flow: () => dirToWorld(flowOf(P)), tear: () => tearAt(P), before: (age, j = null) => toWorld(places && j !== null ? places[j].q : carriedBack({ p: P, flow: flowOf, age })), footprint: foot, below: true }); foam = { cover: f.cover, thickness: (o.below.foamThickness ?? (a => a.add(0.05)))(aer) }; }
       const c = seaFromBelow({ normal: Nw, view: rdw.negate(), sunDir: env.sunDir, sunColor: env.sunColor, ambient: env.ambient, sky: env.sky, envMap: env.envMap ?? null, variance: V2, spread: !!o.below.spread, medium, optics: opt, foam: o.debug === 'nofoam' ? null : foam, ior }).toVar();
       let vz = cameraViewMatrix.mul(vec4(Pw, 1)).z;
       if (join) {

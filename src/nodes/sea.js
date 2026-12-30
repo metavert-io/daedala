@@ -202,8 +202,9 @@ export function cascadeSlopeVariance(modes, read = false) {
   }
   return out;
 }
-/** cascadeSlopeVariance of a chop, kept on it; with slopes: 'measured-tail' as its textures' reads show it. */
-const drawnVariance = chop => (chop.__slopeVariance ??= cascadeSlopeVariance(chop.modes, !!chop.modes.slopes));
+/** cascadeSlopeVariance of a chop, kept for its modes (a new wind makes new ones); with slopes: 'measured-tail' as its textures' reads show it. */
+const variances = new WeakMap();
+const drawnVariance = chop => { const m = chop.modes; let v = variances.get(m); if (!v) variances.set(m, v = cascadeSlopeVariance(m, !!m.slopes)); return v; };
 /** The wind (m/s) a sea is shaded for, one for the drawn waves and the slopes too small to draw: the drawn waves' own where there are
  *  any, else the environment's (env.wind.speed: a uniform or a number), else 7. */
 export const seaWind = (env, chop = null) => chop?.modes?.wind ?? env?.wind?.speed?.value ?? (typeof env?.wind?.speed === 'number' ? env.wind.speed : 7);
@@ -328,6 +329,9 @@ export function sunGlitter({ normal, view, sunDir, wind = vec2(1, 0), variance, 
   return out;
 }
 
+/** The brightest a glint can be: the sun's own image mirrored by Fresnel's share, E_sun F / (the sun's solid angle, 6.8e-5 sr). */
+export const sunImage = (sunColor, cosV, ior = SEA_IOR) => sunColor.mul(fresnel(cosV, ior).max(0.02)).mul(1 / 6.8e-5);
+
 // Glitter as sparkles. The averaged law above draws the glitter path's mean; a photograph shows it as separate glints,
 // each a small facet of the surface turned to mirror the sun, far more of them toward the sun's image and fewer away.
 // Each pixel covers a footprint of the surface holding a number of facets that mirror the sun: on average
@@ -338,7 +342,8 @@ export function sunGlitter({ normal, view, sunDir, wind = vec2(1, 0), variance, 
 // pops, the count drawn again `rate` times a second as the capillary waves move). The glitter is multiplied by
 // count / lambda: the mean is unchanged, where lambda is large (far off, broad footprints) it is smooth, where small it is
 // sparse bright points. density: facets a square metre (capillary wavelets about 2 cm apart: 2500, chosen).
-// glitterSparkle({ glitter (sunGlitter's result), position (world xz), footprint (m), view, normal, time, density, rate, rare })
+// glitterSparkle({ glitter (sunGlitter's result), position (world xz), footprint (m: a pixel's length on the surface along the look, its
+// width across the look over the cosine there, as the sea's own footprint), view, normal, time, density, rate, rare })
 //   -> float multiplier (mean 1)
 // rare (opt-in, 0..1; 1 by default): the share of the mean drawn where fewer than one pixel in 100,000 would hold a glint. Beside
 // pixels that count theirs, nearly all none, the whole mean ends in an edge: near the eye, over still water under a low sun.
@@ -346,7 +351,8 @@ const SUN_SLOPE_AREA = Math.PI * 0.0047 * 0.0047;
 const hash2 = (c, s) => fract(sin(dot(c, vec2(127.1, 311.7)).add(s.mul(74.7))).mul(43758.5453));
 export function glitterSparkle({ glitter, position, footprint, view, normal, time, density = 2500, rate = 25, rare = null }) {
   const cosV = max(abs(dot(normalize(view), normalize(normal))), 0.02);
-  const A = node(footprint).mul(node(footprint)).div(cosV);
+  // (the pixel lies footprint long on the surface and footprint cosV across)
+  const A = node(footprint).mul(node(footprint)).mul(cosV);
   const lam = float(density).mul(A).mul(glitter.slopeDensity ?? float(1)).mul(SUN_SLOPE_AREA);
   // the count, by its cumulative distribution (exact to four; past lambda 6 a normal approximation, clamped)
   const poisson = u => {
@@ -356,7 +362,7 @@ export function glitterSparkle({ glitter, position, footprint, view, normal, tim
     const z = log(u.div(float(1).sub(u).max(1e-6)).max(1e-6)).mul(0.551);
     return select(lam.lessThan(6), small, max(lam.add(z.mul(sqrt(lam))), 0));
   };
-  const L = log(max(node(footprint), 1e-4)).div(Math.LN2), l0 = floor(L), f = L.sub(l0);
+  const L = log(max(A, 1e-8)).div(2 * Math.LN2), l0 = floor(L), f = L.sub(l0);
   const slot = floor(node(time).mul(rate));
   const at = lvl => { const cell = floor(position.div(pow(float(2), lvl))); return poisson(hash2(cell, slot.add(lvl.mul(17.3)))); };
   const n = mix(at(l0), at(l0.add(1)), f);
@@ -670,7 +676,7 @@ export function seaSurface({ position = positionWorld, normal, view = null, sunD
     // (never brighter than the sun's own image mirrored by Fresnel's share: a pixel wholly covered by facets turned to it,
     // E_sun F / (the sun's solid angle, 6.8e-5 sr); a count of glints over a tiny expected number would otherwise pass the
     // half floats a frame is drawn into, and the bloom spreads the infinity)
-    const glint = min(sunColor.mul(g).mul(sp).mul(glitterGain), sunColor.mul(fresnel(dot(n, v), ior).max(0.02)).mul(1 / 6.8e-5));
+    const glint = min(sunColor.mul(g).mul(sp).mul(glitterGain), sunImage(sunColor, dot(n, v), ior));
     const own = waterLight({ normal: n, view: v, sunDir, sunColor, sky, medium, optics, thickness, sunPath, turbid, phaseG, ambient, behind, behindIn, ior, bodyView, sunEnters, leaves });
     if (debug) return { refl: mirrored, glint, through: own.through, scattered: own.scattered, body: own.body }[debug];
     return mirrored.add(glint).add(own.color);

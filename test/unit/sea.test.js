@@ -8,7 +8,8 @@ import { test, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { Fn, instancedArray, instanceIndex, uniform, vec2, vec3, vec4, float } from 'three/tsl';
 import { getGpu, closeGpu } from '../../src/host/gpu.js';
-import { fresnelJS, fresnel, coxMunk, glitterJS, maskingJS, visibleWeightJS, waterPhaseJS, hgPhaseJS, seaOpticsJS, rrsJS, thicknessInHeightfield, cascadeSlopeVariance, DEEP, SEA_IOR, PHASE, PHASE_G, transportExtinctionJS, forwardOrdersJS, seaFromBelow, skyShareJS, lobeNodesJS, seenFacetsJS, seenReadsJS, partsJS, overLineJS } from '../../src/nodes/sea.js';
+import { fresnelJS, fresnel, coxMunk, glitterJS, maskingJS, visibleWeightJS, waterPhaseJS, hgPhaseJS, seaOpticsJS, rrsJS, thicknessInHeightfield, cascadeSlopeVariance, DEEP, SEA_IOR, PHASE, PHASE_G, transportExtinctionJS, forwardOrdersJS, seaFromBelow, skyShareJS, lobeNodesJS, seenFacetsJS, seenReadsJS, partsJS, overLineJS, slopeAccount, glitterSparkle } from '../../src/nodes/sea.js';
+import { windModes } from '../../src/solvers/windwaves.js';
 import { createMedium } from '../../src/solvers/medium.js';
 
 let gpu = null, gpuReason = null;
@@ -406,4 +407,27 @@ gpuTest('the lobe as a share asked for at every picture: at 1 the lobe and at 0 
   const run = async lobe => { gpu.renderer.compute(Fn(() => { const v = inp.element(instanceIndex), q = skyReflection({ normal: vec3(0, 1, 0), view: v.xyz, sky, variance, lobe, ...(lobe ? { past: { line: v.w, weight: float(1), light: vec3(0.05) } } : {}) }); out.element(instanceIndex.mul(3)).assign(vec4(q.color, q.fresnel)); out.element(instanceIndex.mul(3).add(1)).assign(vec4(q.before ?? q.color, 1)); })().compute(n)); return [...new Float32Array(await gpu.renderer.getArrayBufferAsync(out.value))]; };
   const seen = await run(true), facet = await run(false), at = async w => { W.value = w; return run(W); }, one = await at(1), none = await at(0), third = await at(0.25);
   assert.deepEqual(one, seen); assert.deepEqual(none, facet); assert.ok(seen.some((x, i) => Math.abs(x - facet[i]) > 0.1), 'the two are not the same'); third.forEach((x, i) => assert.ok(Math.abs(x - (0.25 * seen[i] + 0.75 * facet[i])) < 1e-5, `number ${i}: ${x}`));
+});
+
+test("slopeAccount after a new wind counts the new wind's drawn slopes, not those of the wind before", () => {
+  // (setWind puts new modes in the chop's place)
+  const o = { fetch: 30000, cutoff: 60, cascades: 3, size: 128, slopes: 'measured-tail' }, chop = { modes: windModes({ ...o, wind: 15 }) }, calm = windModes({ ...o, wind: 4 });
+  const strong = slopeAccount({}, chop); chop.modes = calm;
+  assert.deepEqual(slopeAccount({}, chop), slopeAccount({}, { modes: calm }));
+  chop.modes = windModes({ ...o, wind: 15 }); assert.deepEqual(slopeAccount({}, chop), strong);
+});
+
+gpuTest('glitterSparkle: as many pixels without a glint as a Poisson count over the pixel on the surface leaves, looked at straight down and at 9 degrees', async () => {
+  // pixels w across the look; their length on the surface w / cos, their area w^2 / cos, chosen a power of two across so one grid is read
+  const n = 40000, density = 2500, SUN = Math.PI * 0.0047 ** 2;
+  for (const cos of [1, 0.15]) {
+    const side = 2 ** -5, w = side * Math.sqrt(cos), lam = 0.5, p = lam / (density * side * side * SUN), out = instancedArray(n, 'float');
+    gpu.renderer.compute(Fn(() => {
+      const i = instanceIndex.toInt(), glitter = float(1).toVar(); glitter.slopeDensity = float(p);
+      out.element(i).assign(glitterSparkle({ glitter, position: vec2(float(i.mod(200)).add(0.5), float(i.div(200)).add(0.5)).mul(side), footprint: float(w / cos), view: vec3(Math.sqrt(1 - cos * cos), cos, 0), normal: vec3(0, 1, 0), time: float(3.21), density }));
+    })().compute(n));
+    const r = new Float32Array(await gpu.renderer.getArrayBufferAsync(out.value)), none = r.filter(v => v === 0).length / n, mean = r.reduce((a, b) => a + b, 0) / n;
+    assert.ok(Math.abs(none - Math.exp(-lam)) < 0.02, `cos ${cos}: ${(100 * none).toFixed(1)} % without a glint, Poisson ${(100 * Math.exp(-lam)).toFixed(1)} %`);
+    assert.ok(Math.abs(mean - 1) < 0.05, `cos ${cos}: the mean light ${mean}`);
+  }
 });

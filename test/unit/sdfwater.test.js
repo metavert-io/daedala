@@ -783,6 +783,53 @@ test('below: Snell\'s window from a camera in the water, foam over it, nothing d
   near((await at(180, null, 40))[0], 1 - fresnelJS(1), 'near the bed with no ground of the scene\'s there: a pocket of air, drawn');
 });
 
+// o.sparkle: the glints of the sun's glitter, counted over a pixel's own area on the surface. A pool in light wind and no sky, looked at from 20 m with the
+// sun's mirrored image in the look, deg off straight down; density by the count wanted, lam to a pixel -> what each pixel holds over the darkest
+async function glints({ deg, lam, W, wind = 5, time = 3.21 }) {
+  const THREE = await import('three/webgpu'), TSL = await import('three/tsl'), { createMedium } = await import('../../src/solvers/medium.js'), { coxMunk } = await import('../../src/nodes/sea.js'), { trapGpuErrors } = await import('../../src/host/gpu.js');
+  const { renderer } = gpu, a = deg * Math.PI / 180, cos = Math.cos(a), FAR = 20, FOV = 2, wide = FAR * 2 * Math.tan(FOV / 2 * Math.PI / 180) / W, m = coxMunk(wind);
+  // (a pixel wide across the look and wide / cos along it; the slope density at level water, for both slopes' variances)
+  const density = lam / (wide * wide / cos * (1 / (2 * Math.PI * Math.sqrt(m.up * m.cross))) * Math.PI * 0.0047 ** 2);
+  const env = { sunDir: TSL.uniform(new THREE.Vector3(Math.sin(a), Math.cos(a), 0)), sunColor: TSL.uniform(new THREE.Color(1, 1, 1)), ambient: TSL.uniform(new THREE.Color(0, 0, 0)), sky: () => TSL.vec3(0), wind: { dir: TSL.vec2(1, 0), speed: TSL.uniform(wind) } };
+  const mesh = await poolBox({ env, medium: createMedium({ type: 'reef' }), turbid: 0, bedHeight: () => TSL.float(-5.5), solidColor: () => TSL.vec3(0), sparkle: { time: TSL.float(time), density } });
+  const cam = new THREE.PerspectiveCamera(FOV, 1, 0.1, 80), scene = new THREE.Scene(); scene.add(mesh);
+  cam.position.set(-FAR * Math.sin(a), FAR * cos, 0); cam.up.set(0, 0, 1); cam.lookAt(0, 0, 0); cam.updateMatrixWorld();
+  const rt = new THREE.RenderTarget(W, W, { type: THREE.FloatType, depthBuffer: true }), own = renderer.getDrawingBufferSize; renderer.getDrawingBufferSize = v => v.set(W, W); let px;
+  try { await trapGpuErrors(gpu, 'the glints', async () => { renderer.setRenderTarget(rt); renderer.setClearColor(0x000000, 1); renderer.clear(); renderer.render(scene, cam); renderer.setRenderTarget(null); px = await renderer.readRenderTargetPixelsAsync(rt, 0, 0, W, W); }); }
+  finally { renderer.getDrawingBufferSize = own; rt.dispose(); }
+  const v = Float64Array.from({ length: W * W }, (_, i) => px[i * 4 + 1]), dark = v.reduce((x, y) => Math.min(x, y), Infinity); return { v: v.map(x => x - dark), dark, cos };
+}
+test('sparkle: at 9 degrees to the water a pixel counts the glints of its own area on it, once', { skip: gpuReason ?? false }, async () => {
+  // (a pixel reads its count from two grids, each a Poisson count about lam: one of them, or both, hold a glint)
+  const lam = 0.3, { v } = await glints({ deg: 81.4, lam, W: 256 }), mean = v.reduce((a, b) => a + b, 0) / v.length, lit = v.filter(x => x > 0.05 * mean).length / v.length;
+  if (process.env.SAY) console.log(`lit ${lit.toFixed(3)}, mean ${mean.toFixed(3)}`);
+  assert.ok(lit > 1 - Math.exp(-lam) - 0.05 && lit < 1 - Math.exp(-2 * lam) + 0.05, `${(lit * 100).toFixed(1)} % of the pixels hold a glint, ${((1 - Math.exp(-lam)) * 100).toFixed(0)} to ${((1 - Math.exp(-2 * lam)) * 100).toFixed(0)} wanted`);
+});
+// (nearly no wind: the slopes lie close about level, and a pixel in 2,000 holds a glint)
+test('sparkle: where hardly a glint is expected the one that comes is no brighter than the sun\'s own image mirrored there', { skip: gpuReason ?? false }, async () => {
+  const { fresnelJS } = await import('../../src/nodes/sea.js'), { v, dark, cos } = await glints({ deg: 0, lam: 5e-4, W: 512, wind: 0.3 }), most = v.reduce((a, b) => Math.max(a, b), 0) + dark, image = fresnelJS(cos) / 6.8e-5;
+  if (process.env.SAY) console.log(`brightest ${most.toFixed(1)}, the sun's image ${image.toFixed(1)}`);
+  assert.ok(most > 0.2 * image, `a glint is seen: ${most}`); assert.ok(most < 1.02 * image + dark, `the brightest ${most.toFixed(0)}, the sun's image there ${image.toFixed(0)}`);
+});
+
+// o.foam's before(age), as the header has it: with below.carry too, where the ripples' own two places have their ways worked out once (before(age, j))
+test('below, its ripples carried: the foam asks where its water was by the age alone, as over the water', { skip: gpuReason ?? false }, async () => {
+  const THREE = await import('three/webgpu'), TSL = await import('three/tsl'), { createSdfWater } = await import('../../src/nodes/sdfwater.js'), { createMedium } = await import('../../src/solvers/medium.js'), { trapGpuErrors } = await import('../../src/host/gpu.js');
+  const { renderer } = gpu, N = [40, 40, 40], vox = 0.1, band = 0.4, tex = (channels, of) => { const data = new Uint16Array(N[0] * N[1] * N[2] * channels); for (let k = 0; k < N[2]; k++) for (let j = 0; j < N[1]; j++) for (let i = 0; i < N[0]; i++) of((j + 0.5) * vox).forEach((v, c) => { data[((k * N[1] + j) * N[0] + i) * channels + c] = THREE.DataUtils.toHalfFloat(v); }); const t = new THREE.Data3DTexture(data, ...N); t.format = channels === 1 ? THREE.RedFormat : THREE.RGBAFormat; t.type = THREE.HalfFloatType; t.minFilter = t.magFilter = THREE.LinearFilter; t.needsUpdate = true; return t; };
+  // (water to 3 m running at 0.4 m/s along x: 1.5 s ago what is at x = 0 was at -0.6)
+  const sdf = tex(1, y => [Math.max(-band, Math.min(band, y - 3))]), velocity = tex(4, () => [0.4, 0, 0, 0]);
+  const env = { sunDir: TSL.uniform(new THREE.Vector3(0, 1, 0)), sunColor: TSL.uniform(new THREE.Color(0, 0, 0)), ambient: TSL.uniform(new THREE.Color(0, 0, 0)), sky: () => TSL.vec3(1), wind: { dir: TSL.uniform(new THREE.Vector2(1, 0)), speed: TSL.uniform(5) } };
+  const asked = [];
+  const look = async edge => {
+    const w = createSdfWater({ box: { origin: [-2, 0, -2], size: [4, 4, 4] }, fields: { sdf, velocity }, band, voxel: vox, env, medium: createMedium({ type: 'reef' }), detail: 0, normalStencil: 1, below: { carry: { time: TSL.float(0.7), cycle: 2 } }, foam: ({ before }) => { const q = before(1.5); asked.push(q); return { cover: TSL.step(edge, q.x), color: TSL.vec3(0) }; } });
+    const scene = new THREE.Scene(), W = 16, cam = new THREE.PerspectiveCamera(1, 1, 0.05, 50); scene.add(w.below); cam.position.set(0, 1.5, 0); cam.up.set(0, 0, 1); cam.lookAt(0, 3, 0); cam.updateMatrixWorld();
+    const own = renderer.getDrawingBufferSize; renderer.getDrawingBufferSize = v => v.set(W, W); const rt = new THREE.RenderTarget(W, W, { type: THREE.FloatType, depthBuffer: true });
+    try { await trapGpuErrors(gpu, 'the carried water from below', async () => { renderer.setRenderTarget(rt); renderer.setClearColor(0x000000, 1); renderer.clear(); renderer.render(scene, cam); renderer.setRenderTarget(null); }); const px = await renderer.readRenderTargetPixelsAsync(rt, 0, 0, W, W); return px[(W / 2 * W + W / 2) * 4]; } finally { renderer.getDrawingBufferSize = own; rt.dispose(); }
+  };
+  const under = await look(-0.7), clear = await look(-0.5); assert.ok(asked.length > 0);
+  assert.ok(under < 0.05 && clear > 0.5, `the foam that lay past -0.7 m covers it (${under}), that past -0.5 m does not (${clear})`);
+});
+
 // (a wave as a ray sees it: the sea level at 1 m, a wall of water standing on it from x = 12 to 18 m, 7 m high, and a lip 0.8 m thick out over the pocket before
 // it: a ray's way through them is known. The field is kept as a page's is: 0.6 m either side of the surface, by voxels of 0.3 m)
 test('the water on a ray\'s way is counted where the ray runs along a face, up to a wall or up through a thin lip, in the looks it is given', { skip: gpuReason ?? false }, async () => {

@@ -267,3 +267,24 @@ test('sample: the stored field as before by default; distance "estimate" a dista
   const far = est.sample(2.4, y0 + 1.5, 2.4);
   assert.equal(far.d, far.phi);
 });
+
+test('with the solver\'s cells: a tunnel of air a metre wide between a brick\'s corners and its middle is air', () => {
+  // voxels as large as the cells (0.2 m), bricks of 8: water everywhere but in cells 2 to 6 by 6 to 10, right along z
+  const dx = 0.2, N = 16, dims = [N, N, N], bits = new Uint8Array(N ** 3 / 8), air = (i, j) => i >= 2 && i <= 6 && j >= 6 && j <= 10, P = [];
+  for (let k = 0; k < N; k++) for (let j = 0; j < N; j++) for (let i = 0; i < N; i++) if (!air(i, j)) { const q = (k * N + j) * N + i; bits[q >> 3] |= 1 << (q & 7); P.push((i + 0.5) * dx, (j + 0.5) * dx, (k + 0.5) * dx); }
+  for (const pts of [P, []]) {   // (with its particles, and with all of them left out as deep water's are)
+    const f = buildBarrelFrame(Float32Array.from(pts), null, pts.length / 3, { origin: [0, 0, 0], size: [3.2, 3.2, 3.2], voxel: dx, band: 0.8, spacing: dx, occupancy: { bits, dims, origin: [0, 0, 0], dx } }), F = barrelField(f);
+    assert.ok(F.distance(0.9, 1.7, 1.6) > 0, `in the tunnel: ${F.distance(0.9, 1.7, 1.6)} m`); assert.ok(F.distance(2.5, 0.5, 1.6) < -0.7, 'and deep water beside it');
+  }
+});
+
+test('a frame that is cut short, or says of itself what cannot be, is refused before anything is made of it', () => {
+  const s = slab([0, 0, 0], [1, 0.5, 1], 0.1), good = encodeBarrelFrame(buildBarrelFrame(s.P, s.V, s.n, { origin: [0, 0, 0], size: [1, 1, 1], voxel: 0.05, band: 0.2, spacing: 0.1 }), { version: 5 });
+  const bent = (edit, bytes = good) => { const b = bytes.slice(); edit(new DataView(b.buffer), b); return b; }, no = (b, why) => assert.throws(() => decodeBarrelFrame(b), why);
+  assert.ok(decodeBarrelFrame(good).bricks.size > 0); assert.ok(decodeBarrelFrame(good.buffer).bricks.size > 0);
+  no(good.slice(0, 20), /too short/); no(good.slice(0, 40), /holds 40 bytes/); no(good.slice(0, good.length - 1), /holds/);
+  no(bent(d => [8, 12, 16].forEach(at => d.setInt32(at, 1000, true))), /holds/); no(bent(d => d.setInt32(8, -1, true)), /no frame's/); no(bent(d => [8, 12, 16].forEach(at => d.setInt32(at, 2 ** 31 - 1, true))), /no frame's/);
+  no(bent(d => d.setInt32(20, -1, true)), /no frame's/); no(bent(d => d.setInt32(20, 1e7, true)), /no frame's/); no(bent(d => d.setFloat32(24, 0, true)), /voxels of 0/); no(bent(d => d.setFloat32(28, NaN, true)), /band of NaN/);
+  const NB = 27, first = good.indexOf(2, 32); no(bent((d, b) => { b[32 + 1] = 7; }), /of kind 7/); no(bent((d, b) => { b[first] = 0; }), /marked as stored/);
+  no(bent(d => d.setInt32(32 + NB, 9999, true)), /holds none/); no(bent(d => d.setInt32(32 + NB + 672, d.getInt32(32 + NB, true), true)), /second time/);
+});

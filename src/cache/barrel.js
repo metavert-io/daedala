@@ -177,12 +177,18 @@ export function buildBarrelFrame(P0, V0, n0, o) {
     for (let cz = z0; cz <= z1; cz++) for (let cy = y0; cy <= y1; cy++) for (let cx = x0; cx <= x1; cx++) {
       const m = count((cz * CY + cy) * CX + cx); if (m > 0) any = true; if (m < 0.55 * full) allFull = false;
     }
-    // (with occupancy: a brick whose every corner and centre lies deep in water is water)
+    // (with occupancy: a brick whose every cell lies deep in water is water, all of them asked, or a pocket of air between its
+    // corners and its centre would be filled; one without particles is what its middle is, unless a cell of it is not)
     if (occ) {
-      let deep = true;
-      for (let c = 0; c < 9 && deep; c++) { const p = c === 8 ? lo.map(v => v + span / 2) : [lo[0] + (c & 1) * span, lo[1] + ((c >> 1) & 1) * span, lo[2] + (c >> 2) * span]; if (!deepAt(p[0], p[1], p[2])) deep = false; }
+      const from = lo.map((v, c) => Math.floor((v - occ.origin[c]) / occ.dx + 1e-6)), to = lo.map((v, c) => Math.ceil((v + span - occ.origin[c]) / occ.dx - 1e-6) - 1), middle = waterAt(lo[0] + span / 2, lo[1] + span / 2, lo[2] + span / 2);
+      let deep = true, one = true;
+      for (let k = from[2]; k <= to[2] && (deep || one); k++) for (let j = from[1]; j <= to[1] && (deep || one); j++) for (let i = from[0]; i <= to[0]; i++) {
+        const out = i < 0 || j < 0 || k < 0 || i >= OD[0] || j >= OD[1] || k >= OD[2], far = out ? -1 : fromAir[(k * OD[1] + j) * OD[0] + i];
+        if (far < 2) deep = false;
+        if (!out && (far > 0) !== middle) one = false;
+      }
       if (deep) { map[b] = 1; continue; }
-      if (!any) { map[b] = waterAt(lo[0] + span / 2, lo[1] + span / 2, lo[2] + span / 2) ? 1 : 0; continue; }
+      if (!any && (one || !middle)) { map[b] = middle ? 1 : 0; continue; }
       work.push(b); continue;
     }
     if (!any) { map[b] = waterAt(lo[0] + span / 2, lo[1] + span / 2, lo[2] + span / 2) ? 1 : 0; continue; }
@@ -300,14 +306,23 @@ export function encodeBarrelFrame(f, { version = 2 } = {}) {
 
 export function decodeBarrelFrame(bytes, origin = [0, 0, 0]) {
   const u8 = bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes), dv = new DataView(u8.buffer, u8.byteOffset, u8.byteLength);
+  if (u8.byteLength < 32) throw new Error(`decodeBarrelFrame: a frame of ${u8.byteLength} bytes is too short`);
   if (dv.getInt32(0, true) !== MAGIC) throw new Error('decodeBarrelFrame: not a barrel frame');
   const version = dv.getInt32(4, true);
   if (!(version >= 1 && version <= 5)) throw new Error(`decodeBarrelFrame: version ${version} is not one this reader knows (1 to 5)`);
   const BX = dv.getInt32(8, true), BY = dv.getInt32(12, true), BZ = dv.getInt32(16, true), count = dv.getInt32(20, true), voxel = dv.getFloat32(24, true), band = dv.getFloat32(28, true);
-  const NB = BX * BY * BZ, map = u8.slice(32, 32 + NB), bricks = new Map();
+  // (what the header says, held to the bytes there are before anything is made of it)
+  const NB = BX * BY * BZ, per = 4 + BRICK3 + (version === 1 ? HALF3 * 6 + BRICK3 : 4 + (version === 2 ? HALF3 * 3 : 24) + HALF3 * (version >= 4 ? 2 : 1));
+  if (!(BX > 0 && BY > 0 && BZ > 0 && Number.isSafeInteger(NB) && count >= 0 && count <= NB)) throw new Error(`decodeBarrelFrame: a header of ${BX} x ${BY} x ${BZ} bricks, ${count} of them stored, is no frame's`);
+  if (!(voxel > 0 && voxel < Infinity && band > 0 && band < Infinity)) throw new Error(`decodeBarrelFrame: voxels of ${voxel} m and a band of ${band} m are no frame's`);
+  if (32 + NB + count * per > u8.byteLength) throw new Error(`decodeBarrelFrame: the header says ${NB} bricks, ${count} of them stored, but the frame holds ${u8.byteLength} bytes`);
+  let stored = 0; for (let b = 0; b < NB; b++) { const m = u8[32 + b]; if (m > 2) throw new Error(`decodeBarrelFrame: brick ${b} is of kind ${m}, not 0, 1 or 2`); if (m === 2) stored++; }
+  if (stored !== count) throw new Error(`decodeBarrelFrame: ${stored} bricks are marked as stored, the header says ${count}`);
+  const map = u8.slice(32, 32 + NB), bricks = new Map();
   let at = 32 + NB;
   for (let c = 0; c < count; c++) {
     const b = dv.getInt32(at, true); at += 4;
+    if (map[b] !== 2 || bricks.has(b)) throw new Error(`decodeBarrelFrame: a brick stored for place ${b}, ${bricks.has(b) ? 'for the second time' : 'which holds none'}`);
     const d = new Int8Array(u8.buffer.slice(u8.byteOffset + at, u8.byteOffset + at + BRICK3)); at += BRICK3;
     const v = new Uint16Array(HALF3 * 3);
     let a;

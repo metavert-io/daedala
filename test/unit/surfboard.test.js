@@ -871,3 +871,23 @@ test('fins: held half by them and half by the rolled bottom, a side force costs 
     assert.ok(half < 1.06 * least, `${say}half costs ${(half / least).toFixed(3)} of the least`); assert.ok(all[0] > half && all[20] > half, `${say}all on the bottom ${(all[0] / least).toFixed(2)}, all on the fins ${(all[20] / least).toFixed(2)}`);
   }
 });
+
+test('dug in deeper than a recorded wave holds its velocity, a ride goes on with the last it knew, or its surface\'s: never a number that is none', () => {
+  // level water running at 5 m/s along z, its velocity held to 0.6 m down and its distance told to 0.6 m
+  const field = { sample: (x, y, z) => { const held = Math.min(1, Math.max(0, (0.6 + y) / 0.3)); return { d: Math.max(-0.6, Math.min(0.6, y)), n: [0, 1, 0], u: held > 0 ? [0, 0, 5] : [0, 0, 0], held }; } };
+  const W = fieldFrames({ frames: [{ t: 0, field }, { t: 9, field }], advect: false });
+  for (const [mode, heave] of [['stand', false], ['off', false], ['prone', true], ['sit', true]]) {
+    const R = createRide(board('shortboard'), W, { t: 0, p: [0, -1.5, 0], v: [0, 0, 2], heading: [0, 0, 1], mass: 75, mode, heave, asIs: true });
+    for (let i = 0; i < 240; i++) { R.step(1 / 240, { mode }); assert.ok([...R.state.p, ...R.state.v].every(Number.isFinite), `${mode}, step ${i}: ${R.state.p} at ${R.state.v}`); }
+    assert.ok(R.state.v[2] > 2 && R.state.v[2] < 5.5, `${mode}: carried along by the water, ${R.state.v[2]} m/s of its 5`);
+  }
+  assert.ok(W.unknown.reads > 0, 'the wave was asked where it holds none');
+  // (and beside another wave, the blend is that one's where this one does not know)
+  const box = [[-10, -5, -10], [10, 5, 10]], outer = { sample(t, x, y, z, o) { o.d = y; o.n = [0, 1, 0]; o.u = [0, 0, 3]; return o; } }, V = blendWaves(fieldFrames({ frames: [{ t: 0, field }, { t: 9, field }], advect: false, box }), outer, { box, band: 2 }), at = V.sample(1, 9, -2, 0);
+  assert.deepEqual([...at.u], [0, 0, 3]); assert.equal(V.sample(1, 9, -0.1, 0, at).u[2], 4);
+});
+
+test('read smoothed in time, a frame that holds no velocity at a place says nothing of it: the others\' is read whole, as without smoothing', () => {
+  const of = (u, held) => ({ sample: () => ({ d: -0.1, n: [0, 1, 0], u, held }) }), frames = [{ t: 0, field: of([8, 0, 0], 1) }, { t: 0.1, field: of([0, 0, 0], 0) }];
+  for (const smooth of [0, 0.2]) assert.ok(Math.abs(fieldFrames({ frames, advect: false, smooth }).sample(0.05, 0, 0, 0).u[0] - 8) < 1e-9, `smooth ${smooth}`);
+});

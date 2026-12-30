@@ -355,6 +355,28 @@ function finMesh(B) {
 // ---- waves the board can ride: sample(t, x, y, z, out) -> out { d, n, u }
 
 const outOf = out => out ?? { d: 0, n: [0, 1, 0], u: [0, 0, 0] };
+/** A wave's reads for something that moves with its water: where the wave does not know the velocity (out.known false: fieldFrames, deeper than its
+ *  fields hold one), out.u is the last one read that it did know, before there is one its surface's over the place, and nought where that is not known
+ *  either; out.known stays false. kept: { knownU }, where that last one is held. read(t, x, y, z, out, keep): keep false holds nothing. */
+export function readKnown(wave, kept = {}) {
+  const up = outOf();
+  return (t, x, y, z, out, keep = true) => {
+    out.known = true; wave.sample(t, x, y, z, out);
+    if (out.known) { if (keep) kept.knownU = out.u.slice(); return out; }
+    if (!kept.knownU) {
+      const q = [x, y, z]; up.d = out.d; for (let k = 0; k < 3; k++) up.n[k] = out.n[k];
+      for (let i = 0; i < 24 && !kept.knownU; i++) { for (let k = 0; k < 3; k++) q[k] -= up.n[k] * up.d; up.known = true; wave.sample(t, q[0], q[1], q[2], up); if (up.known) kept.knownU = up.u.slice(); else if (Math.abs(up.d) < 1e-3) break; }
+    }
+    for (let k = 0; k < 3; k++) out.u[k] = kept.knownU?.[k] ?? 0;
+    return out;
+  };
+}
+/** The velocity of two reads blended into out, b's share w; one that is not known is left out of it. */
+const blendU = (out, a, b, w) => {
+  const ka = a.known !== false, kb = b.known !== false;
+  for (let k = 0; k < 3; k++) out.u[k] = !ka ? b.u[k] : !kb ? a.u[k] : a.u[k] + (b.u[k] - a.u[k]) * w;
+  out.known = ka || kb;
+};
 
 /** A plane of water through `point` at time 0 with its outward `normal`, travelling at `speed` along the horizontal
  *  `heading` (unit [x, z]); the water at its surface moves with `current` along the plane (m/s) plus the plane's own normal
@@ -511,15 +533,17 @@ export function fieldFrames({ frames, yaw = 0, pivot = [0, 0], box = null, advec
       if (smooth > 0) {
         const h = smooth / 2;
         let lo = 0, hi = ts.length - 1; while (lo < hi) { const mid = (lo + hi) >> 1; if (ts[mid] < t - h) lo = mid + 1; else hi = mid; }
-        let sw = 0, d = 0, sh = 0; const n = [0, 0, 0], u = [0, 0, 0];
+        let sw = 0, su = 0, d = 0, sh = 0; const n = [0, 0, 0], u = [0, 0, 0];
         for (let k = lo; k < ts.length && ts[k] <= t + h; k++) {
           const wk = 1 - Math.abs(ts[k] - t) / h; if (wk <= 0) continue;
           const o = one(frames[k], lx, y, lz, t - ts[k]);
-          sw += wk; d += wk * o.d; sh += wk * (o.held ?? 1); for (let j = 0; j < 3; j++) { n[j] += wk * o.n[j]; u[j] += wk * o.u[j]; }
+          // (a frame that holds no velocity there says nothing of it: the mean is over those that do)
+          const wv = (o.held ?? 1) > 0 ? wk : 0;
+          sw += wk; su += wv; d += wk * o.d; sh += wk * (o.held ?? 1); for (let j = 0; j < 3; j++) { n[j] += wk * o.n[j]; u[j] += wv * o.u[j]; }
         }
         if (sw > 0) {
           out.d = d / sw;
-          const nw = toWorldV(unit(n)), uw = toWorldV(deeper(t, lx, y, lz, out.d, u.map(v => v / sw), sh / sw, out));
+          const nw = toWorldV(unit(n)), uw = toWorldV(deeper(t, lx, y, lz, out.d, u.map(v => (su > 0 ? v / su : 0)), sh / sw, out));
           out.n[0] = nw[0]; out.n[1] = nw[1]; out.n[2] = nw[2]; out.u[0] = uw[0]; out.u[1] = uw[1]; out.u[2] = uw[2];
           return out;
         }
@@ -555,14 +579,15 @@ export function blendWaves(inner, outer, { box, band = 2 } = {}) {
       const [bx, bz] = inner.toLocal ? inner.toLocal(x, z) : [x, z];
       const w = Math.min(bx - box[0][0], box[1][0] - bx, bz - box[0][2], box[1][2] - bz);
       const a = clamp(w / band, 0, 1);
+      if (out.known === false) out.known = true;
       if (a <= 0) return outer.sample(t, x, y, z, out);
       inner.sample(t, x, y, z, out);
       if (a >= 1) return out;
-      outer.sample(t, x, y, z, tmp);
+      tmp.known = true; outer.sample(t, x, y, z, tmp);
       out.d = tmp.d + (out.d - tmp.d) * a;
       const n = unit([tmp.n[0] + (out.n[0] - tmp.n[0]) * a, tmp.n[1] + (out.n[1] - tmp.n[1]) * a, tmp.n[2] + (out.n[2] - tmp.n[2]) * a]);
       out.n[0] = n[0]; out.n[1] = n[1]; out.n[2] = n[2];
-      for (let k = 0; k < 3; k++) out.u[k] = tmp.u[k] + (out.u[k] - tmp.u[k]) * a;
+      blendU(out, tmp, out, a);
       return out;
     },
     // (its weight is the place's, not the time's: the rise is each wave's, weighted)
@@ -597,14 +622,15 @@ export function timeBlend(before, after, { t0, t1 = Infinity, band = 0.5 } = {})
     sample(t, x, y, z, out) {
       out = outOf(out);
       const w = wAt(t);
+      if (out.known === false) out.known = true;
       if (w <= 0) return before.sample(t, x, y, z, out);
       after.sample(t, x, y, z, out);
       if (w >= 1) return out;
-      before.sample(t, x, y, z, tmp);
+      tmp.known = true; before.sample(t, x, y, z, tmp);
       out.d = tmp.d + (out.d - tmp.d) * w;
       const n = unit([tmp.n[0] + (out.n[0] - tmp.n[0]) * w, tmp.n[1] + (out.n[1] - tmp.n[1]) * w, tmp.n[2] + (out.n[2] - tmp.n[2]) * w]);
       out.n[0] = n[0]; out.n[1] = n[1]; out.n[2] = n[2];
-      for (let k = 0; k < 3; k++) out.u[k] = tmp.u[k] + (out.u[k] - tmp.u[k]) * w;
+      blendU(out, tmp, out, w);
       return out;
     },
     rise(t, x, y, z, dt = RISE_DT) {
@@ -921,16 +947,16 @@ export function createRide(B, wave, o = {}) {
     speed: 0, drag: 0, lateral: 0, grip: 0, skid: 0, slam: 0, buried: false, savitsky: null, relative: [0, 0, 0], water: [0, 0, 0], depthBelow: 0,
     lcg: o.mode === 'sit' ? seat : o.lcg ?? 0.6, curvature: 0, yawRate: 0, stall: 0, handForce: [0, 0, 0], immersion: 0.02, airTime: 0, cv: 0,
   };
-  const smp = { d: 0, n: [0, 1, 0], u: [0, 0, 0] };
+  const smp = { d: 0, n: [0, 1, 0], u: [0, 0, 0] }, read = readKnown(wave, S);   // (dug in deeper than the wave holds a velocity, it goes on with the last it knew)
   const wind = o.wind ?? [0, 0, 0], airArea = o.airArea ?? RIDER_AIR_AREA;
   // settle onto the surface at the start (o.asIs: not, it goes on from another ride, wherever that is: afloat a little off the surface, in the air
   // under a lip, dug in)
-  wave.sample(S.t, S.p[0], S.p[1], S.p[2], smp);
+  read(S.t, S.p[0], S.p[1], S.p[2], smp);
   if (!o.asIs) {
     S.p = sub(S.p, mul(smp.n, smp.d));
     // (a wave may tell its distance only so far from its surface (a 3D run's fields, 0.6 m): put down further off, the board is brought on until
     // it is on the water, straight down or up, or it would start in the air over a trough and fall)
-    if (Math.abs(smp.d) > SETTLED) for (let i = 0; i < 60; i++) { wave.sample(S.t, S.p[0], S.p[1], S.p[2], smp); if (!(Math.abs(smp.d) > 0.02)) break; S.p[1] -= smp.d; }
+    if (Math.abs(smp.d) > SETTLED) for (let i = 0; i < 60; i++) { read(S.t, S.p[0], S.p[1], S.p[2], smp); if (!(Math.abs(smp.d) > 0.02)) break; S.p[1] -= smp.d; }
     if (!(Math.abs(smp.d) <= SETTLED)) throw new Error(`createRide: no water found to start on at ${S.t} s, ${S.p.map(v => +v.toFixed(2)).join(', ')} (still ${smp.d} m off it)`);
   }
   S.n = smp.n.slice(); S.h = unit(tangent(S.h, S.n));
@@ -965,7 +991,7 @@ export function createRide(B, wave, o = {}) {
     let all = 0, sum = 0, z1 = 0; const n = [0, 0, 0], u = [0, 0, 0], mean = [0, 0, 0, 0, 0], rows = [], len1 = L * S.wetted, wide = S.beam * S.wetted;
     const look = (x, z, w0) => {
       const s = ((aft ? 1 - x : x) * L - S.lcg) * S.wetted, c = (z - 0.5) * wide;
-      wave.sample(t, q[0] + h[0] * s + l[0] * c, q[1] + h[1] * s + l[1] * c, q[2] + h[2] * s + l[2] * c, pt);
+      read(t, q[0] + h[0] * s + l[0] * c, q[1] + h[1] * s + l[1] * c, q[2] + h[2] * s + l[2] * c, pt, false);
       const w = w0 * smoothstep(PATCH_FACING[0], PATCH_FACING[1], dot(pt.n, n0)) * smoothstep(-PATCH_OFF[0], -PATCH_OFF[1], -Math.abs(pt.d) / (Math.hypot(s, c) + 0.02));
       return [w, -pt.d / Math.max(dot(pt.n, up), 0.3), [s, c, s * s / 2, s * c, c * c / 2]];
     };
@@ -1041,7 +1067,7 @@ export function createRide(B, wave, o = {}) {
   // rest there; what the forces go on from is left as it was
   function layDown() {
     const { beam, trim, lambda, savitsky: sv } = S;
-    wave.sample(S.t, S.p[0], S.p[1], S.p[2], smp);
+    read(S.t, S.p[0], S.p[1], S.p[2], smp);
     hullDrag(Math.hypot(...tangent(sub(S.v, smp.u), smp.n)), Math.max(Math.hypot(S.load, S.lateral), 1), S.lcg);
     Object.assign(S, { beam, trim, lambda, savitsky: sv, trimShown: S.lies.trim, trimShownV: 0, lambdaShown: S.lies.lambda, lambdaShownV: 0 });
   }
@@ -1062,9 +1088,9 @@ export function createRide(B, wave, o = {}) {
   // set, 0.3 m under it, read up to 0.5 m), and the water some way under does not move as the surface does.
   function toSurface(t, p) {
     let q = p;
-    for (let i = 0; i < 8 && Math.abs(smp.d) > 0.005; i++) { q = sub(q, mul(smp.n, smp.d)); wave.sample(t, q[0], q[1], q[2], smp); }
+    for (let i = 0; i < 8 && Math.abs(smp.d) > 0.005; i++) { q = sub(q, mul(smp.n, smp.d)); read(t, q[0], q[1], q[2], smp); }
     if (q === p) return;
-    if (Math.abs(smp.d) <= 0.02) smp.d = -len(sub(p, q)); else wave.sample(t, p[0], p[1], p[2], smp);
+    if (Math.abs(smp.d) <= 0.02) smp.d = -len(sub(p, q)); else read(t, p[0], p[1], p[2], smp);
   }
 
   function step(dt, c = {}) {
@@ -1084,7 +1110,7 @@ export function createRide(B, wave, o = {}) {
     S.curvature = clamp(c.curvature ?? 0, -1 / TURN_RADIUS_MIN, 1 / TURN_RADIUS_MIN);
     S.stall = clamp(c.stall ?? 0, 0, 1);
     const t = S.t;
-    wave.sample(t, S.p[0], S.p[1], S.p[2], smp);
+    read(t, S.p[0], S.p[1], S.p[2], smp);
     // (the step before read this water over the bottom where it ended, but for what the water's push moved the board since: millimetres along the normal, to the
     // same places of the surface. Not read twice)
     const had = S.wetted > 0 && S.mode === 'stand' ? S.under : null;
@@ -1145,7 +1171,7 @@ export function createRide(B, wave, o = {}) {
     }
     // move
     const v1 = add(S.v, mul(F, dt / m)), p1 = add(S.p, mul(v1, dt));
-    wave.sample(t + dt, p1[0], p1[1], p1[2], smp);
+    read(t + dt, p1[0], p1[1], p1[2], smp);
     if (S.mode === 'stand' && smp.d < 0) toSurface(t + dt, p1);
     overPatch(t + dt, p1);
     // (what of the bottom is wetted next)
@@ -1183,7 +1209,7 @@ export function createRide(B, wave, o = {}) {
       // under the water (pearled, under a lip, held down): no planing; it goes with the water (its velocity relaxing to the
       // water's over BURY_T) and floats up through it, or sinks, by what the board and the rider put aside more than they weigh (spare)
       S.buried = true; S.onWater = false; S.airborne = false; S.loadRaw = 0; const deep = -smp.d;
-      wave.sample(t + dt, p1[0], p1[1], p1[2], smp);   // (the water about it, not the surface's)
+      read(t + dt, p1[0], p1[1], p1[2], smp);   // (the water about it, not the surface's)
       const a = Math.min(1, dt / BURY_T), lift = S.mode === 'off' ? B.volume * rho * g / m : g * spare(deep) / m;
       S.v = add(add(S.v, mul(sub(smp.u, S.v), a)), mul(smp.n, lift * dt));
       S.p = add(S.p, mul(S.v, dt)); S.n = smp.n.slice();

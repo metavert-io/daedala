@@ -592,3 +592,22 @@ test('clearFrom: the line is steered by the pose it is given, and its frames hav
   assert.equal(own, 0);
   assert.throws(() => checkPlan({ phases: short, clearfrom: r => r.pose() }), /clearfrom/); assert.ok(checkPlan({ phases: short, clearFrom: r => r.pose() }));
 });
+
+test('checkPlan knows every name the plan is described with', async () => {
+  const { readFile } = await import('node:fs/promises'), src = await readFile(new URL('../../src/solvers/surfline.js', import.meta.url), 'utf8');
+  const head = src.slice(src.indexOf('//   planRide({'), src.indexOf('-> { frames:')).replace(/\n\/\/ */g, ' ');
+  const names = t => t.replace(/\([^()]*(\([^()]*\)[^()]*)*\)/g, '').split(',').map(v => v.trim().split(/\s/)[0]).filter(v => /^\w+$/.test(v));
+  const phase = names(head.match(/phases: \[\{([^}]*)\}/)[1]), i = head.indexOf('rider: {'), rider = names(head.slice(i + 8, head.indexOf('}, dt,', i)));
+  assert.ok(phase.includes('t1') && rider.includes('mass') && rider.includes('landing'), `${phase} | ${rider}`);
+  assert.doesNotThrow(() => checkPlan({ phases: [Object.fromEntries(phase.map(k => [k, k === 'kind' ? 'ride' : 1]))], rider: Object.fromEntries(rider.map(k => [k, 1])) }));
+});
+
+test('durAhead: the look ahead ends a phase given by its length (dur) where one given by its end (t1) ends: the same line, to the last bit; without it, it does not', () => {
+  const W = wave(), dt = 1 / 240, plan = (phases, durAhead) => planRide({ board: 'stepup', wave: W, start: START, dt, phases, rider: { mass: 75 }, durAhead });
+  const long = [PHASES[0], { kind: 'popup', dur: 0.75 }, { kind: 'drop', dur: 0.6 }, { kind: 'turn', dur: 0.7 }, { kind: 'pocket', t1: 3.6 }], a = plan(long, true).frames;
+  // (each one's end as the ride found it: the start of its popup, and so on)
+  const ends = []; let from = null; for (const k of ['popup', 'drop', 'turn']) { const i = a.findIndex(f => f.phase === k), t = a[i].t - dt; from = Math.abs(t - from) < 1e-9 ? from : t; from += long.find(p => p.kind === k).dur; ends.push(from); }
+  const b = plan(long.map(p => { const i = ['popup', 'drop', 'turn'].indexOf(p.kind); return i < 0 ? p : { kind: p.kind, t1: ends[i] }; }), false).frames;
+  assert.deepEqual(b.map(f => f.phase), a.map(f => f.phase)); assert.deepEqual(b.at(-1).p, a.at(-1).p);
+  assert.notDeepEqual(plan(long, false).frames.at(-1).p, a.at(-1).p);
+});

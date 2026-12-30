@@ -31,15 +31,17 @@
 // surface by its radius), the board kept on the water, speed kept, the rail's grip not exceeded, and changes kept small.
 // The curvature the board is given then follows the chosen one as a rail is changed (KAPPA_T: critically damped).
 //
-//   planRide({ board, wave, pocket, start: { t, p, v, heading, attitude }, phases: [{ kind, t0, t1, ... }], rider: { mass, stance
-//     ('regular' | 'goofy'), suit (a wetsuit: surfboard's SUITS), heave (float the lying board; default not: the take-off
+//   planRide({ board, wave, pocket, start: { t, p, v, heading, attitude }, phases: [{ kind, t1 (its end, s) or dur (s), ... }], rider: { mass,
+//     suit (a wetsuit: surfboard's SUITS), heave (float the lying board; default not: the take-off
 //     is the board held on the face, not floated there: see surfboard's createRide), continuous (the board's pose kept
 //     continuous through standing up and landings: surfboard's createRide continuous), inertia (lying, turned by the
 //     water's moment against his inertia: createRide inertia), body (his own room in the water, measured from the figure drawn:
 //     bodyColumn's body), landing (true, or m/s: the hardest he lands and stands, LANDING_MOST; he falls past it,
 //     and foresees it) }, dt, replan, horizon, wind, onPaddle (called
 //     each step of the paddle with what the catch reads), stop (called with each frame as it is made: true ends the ride
-//     there, its phases' times unchanged, so a ride stopped is the first part of the same ride not stopped), highLineAt ('first', as
+//     there, its phases' times unchanged, so a ride stopped is the first part of the same ride not stopped), durAhead (true: a look
+//     ahead goes on into the phase after one given by its length, dur, as it does after one given by its end, t1; default false: it takes
+//     that phase to go on to its horizon, the lines this planner's costs were weighed on), highLineAt ('first', as
 //     before: the tube's high line read across from where he was when a moment was first asked for; 'place': across from
 //     where the board asking is), clearFrom (ride => pose: what the line reads the board's and his body's clearance of the water from
 //     instead of the ride's own pose(), so that a ride steered by another reading of how the board lies is ridden again on
@@ -58,7 +60,7 @@
 //     crouched rider (the tube's line when he has fallen behind).
 //   bodyColumn(pose, { crouch }) -> [[x, y, z, r], ...]: the balls standing for the rider over the board; lyingColumn(pose,
 //     { at }) -> the points of a lying rider that stay out of the water (the back, the head last).
-import { createRide, board as makeBoard, G, PRONE_NORMAL_T, PADDLE, CV_PLANE, surfaceRise, RISE_DT, savitsky, PLANING_TRIM_MAX, PRONE_DRAG_AREA, SEA, lyingTurn, PATCH_AHEAD } from './surfboard.js';
+import { readKnown, createRide, board as makeBoard, G, PRONE_NORMAL_T, PADDLE, CV_PLANE, surfaceRise, RISE_DT, savitsky, PLANING_TRIM_MAX, PRONE_DRAG_AREA, SEA, lyingTurn, PATCH_AHEAD } from './surfboard.js';
 import { qnorm, qbasis, qmul, qconj, qaxis, qlog, qexp, qrot, qangle, smoother } from '../character/math.js';
 import { known } from './options.js';
 
@@ -377,10 +379,11 @@ export function duckDive(R, { dur = 1.8, depth = 0.75, pitch = 32, dt = 1 / 240 
   // (his own rise, and where the dive would have him: he is there while the water over him rises and falls no faster than he can
   // follow; when a lip comes over, he stays under it and comes up through it)
   let rise = S.v[1], goal = p[1];
+  const read = readKnown(wave);
   // (and he is up only once he is at the surface: a lip's water over him makes it longer, DUCK_LONGEST at most)
   for (let t = t0; t < t0 + dur - 1e-9 || (goal - p[1] > 0.05 && t < t0 + dur + DUCK_LONGEST); t += dt) {
     const u = Math.min((t + dt - t0) / dur, 1);
-    wave.sample(t, p[0], p[1], p[2], smp);
+    read(t, p[0], p[1], p[2], smp);   // (under the water a recorded wave may not hold its velocity: then the last it did)
     const uy = smp.u[1];
     const k = Math.exp(-1.2 * dt);
     v = [smp.u[0] + (v[0] - smp.u[0]) * k, 0, smp.u[2] + (v[2] - smp.u[2]) * k];
@@ -493,7 +496,7 @@ export const SPRINT_MAX = 10;
 
 /** planRide's options checked by name, its rider's and its phases' too: one it does not know throws. Returns o. */
 export function checkPlan(o) {
-  known(o, ['board', 'wave', 'pocket', 'start', 'phases', 'rider', 'dt', 'replan', 'horizon', 'predict', 'wind', 'trace', 'onPaddle', 'stop', 'highLineAt', 'onRide', 'clearFrom'], 'planRide');
+  known(o, ['board', 'wave', 'pocket', 'start', 'phases', 'rider', 'dt', 'replan', 'horizon', 'predict', 'wind', 'trace', 'onPaddle', 'stop', 'durAhead', 'highLineAt', 'onRide', 'clearFrom'], 'planRide');
   known(o.rider, ['mass', 'suit', 'heave', 'continuous', 'inertia', 'body', 'landing'], 'planRide rider');
   const kinds = ['station', 'paddle', 'popup', 'drop', 'turn', 'pocket', 'tube', 'exit', 'kickout', 'ride', 'fall'];
   for (const ph of o.phases ?? []) {
@@ -503,7 +506,7 @@ export function checkPlan(o) {
   return o;
 }
 
-export function planRide({ board: Bspec = 'shortboard', wave, pocket = wave.pocket, start, phases, rider = {}, dt = 1 / 240, replan = 0.1, horizon = 1.0, predict = 1 / 60, wind = [0, 0, 0], trace = null, onPaddle = null, stop = null, highLineAt = 'first', onRide = null, clearFrom = null }) {
+export function planRide({ board: Bspec = 'shortboard', wave, pocket = wave.pocket, start, phases, rider = {}, dt = 1 / 240, replan = 0.1, horizon = 1.0, predict = 1 / 60, wind = [0, 0, 0], trace = null, onPaddle = null, stop = null, durAhead = false, highLineAt = 'first', onRide = null, clearFrom = null }) {
   const B = typeof Bspec === 'string' || !Bspec.halfWidth ? makeBoard(Bspec) : Bspec;
   if (!phases?.length) throw new Error('planRide: no phases');
   const t0 = start.t ?? 0, t1 = phases[phases.length - 1].t1 ?? Infinity;
@@ -551,8 +554,9 @@ export function planRide({ board: Bspec = 'shortboard', wave, pocket = wave.pock
       cur++; curStart = t;
     }
   };
-  // in a rollout the phase is what it would be then (the next phase's aims count once its start time passes)
-  const phaseFor = t => { for (let i = cur; i < PH.length; i++) { const p = PH[i]; if (p.t1 == null || t < p.t1) return p; } return PH[PH.length - 1]; };
+  // in a rollout the phase is what it would be then (the next phase's aims count once its start time passes: at the t1 of the one
+  // before it, with durAhead at its dur after it began too; one that waits for the wave goes on)
+  const phaseFor = t => { let from = curStart; for (let i = cur; i < PH.length; i++) { const p = PH[i], end = p.t1 ?? (durAhead && p.dur != null ? from + p.dur : Infinity); if (t < end) return p; from = Math.max(from, end); } return PH[PH.length - 1]; };
   const frames = [], events = [];
   let stationSprint = 0, kv = 0, ctl = { curvature: 0, lcg: STANCE.prone, stall: 0, mode: 'prone', thrust: 0 }, plan = null, nextPlan = -Infinity, caught = null, popT = null, lastKind = null, sprintT = null;
   const alongLog = [], kkSmp = { d: 0, n: [0, 1, 0], u: [0, 0, 0] };

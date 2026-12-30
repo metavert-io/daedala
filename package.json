@@ -648,6 +648,62 @@
     "./nodes/surface": {
       "types": "./types/modules.d.ts",
       "default": "./src/nodes/surface.js"
+    },
+    "./solvers/glass-cracks": {
+      "types": "./types/modules.d.ts",
+      "default": "./src/solvers/glass-cracks.js"
+    },
+    "./solvers/glass-shards": {
+      "types": "./types/modules.d.ts",
+      "default": "./src/solvers/glass-shards.js"
+    },
+    "./solvers/glass-rigid": {
+      "types": "./types/modules.d.ts",
+      "default": "./src/solvers/glass-rigid.js"
+    },
+    "./solvers/glass-laminate": {
+      "types": "./types/modules.d.ts",
+      "default": "./src/solvers/glass-laminate.js"
+    },
+    "./solvers/glass-bottle": {
+      "types": "./types/modules.d.ts",
+      "default": "./src/solvers/glass-bottle.js"
+    },
+    "./nodes/broken-glass": {
+      "types": "./types/modules.d.ts",
+      "default": "./src/nodes/broken-glass.js"
+    },
+    "./solvers/bonds": {
+      "types": "./types/modules.d.ts",
+      "default": "./src/solvers/bonds.js"
+    },
+    "./solvers/shell": {
+      "types": "./types/modules.d.ts",
+      "default": "./src/solvers/shell.js"
+    },
+    "./solvers/mpm-solid": {
+      "types": "./types/modules.d.ts",
+      "default": "./src/solvers/mpm-solid.js"
+    },
+    "./solvers/mpm-solid-materials": {
+      "types": "./types/modules.d.ts",
+      "default": "./src/solvers/mpm-solid-materials.js"
+    },
+    "./solvers/mpm-fragments": {
+      "types": "./types/modules.d.ts",
+      "default": "./src/solvers/mpm-fragments.js"
+    },
+    "./nodes/fragments": {
+      "types": "./types/modules.d.ts",
+      "default": "./src/nodes/fragments.js"
+    },
+    "./nodes/wear": {
+      "types": "./types/modules.d.ts",
+      "default": "./src/nodes/wear.js"
+    },
+    "./sound/fracture": {
+      "types": "./types/modules.d.ts",
+      "default": "./src/sound/fracture.js"
     }
   },
   "files": [

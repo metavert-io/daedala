@@ -15,7 +15,9 @@
 //   runout: how far the pith wanders across a metre of board (m); quarter: share of boards quarter-sawn
 //   aa: true in a fragment shader (not in compute): rings and fibres finer than a pixel fade to their average, no moire
 //   fibre: how strongly the fibres and pores show along the grain (0..1, 0.5)
-// -> { color: vec3, latewood: float 0..1, rough: float, bump: float (m), knot: float 0..1 } (TSL nodes)
+// -> { color: vec3, latewood: float 0..1, rough: float, bump: float (m), knot: float 0..1, phase: float 0..1 (how far
+//    through its year's ring a point lies: 0 where the year's earlywood starts), rx, ry: float (m, its place round the
+//    pith, across the board and down from its face: the rings are circles in them, the rays run out along them) } (TSL nodes)
 import { Fn, float, vec2, vec3, mx_noise_float, fract, smoothstep, mix, length, floor, hash, max, min, abs, select, fwidth } from 'three/tsl';
 
 const v3 = c => (Array.isArray(c) ? vec3(...c) : c);
@@ -58,5 +60,5 @@ export function woodGrain(o) {
   const tone = mix(0.82, 1.12, h(8)), warm = h(9).sub(0.5).mul(0.12);
   const base = mix(light, dark, late.mul(0.7).add(halo.mul(0.25))).mul(tone).mul(vec3(float(1).add(warm), 1.0, float(1).sub(warm)));
   const color = mix(base.mul(streak).mul(pores.mul(0.1).add(0.95)), dark.mul(0.55), knot);
-  return { color, latewood: late, knot, rough: mix(0.78, 0.66, late), bump: late.mul(0.00035).sub(knot.mul(0.0006)) };
+  return { color, latewood: late, knot, rough: mix(0.78, 0.66, late), bump: late.mul(0.00035).sub(knot.mul(0.0006)), phase: f, rx: dA, ry: dD };
 }

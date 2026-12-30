@@ -20,7 +20,11 @@
 //   meshed as pieces of their own, after the fragments; erodedLayer: Int32Array n, for each eroded particle the layer it
 //   goes with (a bake's: neighbours that went within the same short time, small ones merged into the nearest in time), -1
 //   for the rest: an eroded particle is then never taken into a fragment's crack band, and the dust pieces are grown
-//   within one layer each, so a page can draw what eroded where it was until it went, the crater deepening as it goes)
+//   within one layer each, so a page can draw what eroded where it was until it went, the crater deepening as it goes;
+//   apart (needs current; 2.5 say): a broken particle that is this many times its rest distance from half of its
+//   neighbours or more has flown off as dust: it counts as grit from then on, so what is crushed and thrown out is not
+//   drawn as a sheet stretched between its grains; loose: Uint8Array n, those that have, made if not given and returned:
+//   hand it to the next cut, and they stay away)
 // skinVertices(mesh, buffer (mpm-solid read()), out) -> out (current positions, 3 per vertex)
 // rigidFit(particles, rest, buffer) -> { R: 3x3 (row-major), t, rms }
 import { ROW, checkSolidSize } from './mpm-solid.js';
@@ -55,6 +59,17 @@ export function fragments(o) {
     return d1 > d0 * (1 + sep);
   };
   const strides = [1, nx, nx * ny];
+  const loose = o.loose ?? (o.apart ? new Uint8Array(n) : null);
+  if (o.apart && cur) for (let i = 0; i < n; i++) {
+    if (intact[i] || loose[i]) continue;
+    const ci = cellOf[i], pos = [ci % nx, Math.floor(ci / nx) % ny, Math.floor(ci / (nx * ny))], lim = [nx, ny, nz]; let near = 0, far = 0;
+    for (let ax = 0; ax < 3; ax++) for (const way of [-1, 1]) {
+      if (pos[ax] + way < 0 || pos[ax] + way >= lim[ax]) continue;
+      const j = owner[ci + way * strides[ax]]; if (j < 0) continue;
+      near++; if (Math.hypot(cur[i * 3] - cur[j * 3], cur[i * 3 + 1] - cur[j * 3 + 1], cur[i * 3 + 2] - cur[j * 3 + 2]) > o.apart * Math.hypot(rest[i * 3] - rest[j * 3], rest[i * 3 + 1] - rest[j * 3 + 1], rest[i * 3 + 2] - rest[j * 3 + 2])) far++;
+    }
+    if (near && far * 2 >= near) loose[i] = 1;
+  }
   for (let i = 0; i < n; i++) {
     if (!intact[i]) continue;
     const ci = cellOf[i], a = ci % nx, b = Math.floor(ci / nx) % ny, c = Math.floor(ci / (nx * ny));
@@ -73,7 +88,7 @@ export function fragments(o) {
   const idOf = new Map(); let next = 0;
   // (largest first, so piece 0 is the main body)
   for (const [r] of [...size.entries()].sort((p, q) => q[1] - p[1])) if (size.get(r) >= minCells) idOf.set(r, next++);
-  for (let i = 0; i < n; i++) if (intact[i]) { const id = idOf.get(find(i)); label[i] = id ?? -2; }
+  for (let i = 0; i < n; i++) if (intact[i]) { const id = idOf.get(find(i)); label[i] = id ?? -2; } else if (loose && loose[i]) label[i] = -2;
   // broken cells within two cells of a fragment join the nearest (breadth-first from every fragment at once)
   const cellLabel = new Int32Array(NC).fill(-3);   // -3: no material
   for (let i = 0; i < n; i++) cellLabel[cellOf[i]] = label[i];
@@ -119,7 +134,7 @@ export function fragments(o) {
   if (mesh && (o.decimate ?? 2) > 1) mesh = decimateOuter(mesh, lattice.spacing * (o.decimate ?? 2));
   if (mesh) mesh.rest = rest;
   let dust = 0; for (let i = 0; i < n; i++) if (label[i] === -1 || label[i] >= solidCount) dust++;
-  return { label, pieces, solidCount, mesh, grit: Int32Array.from(grit), dust };
+  return { label, pieces, solidCount, mesh, grit: Int32Array.from(grit), dust, ...(loose ? { loose } : {}) };
 }
 
 // surface nets per fragment on the rest lattice

@@ -2,7 +2,7 @@
 // crushed material is grown into dust pieces one layer each, so a page can draw each layer where it was until it went.
 // A block of 8 x 8 x 8 cells whose end three cells deep eroded, the outer layer first: without layers the two cells next to
 // the fragment join its band and one dust piece is left; with them, three dust pieces, one a layer, and the fragment
-// keeps only its own cells.
+// keeps only its own cells. And its `apart`: crushed material that has been thrown out is grit, not a skin between its grains.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { fragments } from '../../src/solvers/mpm-fragments.js';
@@ -34,4 +34,20 @@ test('with erodedLayer nothing eroded is in a fragment, and each dust piece is o
     assert.equal(p.cells, slab);
     assert.equal(new Set(Array.from(p.particles, i => layer[i])).size, 1);
   }
+});
+
+test('with apart, crushed material that has flown off is grit, and stays grit', () => {
+  // (the outer two layers spread to four times their size across the block; the third, crushed too, still sits on it)
+  const cur = Float32Array.from(rest), crushed = Uint8Array.from(damage);
+  for (let i = 0; i < n; i++) if (rest[i * 3] < 2) { cur[i * 3] -= 4; cur[i * 3 + 1] = 4 + (rest[i * 3 + 1] - 4) * 4; cur[i * 3 + 2] = 4 + (rest[i * 3 + 2] - 4) * 4; }
+  const longest = F => { const m = F.mesh, s = m.skin, w = m.weight, X = v => [0, 1, 2].map(e => { let x = 0; for (let j = 0; j < 4; j++) x += w[v * 4 + j] * (cur[s[v * 4 + j] * 3 + e] + m.position[v * 3 + e] - rest[s[v * 4 + j] * 3 + e]); return x; });
+    let l = 0; for (let t = 0; t < m.index.length; t += 3) for (let k = 0; k < 3; k++) { const p = X(m.index[t + k]), q = X(m.index[t + (k + 1) % 3]); l = Math.max(l, Math.hypot(p[0] - q[0], p[1] - q[1], p[2] - q[2])); } return l; };
+  const o = { rest, lattice, damage, current: cur, dustPieces: true, minCells: 1, band: 0, decimate: 1 };
+  const all = fragments(o), F = fragments({ ...o, apart: 2.5 });
+  assert.equal(all.loose, undefined);
+  assert.ok(longest(all) > 3.5, `without it the skin stretches: ${longest(all)}`);
+  assert.ok(longest(F) < 2.5, `with it nothing is stretched: ${longest(F)}`);
+  for (let i = 0; i < n; i++) assert.equal(F.label[i] === -2, crushed[i] === 1 && rest[i * 3] < 2, `particle ${i}: ${F.label[i]}`);
+  // back together, they stay away
+  assert.equal(fragments({ ...o, current: rest, apart: 2.5, loose: F.loose }).grit.length, 2 * slab);
 });

@@ -456,7 +456,7 @@ export function createFractureBank({ sampleRate = 44100, maxEntries = 192, varia
     get size() { return cache.size; },
     clear() { cache.clear(); turn.clear(); },
     get(e = {}) {
-      const material = FRACTURE_MATERIALS[e.material] ? e.material : 'glass', kind = FRACTURE_KINDS.includes(e.kind) ? e.kind : 'break';
+      const material = FRACTURE_MATERIALS[e.material] ? e.material : ALIASES[e.material] ?? 'glass', kind = FRACTURE_KINDS.includes(e.kind) ? e.kind : 'break';
       const speed = Math.max(Math.abs(e.speed ?? 10), 1e-3), mass = Math.max(e.mass ?? 0.05, 1e-6), hasE = Number.isFinite(e.energy) && e.energy > 0;
       const sb = Math.round(6 * Math.log10(speed)), sv = Math.pow(10, sb / 6), mb = log2b(mass), eb = hasE ? Math.round(3 * Math.log10(e.energy)) : null, ev = hasE ? Math.pow(10, eb / 3) : null;
       const size = e.size ?? null, zb = size ? log2b(size) : 'd', cb = e.count ? log2b(e.count) : 'd';

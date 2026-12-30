@@ -153,3 +153,13 @@ test('the bank: one sound per bucket and variant, reused; the gain makes up the 
   assert.ok(bank.size <= 8);
   bank.clear(); assert.equal(bank.size, 0);
 });
+
+test('the bank knows the other names of the materials too', () => {
+  const bank = createFractureBank({ sampleRate: 22050, variants: 1 }), e = { kind: 'break', speed: 10, mass: 0.05 };
+  const glass = bank.get({ ...e, material: 'glass' });
+  for (const [name, own] of [['oak', 'wood'], ['pine', 'wood'], ['brick', 'clay brick'], ['porcelain', 'ceramic'], ['aluminium', 'sheet metal']]) {
+    const s = bank.get({ ...e, material: name });
+    assert.equal(s.key, bank.get({ ...e, material: own }).key, `${name} is ${own}`);
+    assert.notEqual(s.samples, glass.samples, `${name} does not sound as glass`);
+  }
+});

@@ -8,6 +8,9 @@ may change the stable interface described in the README, and a patch version (0.
 
 ### Added
 
+- `daedala/solvers/softlight`: path-traced light smoothed as it comes in, for a page that traces a scene live in raw WebGPU. One bounced path for every
+  four pixels each frame is gathered over the frames, followed as the camera and moving parts go, and spread over its own surface, never over an edge;
+  at rest the picture goes on getting finer.
 - `daedala/solvers/lattice`: panels of thin wooden strips with small slips set in the openings (kumiko, and pierced screens like it), traced by rays in
   a shader of your own, so that a lamp inside throws the pattern on the walls with edges as sharp as the lamp is small. Six patterns; twenty panels
   hinged edge to edge that fold from flat into an icosahedron without running into each other; cubes, stars, folding screens, drums and vases.

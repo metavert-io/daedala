@@ -1,6 +1,6 @@
 # Daedala: Pages: WebGPU, surfaces, ground, water, grass, sky, impostors, VAT and checking a page
 
-What is in here: three.js WebGPU performance (lights, warming materials), nodes/surface, nodes/ground, nodes/water, nodes/grass, nodes/sky, twilight, stars, sun shadows, impostors, forests, VAT, glass, baked light, perf, collide/walk/pick, the camera path, daedala shot. Read SKILL.md first; `daedala describe <op>` and `daedala catalog <name>` give the
+What is in here: three.js WebGPU performance (lights, warming materials), nodes/surface, nodes/ground, nodes/water, nodes/grass, nodes/sky, twilight, stars, sun shadows, impostors, forests, VAT, glass, baked light, lattices, perf, collide/walk/pick, the camera path, daedala shot. Read SKILL.md first; `daedala describe <op>` and `daedala catalog <name>` give the
 settings and functions in full.
 
 - **A tour's camera path:** `daedala/solvers/path`: `makePath({ keys: [[t, eye, look], ...], clearance, relax })` makes a
@@ -217,5 +217,11 @@ The solvers are browser-safe subpaths: `daedala/solvers/swe` (shallow water), `d
   `bake({ points, normals, samples, bounces })` gives lux per point for each group of lights (light-map texels through the `uv` op's
   second uv set, `name: 'uv1'`, or vertices). In the page: colour * sum(level[g] * light[g]) / pi, a level per group to dim or flicker.
   A point standing for a patch of light in a shine calculation is never nearer than the patch is wide: clamp the distance.
+- **Light through a lattice (a kumiko lantern, a pierced screen):** `daedala/solvers/lattice`, for a raw WebGPU shader. Make things
+  (`cubePanels({ pattern: 'squarehemp' })`, `roundPanels({ girth: t => 0.1 })`, or `{ panels: foldingLantern().pose(j => closed), ball: [x, y, z, r] }`, the ball
+  round all of it in every pose), `placeLattice(thing, { to, turn, scale })`, write `packLattice(things)` into three uniform buffers, and put `latticeWGSL()` before
+  your shader: `lattice_nearest(o, d, tmax)` is what the camera sees, `lattice_blocks(o, d, tmax)` a shadow ray. Use one `size` for the things and the packing.
+  For soft edges send shadow rays to points over the lamp, a few a frame, and gather them while the picture is still; while it moves, spread their
+  starts over the pixel too, or the edges on the walls are jagged. A small lamp throws the crispest pattern, and a second as bright muddles it.
 - **Many materials in a still set:** one material that reads each thing's colour and roughness from a small table by a number on its
   points compiles once; a material each took seconds on a first visit. WebGPU promises 16 textures a shader: pack light into sheets.

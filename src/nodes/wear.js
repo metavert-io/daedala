@@ -55,7 +55,8 @@
 //   the same masks, to build your own layering or to draw them (debugging, tests).
 // Screen derivatives are defined only in uniform control flow: use these as a material's nodes, outside If and Loop.
 import { float, vec3, mix, max, clamp, smoothstep, dot, sin, sqrt, length, dFdx, dFdy, mx_noise_float,
-  mx_fractal_noise_float, positionWorld, positionGeometry, normalWorldGeometry, normalGeometry, normalWorld, uniform } from 'three/tsl';
+  mx_fractal_noise_float, positionWorld, positionGeometry, normalWorldGeometry, normalGeometry, normalWorld, vec4, materialColor, materialRoughness, materialMetalness,
+  materialNormal } from 'three/tsl';
 import { surfaceBump } from './surface.js';
 
 const KINDS = ['paint', 'metal', 'chrome', 'anodised', 'rubber'];
@@ -179,9 +180,8 @@ export function wear(material, o = {}) {
   if (!material || !material.isNodeMaterial) throw new Error('wear: give a node material (MeshStandardNodeMaterial or MeshPhysicalNodeMaterial)');
   check('wear', o);
   const kind = o.kind ?? 'paint', m = wearMasks(o);
-  const baseColor = material.colorNode ?? uniform(material.color);
-  const baseRough = material.roughnessNode ?? float(material.roughness ?? 0.5);
-  const baseMetal = material.metalnessNode ?? float(material.metalness ?? 0);
+  // (the material's own values, its maps with them)
+  const baseColor = material.colorNode ?? materialColor, baseRough = material.roughnessNode ?? materialRoughness, baseMetal = material.metalnessNode ?? materialMetalness;
   const primer = vec(o.primer ?? PRIMER), metal = vec(o.metal ?? METAL), dustC = vec(o.dustColor ?? DUST), grimeC = vec(o.grimeColor ?? GRIME);
   let color = baseColor.rgb ?? baseColor, rough = baseRough, metalness = baseMetal;
   if (kind === 'paint') {
@@ -214,11 +214,12 @@ export function wear(material, o = {}) {
   color = mix(color, dustC, m.dust.mul(0.6));
   rough = mix(rough, float(0.95), m.dust.mul(0.8));
   metalness = mix(metalness, float(0), max(max(m.dust, m.cavity.mul(0.6)), m.base.mul(0.8)));
-  material.colorNode = color; material.roughnessNode = rough; material.metalnessNode = metalness;
+  // (a map cut out by its alpha stays cut out)
+  material.colorNode = !material.colorNode && material.map ? vec4(color, baseColor.a) : color; material.roughnessNode = rough; material.metalnessNode = metalness;
   if (o.relief > 0 && kind === 'paint') {
     // the paint stands proud of the primer and the primer of the metal: the chips' outline catches the light
     const h = float(1).sub(m.chip).mul(o.relief).add(float(1).sub(m.bare).mul(o.relief * 0.5));
-    material.normalNode = surfaceBump(h, material.normalNode ? { normal: material.normalNode } : {});
+    material.normalNode = surfaceBump(h, material.normalNode ? { normal: material.normalNode } : material.normalMap ? { normal: materialNormal } : {});
   }
   return material;
 }

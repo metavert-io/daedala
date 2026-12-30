@@ -141,3 +141,20 @@ gpuTest('scuffs lie in the hands\' band of world heights, grime at the base near
   const plain = await draw([wall()], cam, vec4(none.scuff, none.base, none.scratch, 1));
   assert.ok(plain.every(p => p[0] === 0 && p[1] === 0 && p[2] === 0), 'without hands and floor: none');
 });
+
+gpuTest('a material with maps keeps them under the wear', async () => {
+  // (a blue-green map, a rough one with 0.8 in green and 0.6 in blue: the material's own 0.5 rough and 1 metal times them)
+  const map = px => { const t = new THREE.DataTexture(new Uint8Array(px), 1, 1); t.needsUpdate = true; return t; };
+  const m = new THREE.MeshStandardNodeMaterial({ map: map([51, 102, 204, 255]), roughnessMap: map([0, 204, 0, 255]), metalnessMap: map([0, 0, 153, 255]), roughness: 0.5, metalness: 1 });
+  m.color.setRGB(1, 0.5, 1);
+  wear(m, { kind: 'metal', amount: { edge: 0, grime: 0, dust: 0, smudge: 0, breakup: 0 } });
+  const show = async node => {
+    const scene = new THREE.Scene(), o = sphere(1); m.fragmentNode = node; m.needsUpdate = true; o.material = m; scene.add(o);
+    const rt = new THREE.RenderTarget(W, W, { type: THREE.FloatType, depthBuffer: true });
+    gpu.renderer.setRenderTarget(rt); gpu.renderer.setClearColor(0x000000, 0); gpu.renderer.clear(); gpu.renderer.render(scene, camera([0, 0, 4])); gpu.renderer.setRenderTarget(null);
+    const px = await gpu.renderer.readRenderTargetPixelsAsync(rt, 0, 0, W, W), at = (W / 2 * W + W / 2) * 4; rt.dispose(); return Array.from(px.slice(at, at + 4));
+  };
+  const near = (a, b, what) => b.forEach((x, i) => assert.ok(Math.abs(a[i] - x) < 0.01, `${what}: ${a} for ${b}`));
+  near(await show(vec4(m.colorNode.rgb, 1)), [0.2, 0.2, 0.8], 'colour');
+  near(await show(vec4(m.roughnessNode, m.metalnessNode, 0, 1)), [0.4, 0.6], 'roughness and metalness');
+});

@@ -258,7 +258,9 @@ test('dispersion: a run that starts dry without a sea says which level it needs,
 });
 
 gpuTest('dispersion on a grid one cell wide: the water goes as in the middle of a wide one, and none of it sideways', async () => {
-  const nx = 200, run = async nz => { const n = nx * nz, sim = createSWE(gpu.renderer, { nx, nz, dx: 0.5, order: 2, limiter: 'mc', manning: 0, dry: 1e-4, bed: new Float32Array(n).fill(-4), water: Float32Array.from({ length: n }, (_, i) => 4 + 0.4 * Math.exp(-(((i % nx - 60) / 8) ** 2))), dispersion: { split: true } }); for (let k = 0; k < 120; k++) sim.step(1 / 60, 2); return sim.readback(); };
+  // (a beach at the far end, dry above the water: whether the cells about one hold water is read across the grid too)
+  const nx = 200, floor = i => Math.min(-4 + Math.max(i - 150, 0) * 0.125, 1), run = async nz => { const n = nx * nz, sim = createSWE(gpu.renderer, { nx, nz, dx: 0.5, order: 2, limiter: 'mc', manning: 0, dry: 1e-4, bed: Float32Array.from({ length: n }, (_, i) => floor(i % nx)), water: Float32Array.from({ length: n }, (_, i) => Math.max(0.4 * Math.exp(-(((i % nx - 60) / 8) ** 2)) - floor(i % nx), 0)), dispersion: { split: true } }); for (let k = 0; k < 120; k++) sim.step(1 / 60, 2); return sim.readback(); };
   const one = await run(1), wide = await run(5); let most = 0; for (let i = 0; i < nx; i++) most = Math.max(most, Math.abs(one.h[i] - wide.h[2 * nx + i]));
+  if (process.env.SAY) console.log(`one cell wide against five: ${most} m apart`);
   assert.ok(most < 1e-4, `${most} m apart`); assert.ok(one.hv.every(v => Math.abs(v) < 1e-6), `sideways ${Math.max(...one.hv.map(Math.abs))} m2/s`);
 });

@@ -6,6 +6,15 @@ may change the stable interface described in the README, and a patch version (0.
 
 ## [Unreleased]
 
+### Fixed
+
+- `daedala/solvers/mpm-solid` has full gravity however short its substep. What gravity adds to a stiff solid in 0.3 us was
+  rounded away on the grid, and so was the way a slow solid or ball goes in one; a resting block's push on what holds it was
+  rounded too. A concrete block at rest filled without jitter gained 2 % of g over 2 ms, and a floor read 110 % of its weight.
+  Each of these roundings now has an offset, a hash of the particle (or node, or collider) and the substep, so on average
+  nothing is lost, and a block that nothing pushes keeps its momentum to a few parts in ten thousand. The same run still gives
+  the same bits, but not those of 0.1.6: a break comes out a little different, as with another seed.
+
 ## [0.1.6] - 2026-12-30
 
 **Upgrading from 0.1.5:** nearly all of this release is new modules and new settings, off until a page or a scene asks

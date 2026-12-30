@@ -260,9 +260,10 @@ material that opens up leaves as dust. The materials and their sources are `daed
 cells want at least three through a thin target's thickness (a 9 mm porcelain plate was only punched through at two, and broke
 across at three). The
 explicit step is stiff-limited (`dtMax(cfl, extraSpeed)`: 0.1 to 0.3 microseconds at mm cells), so a solid is run only
-over its impact and handed to rigid bodies after (they have full gravity; here a solid at rest filled with `jitter: 0` hardly
-starts to fall, what gravity adds in so short a step being rounded away: 2 % of g over 2 ms, 95 % with `fillSolid`'s default
-jitter): `daedala/solvers/mpm-fragments` cuts the pieces (`fragments(...)`; with
+over its impact and handed to rigid bodies after. What gravity adds in so short a step, and the way a slow solid goes in it, are
+smaller than the grid's fixed point and a 32-bit position can hold: every such rounding is offset by a hash of the particle
+and the substep, so on average nothing is lost, a solid at rest falls by g t^2 / 2 and a floor carries its weight, and the same
+run still gives the same bits (test/unit/mpm-solid-gravity.test.js). `daedala/solvers/mpm-fragments` cuts the pieces (`fragments(...)`; with
 `apart` crushed grains that flew that far apart are grit, not pieces, and with
 `erodedLayer` what eroded is kept out of the fragments' crack bands and grown into dust pieces one chunk each), meshes
 them in the rest shape and gives each its mass, velocity and spin (`pieceMotion`); `daedala/nodes/fragments` draws them

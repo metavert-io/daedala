@@ -159,7 +159,7 @@ const shallow = {
       },
     },
     gauges: {
-      type: 'object', doc: "Wave gauges: { at: [[x, z], ...] (at most 64), from: 0 (s: the statistics start then) }. Each frame the water's surface at each point (bilinear between cell centres) is recorded; detail.shallow.gauges gives each one's mean, sd, Hs (4 sd), min, max, the waves counted between zero up-crossings about the mean (waves, Hmean, Hmax, Tmean) and the share of frames it was wet. Left out: none.",
+      type: 'object', doc: "Wave gauges: { at: [[x, z], ...] (at most 64), from: 0 (s: the statistics start then) }. Each frame the water's surface at each point (bilinear between cell centres; at the water's edge between those that are wet, or dry, as the cell it stands in) is recorded; detail.shallow.gauges gives each one's mean, sd, Hs (4 sd), min, max, the waves counted between zero up-crossings about the mean (waves, Hmean, Hmax, Tmean) and the share of frames it was wet. Left out: none.",
       check: (v, key, op, node) => {
         const bad = m => fail('setting_type', `gauges ${m} (node '${node}').`, { node, op: op.name });
         if (!v || typeof v !== 'object' || Array.isArray(v)) bad('must be { at: [[x, z], ...], from }');

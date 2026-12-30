@@ -157,6 +157,29 @@ gpuTest("dispersion.conserve: over a level bed the correction makes no momentum 
   assert.ok(with_.broke.every(v => v === 0) && Math.abs(got / want - 1) < 0.05, `made over the slope: ${got} m2/s, the terms' own ${want}`);
 });
 
+gpuTest("dispersion.conserve and the gauges: how high a dry rock stands is nothing to the water beside it", async () => {
+  // the 4 m bore above past a rock one cell across that no water tops, 0.25 m cells: 5 m above the still water, or 50 (the
+  // smoothed bed the dispersive terms see left as the first one's). One gauge in the water beside the rock, one on it
+  const G = 9.81, nx = 128, nz = 20, n = nx * nz, h1 = 2, h2 = 4, S = Math.sqrt(G * h2 * (h1 + h2) / (2 * h1)), left = i => i % nx < 40, rock = 10 * nx + 80;
+  const run = async (top, dispersion) => {
+    const bed = new Float32Array(n).fill(-h1), depth = i => (i === rock ? 0 : left(i) ? h2 : h1); bed[rock] = 5;
+    const sim = createSWE(gpu.renderer, { nx, nz, dx: 0.25, order: 2, limiter: 'mc', manning: 0, bed, water: Float32Array.from({ length: n }, (_, i) => depth(i)), hu: Float32Array.from({ length: n }, (_, i) => (left(i) ? h2 * S * (1 - h1 / h2) : 0)), dispersion, gauges: [[79.8 * 0.25, 10.5 * 0.25], [80.4 * 0.25, 10.6 * 0.25]], gaugeFrames: 120 });
+    sim.bed.value.array[rock] = top; sim.bed.value.needsUpdate = true;
+    for (let k = 0; k < 120; k++) sim.step(1 / 60, 2);
+    return { ...await sim.readback(), broke: (await sim.readHistory()).broke, gauges: await sim.readGauges() };
+  };
+  for (const split of [false, true]) {
+    const low = await run(5, { split, conserve: true }), high = await run(50, { split, conserve: true });
+    assert.ok(low.broke.some((b, i) => b > 0.5 && Math.abs(i % nx - 80) < 8) && low.h[rock] === 0, 'the bore has reached the rock, and the rock is dry');
+    for (const k of ['h', 'hu', 'hv']) assert.deepEqual(high[k], low[k], `${k}, split ${split}`);
+    // beside the rock: the level the wet cells have, whatever the rock's; on it: dry, at the rock's own height
+    const beside = low.gauges[0], on = low.gauges[1];
+    assert.deepEqual(high.gauges[0], beside);
+    assert.ok(Math.abs(beside.eta[0]) < 1e-6 && Math.abs(beside.depth[0] - h1) < 1e-6, `at rest the gauge beside the rock reads ${beside.eta[0]}, ${beside.depth[0]} m deep`);
+    assert.ok(on.eta.every(v => Math.abs(v - 5) < 1e-5) && on.depth.every(v => v === 0), `the gauge on the rock reads ${on.eta[0]}, ${on.depth[0]} m deep`);
+  }
+});
+
 test('a wave gauge off the field is refused', async () => {
   const g = graph('gauged', g => { const f = g.heightfield('pool', { size: [4, 4], dx: 0.25, layers: { height: 0, water: 0.1 } }); g.shallow('run', f, { seconds: 1, gauges: { at: [[50, 0]] } }); });
   await rejectsWith('setting_range', () => cook(g, { cacheDir: tempDir() }));

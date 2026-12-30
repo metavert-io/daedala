@@ -474,7 +474,9 @@ export function createSWE(renderer, o) {
     if (gaugePass && gaugeAt < gaugeFrames) { U.gaugeFrame.value = gaugeAt++; renderer.compute(gaugePass); }
   }
   // gauges (o.gauges: [[x, z], ...] in world units; o.gaugeFrames: the most steps kept): after each step(), the water's
-  // surface and depth at each, bilinear between the cells' centres. readGauges() -> [{ eta, depth }] Float32Arrays a step each
+  // surface and depth at each, bilinear between the cells' centres; at the water's edge between those of the four that are
+  // wet, or dry, as the cell the gauge stands in: a dry cell has no surface, only its bed. readGauges() -> [{ eta, depth }]
+  // Float32Arrays a step each
   const GA = o.gauges ?? [], gaugeFrames = GA.length ? Math.max(1, o.gaugeFrames ?? 0) : 0;
   let gaugeAt = 0;
   U.gaugeFrame = uniform(0, 'int');
@@ -483,7 +485,14 @@ export function createSWE(renderer, o) {
   const gaugePass = GA.length ? Fn(() => {
     const p = gaugePos.element(instanceIndex), fx = p.x.sub(0.5), fz = p.y.sub(0.5), x0 = int(fx.floor()), z0 = int(fz.floor()), tx = fx.sub(fx.floor()), tz = fz.sub(fz.floor());
     const hb = (x, z) => { const j = at(x, z); return vec2(watA.element(j).x, bed.element(j)); };
-    const v = mix(mix(hb(x0, z0), hb(x0.add(1), z0), tx), mix(hb(x0, z0.add(1)), hb(x0.add(1), z0.add(1)), tx), tz);
+    const four = [hb(x0, z0), hb(x0.add(1), z0), hb(x0, z0.add(1)), hb(x0.add(1), z0.add(1))].map(q => q.toVar());
+    const v = mix(mix(four[0], four[1], tx), mix(four[2], four[3], tx), tz).toVar();
+    const wet = q => select(q.x.greaterThan(U.dry), float(1), float(0)), wets = four.map(wet), count = wets[0].add(wets[1]).add(wets[2]).add(wets[3]);
+    If(count.greaterThan(0).and(count.lessThan(4)), () => {
+      const own = wet(hb(int(p.x.floor()), int(p.y.floor()))), at4 = [tx.oneMinus().mul(tz.oneMinus()), tx.mul(tz.oneMinus()), tx.oneMinus().mul(tz), tx.mul(tz)];
+      const share = at4.map((t, q) => t.mul(abs(wets[q].sub(own)).oneMinus()));
+      v.assign(four.map((q, k) => q.mul(share[k])).reduce((a, b) => a.add(b)).div(share.reduce((a, b) => a.add(b))));
+    });
     gaugeBuf.element(U.gaugeFrame.mul(GA.length).add(int(instanceIndex))).assign(vec2(v.x.add(v.y), v.x));
   })().compute(GA.length) : null;
   async function readGauges() {

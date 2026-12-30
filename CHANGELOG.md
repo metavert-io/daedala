@@ -121,7 +121,7 @@ Cache keys change (Daedala's code is part of every key), so each scene cooks onc
 - The shallow op's gauges: beside a dry cell a reading at the water's edge is taken between cells that are wet (or dry) as the gauge's own is. It took the ground's height for water. Such a gauge's numbers change.
 - The surf zone's passes did not compile at cells coarser than 0.44 m.
 - Rain on cloth: where several edges run downhill from one point they no longer take more water than it holds, and a wet cloth goes on draining when the rain has stopped. The `cloth` op is version 3.
-- The cache player (`daedala/cache/player`): the frame asked for last is the one on display. A slower, earlier request could finish after it and replace it ([#33](https://github.com/metavert-io/daedala/issues/33)).
+- The cache player (`createCachePlayer` in `daedala/cache`): the frame asked for last is the one on display. A slower, earlier request could finish after it and replace it ([#33](https://github.com/metavert-io/daedala/issues/33)).
 
 ## [0.1.5] - 2026-12-21
 

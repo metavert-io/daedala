@@ -202,9 +202,11 @@ export function cascadeSlopeVariance(modes, read = false) {
   }
   return out;
 }
-/** cascadeSlopeVariance of a chop, kept for its modes (a new wind makes new ones); with slopes: 'measured-tail' as its textures' reads show it. */
-const variances = new WeakMap();
-const drawnVariance = chop => { const m = chop.modes; let v = variances.get(m); if (!v) variances.set(m, v = cascadeSlopeVariance(m, !!m.slopes)); return v; };
+/** cascadeSlopeVariance of a chop, kept on it with the modes it is of (a new wind makes new ones); with slopes: 'measured-tail' as its textures' reads show it. */
+const drawnVariance = chop => {
+  if (!chop.__slopeVariance || (chop.__slopeModes && chop.__slopeModes !== chop.modes)) { chop.__slopeVariance = cascadeSlopeVariance(chop.modes, !!chop.modes.slopes); chop.__slopeModes = chop.modes; }
+  return chop.__slopeVariance;
+};
 /** The wind (m/s) a sea is shaded for, one for the drawn waves and the slopes too small to draw: the drawn waves' own where there are
  *  any, else the environment's (env.wind.speed: a uniform or a number), else 7. */
 export const seaWind = (env, chop = null) => chop?.modes?.wind ?? env?.wind?.speed?.value ?? (typeof env?.wind?.speed === 'number' ? env.wind.speed : 7);

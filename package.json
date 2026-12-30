@@ -349,6 +349,10 @@
       "types": "./types/modules.d.ts",
       "default": "./src/perf/dynres.js"
     },
+    "./solvers/lattice": {
+      "types": "./types/modules.d.ts",
+      "default": "./src/solvers/lattice.js"
+    },
     "./perf/shaderlets": {
       "types": "./types/modules.d.ts",
       "default": "./src/perf/shaderlets.js"

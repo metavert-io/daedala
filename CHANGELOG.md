@@ -8,6 +8,9 @@ may change the stable interface described in the README, and a patch version (0.
 
 ### Added
 
+- `daedala/solvers/lattice`: panels of thin wooden strips with small slips set in the openings (kumiko, and pierced screens like it), traced by rays in
+  a shader of your own, so that a lamp inside throws the pattern on the walls with edges as sharp as the lamp is small. Six patterns; twenty panels
+  hinged edge to edge that fold from flat into an icosahedron without running into each other; cubes, stars, folding screens, drums and vases.
 - Glass, traced live in a page: `daedala/solvers/turned` (turned shapes as a field), `daedala/nodes/glass` (the tracer: walls,
   coats, canes, a white layer, metal flakes, a casing over a clear foot, seeds, a pipe's end, the sag of soft glass), `daedala/solvers/glassoptics` (colour and glow from measured
   spectra, cooling, viscosity) and `daedala/solvers/glasscaustics` (the coloured light a glass throws, turning with it). White

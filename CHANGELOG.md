@@ -6,6 +6,12 @@ may change the stable interface described in the README, and a patch version (0.
 
 ## [Unreleased]
 
+### Added
+
+- `daedala/solvers/marbling`: colour floating on a bath, as in Turkish ebru and marbled paper, for a page's own WebGPU shader. Drops push each
+  other about as a crowded film does in a closed tray, a needle and a comb draw them out, and paper lifts them off. Every point is followed
+  back to the drop it came from, so edges stay sharp however long the piece is worked.
+
 ### Fixed
 
 - `daedala/solvers/mpm-solid` has full gravity however short its substep. What gravity adds to a stiff solid in 0.3 us was

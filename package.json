@@ -385,6 +385,10 @@
       "types": "./types/modules.d.ts",
       "default": "./src/solvers/lattice.js"
     },
+    "./solvers/marbling": {
+      "types": "./types/modules.d.ts",
+      "default": "./src/solvers/marbling.js"
+    },
     "./perf/shaderlets": {
       "types": "./types/modules.d.ts",
       "default": "./src/perf/shaderlets.js"

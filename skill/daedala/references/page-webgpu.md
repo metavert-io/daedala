@@ -1,6 +1,6 @@
 # Daedala: Pages: WebGPU, surfaces, ground, water, grass, sky, impostors, VAT and checking a page
 
-What is in here: three.js WebGPU performance (lights, warming materials), nodes/surface, nodes/wear, nodes/ground, nodes/water, nodes/sea (foam, sdfwater, spray), nodes/grass, nodes/sky, twilight, stars, sun shadows, impostors, forests, VAT, glass, baked light, lattices, perf, collide/walk/pick, the camera path, daedala shot. Read SKILL.md first; `daedala describe <op>` and `daedala catalog <name>` give the
+What is in here: three.js WebGPU performance (lights, warming materials), nodes/surface, nodes/wear, nodes/ground, nodes/water, nodes/sea (foam, sdfwater, spray), nodes/grass, nodes/sky, twilight, stars, sun shadows, impostors, forests, VAT, glass, baked light, lattices, marbling, perf, collide/walk/pick, the camera path, daedala shot. Read SKILL.md first; `daedala describe <op>` and `daedala catalog <name>` give the
 settings and functions in full.
 
 - **A tour's camera path:** `daedala/solvers/path`: `makePath({ keys: [[t, eye, look], ...], clearance, relax })` makes a
@@ -240,5 +240,11 @@ The solvers are browser-safe subpaths: `daedala/solvers/swe` (shallow water), `d
   your shader: `lattice_nearest(o, d, tmax)` is what the camera sees, `lattice_blocks(o, d, tmax)` a shadow ray. Use one `size` for the things and the packing.
   For soft edges send shadow rays to points over the lamp, a few a frame, and gather them while the picture is still; while it moves, spread their
   starts over the pixel too, or the edges on the walls are jagged. A small lamp throws the crispest pattern, and a second as bright muddles it.
+- **Marbled paper (ebru, suminagashi), colour on a bath:** `daedala/solvers/marbling`, for a raw WebGPU shader. `film = await createMarbleFilm(device)`,
+  `list = createMarbleList()`, and `ops`, the sitting in order of time: taps `{ kind: MARBLE.tap, at, drops: [{ x, y, r, colour, seed }] }` and the needle's
+  short strokes `{ kind: MARBLE.stroke, at, x, y, x1, y1, near }`, each made once (a tap is known by its being the same object). Each frame: `film.sync(ops, t)`,
+  then fill the list with all done by `t`: `list.tap(op, itsNumber, film.landing)`, `list.stroke(...)`, `list.comb(...)`. Write `list.data` to a storage buffer and
+  colour each pixel by `marble_whence(p, count, 0)` from `marblingWGSL()`. After a few hundred entries that walk is slow every frame: draw the settled first
+  entries once into a picture, and walk only the rest with `from`. Small drops thrown alone on a bare bath come out too small; a covered bath is right.
 - **Many materials in a still set:** one material that reads each thing's colour and roughness from a small table by a number on its
   points compiles once; a material each took seconds on a first visit. WebGPU promises 16 textures a shader: pack light into sheets.

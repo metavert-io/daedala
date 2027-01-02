@@ -6,6 +6,15 @@ may change the stable interface described in the README, and a patch version (0.
 
 ## [Unreleased]
 
+### Added
+
+- `daedala/solvers/softlight`: path-traced light smoothed as it comes in, for a page that traces a scene live in raw WebGPU. One bounced path for every
+  four pixels each frame is gathered over the frames, followed as the camera and moving parts go, and spread over its own surface, never over an edge;
+  at rest the picture goes on getting finer.
+- `daedala/solvers/marbling`: colour floating on a bath, as in Turkish ebru and marbled paper, for a page's own WebGPU shader. Drops push each
+  other about as a crowded film does in a closed tray, a needle and a comb draw them out, and paper lifts them off. Every point is followed
+  back to the drop it came from, so edges stay sharp however long the piece is worked.
+
 ### Fixed
 
 - `daedala/solvers/mpm-solid` has full gravity however short its substep. What gravity adds to a stiff solid in 0.3 us was
@@ -34,9 +43,6 @@ Cache keys change (Daedala's code is part of every key), so each scene cooks onc
 
 ### Added
 
-- `daedala/solvers/softlight`: path-traced light smoothed as it comes in, for a page that traces a scene live in raw WebGPU. One bounced path for every
-  four pixels each frame is gathered over the frames, followed as the camera and moving parts go, and spread over its own surface, never over an edge;
-  at rest the picture goes on getting finer.
 - `daedala/solvers/lattice`: panels of thin wooden strips with small slips set in the openings (kumiko, and pierced screens like it), traced by rays in
   a shader of your own, so that a lamp inside throws the pattern on the walls with edges as sharp as the lamp is small. Six patterns; twenty panels
   hinged edge to edge that fold from flat into an icosahedron without running into each other; cubes, stars, folding screens, drums and vases.

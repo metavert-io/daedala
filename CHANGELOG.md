@@ -6,6 +6,13 @@ may change the stable interface described in the README, and a patch version (0.
 
 ## [Unreleased]
 
+### Added
+
+- `daedala/solvers/crackle`: the net of cracks in a glaze that shrinks more than its pot (crazing, raku), or in a varnish, paint or clay skin
+  as it dries, plain JavaScript for a page or a bake. Cracks begin at weak spots, run where the energy pays for them (Beuth 1992; Xia and
+  Hutchinson 2000), meet older ones at right angles and halve the gaps as it cools, on a flat piece or a turned one. `coolWall` gives the
+  cooling, `crackleField` the distances for a texture. The same settings give the same bits in every browser.
+
 ### Fixed
 
 - `daedala/solvers/mpm-solid` has full gravity however short its substep. What gravity adds to a stiff solid in 0.3 us was

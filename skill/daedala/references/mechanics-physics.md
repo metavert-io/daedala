@@ -14,6 +14,14 @@ settings and functions in full.
   the wind on it included), and `setPin(i, [x, y, z])` moves a pinned point (a sail's mast, a curtain's ring); the sheet
   follows. In `machine`, cloths pin to bodies and pull on them, and `pleats: { depth, width }` makes a sheet folded so it
   hangs gathered (each pleat several cells wide).
+- **Crackled glaze, cracked varnish, paint or drying clay:** `daedala/solvers/crackle` (plain JS): `crackle({ width, height, thickness, coat:
+  { expansion }, body: { expansion }, course, seed })` gives `cracks` (polylines `points: [u, v, ...]` from 0 to 1, with `times`), oldest
+  first; for a bowl give `radius: v => metres` and its profile's length as `height` instead of a width. `course: coolWall({ thickness, from,
+  stages: [{ seconds, air }, { seconds, air: 20, h: 1800, emissivity: 0 }] })` cools it in air, then in water; `course: [{ t: 0, strain: 0 },
+  { t: 1, strain: 0.001 }]` is a skin that dries. Wider nets: a thicker coat, or expansions closer together (no cracks when the glaze's is the smaller).
+  `crackleField(result, { nx, ny })` gives the distances for a texture; real cracks are microns open (`open`), so draw the stain, some 0.1 mm wide.
+  Ten centimetres square takes about a second, a whole bowl 5 to 10: in a page use `crackleJob(o)`, which yields after every crack, and a
+  coarser `cell` (m) while it is being tried out.
 - **Glass that breaks:** pages import `daedala/solvers/glass-cracks` (plain JS): `annealedFracture({ width, height, thickness, impact: [u, v],
   speed, ball })` gives a struck pane's `cracks` (polylines `[u, v, t, ...]`, times from first contact), `shards` and the
   cone's `plug` (polygons on each face, per-corner crack times); `annealedFractureJob` yields every few hundred events

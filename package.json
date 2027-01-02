@@ -645,6 +645,10 @@
       "types": "./types/modules.d.ts",
       "default": "./src/nodes/surface.js"
     },
+    "./solvers/weldedsteel": {
+      "types": "./types/modules.d.ts",
+      "default": "./src/solvers/weldedsteel.js"
+    },
     "./solvers/glass-cracks": {
       "types": "./types/modules.d.ts",
       "default": "./src/solvers/glass-cracks.js"

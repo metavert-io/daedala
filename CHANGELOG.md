@@ -6,6 +6,13 @@ may change the stable interface described in the README, and a patch version (0.
 
 ## [Unreleased]
 
+### Added
+
+- `daedala/solvers/weldedsteel`: pattern-welded (damascus) steel for a page's own WebGPU shader, or in plain JavaScript. Bars are stacked,
+  folded, cut, drawn out, twisted, welded side by side and forged to a shape, and every point is followed back through all of it to its
+  layer, each small piece of iron keeping its volume. Grind anywhere, and what lies there shows: stripes at a twisted bar's skin, nested
+  curves in its middle.
+
 ### Fixed
 
 - `daedala/solvers/mpm-solid` has full gravity however short its substep. What gravity adds to a stiff solid in 0.3 us was

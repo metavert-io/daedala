@@ -8,6 +8,9 @@ may change the stable interface described in the README, and a patch version (0.
 
 ### Added
 
+- `daedala/solvers/softlight`: path-traced light smoothed as it comes in, for a page that traces a scene live in raw WebGPU. One bounced path for every
+  four pixels each frame is gathered over the frames, followed as the camera and moving parts go, and spread over its own surface, never over an edge;
+  at rest the picture goes on getting finer.
 - `daedala/solvers/marbling`: colour floating on a bath, as in Turkish ebru and marbled paper, for a page's own WebGPU shader. Drops push each
   other about as a crowded film does in a closed tray, a needle and a comb draw them out, and paper lifts them off. Every point is followed
   back to the drop it came from, so edges stay sharp however long the piece is worked.

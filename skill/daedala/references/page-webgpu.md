@@ -1,6 +1,6 @@
 # Daedala: Pages: WebGPU, surfaces, ground, water, grass, sky, impostors, VAT and checking a page
 
-What is in here: three.js WebGPU performance (lights, warming materials), nodes/surface, nodes/wear, nodes/ground, nodes/water, nodes/sea (foam, sdfwater, spray), nodes/grass, nodes/sky, twilight, stars, sun shadows, impostors, forests, VAT, glass, baked light, lattices, soft light, marbling, perf, collide/walk/pick, the camera path, daedala shot. Read SKILL.md first; `daedala describe <op>` and `daedala catalog <name>` give the
+What is in here: three.js WebGPU performance (lights, warming materials), nodes/surface, nodes/wear, nodes/ground, nodes/water, nodes/sea (foam, sdfwater, spray), nodes/grass, nodes/sky, twilight, stars, sun shadows, impostors, forests, VAT, glass, baked light, lattices, soft light, marbling, damascus steel, perf, collide/walk/pick, the camera path, daedala shot. Read SKILL.md first; `daedala describe <op>` and `daedala catalog <name>` give the
 settings and functions in full.
 
 - **A tour's camera path:** `daedala/solvers/path`: `makePath({ keys: [[t, eye, look], ...], clearance, relax })` makes a
@@ -234,6 +234,12 @@ The solvers are browser-safe subpaths: `daedala/solvers/swe` (shallow water), `d
   `bake({ points, normals, samples, bounces })` gives lux per point for each group of lights (light-map texels through the `uv` op's
   second uv set, `name: 'uv1'`, or vertices). In the page: colour * sum(level[g] * light[g]) / pi, a level per group to dim or flicker.
   A point standing for a patch of light in a shine calculation is never nearer than the patch is wide: clamp the distance.
+- **Damascus (pattern-welded) steel:** `daedala/solvers/weldedsteel`, for a raw WebGPU shader. Make bars as a smith does, each call changing the bar:
+  `createBar({ layers: 5, width, height, length }).fold().draw(w, h).twist(turns, { from, to })`, lay them side by side with `weldBars([...])` (equally
+  high; a one-layer bar is a plain edge), and `forge([[at, width, height], ...])` last. Write `packSteel([bar]).data` to a storage buffer and put
+  `weldedSteelWGSL()` before the shader: `let h = steel_whence(p, 0u)` with p in the bar's own frame (x along it, y through its layers, z across),
+  then `steel_share(h.through, fwidth(h.through), h.first)` for the tone. Ask below the forged skin (`bar.sizeAt(x)`), as grinding does: at
+  the skin a twisted bar shows only stripes, halfway down stars and ovals. Real layers waver: add a little noise to p.
 - **Light through a lattice (a kumiko lantern, a pierced screen):** `daedala/solvers/lattice`, for a raw WebGPU shader. Make things
   (`cubePanels({ pattern: 'squarehemp' })`, `roundPanels({ girth: t => 0.1 })`, or `{ panels: foldingLantern().pose(j => closed), ball: [x, y, z, r] }`, the ball
   round all of it in every pose), `placeLattice(thing, { to, turn, scale })`, write `packLattice(things)` into three uniform buffers, and put `latticeWGSL()` before

@@ -12,6 +12,16 @@ may change the stable interface described in the README, and a patch version (0.
   as it dries, plain JavaScript for a page or a bake. Cracks begin at weak spots, run where the energy pays for them (Beuth 1992; Xia and
   Hutchinson 2000), meet older ones at right angles and halve the gaps as it cools, on a flat piece or a turned one. `coolWall` gives the
   cooling, `crackleField` the distances for a texture. The same settings give the same bits in every browser.
+- `daedala/solvers/weldedsteel`: pattern-welded (damascus) steel for a page's own WebGPU shader, or in plain JavaScript. Bars are stacked,
+  folded, cut, drawn out, twisted, welded side by side and forged to a shape, and every point is followed back through all of it to its
+  layer, each small piece of iron keeping its volume. Grind anywhere, and what lies there shows: stripes at a twisted bar's skin, nested
+  curves in its middle.
+- `daedala/solvers/softlight`: path-traced light smoothed as it comes in, for a page that traces a scene live in raw WebGPU. One bounced path for every
+  four pixels each frame is gathered over the frames, followed as the camera and moving parts go, and spread over its own surface, never over an edge;
+  at rest the picture goes on getting finer.
+- `daedala/solvers/marbling`: colour floating on a bath, as in Turkish ebru and marbled paper, for a page's own WebGPU shader. Drops push each
+  other about as a crowded film does in a closed tray, a needle and a comb draw them out, and paper lifts them off. Every point is followed
+  back to the drop it came from, so edges stay sharp however long the piece is worked.
 
 ### Fixed
 

@@ -122,6 +122,7 @@ const ALLOWED = {
   'src/solvers/turned.js': { why: PAGE('daedala/solvers/turned') + ' (a profile of at most `most` pieces, 4,096 unless the page says otherwise, two textures of `res`, the 31 points of a lip\'s half round, and a number for each of the page\'s rings and parts in viewFactors)', typed: 8, array: 1, gpu: 2, texture: 1 },
   'src/solvers/body.js': { why: PAGE('daedala/solvers/body, and solvers/crowd.js'), typed: 8, from: 2 },
   'src/solvers/burnstate.js': { why: PAGE('daedala/solvers/burnstate'), typed: 13, from: 5 },
+  'src/solvers/crackle.js': { why: "a page's or a bake's own glaze (daedala/solvers/crackle); no op uses it: its grid at most CRACKLE_MOST cells (1,048,576; some 180 bytes each), checked before any array of that size is made, a crack's points as they are made (each at most 6 (width + height) / step); crackleField at most 67,108,864 places, checked first; coolWall's six layers", typed: 19, from: 2, array: 3 },
   'src/solvers/weldedsteel.js': { why: "a page's own shader reads it (daedala/solvers/weldedsteel); no op does: the list at most STEEL_MOST (65,536) entries of 8 numbers, counted as each is put; the curves of a twist a fixed 65 x 65 grid of 3, made once", typed: 4 },
   'src/solvers/crowd.js': { why: PAGE('daedala/solvers/crowd'), typed: 2, array: 3 },
   'src/solvers/embers.js': { why: PAGE('daedala/solvers/embers'), typed: 7, gpu: 6 },

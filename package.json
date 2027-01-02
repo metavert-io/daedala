@@ -653,6 +653,10 @@
       "types": "./types/modules.d.ts",
       "default": "./src/nodes/surface.js"
     },
+    "./solvers/crackle": {
+      "types": "./types/modules.d.ts",
+      "default": "./src/solvers/crackle.js"
+    },
     "./solvers/weldedsteel": {
       "types": "./types/modules.d.ts",
       "default": "./src/solvers/weldedsteel.js"
